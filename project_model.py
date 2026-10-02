@@ -20,6 +20,17 @@ Windows `%APPDATA%\\AstroImageFilter\\projects.json`，
 
 修订记录
 --------
+v3.0.38 2026-10-02  新建项目「探设备型号」的两个底层工具（界面层 NewProjectDialog 用）：
+                    ① `find_first_fits(root)`：递归找素材目录里的第一个 FITS
+                       （.fits/.fit/.fts），只 stat 不读内容，带 50000 条上限——
+                       用户指到磁盘根目录时不会把对话框卡死；目录内按名排序、
+                       子目录按名排序，同一个素材目录每次探到的都是同一文件。
+                    ② `probe_device_name(root)`：读那一个文件的头，按
+                       INSTRUME → TELESCOP → CAMERA 取第一个非空值
+                       （`FITS_DEVICE_KEYS`）；复用已有的 read_fits_cards /
+                       _hdr_str，只读头块不碰像素。探不到（没 FITS / 没这几个键 /
+                       坏头）一律返回 ""，由调用方决定留空——「拍摄设备名称」
+                       自此不再是必填项。
 v3.0.36 2026-10-02  三档筛选参数补上**拉线判据**四项：
                     ① 新增 elong（拉线检出总开关）/ elongated_ratio（拉线形状比）/
                        small_elongated_ratio（小星点拉线形状比）/
@@ -382,6 +393,11 @@ def screen_presets_effective():
 # 帧组扫描用的扩展名（与识别引擎 astro_image_filter.SUPPORTED_EXTS 同族）
 SCAN_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
              ".orf", ".rw2", ".tif", ".tiff", ".png", ".jpg", ".jpeg")
+
+# v3.0.38：新建项目「探设备型号」只看**纯 FITS**（RAW/PNG 没有标准头可探）。
+FITS_EXTS = (".fits", ".fit", ".fts")
+# 设备型号关键字优先级：INSTRUME（仪器/相机）→ TELESCOP（望远镜）→ CAMERA。
+FITS_DEVICE_KEYS = ("INSTRUME", "TELESCOP", "CAMERA")
 
 
 # --------------------------------------------------------------------------- #
@@ -918,6 +934,55 @@ def _detect_date(cards, name, mtime):
         if re.match(r"\d{4}-\d{2}-\d{2}", d):
             return d
     return time.strftime("%Y-%m-%d", time.localtime(mtime))
+
+
+def find_first_fits(root, max_items=50000):
+    """递归找素材目录里的**第一个** FITS 文件；找不到返回 ""。
+
+    v3.0.38 新建项目用：只需读一个文件的头就能拿到设备型号，不必把所有帧都
+    过一遍。遍历顺序稳定（目录内按名排序、子目录按名排序），所以同一个素材
+    目录每次探到的都是同一个文件，不会时有时无。
+
+    max_items 是**防卡界面**的上限：只 stat 不读内容，正常素材目录几十毫秒就能
+    命中；万一用户指到了整个磁盘根目录，遍历到上限就放弃（返回 ""），不会把
+    新建项目对话框卡死。
+    """
+    root = (root or "").strip()
+    if not root or not os.path.isdir(root):
+        return ""
+    seen = 0
+    try:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames.sort()
+            for fn in sorted(filenames):
+                seen += 1
+                if seen > max_items:
+                    return ""
+                if os.path.splitext(fn)[1].lower() in FITS_EXTS:
+                    return os.path.join(dirpath, fn)
+    except Exception:
+        return ""
+    return ""
+
+
+def probe_device_name(root):
+    """从素材目录探「拍摄设备名称」：找第一个 FITS → 读头取设备型号。
+
+    关键字优先级 **INSTRUME → TELESCOP → CAMERA**，取第一个非空值（INSTRUME 是
+    FITS 标准的「仪器 / 相机」键，TELESCOP 是望远镜名，两者覆盖绝大多数情况）。
+    只读头块、不碰像素，几十 KB 的 IO，同步调用也不卡。
+
+    探不到（目录里没 FITS、或头里没这几个键）一律返回 **""**，由调用方决定是
+    留空还是提示——v3.0.38 起「拍摄设备名称」不再是必填项。
+    """
+    fp = find_first_fits(root)
+    if not fp:
+        return ""
+    try:
+        cards = read_fits_cards(fp)
+    except Exception:
+        return ""
+    return _hdr_str(cards, *FITS_DEVICE_KEYS)
 
 
 def scan_frames(root, exts=None):
