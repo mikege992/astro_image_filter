@@ -143,6 +143,10 @@ def main():
     proj = pm.default_project("封面比例体检")
     proj["cover"] = src
     pl._COVER_CACHE.clear()
+    # v3.0.42：封面改为后台生成后，`paintEvent` 只查缓存、未命中先画占位块。
+    # 本节量的是**真封面**的圆是否被拉扁，所以先同步生成一次把缓存填好，
+    # 再让封面流去画；否则截到的会是占位灰块（「整屏都没扫到红圆」）。
+    pl.cover_pixmap(proj, pl.COVER_W, pl.COVER_H)
     view = pl.CoverFlowView()
     view.resize(1200, 640)
     view.set_projects([proj])

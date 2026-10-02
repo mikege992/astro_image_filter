@@ -13,6 +13,26 @@
 
 修订记录
 --------
+v3.0.43 2026-10-02  封面改为**后台生成**，冷启动首屏不再干等（用户：「双击 bat 后
+                    主界面为什么要等 10 秒，且出现时一开始是全白的」）：
+  1. 实测归因（探针 `_probe_boot.py` / `_probe_boot2.py` / `_probe_boot3.py`）：
+     进程→内容可见约 **9.0 s**，其中 import 0.7 s + `MainWindow()` 构造 2.2 s +
+     show 之后 **5.9 s**；而 5.9 s 里 **5.7 s 属于 ProjectLibraryPage 的 show**
+     （另两页各 36 ms）。根因：25 张封面冷生成实测 **7842 ms**，其中 99.8% 是
+     「解码大图 + 缩放」（源 15~45 MB 级），`pm.auto_cover()` 找路径只占 12 ms；
+     而这段活全在 `paintEvent` 里同步做，于是窗口框架先出来、干等 6 秒才有内容。
+  2. 绘制路径**不再触发同步解码**：`paintEvent` 改走 `cover_pixmap_cached()`
+     （只查缓存），未命中就画 `cover_placeholder()` 占位块并 `cover_request()`
+     入队，后台线程生成完 `update()` 回来重画。占位块是真实 QPixmap，
+     所以 `pix.rect()` / `width()` / `drawPixmap` 等下游代码一行未改。
+  3. **两条硬约束**：① QPixmap 是屏幕相关资源、只能在 GUI 线程创建 → 线程里
+     产出 QImage（新增 `_cover_image_uncached` / `_fits_image`），回主线程再
+     `QPixmap.fromImage` 写 `_COVER_CACHE`；② **一个线程顺序跑完**而非 N 张并发
+     ——磁盘 / CPU 密集，并发只互相抢 IO，总量不变却更卡。
+  4. `_fill_crop` 只用到 isNull / scaled / width / height / copy，QImage 与
+     QPixmap 同名同义，可直接喂 QImage，不必另写一份。
+  5. 效果：`showMaximized()` 阻塞 **6138 ms → 291 ms**，进程→首帧 **9.0 s → 4.2 s**。
+     平铺视图 `_build_tiles` 未改（共享同一份缓存，且只在切到平铺时才建）。
 v3.0.40 2026-10-02  封面流按**经典 Cover Flow** 重做侧卡（用户：「按经典的 flow 做，
                     侧卡的透视方向你原来也是反的」）：
   1. **透视方向翻转**（v3.0.36 是反的）：旧版朝中缝那条边离观察者更近 → 被透视
@@ -616,7 +636,7 @@ def _fill_crop(pix, w, h):
 
 
 def _fits_image(path, w=COVER_W, h=COVER_H):
-    """`_fits_pixmap` 的 QImage 版（v3.0.42）：可在**后台线程**里调用。
+    """`_fits_pixmap` 的 QImage 版（v3.0.43，封面后台生成配套）：可在**后台线程**里调用。
 
     QPixmap 是屏幕相关资源、只能在 GUI 线程创建，封面要挪到后台就必然先产出
     QImage。`qimg.copy()` 已脱离 numpy 缓冲区，跨线程持有是安全的。
@@ -974,9 +994,19 @@ class CoverFlowView(QWidget):
             return sign * gap * ad
         return sign * (gap + (ad - 1.0) * (gap * 0.5 + 6.0))
 
+    def _k(self):
+        """v3.0.44：整块等比缩放系数——封面随视图高度放大，不再写死 240×320。
+
+        用户最大化后反馈「flow 封面有点小」。基准取 560（默认/探针高度，k=1.0
+        时与 v3.0.40~42 逐像素一致，自检断言不受影响），h=693（本机最大化）时
+        k≈1.24，4K 全屏封顶 2.0。
+        """
+        return min(2.0, max(1.0, self.height() / 560.0))
+
     def _block_top(self):
         """v3.0.40：整块（卡带 + 地面线 + 倒影带 + 标题带）垂直居中的顶边。"""
-        total = COVER_H + REFLECT_DRAW + TITLE_BAND_H + STATS_BAND_H
+        k = self._k()
+        total = (COVER_H + REFLECT_DRAW) * k + TITLE_BAND_H + STATS_BAND_H
         return max(8.0, (self.height() - total) / 2.0)
 
     def _floor_y(self):
@@ -985,11 +1015,11 @@ class CoverFlowView(QWidget):
         旧版卡片按 cy 垂直居中，各卡底缘随梯形/缩放各走各的，倒影像悬空的脏块。
         经典 Cover Flow 是「卡立在地上、倒影长在地上、标题坐在地上」。
         """
-        return self._block_top() + COVER_H
+        return self._block_top() + COVER_H * self._k()
 
     def _title_y(self):
         """v3.0.40：统一标题带基线——与卡片自身的梯形下缘无关，全排同一条线。"""
-        return self._floor_y() + REFLECT_DRAW + 6
+        return self._floor_y() + REFLECT_DRAW * self._k() + 6
 
     def _persp_quad(self, x, cy, W, H, ang, d):
         """v3.0.40：卡片绕竖轴旋转 ang 后经透视投影的四角屏幕坐标（TL,TR,BR,BL）。
@@ -1002,7 +1032,7 @@ class CoverFlowView(QWidget):
         """
         if ang <= 1e-6:
             return QPolygonF(QRectF(x - W / 2.0, cy - H / 2.0, W, H))
-        focal = COVER_W * self._FOCAL_MUL
+        focal = COVER_W * self._k() * self._FOCAL_MUL
         c, s = math.cos(ang), math.sin(ang)
         dirn = -1.0 if d >= 0 else 1.0       # 外侧边朝观察者（负 z = 更近）
         pts = []
@@ -1024,7 +1054,7 @@ class CoverFlowView(QWidget):
         if n == 0:
             return []
         cx = self.width() / 2.0
-        cy = self._block_top() + COVER_H / 2.0   # v3.0.40：卡带垂直居中
+        cy = self._block_top() + COVER_H * self._k() / 2.0   # v3.0.40：卡带垂直居中
         max_tilt = 1.19                      # v3.0.40：60°→68°，侧卡更侧立（经典观感）
         floor = self._floor_y()
         out = []
