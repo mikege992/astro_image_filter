@@ -14,6 +14,10 @@
     queue.sig_stage(pid, stage, i, total)   stage ∈ filter/align/stack
     queue.sig_log(pid, line)
     queue.sig_project_done(pid, ok, msg)
+
+v3.0.50：堆栈成功后额外把结果落盘（`pm.save_stack_result`，写进输出目录的
+stack_result.json）——库首页信息行的「已堆栈 / 堆栈累计时间 / 有新素材」全靠它。
+落盘失败不影响本次处理结果（包在 try 里）。
 """
 import copy
 import os
@@ -174,6 +178,21 @@ class _ProjectWorker(QThread):
                 self.sig_done.emit({"ok": False, "stopped": True,
                                     "msg": "已在堆栈阶段中止"})
                 return
+            # v3.0.50：堆栈结果落盘 —— 库首页信息行的「已堆栈 / 堆栈累计时间 /
+            # 有新素材」全靠这份文件。落在输出目录，失败不影响本次处理结果。
+            try:
+                outs = []
+                for r in (results or []):
+                    if not isinstance(r, dict):
+                        continue
+                    for k in ("out_fits", "out_fits16", "out_png"):
+                        v = r.get(k)
+                        if v:
+                            outs.append(str(v))
+                            break
+                pm.save_stack_result(proj, ok_frames, outs)
+            except Exception:
+                pass
             self.sig_done.emit({"ok": True, "stopped": False,
                                 "n_ok": n_ok, "n_bad": n_bad,
                                 "results": results,

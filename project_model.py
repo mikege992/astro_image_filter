@@ -20,6 +20,19 @@ Windows `%APPDATA%\\AstroImageFilter\\projects.json`，
 
 修订记录
 --------
+v3.0.50 2026-10-02  **堆栈结果信息文件**（配套界面层库首页信息行改造）：
+  1. 新增 `{输出目录}/stack_result.json`：一键自动处理成功时落盘，记
+     version / project_id / finished / frame_count / stack_seconds / frames /
+     outputs。写 .tmp 再 os.replace，写坏不留半个 JSON；
+  2. 新增纯数据层函数（无 Qt 依赖，可后台线程直接调）：
+     `stack_result_path()` / `frame_exposure_map()` /
+     `stack_integration_seconds()` / `save_stack_result()` /
+     `load_stack_result()`（带 mtime 缓存，翻页不重复读盘）/
+     `new_material_frames()`（当前帧组里上次堆栈之后新加入的亮帧）；
+  3. 新增常量 `STACK_RESULT_NAME` / `STACK_RESULT_VERSION=1`。
+     为什么**落盘而不塞进 projects.json**：上百条帧路径会让每次存/取项目库都变重，
+     而它本质是产物元数据，跟产物放一起最自然，也便于用户直接查看或手工删除。
+
 v3.0.49 2026-10-02  封面缩略图**落盘**配套（生成与显示都在界面层 `project_lib_qt.py`，
   本文件只提供数据层支撑）：
   1. 新增项目字段 `cover_file`（生成的缩略图文件）/ `cover_origin`（来源）/
@@ -1254,6 +1267,154 @@ def auto_cover(proj):
     if fits_path:
         return fits_path, "堆栈成品"
     return "", ""
+
+
+# --------------------------------------------------------------------------- #
+# 堆栈结果信息文件（v3.0.50）
+# --------------------------------------------------------------------------- #
+# 一键自动处理成功后，把「这次堆栈用了哪些帧 / 堆栈累计时间 / 出了哪些成品」
+# 写进输出目录下的 stack_result.json。库首页信息行靠它显示
+# 「已堆栈 / 未堆栈」「堆栈累计时间」，并与当前帧组清单比对出「有新素材」。
+#
+# 为什么落盘而不是写进 projects.json：结果动辄上百条帧路径，塞进项目记录会
+# 让每次保存/读取都变重；而它本身属于「产物元数据」，跟产物放一起最自然，
+# 也便于用户直接查看或手工删除。
+
+STACK_RESULT_NAME = "stack_result.json"
+STACK_RESULT_VERSION = 1
+_STACK_RESULT_CACHE = {}      # 路径(规范化) -> (mtime, data)
+
+
+def stack_result_path(proj):
+    """堆栈结果信息文件路径 = {输出目录}/stack_result.json；无输出目录返回 ""。"""
+    out = ((proj or {}).get("output") or {}).get("dir") or ""
+    out = str(out).strip()
+    return os.path.join(out, STACK_RESULT_NAME) if out else ""
+
+
+def _frame_key(p):
+    """帧路径规范化键（大小写/分隔符无关），用于集合比对。"""
+    try:
+        return os.path.normcase(os.path.abspath(str(p)))
+    except Exception:
+        return os.path.normcase(str(p))
+
+
+def frame_exposure_map(proj):
+    """{帧路径键: 曝光秒}——来自帧组已扫描的逐帧清单（零 IO）。"""
+    m = {}
+    for s in (proj or {}).get("sessions", []) or []:
+        if not isinstance(s, dict):
+            continue
+        for f in s.get("frames") or []:
+            if not isinstance(f, dict) or not f.get("path"):
+                continue
+            try:
+                m[_frame_key(f["path"])] = float(f.get("exposure") or 0.0)
+            except (TypeError, ValueError):
+                pass
+    return m
+
+
+def stack_integration_seconds(frames, proj=None):
+    """参与堆栈的帧的曝光总和（秒）——信息行的「堆栈累计时间」。
+
+    优先查帧组已扫描的 exposure（零 IO）；查不到才读该帧头 EXPTIME 兜底
+    （只读头块，百帧也就几十毫秒，且调用方本就在后台线程）。
+    """
+    emap = frame_exposure_map(proj) if proj else {}
+    total = 0.0
+    for p in frames or []:
+        k = _frame_key(p)
+        if k in emap:
+            total += emap[k]
+            continue
+        try:
+            total += _num(read_fits_cards(p), "EXPTIME", "EXPOSURE", "EXP_TIME")
+        except Exception:
+            pass
+    return round(total, 3)
+
+
+def save_stack_result(proj, frames, outputs=None, extra=None):
+    """一键处理成功后写入堆栈结果；返回写入路径，失败返回 ""。
+
+    先写 .tmp 再 os.replace：写到一半崩溃也不会留下半个坏 JSON。
+    """
+    path = stack_result_path(proj)
+    if not path:
+        return ""
+    frames = [str(f) for f in (frames or []) if f]
+    data = {
+        "version": STACK_RESULT_VERSION,
+        "project_id": str((proj or {}).get("id") or ""),
+        "finished": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "frame_count": len(frames),
+        "stack_seconds": stack_integration_seconds(frames, proj),
+        "frames": frames,
+        "outputs": [str(o) for o in (outputs or []) if o],
+    }
+    if isinstance(extra, dict):
+        data.update(extra)
+    try:
+        d = os.path.dirname(path)
+        if d:
+            os.makedirs(d, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    except (OSError, TypeError, ValueError):
+        return ""
+    _STACK_RESULT_CACHE.pop(os.path.normcase(path), None)
+    return path
+
+
+def load_stack_result(proj):
+    """读堆栈结果（带 mtime 缓存，翻页时不重复读盘）；无 / 损坏返回 {}。"""
+    path = stack_result_path(proj)
+    if not path or not os.path.isfile(path):
+        return {}
+    key = os.path.normcase(path)
+    try:
+        mt = os.path.getmtime(path)
+    except OSError:
+        return {}
+    hit = _STACK_RESULT_CACHE.get(key)
+    if hit and hit[0] == mt:
+        return hit[1]
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    _STACK_RESULT_CACHE[key] = (mt, data)
+    return data
+
+
+def new_material_frames(proj, result=None):
+    """当前帧组里「上次堆栈之后新加入」的亮帧路径列表（用于「有新素材」提示）。
+
+    判据：帧组扫描清单里有、但上次堆栈结果里没有的亮帧。
+    没堆栈过（无结果文件）或帧组没扫过（无逐帧清单）时返回 []——无从对比就不提示，
+    避免新项目一进来就挂个莫名的红点。
+    """
+    res = result if result is not None else load_stack_result(proj)
+    done = {_frame_key(p) for p in (res.get("frames") or [])}
+    if not done:
+        return []
+    out = []
+    for s in (proj or {}).get("sessions", []) or []:
+        if not isinstance(s, dict) or s.get("kind") != "light":
+            continue
+        for f in s.get("frames") or []:
+            if not isinstance(f, dict) or not f.get("path"):
+                continue
+            if _frame_key(f["path"]) not in done:
+                out.append(str(f["path"]))
+    return out
 
 
 def sort_projects(projects, key="modified"):

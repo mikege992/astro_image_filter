@@ -29,6 +29,24 @@ v3.0.49 2026-10-02  封面缩略图**落盘 + 绑定项目**（用户六条需�
      项目名非法字符清洗、重名加 `_2` 序号，目录不可写才把 `cover_file` 留空并把
      原因写进 `cover_error`——**绝不抛异常打断新建流程**。
 
+v3.0.50 2026-10-02  库首页信息行四项改造 + 底部 GPU 条整条隐藏（用户逐条点名）：
+  1. 开头改「**项目名称**（天体分类）」，分类**自动判断**：新增 `_sky_type()`，
+     按 项目名 → 目标名 走 `cat.lookup_object()` 星表反查（M/NGC/IC 与常见中文
+     别名都带类型），查不到退回手填 target.type，再无才显示「未分类」。
+     旧版是「目标：××（手填类型）」，而手填项常年为空，于是永远挂着「—」。
+  2. 状态改「**已堆栈 / 未堆栈**」，依据是**堆栈结果信息文件**
+     `{输出目录}/stack_result.json`（v3.0.50 新增，见 project_model 同名小节）——
+     一键自动处理成功时由 pipeline_runner 落盘。旧版显示手填的「进行中」，
+     跟实际有没有跑过处理毫无关系。
+  3. 「总积分」改名「**素材累计时间**」，并并列「**堆栈累计时间**」：后者是参与
+     堆栈的帧曝光总和（结果文件 stack_seconds），未堆栈时 0.00 h。
+  4. 帧组里出现上次堆栈之后的新亮帧 → 末尾追加「**有新素材 N 帧**」
+     （pm.new_material_frames：只比对路径集合、不碰磁盘；没堆栈过、或帧组没
+     扫过没有逐帧清单时，无从对比就不提示，避免新项目一进来就挂个莫名的红点）。
+  5. 底部「系统 GPU 状态」卡片整条 `hide()`（用户要求）。卡片对象与
+     `_detect_gpu()` 入口都保留，需要时删掉 hide() 即可恢复；隐藏期间不再探测，
+     省一次 OpenCV CUDA/OpenCL 枚举。
+
 v3.0.48 2026-10-02  帧组表头列间浅灰竖线（用户截图标注「表头列与列之间用浅灰色
   线隔开」）：`QHeaderView::section` 增加 `border-right:1px solid #4e4e4e`
   ——比表头底色 #343434 亮一档、比文字 #cfcfcf 暗，只碰表头行不动数据行
@@ -538,10 +556,12 @@ from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, accent_text_color,
 
 import project_model as pm
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
-# v3.0.30：gear_presets（器材预设联动）与 catalog（离线星表识别）随「器材卡 /
-# 概览卡」一起下线——这两块界面没有了，本文件不再需要它们。
+import catalog as cat       # v3.0.50：天体分类自动判断（星表反查，纯数据层无 Qt 依赖）
+# v3.0.30：gear_presets（器材预设联动）随「器材卡」下线，本文件不再需要它。
+# 注：catalog 也曾随「概览卡」一起下线（v3.0.30），v3.0.50 因信息行要自动判断
+# 天体分类重新引入——只用于 lookup_object 反查类型，不重建任何界面。
 
-__version__ = "3.0.49"
+__version__ = "3.0.50"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -1716,7 +1736,11 @@ class ProjectLibraryPage(QWidget):
         self.btn_gpu_detect.clicked.connect(self._detect_gpu)
         gl.addWidget(self.btn_gpu_detect)
         bl2.addWidget(gpu_card)
-        self._detect_gpu(silent=True)
+        # v3.0.50：整条隐藏（用户要求）——卡片本身与探测入口都保留，
+        # 恢复时只需删掉下面这行、把 _detect_gpu(silent=True) 放回。
+        # 隐藏期间不探测：省一次 OpenCV CUDA/OpenCL 枚举，库首页启动更快。
+        self.gpu_card = gpu_card
+        gpu_card.hide()
         self.stack.addWidget(browse)
 
         self.detail = ProjectDetailView(self)
@@ -1770,24 +1794,54 @@ class ProjectLibraryPage(QWidget):
     def _save(self):
         return pm.save_library(self.projects)
 
+    @staticmethod
+    def _sky_type(p):
+        """天体分类自动判断（v3.0.50）：项目名称 → 目标名 → 星表反查，都落空才用手填值。
+
+        旧版显示的是新建时手填的 target.type，用户基本不会填，于是常年挂个「—」。
+        星表（catalog）里 M/NGC/IC 及常见别名都带类型，按名字反查即可；查不到再退回
+        手填类型，最后兜底「未分类」。
+        """
+        tg = p.get("target", {}) or {}
+        for q in ((p.get("name") or ""), (tg.get("name") or "")):
+            q = (q or "").strip()
+            if not q:
+                continue
+            try:
+                info = cat.lookup_object(q)
+            except Exception:
+                info = None
+            if info and info.get("type"):
+                return info["type"]
+        return (tg.get("type") or "").strip() or "未分类"
+
     def _update_info(self):
         p = self.flow.current_project()
         if p is None:
             self.info_lb.setText("共 %d 个项目" % len(self.projects))
             return
         st = pm.project_stats(p)
-        tg = p.get("target", {}) or {}
         gear = p.get("gear", {}) or {}
+        # v3.0.50：堆栈结果（有无 / 累计时间 / 新素材）出自输出目录的 stack_result.json，
+        # 带 mtime 缓存，滚轮翻页不会反复读盘。
+        res = pm.load_stack_result(p)
         bits = [
-            "目标：%s（%s）" % (tg.get("name") or "—", tg.get("type") or "—"),
-            "状态：%s" % (p.get("status") or "—"),
-            "亮帧 %d · 总积分 %.2f h" % (st.get("light_frames", 0),
-                                        st.get("light_hours", 0.0)),
+            # v3.0.50：开头用项目名称 + 自动识别的天体分类（旧版是「目标：M42（发射星云）」）
+            "%s（%s）" % ((p.get("name") or "").strip() or "—", self._sky_type(p)),
+            # v3.0.50：状态 = 是否已堆栈（旧版是手填的「进行中」，跟处理进度无关）
+            "已堆栈" if res else "未堆栈",
+            # v3.0.50：「总积分」改名为「素材累计时间」，并并列「堆栈累计时间」
+            "素材累计时间 %.2f h" % (st.get("light_hours", 0.0)),
+            "堆栈累计时间 %.2f h" % ((res.get("stack_seconds") or 0.0) / 3600.0),
             "滤镜：%s" % (" / ".join(st.get("filters", [])) or "—"),
             # v3.0.30：器材参数界面下线后，信息条改显示「拍摄设备名称」（新建时填写）
             "器材：%s" % (gear.get("telescope") or gear.get("camera_model") or "—"),
             "修改：%s" % (p.get("modified") or "—"),
         ]
+        # v3.0.50：帧组里出现了上次堆栈之后的新素材 → 末尾追加提示
+        newf = pm.new_material_frames(p, res)
+        if newf:
+            bits.append("有新素材 %d 帧" % len(newf))
         self.info_lb.setText("　｜　".join(bits))
 
     # ---------------- 视图：封面流 / 平铺（v3.0.15） ---------------- #
