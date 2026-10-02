@@ -56,6 +56,12 @@ def _fake_projects(n):
              "modified": "2026-10-02T10:%02d:00" % i, "stats": {}} for i in range(n)]
 
 
+def _row_width(view):
+    """v3.0.41：当前布局整排的外接宽度。"""
+    quads = [e[3].boundingRect() for e in view._layout_rects()]
+    return max(q.right() for q in quads) - min(q.left() for q in quads)
+
+
 def main():
     app = QApplication([])
     view = pl.CoverFlowView()
@@ -134,6 +140,31 @@ def main():
     chk("1900px 下探入两侧 20% 以内且不越界",
         lo < 1900 * 0.20 and hi > 1900 * 0.80 and lo >= -1 and hi <= 1901,
         "left=%.0f right=%.0f" % (lo, hi))
+
+    # ---------- 6. 密排层（v3.0.41：间距由宽度预算反解，项目多→密且满） ----------
+    view.resize(1900, 560)
+    chk("_max_ad：≤9 张仍为 4.2（观感不变）",
+        abs(view._max_ad() - 4.2) < 1e-9, "max_ad=%.2f" % view._max_ad())
+    gap9 = view._x_for_delta(1)
+    row9 = _row_width(view)
+    view.set_projects(_fake_projects(15))
+    view._offset = view._target = 2.0
+    chk("_max_ad(15) 放宽到 7.0（多露卡）",
+        abs(view._max_ad() - 7.0) < 1e-9, "max_ad=%.2f" % view._max_ad())
+    gap15 = view._x_for_delta(1)
+    row15 = _row_width(view)
+    chk("同样 1900px 窗口下 15 张的间距 < 9 张（项目多→密）",
+        gap15 < gap9 * 0.95, "gap15=%.1f gap9=%.1f" % (gap15, gap9))
+    chk("15 张时一排露出 ≥ 13 张（旧版最多 9）",
+        len(view._layout_rects()) >= 13, "visible=%d" % len(view._layout_rects()))
+    chk("15 张的行宽占比 > 9 张（更密且更满，而非变窄）",
+        row15 > row9 * 1.05, "row15=%.0f row9=%.0f" % (row15, row9))
+    chk("间距不低于 0.30×COVER_W（不挤成一团）",
+        gap15 >= pl.COVER_W * 0.30 - 0.01, "gap15=%.1f" % gap15)
+    view.set_projects(_fake_projects(9))
+    view._offset = view._target = 2.0
+    view.set_projects(_fake_projects(9))
+    view._offset = view._target = 2.0
 
     view.resize(1600, 560)
     img = QImage(view.size(), QImage.Format_ARGB32)

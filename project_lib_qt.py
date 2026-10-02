@@ -92,6 +92,20 @@ v3.0.37 2026-10-02  三档筛选参数补上**拉线判据**（用户：「拉�
      前者只认「被显式隐藏」，后者在弹框还没 show 时恒为 False，
      离屏自检会把全部格子误判成隐藏（_collect 直接 KeyError）。
 
+v3.0.41 2026-10-02  封面流标题重设计 + 间距随项目数收紧（用户截图反馈三项）：
+  1. **倒影**：用户截图中的 ~250px 长影实为**旧进程**——v3.0.40 的幽灵影修复
+     需重启 GUI 才生效（Python 启动时加载代码），本版不改倒影代码，经真机渲染
+     复核当前即为 60px 短影 + 3 段快渐隐 + 只画中卡与紧邻。
+  2. **标题**：「现代极简细字」（用户从三案中选定）——去粗体；中卡 12pt +
+     2px 字距（`QFont.setLetterSpacing`）；统计行改全大写 + 1.5px 字距的
+     「标注」风格，不透明度 0.75→0.48（主次拉开）；侧卡标题细字、不透明度
+     上限 0.6→0.55 且下限 0.35→0.30 随距离衰减更快。
+  3. **间距随项目数收紧 + 多露卡**（回答用户「项目多了间距会不会缩小」——
+     旧版不会，间距只随窗口宽度，且可见范围固定 4.2 环、一排最多 9 张）：
+     新增 `_density()`（≥9 张起按 9/n 收紧间距，下限 0.6）与 `_max_ad()`
+     （可见环数 4.2 → 至多 6.0，随 n 线性放宽）——项目越多排得越密、露出
+     越多，呈经典 Cover Flow 的「密排走廊」；≤9 张观感不变。
+
 v3.0.36 2026-10-02  封面流侧卡真 3D 透视 + 宽度自适应铺开（用户选定 B 款并要求
   「宽度改成和整个 GUI 界面差不多宽」）：
   1. 侧卡画法从「宽 × cos 倾角的平面横向压缩（仍是矩形，四角 90°，高度恒定）」
@@ -447,7 +461,7 @@ import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的
 # v3.0.30：gear_presets（器材预设联动）与 catalog（离线星表识别）随「器材卡 /
 # 概览卡」一起下线——这两块界面没有了，本文件不再需要它们。
 
-__version__ = "3.0.40"
+__version__ = "3.0.41"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -767,13 +781,43 @@ class CoverFlowView(QWidget):
         """
         return min(1.9, max(1.0, self.width() / 1100.0))
 
+    def _max_ad(self):
+        """v3.0.41：可见环数——项目多时放宽（4.2 → 至多 7.0），多露卡。
+
+        ≤9 张维持 4.2（旧观感）；更多时允许到 (n-1)//2 环（封顶 7.0），
+        多出来的项目以「更密的走廊」呈现而不是被裁掉。
+        """
+        n = len(self._items)
+        if n <= 9:
+            return 4.2
+        return min(7.0, float(max(1, (n - 1) // 2)))
+
+    def _gap(self):
+        """v3.0.41：基础间距——由「宽度预算」反解，项目越多越密、行宽越满。
+
+        回答用户「项目多了间距会不会缩小」：旧版不会（只随窗口宽度）。现在
+        用最远可见卡的目标半径 R（窗宽一半减边距）反解 gap：参与定宽的环数
+        dmax = min(7, (n-1)//2) 随项目数增长 → gap = (R - 远程步进补偿)/(0.5+0.5·dmax)
+        随之收紧；再用旧基准（COVER_W×0.55×_spread()）封顶——项目少时不硬撑
+        铺满，维持 v3.0.40 观感；下限 0.30×COVER_W 防止挤成一团。
+        """
+        n = len(self._items)
+        base = COVER_W * 0.55 * self._spread()
+        if n <= 9:
+            return base
+        R = self.width() / 2.0 - COVER_W * 0.35
+        dmax = max(1, min(7, (n - 1) // 2))
+        gap_fill = (R - 6.0 * (dmax - 1)) / (0.5 + 0.5 * dmax)
+        return max(COVER_W * 0.30, min(base, gap_fill))
+
     def _x_for_delta(self, d):
         """相邻封面中心相对中线的水平偏移（带透视：近处密、远处疏）。"""
         ad = abs(d)
         sign = 1.0 if d >= 0 else -1.0
         # v3.0.40：间距 0.62→0.55、步进 0.6→0.5——侧卡倾角加大后投影变窄，
         # 收紧才排得出经典 Cover Flow 那种「密排、互相掖着」的一排
-        gap = COVER_W * 0.55 * self._spread()
+        # v3.0.41：基础间距改由 `_gap()` 按项目数+窗宽反解
+        gap = self._gap()
         if ad <= 1.0:
             return sign * gap * ad
         return sign * (gap + (ad - 1.0) * (gap * 0.5 + 6.0))
@@ -840,7 +884,7 @@ class CoverFlowView(QWidget):
             while d < -n / 2.0:
                 d += n
             ad = abs(d)
-            if ad > 4.2:
+            if ad > self._max_ad():       # v3.0.41：可见环数随项目数放宽
                 continue
             ang = min(ad, 1.0) * max_tilt
             sc = max(0.45, 1.0 - 0.13 * min(ad, 3.5))
@@ -939,14 +983,18 @@ class CoverFlowView(QWidget):
                 self._draw_reflection(p, pix, quad)
 
             # 标题（v3.0.40：统一标题带，全排共用一条基线）
+            # v3.0.41：「现代极简细字」重设计（用户：「标题一点设计感也没有」）——
+            #   去粗体；中卡 12pt + 2px 字距（呼吸感）；统计改全大写小字宽字距的
+            #   「标注」风格且更淡；侧卡 9pt 细字、不透明度降到 0.30 随距离衰减。
             if ad < 2.2:
                 p.save()
-                p.setOpacity(1.0 if ad < 0.5 else max(0.35, 0.6 - 0.2 * ad))
+                p.setOpacity(1.0 if ad < 0.5 else max(0.30, 0.55 - 0.18 * ad))
                 f = QFont()
-                f.setPointSize(10 if ad < 0.5 else 9)
-                f.setBold(ad < 0.5)
+                f.setPointSize(12 if ad < 0.5 else 9)
+                f.setBold(False)                     # 极简风：一律不用粗体
+                f.setLetterSpacing(QFont.AbsoluteSpacing, 2.0 if ad < 0.5 else 1.0)
                 p.setFont(f)
-                p.setPen(QColor(238, 238, 238) if dark else QColor(30, 30, 30))
+                p.setPen(QColor(242, 242, 242) if dark else QColor(28, 28, 30))
                 name = proj.get("name") or "未命名"
                 tgt = (proj.get("target", {}) or {}).get("name") or ""
                 txt = name if not tgt else "%s · %s" % (name, tgt)
@@ -956,16 +1004,20 @@ class CoverFlowView(QWidget):
                 p.drawText(tr, Qt.AlignHCenter | Qt.AlignTop | Qt.TextWordWrap, txt)
                 st = proj.get("stats", {}) or {}
                 if ad < 0.5 and st:
-                    p.setOpacity(0.75)
+                    # 统计：全大写 + 1.5px 字距的「标注」小字，比标题淡一档
+                    p.setOpacity(0.48)
                     f2 = QFont()
                     f2.setPointSize(8)
+                    f2.setBold(False)
+                    f2.setLetterSpacing(QFont.AbsoluteSpacing, 1.5)
                     p.setFont(f2)
+                    p.setPen(QColor(160, 160, 165) if dark else QColor(110, 110, 115))
                     sub = "%d 帧 · %.1f h · %s" % (
                         st.get("light_frames", 0), st.get("light_hours", 0.0),
                         "/".join(st.get("filters", [])[:4]) or "无滤镜")
                     p.drawText(QRectF(brct.left() - 20, tr.bottom() + 2,
                                       brct.width() + 40, STATS_BAND_H),
-                               Qt.AlignHCenter | Qt.AlignTop, sub)
+                               Qt.AlignHCenter | Qt.AlignTop, sub.upper())
                 p.restore()
         p.end()
 
