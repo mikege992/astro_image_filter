@@ -12,6 +12,8 @@ AIGC:
 # AGENTS.md — 面向 AI Agent 的项目入口上下文
 
 > 本文件是接手的 AI Agent **第一份要读的文档**。读完本文件即可安全地开始改代码；需要更深细节再按 §8 的指针跳转。
+> ⚠️ **并行协作场景的开工顺序（见 §9）**：先读根目录 `HANDOFF_LIVE.md`（跨对话共享交接板：版本号占用 / 最近改动 / 给下一个对话的提醒 / 待办）
+> → 再读本文件 §9 → 再动手；**收尾必须回写 `HANDOFF_LIVE.md`（C9）**。各对话的 `.workbuddy/memory` 相互隔离，靠不上。
 
 | 项目 | 内容 |
 |---|---|
@@ -218,7 +220,8 @@ Get-ChildItem PRD.md,AGENTS.md,ARCHITECTURE.md,DEV_GUIDE.md,CHANGELOG.md,GOTCHAS
 | 我能改什么、版本号规则、禁区、常用命令 | **`AGENTS.md`（本文件）** |
 | 模块怎么分层、调用链、线程与多进程模型、config.json 结构 | `ARCHITECTURE.md` |
 | 怎么装环境、怎么启动、怎么打包 exe / macOS、日志在哪 | `DEV_GUIDE.md` |
-| v2.x → v3.0.10 每个版本改了什么 | `CHANGELOG.md` |
+| v2.x → v3.0.49 每个版本改了什么 | `CHANGELOG.md` |
+| 别的对话刚改了什么、版本号被谁占了、有哪些待同步项 | **`HANDOFF_LIVE.md`（开工第一份读，收尾必写，见 §9-C9）** |
 | 踩过的坑（现象 / 原因 / 解法） | `GOTCHAS.md` |
 | 面向用户的功能说明与 CLI 用法 | `README.md` |
 
@@ -229,8 +232,11 @@ Get-ChildItem PRD.md,AGENTS.md,ARCHITECTURE.md,DEV_GUIDE.md,CHANGELOG.md,GOTCHAS
 > 背景：用户可能**同时开多个对话**改同一目录（例如一个只管界面美观，一个管功能逻辑）。
 > 两个对话之间**没有直接通信通道**，各自 `.workbuddy/memory` 也**相互隔离**——
 > 唯一共享面 = 磁盘上的项目文件夹 + 用户转述。项目已 `git init`（§9.2）提供版本兜底。
+>
+> **交接板 `HANDOFF_LIVE.md`（项目根目录）** 是本约定的落地载体：开工先读、收尾必写（C9），
+> 需要对方知道的共享模块变动写进它的 §3 报备区。**用它取代人工转述**。
 
-### 9.1 冲突规避铁律（C1~C7）
+### 9.1 冲突规避铁律（C1~C9）
 
 | 编号 | 规矩 | 具体做法 |
 |---|---|---|
@@ -242,6 +248,7 @@ Get-ChildItem PRD.md,AGENTS.md,ARCHITECTURE.md,DEV_GUIDE.md,CHANGELOG.md,GOTCHAS
 | **C6** | **新文件命名分区、不删别人的护栏** | 自检 `_selftest_<版本>_<主题>.py`、探针 `_probe_<主题>.py`、截图 `_shot_<主题>.png`；只增不改别人写的自检 |
 | **C7** | **共享模块改动先报备** | 改 `project_lib_qt.py` / `project_model.py` / `ui_metrics.py` 的**公共签名或数据结构**时，先告诉用户，由用户转述给另一对话 |
 | **C8** | **取版本号前双查**（2026-10-02 补） | 定版本号前必须 **`git log --oneline -5` 和 `git status` 各看一次**：对方**未提交的改动也占号**——v3.0.47 就是这么撞过来的（两个对话同时取 3.0.47）。取号下限 = 「最近 5 条 commit 里的最大号」与「工作区已出现但未提交的版本号」取大者，再 +1；定完立刻把 `__version__` 与修订记录写进去并 commit，把号占住 |
+| **C9** | **交接板必读必写**（2026-10-02 补） | 开工**第一件事**读根目录 `HANDOFF_LIVE.md`（§1 版本号占用 / §2 最近改动 / §3 报备区 / §4 待办），**每轮收尾必回写**：补改动行、更新版本占用；改了 `project_lib_qt.py` / `project_model.py` / `ui_metrics.py` 的公共签名或数据结构就写 §3（C7 的落地方式）。**只追加、不删他人条目**，失效条目移到 §5 归档 |
 
 ### 9.2 git 速查（首个 commit：`3f714c2` 初始快照 v3.0.39）
 
@@ -251,6 +258,7 @@ git status                      # 谁改了什么（含另一对话的未提交�
 git diff                        # 看具体差异
 git log --oneline -10           # 看双方改动历史（消息带 [UI]/[逻辑] 前缀）
 git log --oneline -5; git status  # 取版本号前双查（C8）：对方未提交的改动也占号
+cat HANDOFF_LIVE.md          # 开工第一份读（C9）：版本占用 + 最近改动 + 报备 + 待办
 git add -A; git commit -m "[UI] v3.0.xx 简述"
 git restore <file>              # 丢弃该文件未提交改动（谨慎，会连对方的改动一起丢）
 ```

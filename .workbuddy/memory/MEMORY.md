@@ -213,6 +213,10 @@
 - 触发点三处：新建项目 / 详情页保存（`_maybe_rebuild_cover`，有自定义就每次重建）
   / 打开详情页时旧项目补齐。缓存键含 `cover_file`，换封面自然失效。
 - 护栏 `_selftest_3049_coverfile.py`（44/44）。
+- **坑（联动）**：后台补封面写回 `cover_file` 会把详情页判成「有未保存修改」
+  → 返回时弹询问框（`_selftest_3026` 直接卡死在模态框上）。修法：写字段**前**
+  先记 `was_dirty`，写完若本来干净就重设 `detail._baseline = _snapshot()`。
+  **凡是后台回写项目字段的功能，都必须考虑它对 `is_dirty()` 的影响**。
 
 ### CRLF 字节编辑脚本的坑（v3.0.49 踩到）
 
@@ -230,3 +234,11 @@
   提交的那段窗口期就是撞车高发期。
 - 其余沿用：改前 `git status` + `git diff`、只做局部 Edit（禁整篇重写）、
   commit 带 `[UI]` / `[逻辑]` / `[协作]` 前缀。完整约定见 AGENTS.md §9。
+
+### 跨对话共享交接板 HANDOFF_LIVE.md（2026-10-02 建立）
+- 用途：替代人工转述。开工第一份读，收尾必写（AGENTS.md §9-C9；HANDOFF_PROMPT.md §4 列为第 0 项）。
+- 四块：§1 版本号占用 / §2 最近改动 / §3 共享模块报备（C7 的落地处）/ §4 待同步·待办。只追加、不删他人条目。
+- **行尾事实（混用）**：`AGENTS.md` 是 **LF**；`HANDOFF_PROMPT.md` / `CHANGELOG.md` 是 **CRLF**；改前先探测。
+- **坑**：判行尾必须用 python 计数（`b.count(b'\r\n')`）——Git Bash 下 `grep -c $'\r$'`
+  会退化成只匹配行尾锚，**每行都命中、恒为真**（实测把纯 LF 的 AGENTS.md 报成 262/262 CRLF，
+  按它写的 CRLF 替换脚本因此 6 条里 FAIL 5 条）。
