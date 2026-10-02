@@ -13,6 +13,26 @@
 
 修订记录
 --------
+v3.0.40 2026-10-02  封面流按**经典 Cover Flow** 重做侧卡（用户：「按经典的 flow 做，
+                    侧卡的透视方向你原来也是反的」）：
+  1. **透视方向翻转**（v3.0.36 是反的）：旧版朝中缝那条边离观察者更近 → 被透视
+     放大成 330px，**比中卡 320px 还高** → 上下轮廓呈锯齿、中卡被两侧顶穿。
+     经典 Cover Flow 是**外侧边离观察者更近、朝中缝的边转向纵深变矮**，
+     侧卡永远顶不穿中卡。改 `_persp_quad` 的 `dirn` 符号即可。
+  2. **透视钳制 k = min(1, F/(F+z))**：只缩不放，从数学上保证任何一边都不高过中卡。
+  3. **倾角 60°→68°**（`max_tilt` 1.05→1.19）：侧卡更侧立、投影更窄，接近实机薄片感。
+  4. **底缘共地线**：新增 `_block_top/_floor_y/_title_y`——所有卡的最低下角落在
+     同一条地面线上（旧版按 cy 垂直居中，各卡底缘各走各的，倒影像悬空的脏块）。
+  5. **统一标题带**：标题脱离卡片自身梯形，全排共用 `_title_y()` 一条基线；
+     中卡全亮 + 统计，侧卡淡显（≥35%）。
+  6. **倒影收敛**：高度 90→60px（`REFLECT_DRAW`）、占比 40%→35%、6 段→3 段且
+     衰减更快（0.22-0.035k → 0.20-0.06k）、只画中卡与紧邻（ad<1.5，原 2.2）
+     ——旧版宽窗下侧卡倒影连成一片暗 smear。
+  7. **侧卡暗化加强**：alpha_max 65/40 → 115/90（深/浅色底），侧卡退成「暗斜板」，
+     注意力锁在中卡；间距收紧 0.62→0.55、步进 0.6→0.5（侧卡变窄后排得更密）。
+  注：本版只 bump 本文件 `__version__`，发布同步（gui / stack / bat / CHANGELOG /
+     README / AGENTS）按 §9-C3 交由另一对话统一执行。
+
 v3.0.39 2026-10-02  自动带出的名字剥掉**下划线后缀**（用户：「文件夹名称后面跟的后缀
                     比如 _sub 就不要填入项目名称里去了；设备名读取到之后可能有下划线
                     后缀，也舍弃掉，只要保留设备名称」）：
@@ -427,7 +447,7 @@ import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的
 # v3.0.30：gear_presets（器材预设联动）与 catalog（离线星表识别）随「器材卡 /
 # 概览卡」一起下线——这两块界面没有了，本文件不再需要它们。
 
-__version__ = "3.0.39"
+__version__ = "3.0.40"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -880,23 +900,25 @@ class CoverFlowView(QWidget):
                 self._covers[pid] = pix
             # v3.0.36：真 3D 透视——把封面图整张投到四边形 quad 上（中心卡 quad
             # 就是矩形，走同一条路）。暗化渐变在**变换空间**里画：贴着卡片面，
-            # 朝中心的源边（亮）到外侧源边（暗），随梯形一起被透视。
+            # 近边（亮）到远边（暗），随梯形一起被透视。
             p.save()
-            p.setOpacity(max(0.3, 1.0 - 0.18 * min(ad, 3.0)))
+            p.setOpacity(max(0.3, 1.0 - 0.20 * min(ad, 3.0)))
             t = QTransform()
             if QTransform.quadToQuad(QRectF(pix.rect()), quad, t):
                 p.setTransform(t, False)
                 p.drawPixmap(0, 0, pix)
                 if ad >= 0.5:
                     pw, ph = pix.width(), pix.height()
-                    # d>0 卡在右侧：源左缘朝中心（亮）；d<0 卡在左侧：源右缘朝中心
+                    # v3.0.40：透视方向翻转后，近边 = **外侧**边——d>0 卡在右侧，
+                    # 近边是源右缘；d<0 卡在左侧，近边是源左缘（渐变从近边起亮）
                     if d >= 0:
-                        grad = QLinearGradient(0.0, 0.0, pw, 0.0)
-                    else:
                         grad = QLinearGradient(float(pw), 0.0, 0.0, 0.0)
+                    else:
+                        grad = QLinearGradient(0.0, 0.0, pw, 0.0)
                     grad.setColorAt(0.0, QColor(0, 0, 0, 0))
-                    # 暗化强度按主题区分：深色底用 65，浅色底用 40，避免侧封过暗/过亮
-                    alpha_max = 65 if dark else 40
+                    # v3.0.40：暗化加强（65→115 / 40→90）——经典 Cover Flow 的侧卡
+                    # 是几乎看不清内容的「暗斜板」，注意力全锁在中卡上
+                    alpha_max = 115 if dark else 90
                     grad.setColorAt(1.0, QColor(0, 0, 0, int(alpha_max * min(ad, 1.6))))
                     p.setBrush(grad)
                     p.setPen(Qt.NoPen)
@@ -912,14 +934,14 @@ class CoverFlowView(QWidget):
             else:
                 p.drawPolygon(quad)
 
-            # 倒影（仅中间与近邻）
-            if ad < 2.2:
+            # 倒影（v3.0.40：只画中卡与紧邻，远处的倒影会连成一片暗 smear）
+            if ad < 1.5:
                 self._draw_reflection(p, pix, quad)
 
-            # 标题
+            # 标题（v3.0.40：统一标题带，全排共用一条基线）
             if ad < 2.2:
                 p.save()
-                p.setOpacity(max(0.4, 1.0 - 0.25 * ad))
+                p.setOpacity(1.0 if ad < 0.5 else max(0.35, 0.6 - 0.2 * ad))
                 f = QFont()
                 f.setPointSize(10 if ad < 0.5 else 9)
                 f.setBold(ad < 0.5)
@@ -929,8 +951,8 @@ class CoverFlowView(QWidget):
                 tgt = (proj.get("target", {}) or {}).get("name") or ""
                 txt = name if not tgt else "%s · %s" % (name, tgt)
                 brct = quad.boundingRect()
-                tr = QRectF(brct.left() - 20, brct.bottom() + REFLECT_H * (H / COVER_H) + 6,
-                            brct.width() + 40, 40)
+                tr = QRectF(brct.left() - 20, self._title_y(),
+                            brct.width() + 40, TITLE_BAND_H)
                 p.drawText(tr, Qt.AlignHCenter | Qt.AlignTop | Qt.TextWordWrap, txt)
                 st = proj.get("stats", {}) or {}
                 if ad < 0.5 and st:
@@ -942,26 +964,26 @@ class CoverFlowView(QWidget):
                         st.get("light_frames", 0), st.get("light_hours", 0.0),
                         "/".join(st.get("filters", [])[:4]) or "无滤镜")
                     p.drawText(QRectF(brct.left() - 20, tr.bottom() + 2,
-                                      brct.width() + 40, 20),
+                                      brct.width() + 40, STATS_BAND_H),
                                Qt.AlignHCenter | Qt.AlignTop, sub)
                 p.restore()
         p.end()
 
     def _draw_reflection(self, p, pix, quad):
-        """v3.0.36：封面下方倒影（透视版）。
+        """v3.0.36：封面下方倒影（透视版）；v3.0.40 收敛。
 
         倒影四角由卡片梯形直接镜像而来：上缘 = 卡片下缘（随梯形倾斜），每侧向下
-        延伸该侧边高的 40%（与旧版 `rect.height()*0.4` 同比例，封顶 REFLECT_H）。
-        仍按 6 段降低不透明度渐隐——每段把翻转图的对应横条 quadToQuad 贴进倒影
-        四边形的对应子四边形。
+        延伸该侧边高的 35%（v3.0.40：40%→35%，封顶 90→60px）。渐隐由 6 段改
+        **3 段且衰减更快**（0.22-0.035k → 0.20-0.06k）——经典 Cover Flow 的倒影
+        是克制的短影，不是铺满下半屏的暗块。
         """
         tl, trc, brc, bl = quad[0], quad[1], quad[2], quad[3]
         e_l = bl.y() - tl.y()          # 左侧边高（屏幕像素）
         e_r = brc.y() - trc.y()        # 右侧边高
         if e_l <= 1 or e_r <= 1:
             return
-        h_l = min(REFLECT_H, e_l * 0.4)
-        h_r = min(REFLECT_H, e_r * 0.4)
+        h_l = min(REFLECT_DRAW, e_l * 0.35)
+        h_r = min(REFLECT_DRAW, e_r * 0.35)
         top_l = QPointF(bl.x(), bl.y() + 2)
         top_r = QPointF(brc.x(), brc.y() + 2)
         bot_l = QPointF(bl.x(), bl.y() + 2 + h_l)
@@ -969,7 +991,7 @@ class CoverFlowView(QWidget):
         flip = pix.transformed(QTransform().scale(1, -1))
         fw, fh = flip.width(), flip.height()
         fr = h_l / e_l                 # 倒影覆盖翻转图顶部比例（左右差异可忽略）
-        segs = 6
+        segs = 3
         for k in range(segs):
             f0, f1 = k / segs, (k + 1) / segs
             # 子四边形：左右两条边各自线性插值
@@ -986,9 +1008,13 @@ class CoverFlowView(QWidget):
             if not QTransform.quadToQuad(src, QPolygonF([la, ra, rb, lb]), t):
                 continue
             p.save()
-            p.setOpacity(max(0.0, 0.22 - 0.035 * k))
+            p.setOpacity(max(0.0, 0.20 - 0.06 * k))
             p.setTransform(t, False)
-            p.drawPixmap(0, 0, flip)
+            # v3.0.40 修幽灵长影：只画该段的源条带（旧版 drawPixmap(0,0,flip)
+            # 把**整张翻转图**经变换投出去——变换只保证 src 条带落在段四边形里，
+            # 其余部分被投到段外，3 段叠成 ~140px 的暗色长影，正是用户红圈圈的
+            # 「倒影糊成一片」的根因）
+            p.drawPixmap(QPointF(0.0, f0 * fr * fh), flip, src)
             p.restore()
 
     # ---------------- 交互 ---------------- #

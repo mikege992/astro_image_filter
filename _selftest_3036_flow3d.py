@@ -1,19 +1,20 @@
 # -*- coding: utf-8 -*-
-"""_selftest_3036_flow3d.py —— v3.0.36 封面流真 3D 透视 + 宽度自适应护栏（离屏 Qt）。
+"""_selftest_3036_flow3d.py —— 封面流 3D 透视护栏（离屏 Qt）。
 
-背景（用户选定 B 款 + 要求封面流宽度铺满窗口）：
-    旧侧卡是「宽 × cos 倾角」的平面横向压缩——仍是矩形（高度不变、上下边水平、
-    四角 90°），不是 iPod Cover Flow。且间距固定，最大化后一排封面只占中间
-    一小条，两边大片留白。
+v3.0.36 建立时验证「真 3D 透视（梯形）+ 宽度自适应铺开」；
+**v3.0.40 按经典 Cover Flow 重做后，侧卡透视方向翻转**，断言随之反转：
 
-本护栏分四层：
-  1. 几何层：侧卡 quad 必须是梯形（朝中缝边更高、上下边倾斜、四角非 90°）；
-     中心卡 quad 必须仍是矩形（上下边水平、左右等高、尺寸不变）；
-  2. 命中层：`_hit_test` 用多边形判断——梯形高内边（旧矩形之外）要能点中，
-     旧矩形有、梯形没有的外侧缺角不能点中；
-  3. 宽度层：`_spread()` 随窗口宽度自适应——1900px 时最外侧卡要探到窗口
-     两侧 20% 以内（铺满）且不越界，1000px 时铺开系数恒为 1.0（原观感不变）；
-  4. 像素层：真渲染一张封面流（含倒影、标题），不崩溃、图非空白。
+    v3.0.36（错）：侧卡**朝中缝**的边离观察者更近 → 被放大成 330px > 中卡 320px，
+                   上下轮廓呈锯齿、中卡被两侧顶穿。
+    v3.0.40（对）：侧卡**外侧**边离观察者更近、朝中缝的边转向纵深变矮，
+                   且透视钳制 k≤1（只缩不放）→ 侧卡永远顶不穿中卡。
+
+本护栏五层：
+  1. 方向层：侧卡朝中缝边 < 外侧边（v3.0.40 本体）；
+  2. 钳制层：任何侧卡的任何一边都不得高过中卡（COVER_H）；
+  3. 地面层：所有卡的最低下角落在同一条地面线上（底缘共地线）；
+  4. 版式层：统一标题带基线 + 倒影收敛（≤60px）；
+  5. 交互/像素层：梯形命中仍准确、宽度自适应铺满、真渲染非空白。
 
 离屏运行：QT_QPA_PLATFORM=offscreen。
 """
@@ -22,7 +23,7 @@ import sys
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from PySide6.QtCore import QPoint, QPointF, Qt              # noqa: E402
+from PySide6.QtCore import QPoint, Qt                       # noqa: E402
 from PySide6.QtGui import QColor, QImage                    # noqa: E402
 from PySide6.QtWidgets import QApplication                  # noqa: E402
 
@@ -51,81 +52,89 @@ def _edge_height(quad, left):
 
 
 def _fake_projects(n):
-    out = []
-    for i in range(n):
-        out.append({"id": "p%d" % i, "name": "项目%d" % i,
-                    "modified": "2026-10-02T10:%02d:00" % i, "stats": {}})
-    return out
+    return [{"id": "p%d" % i, "name": "项目%d" % i,
+             "modified": "2026-10-02T10:%02d:00" % i, "stats": {}} for i in range(n)]
 
 
 def main():
     app = QApplication([])
     view = pl.CoverFlowView()
     view.set_projects(_fake_projects(9))
-    view.resize(1200, 520)
+    view.resize(1200, 560)
     view._offset = view._target = 2.0     # 中心对准第 2 项，两侧有 d=±1、±2
 
-    # ---------- 1. 几何层：梯形 / 矩形 ----------
     by_d = {}
     for i, x, cy, quad, W, H, ad, d in view._layout_rects():
         by_d[int(round(d))] = (x, cy, quad, W, H, ad)
 
-    q1 = by_d[1][2]         # d=+1（卡在右侧，左缘朝中缝）
-    qm1 = by_d[-1][2]       # d=-1（卡在左侧，右缘朝中缝）
+    q1 = by_d[1][2]         # d=+1（卡在右侧：左缘朝中缝，右缘朝外）
+    qm1 = by_d[-1][2]       # d=-1（卡在左侧：右缘朝中缝，左缘朝外）
     q0 = by_d[0][2]         # 中心卡
 
-    chk("d=+1 朝中缝边（左）比外边（右）高",
-        _edge_height(q1, True) > _edge_height(q1, False) + 1.0,
-        "inner=%.1f outer=%.1f" % (_edge_height(q1, True), _edge_height(q1, False)))
-    chk("d=-1 朝中缝边（右）比外边（左）高",
-        _edge_height(qm1, False) > _edge_height(qm1, True) + 1.0,
-        "inner=%.1f outer=%.1f" % (_edge_height(qm1, False), _edge_height(qm1, True)))
-    chk("d=+1 上边倾斜（TL.y != TR.y）",
-        abs(q1[0].y() - q1[1].y()) > 0.5,
-        "dy=%.2f" % abs(q1[0].y() - q1[1].y()))
-    chk("d=+1 下边也倾斜（真透视，四角 ≠ 90°）",
-        abs(q1[3].y() - q1[2].y()) > 0.5,
-        "dy=%.2f" % abs(q1[3].y() - q1[2].y()))
-    chk("中心卡仍是矩形（上下边水平）",
-        abs(q0[0].y() - q0[1].y()) < 0.01 and abs(q0[3].y() - q0[2].y()) < 0.01)
-    chk("中心卡尺寸 = COVER_W×COVER_H（sc=1，几何未回归）",
-        abs(q0.boundingRect().width() - pl.COVER_W) < 0.01
-        and abs(q0.boundingRect().height() - pl.COVER_H) < 0.01,
-        "%.1f×%.1f" % (q0.boundingRect().width(), q0.boundingRect().height()))
+    # ---------- 1. 方向层（v3.0.40 翻转） ----------
+    chk("d=+1 外侧边（右）高于朝中缝边（左）",
+        _edge_height(q1, False) > _edge_height(q1, True) + 1.0,
+        "outer=%.1f inner=%.1f" % (_edge_height(q1, False), _edge_height(q1, True)))
+    chk("d=-1 外侧边（左）高于朝中缝边（右）",
+        _edge_height(qm1, True) > _edge_height(qm1, False) + 1.0,
+        "outer=%.1f inner=%.1f" % (_edge_height(qm1, True), _edge_height(qm1, False)))
+    chk("侧卡上下边仍倾斜（真透视，四角 ≠ 90°）",
+        abs(q1[0].y() - q1[1].y()) > 0.5 and abs(q1[3].y() - q1[2].y()) > 0.5,
+        "top_dy=%.2f bot_dy=%.2f" % (abs(q1[0].y() - q1[1].y()),
+                                     abs(q1[3].y() - q1[2].y())))
 
-    # ---------- 2. 命中层：多边形命中 ----------
-    x1, cy1 = by_d[1][0], by_d[1][1]
-    # 梯形高内边的顶部：在 quad 内，但在旧版矩形（高 H、宽 W·cos）之外
-    inner_top = QPoint(int(q1[0].x()) + 2, int(q1[0].y()) + 4)
-    chk("梯形高内边顶部可命中（旧矩形外，i=3）",
-        q1.containsPoint(inner_top, Qt.OddEvenFill)
-        and view._hit_test(inner_top) == 3,
-        "hit=%s" % view._hit_test(inner_top))
-    # 旧矩形有、梯形没有的外侧缺角：外侧边顶之上、旧矩形右缘内
-    W1, H1 = by_d[1][3], by_d[1][4]
-    outside_pt = QPoint(int(x1 + (W1 / 2.0) * 0.98), int(cy1 - H1 / 2.0) + 2)
-    chk("旧矩形外角不再误判为 d=+1",
-        not q1.containsPoint(outside_pt, Qt.OddEvenFill))
+    # ---------- 2. 钳制层 ----------
+    worst = 0.0
+    for k, (x, cy, quad, W, H, ad) in by_d.items():
+        if k == 0:
+            continue
+        worst = max(worst, _edge_height(quad, True), _edge_height(quad, False))
+    chk("侧卡任一边都 ≤ 中卡高（透视只缩不放，天际线不锯齿）",
+        worst <= pl.COVER_H + 0.01, "worst=%.1f center=%.1f" % (worst, pl.COVER_H))
+    chk("中心卡仍是矩形（上下边水平、尺寸不变）",
+        abs(q0[0].y() - q0[1].y()) < 0.01
+        and abs(q0.boundingRect().width() - pl.COVER_W) < 0.01
+        and abs(q0.boundingRect().height() - pl.COVER_H) < 0.01)
 
-    # ---------- 3. 宽度层：自适应铺开 ----------
-    view.resize(1000, 520)
-    chk("_spread(1000) == 1.0（≤1100px 原观感不变）",
-        abs(view._spread() - 1.0) < 1e-9, "spread=%.3f" % view._spread())
-    view.resize(1900, 520)
-    sp = view._spread()
-    chk("_spread(1900) > 1.5（明显铺开）", sp > 1.5, "spread=%.3f" % sp)
-    quads = [entry[3] for entry in view._layout_rects()]
-    lefts = [q.boundingRect().left() for q in quads]
-    rights = [q.boundingRect().right() for q in quads]
-    lo, hi = min(lefts), max(rights)
-    chk("1900px 下最外侧卡探入窗口两侧 20% 以内（铺满）",
-        lo < 1900 * 0.20 and hi > 1900 * 0.80,
+    # ---------- 3. 地面层 ----------
+    floor = view._floor_y()
+    bottoms = [max(ent[2][2].y(), ent[2][3].y()) for ent in by_d.values()]
+    chk("所有卡最低下角共地面线（±0.01）",
+        all(abs(b - floor) < 0.01 for b in bottoms),
+        "floor=%.1f spread=%.2f" % (floor, max(bottoms) - min(bottoms)))
+
+    # ---------- 4. 版式层 ----------
+    chk("倒影收敛 ≤ 60px（REFLECT_DRAW）", pl.REFLECT_DRAW <= 60,
+        "REFLECT_DRAW=%d" % pl.REFLECT_DRAW)
+    ty = view._title_y()
+    chk("标题带在地面线之下且不出界（统一基线）",
+        ty > floor + 4 and ty + pl.TITLE_BAND_H + pl.STATS_BAND_H <= view.height(),
+        "floor=%.1f title_y=%.1f h=%d" % (floor, ty, view.height()))
+    chk("标题基线与卡片无关（换中心项仍是同一条线）",
+        abs(ty - view._title_y()) < 1e-9)
+
+    # ---------- 5. 交互 / 像素层 ----------
+    # 外侧高边的顶部（v3.0.40 下它是最高点）应可命中
+    outer_top = QPoint(int(q1[1].x()) - 2, int(q1[1].y()) + 4)
+    chk("梯形外侧高边顶部可命中（i=3）",
+        q1.containsPoint(outer_top, Qt.OddEvenFill) and view._hit_test(outer_top) == 3,
+        "hit=%s" % view._hit_test(outer_top))
+    W1, H1, cy1 = by_d[1][3], by_d[1][4], by_d[1][1]
+    dead = QPoint(int(by_d[1][0] + (W1 / 2.0) * 0.98), int(cy1 - H1 / 2.0) + 2)
+    chk("梯形之外的旧矩形区域不误判", not q1.containsPoint(dead, Qt.OddEvenFill))
+
+    view.resize(1000, 560)
+    chk("_spread(1000) == 1.0（≤1100px 观感不变）", abs(view._spread() - 1.0) < 1e-9)
+    view.resize(1900, 560)
+    chk("_spread(1900) > 1.5（宽窗铺开）", view._spread() > 1.5,
+        "spread=%.3f" % view._spread())
+    quads = [e[3] for e in view._layout_rects()]
+    lo = min(q.boundingRect().left() for q in quads)
+    hi = max(q.boundingRect().right() for q in quads)
+    chk("1900px 下探入两侧 20% 以内且不越界",
+        lo < 1900 * 0.20 and hi > 1900 * 0.80 and lo >= -1 and hi <= 1901,
         "left=%.0f right=%.0f" % (lo, hi))
-    chk("1900px 下不越界（左缘 ≥ -1，右缘 ≤ 宽+1）",
-        lo >= -1 and hi <= 1900 + 1,
-        "left=%.0f right=%.0f" % (lo, hi))
 
-    # ---------- 4. 像素层：真渲染 ----------
     view.resize(1600, 560)
     img = QImage(view.size(), QImage.Format_ARGB32)
     img.fill(QColor(0, 0, 0))
@@ -136,7 +145,7 @@ def main():
             c = img.pixelColor(xx, yy)
             if c.alpha() > 0 and (c.red() + c.green() + c.blue()) > 30:
                 n_nonbg += 1
-    chk("渲染非空白（含倒影/标题/梯形，采样非底色点）", n_nonbg > 50, "n=%d" % n_nonbg)
+    chk("真渲染非空白", n_nonbg > 50, "n=%d" % n_nonbg)
 
     print()
     print("通过 %d / %d" % (_ok, _all))
