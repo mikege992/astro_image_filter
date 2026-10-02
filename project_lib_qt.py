@@ -13,6 +13,19 @@
 
 修订记录
 --------
+v3.0.39 2026-10-02  自动带出的名字剥掉**下划线后缀**（用户：「文件夹名称后面跟的后缀
+                    比如 _sub 就不要填入项目名称里去了；设备名读取到之后可能有下划线
+                    后缀，也舍弃掉，只要保留设备名称」）：
+  1. 项目名 ← `pm.strip_name_suffix(文件夹名)`：只剥**已知后缀**（`NAME_SUFFIXES`，
+     帧类型 / 处理状态那一类：sub/light/dark/flat/bias/stack/master/aligned …），
+     大小写不敏感，**只剥最后一段**。所以 `M42_sub` → `M42`，而多段名
+     `M42_窄带_SHO`、滤镜名 `M42_Ha` 都不会被误砍。
+  2. 设备名由 `pm.probe_device_name` 内部清洗（strip_short=True）：白名单之外
+     再剥**纯数字**与**≤3 个 ASCII 字母**的短段（`S50_001` → `S50`），但**排除
+     Title case**（Pro / Max / Mini 是型号词不是后缀，`ASI2600MM_Pro` 完整保留），
+     且限定 ASCII——中文尾段不被误剥。
+  3. 护栏 `_selftest_3038_newproj.py` 由 35 项增到 **52 项**：新增 1b 节 15 条
+     后缀清洗断言 +「文件夹名 M42_sub → 项目名 M42」端到端一条。
 v3.0.38 2026-10-02  新建项目卡片：素材位置提到首行 + 自动带出项目名与设备名
                     （用户：「素材存放位置那一行改到最上面；选好之后自动用文件夹
                     名设项目名；自动查素材 FITS 头里的设备型号填设备名，设备型号
@@ -414,7 +427,7 @@ import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的
 # v3.0.30：gear_presets（器材预设联动）与 catalog（离线星表识别）随「器材卡 /
 # 概览卡」一起下线——这两块界面没有了，本文件不再需要它们。
 
-__version__ = "3.0.38"
+__version__ = "3.0.39"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -475,7 +488,11 @@ HINT_COLOR = "#9a9a9a"   # 次级文字（页头设备名 / 弹框说明 / 齿�
 
 COVER_W = 240          # 中间封面宽
 COVER_H = 320          # 中间封面高
-REFLECT_H = 90         # 倒影高度
+REFLECT_H = 90         # 倒影高度（v3.0.40 起只用于既有 minHeight 约定）
+# v3.0.40 经典 Cover Flow 版式：倒影更克制（60px），标题统一在一条基线上
+REFLECT_DRAW = 60      # 实际绘制的倒影高度（旧版 90 太张扬且连成暗片）
+TITLE_BAND_H = 36      # 统一标题带高度（所有卡标题共用一条基线）
+STATS_BAND_H = 22      # 中卡统计小字带高度
 SIDE_STEP = 132        # 相邻封面水平间距（透视后递减）
 
 
@@ -734,27 +751,49 @@ class CoverFlowView(QWidget):
         """相邻封面中心相对中线的水平偏移（带透视：近处密、远处疏）。"""
         ad = abs(d)
         sign = 1.0 if d >= 0 else -1.0
-        gap = COVER_W * 0.62 * self._spread()
+        # v3.0.40：间距 0.62→0.55、步进 0.6→0.5——侧卡倾角加大后投影变窄，
+        # 收紧才排得出经典 Cover Flow 那种「密排、互相掖着」的一排
+        gap = COVER_W * 0.55 * self._spread()
         if ad <= 1.0:
             return sign * gap * ad
-        return sign * (gap + (ad - 1.0) * (gap * 0.6 + 8.0))
+        return sign * (gap + (ad - 1.0) * (gap * 0.5 + 6.0))
+
+    def _block_top(self):
+        """v3.0.40：整块（卡带 + 地面线 + 倒影带 + 标题带）垂直居中的顶边。"""
+        total = COVER_H + REFLECT_DRAW + TITLE_BAND_H + STATS_BAND_H
+        return max(8.0, (self.height() - total) / 2.0)
+
+    def _floor_y(self):
+        """v3.0.40：地面线——所有卡的最低点（朝外侧的下角）都落在这条线上。
+
+        旧版卡片按 cy 垂直居中，各卡底缘随梯形/缩放各走各的，倒影像悬空的脏块。
+        经典 Cover Flow 是「卡立在地上、倒影长在地上、标题坐在地上」。
+        """
+        return self._block_top() + COVER_H
+
+    def _title_y(self):
+        """v3.0.40：统一标题带基线——与卡片自身的梯形下缘无关，全排同一条线。"""
+        return self._floor_y() + REFLECT_DRAW + 6
 
     def _persp_quad(self, x, cy, W, H, ang, d):
-        """v3.0.36：卡片绕竖轴旋转 ang 后经透视投影的四角屏幕坐标（TL,TR,BR,BL）。
+        """v3.0.40：卡片绕竖轴旋转 ang 后经透视投影的四角屏幕坐标（TL,TR,BR,BL）。
 
-        iPod Cover Flow 本体：朝中心那条边 z 为负（离观察者近）→ 透视放大 → 该边
-        更高；外侧边更矮，上下边成斜线。ang=0（中心卡）退化为矩形。
+        经典 Cover Flow 的方向：侧卡**外侧**那条边离观察者更近（更高），朝中缝
+        那条边转向纵深、更矮——于是侧卡永远顶不穿中卡的天际线，中卡是唯一主角。
+        v3.0.36 把方向做反了（内边被透视放大成 330px > 中卡 320px，上下轮廓呈
+        锯齿，用户已指出）；v3.0.40 翻转方向，并钳制 k≤1：**透视只缩不放**，
+        任何一边都不会高过中卡。ang=0（中心卡）退化为矩形。
         """
         if ang <= 1e-6:
             return QPolygonF(QRectF(x - W / 2.0, cy - H / 2.0, W, H))
         focal = COVER_W * self._FOCAL_MUL
         c, s = math.cos(ang), math.sin(ang)
-        dirn = 1.0 if d >= 0 else -1.0
+        dirn = -1.0 if d >= 0 else 1.0       # 外侧边朝观察者（负 z = 更近）
         pts = []
         for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
             lx = sx * W / 2.0
             z = dirn * s * lx                 # 绕竖轴旋转后的深度
-            k = focal / (focal + z)           # 透视除法
+            k = min(1.0, focal / (focal + z))  # 钳制：透视只缩不放
             pts.append(QPointF(x + lx * c * k, cy + sy * H / 2.0 * k))
         return QPolygonF(pts)
 
@@ -769,8 +808,9 @@ class CoverFlowView(QWidget):
         if n == 0:
             return []
         cx = self.width() / 2.0
-        cy = self.height() / 2.0 - 26
-        max_tilt = 1.05                      # ~60°，侧封最大倾角
+        cy = self._block_top() + COVER_H / 2.0   # v3.0.40：卡带垂直居中
+        max_tilt = 1.19                      # v3.0.40：60°→68°，侧卡更侧立（经典观感）
+        floor = self._floor_y()
         out = []
         for i in range(n):
             d = i - self._offset
@@ -788,6 +828,10 @@ class CoverFlowView(QWidget):
             H = COVER_H * sc
             x = cx + self._x_for_delta(d)
             quad = self._persp_quad(x, cy, W, H, ang, d)
+            # v3.0.40：底缘共地线——整卡下移，使最低的下角落在地面线上
+            dy = floor - max(quad[2].y(), quad[3].y())
+            if abs(dy) > 1e-9:
+                quad = QPolygonF([QPointF(pt.x(), pt.y() + dy) for pt in quad])
             out.append((i, x, cy, quad, W, H, ad, d))
         out.sort(key=lambda t: -abs(t[6]))        # 远的先画
         return out
@@ -1853,11 +1897,16 @@ class NewProjectDialog(MaskDialogBase):
     def _apply_dir(self, d):
         """选好素材目录后：项目名取文件夹名，设备名从第一个 FITS 的头里探。
 
+        两个名字都会先剥掉 `_sub` 这类尾巴（v3.0.39，`pm.strip_name_suffix`），
+        但只剥**已知后缀**且只剥最后一段——`M42_窄带_SHO`、`ASI2600MM_Pro`
+        这类不会被误砍。
+
         两个格子都遵守「**不覆盖手填**」：当前为空、或内容仍是上次自动填的值时
         才改写；用户一旦手动改过，换目录也不再动它——否则会冲掉已有的输入。
         设备名探不到就什么都不做（留空），不报错。
         """
-        base = os.path.basename(os.path.normpath(d))
+        # v3.0.39：剥掉 _sub 这类帧类型尾巴（只认已知后缀，M42_窄带_SHO 不受影响）
+        base = pm.strip_name_suffix(os.path.basename(os.path.normpath(d)))
         if base:
             cur = self.e_name.text().strip()
             if not cur or cur == self._auto_name:

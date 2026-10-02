@@ -47,6 +47,11 @@ v3.0.1 (2026-09-27)
   3. 页面切换导航由「左侧导航栏」改为「窗口顶部横向导航栏」（改动在主文件
      astro_filter_gui_qt.py），本页自身功能与布局不变。
 
+v3.0.39 (2026-10-02)
+  同步版本标识（本页无逻辑改动）：新建项目自动带出的项目名 / 设备名剥掉下划线
+  后缀（`M42_sub` → `M42`，只剥已知帧类型后缀且只剥最后一段）。改动在
+  project_model.py 与 project_lib_qt.py。本页自身功能与布局不变。
+
 v3.0.38 (2026-10-02)
   同步版本标识（本页无逻辑改动）：新建项目卡片「素材存放位置」提到首行并自动
   带出项目名（文件夹名）与拍摄设备名称（探素材 FITS 头的 INSTRUME/TELESCOP/
@@ -292,7 +297,7 @@ try:
 except Exception:
     af = None
 
-__version__ = "3.0.38"
+__version__ = "3.0.39"
 
 EXTS = tuple(getattr(af, "SUPPORTED_EXTS", (
     ".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng", ".orf",

@@ -129,6 +129,61 @@ def main():
         chk("损坏 FITS 不炸，返回空", pm.probe_device_name(d_bad) == "",
             repr(pm.probe_device_name(d_bad)))
 
+        # ================= 1b. 后缀清洗 strip_name_suffix（v3.0.39） ================= #
+        print("== 1b. 后缀清洗 strip_name_suffix ==")
+        S = pm.strip_name_suffix
+        chk("_sub 被剥掉", S("M42_sub") == "M42", repr(S("M42_sub")))
+        chk("大小写不敏感（_SUB 同样剥）", S("M42_SUB") == "M42", repr(S("M42_SUB")))
+        chk("已知帧类型后缀都剥（light/dark/flat/bias/stack/master/aligned）",
+            all(S("M42_%s" % k) == "M42" for k in
+                ("light", "dark", "flat", "bias", "stack", "master", "aligned")),
+            repr([S("M42_%s" % k) for k in
+                  ("light", "dark", "flat", "bias", "stack", "master", "aligned")]))
+        chk("只剥**最后一段**：M42_sub_light → M42_sub",
+            S("M42_sub_light") == "M42_sub", repr(S("M42_sub_light")))
+        chk("多段中文名不被误伤：M42_窄带_SHO 原样",
+            S("M42_窄带_SHO") == "M42_窄带_SHO", repr(S("M42_窄带_SHO")))
+        chk("滤镜后缀 Ha/OIII 不在白名单 → 保留",
+            S("M42_Ha") == "M42_Ha" and S("M42_OIII") == "M42_OIII",
+            "%r / %r" % (S("M42_Ha"), S("M42_OIII")))
+        chk("无下划线 / 空串 / 首尾下划线都不动",
+            S("M42") == "M42" and S("") == "" and S("_sub") == "_sub"
+            and S("M42_") == "M42_",
+            "%r %r %r %r" % (S("M42"), S(""), S("_sub"), S("M42_")))
+        # 设备名专属：strip_short=True 额外剥纯数字 / ≤3 个 ASCII 字母
+        chk("默认不剥 ASI2600MM_Pro（型号自带下划线）",
+            S("ASI2600MM_Pro") == "ASI2600MM_Pro", repr(S("ASI2600MM_Pro")))
+        chk("strip_short 不剥 Title case 型号词：ASI2600MM_Pro 完整保留",
+            S("ASI2600MM_Pro", strip_short=True) == "ASI2600MM_Pro",
+            repr(S("ASI2600MM_Pro", strip_short=True)))
+        chk("strip_short 不剥 EQ6_Pro / AZ_Mini 这类型号词",
+            S("EQ6_Pro", strip_short=True) == "EQ6_Pro"
+            and S("AZ_Mini", strip_short=True) == "AZ_Mini",
+            "%r / %r" % (S("EQ6_Pro", strip_short=True),
+                         S("AZ_Mini", strip_short=True)))
+        chk("strip_short 剥全大写短标记：Camera_RGB → Camera",
+            S("Camera_RGB", strip_short=True) == "Camera",
+            repr(S("Camera_RGB", strip_short=True)))
+        chk("strip_short 剥纯数字尾段：S50_001 → S50",
+            S("ZWO Seestar S50_001", strip_short=True) == "ZWO Seestar S50",
+            repr(S("ZWO Seestar S50_001", strip_short=True)))
+        chk("strip_short 剥 ≤3 字母短段：Camera_cam → Camera",
+            S("Camera_cam", strip_short=True) == "Camera",
+            repr(S("Camera_cam", strip_short=True)))
+        chk("strip_short 不误伤中文短尾段（项目名不开这个开关）",
+            S("M42_窄带") == "M42_窄带", repr(S("M42_窄带")))
+        chk("白名单是集合且非空", isinstance(pm.NAME_SUFFIXES, frozenset)
+            and len(pm.NAME_SUFFIXES) > 10, str(type(pm.NAME_SUFFIXES)))
+
+        # 端到端：FITS 头里的 INSTRUME 带 _sub → 探出来的设备名已剥干净
+        d_dev = os.path.join(tmp, "设备带后缀")
+        os.makedirs(d_dev)
+        _make_fits(os.path.join(d_dev, "f.fits"),
+                   {"INSTRUME": "ZWO Seestar S50_sub"})
+        chk("端到端：头里 INSTRUME 带 _sub → 剥干净",
+            pm.probe_device_name(d_dev) == "ZWO Seestar S50",
+            repr(pm.probe_device_name(d_dev)))
+
         # ================= 2. 界面结构：素材位置第一行 ================= #
         print("== 2. 新建卡片结构：素材存放位置排第一 ==")
         lib = pl.ProjectLibraryPage(None)
@@ -210,6 +265,15 @@ def main():
         dlg.e_dir.editingFinished.emit()
         chk("手敲的不是有效目录 → 不探、不改已有项目名",
             dlg.e_name.text() == "M42_窄带_SHO", repr(dlg.e_name.text()))
+
+        # 文件夹名带帧类型后缀 → 项目名剥干净
+        d_suf = os.path.join(tmp, "M42_sub")
+        os.makedirs(d_suf)
+        dlg.e_name.setText("")
+        dlg._auto_name = ""
+        dlg._apply_dir(d_suf)
+        chk("文件夹名 M42_sub → 项目名 M42（后缀不进项目名）",
+            dlg.e_name.text() == "M42", repr(dlg.e_name.text()))
 
         # ================= 4. 端到端：设备名留空也能创建 ================= #
         print("== 4. 设备名取消必填 / 其余必填仍在 ==")

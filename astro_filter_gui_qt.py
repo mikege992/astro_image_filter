@@ -19,6 +19,13 @@ AstroImageFilter GUI（Qt / WinUI-Fluent 版）—— 天文摄影照片识别�
 
 界面修订记录
 ------------
+v3.0.39 2026-10-02  同步版本标识（本页无逻辑改动）：新建项目自动带出的**项目名与
+                    设备名剥掉下划线后缀**（`M42_sub` → `M42`），只剥已知帧类型后缀
+                    且只剥最后一段，多段名与自带下划线的型号不被误砍。
+                    改动落在 project_model.py（新增 NAME_SUFFIXES /
+                    strip_name_suffix，probe_device_name 接入清洗）与
+                    project_lib_qt.py 的 _apply_dir。
+                    标题栏版本号取自本文件 __version__，已随发布同步为 3.0.39。
 v3.0.38 2026-10-02  同步版本标识（本页无逻辑改动）：新建项目卡片改为**素材存放位置
                     排首行**，选好 / 手敲目录后自动带出项目名（文件夹名）与
                     拍摄设备名称（从素材里第一个 FITS 的头探 INSTRUME→TELESCOP→
@@ -402,7 +409,7 @@ from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
                        apply_splitter_style, make_scroll_theme_aware)
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
 
-__version__ = "3.0.38"
+__version__ = "3.0.39"
 
 # ---------------------------------------------------------------- #
 # 配置持久化（与 Tkinter 版同名同位置同结构，直接复用已有 config.json）

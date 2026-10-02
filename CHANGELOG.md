@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.0.38**（堆栈引擎 `astro_stack.py` 至 v1.19.2） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.0.39**（堆栈引擎 `astro_stack.py` 至 v1.19.2） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -38,7 +38,33 @@ AIGC:
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
 
-### v3.0.38 — 2026-10-02 「新建项目：素材位置提到首行 + 自动带出项目名与设备名」
+### v3.0.39 — 2026-10-02 「自动带出的名字剥掉下划线后缀」
+
+用户反馈：`M42_sub` 这类文件夹名连带 `_sub` 尾巴一起进了项目名；FITS 头读到的
+设备名也可能挂着 `_xxx` 尾巴——**只要名字本身，后缀不要带进去**。
+
+难点是**不能一律砍最后一段**：多段文件夹名 `M42_窄带_SHO` 会被砍成 `M42_窄带`，
+自带下划线的型号 `ASI2600MM_Pro` 会被砍成 `ASI2600MM`，都是误伤。所以定死三条：
+
+- **只认已知后缀**（`pm.NAME_SUFFIXES`，帧类型 / 处理状态那一类：
+  `sub / subs / light / dark / flat / bias / calib / raw / stack / master /
+  aligned / drizzle / rejected …`），大小写不敏感。
+- **只剥最后一段**：`M42_sub_light` → `M42_sub`（用户选定，不连续剥）。
+- **设备名额外剥「纯数字」与「≤3 个 ASCII 字母」的短段**（`S50_001` → `S50`），
+  但**排除 Title case**——`Pro` / `Max` / `Mini` 是型号词不是后缀，
+  `ASI2600MM_Pro` 完整保留；字母判断限定 ASCII，中文尾段（「窄带」）不被误剥。
+
+- **数据层**：新增 `strip_name_suffix(name, strip_short=False)`；
+  `probe_device_name()` 的返回值先过一遍清洗（`strip_short=True`），
+  于是 `INSTRUME='ZWO Seestar S50_sub'` → `ZWO Seestar S50`。
+- **界面层**：`_apply_dir()` 里项目名走 `pm.strip_name_suffix(文件夹名)`
+  （不开 strip_short，避免中文短尾段被剥）。
+- **护栏**：`_selftest_3038_newproj.py` 由 35 项增到 **52 项**——新增 1b 节
+  15 条后缀清洗断言（含「多段中文名不被误伤」「滤镜后缀 Ha/OIII 保留」
+  「只剥最后一段」「Title case 型号词保留」）与「文件夹名 `M42_sub` → 项目名
+  `M42`」端到端一条。
+
+### v3.0.38 — 2026-10-02 「新建项目：素材位置提到首行 + 自动带出项目名与设备名"
 
 用户要求三件事：①「素材存放位置」那一行改到最上面；② 选好素材位置后
 **自动按文件夹名设项目名**；③ 选好素材位置后**探目录里原始素材 FITS 头里的
