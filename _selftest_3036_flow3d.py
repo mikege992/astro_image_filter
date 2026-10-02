@@ -18,6 +18,7 @@ v3.0.36 建立时验证「真 3D 透视（梯形）+ 宽度自适应铺开」；
 
 离屏运行：QT_QPA_PLATFORM=offscreen。
 """
+import inspect
 import os
 import sys
 
@@ -172,6 +173,23 @@ def main():
     view._offset = view._target = 2.0
     view.set_projects(_fake_projects(9))
     view._offset = view._target = 2.0
+
+    # ---------- 7b. 中卡高亮边层（v3.0.46：悬停才显形 + 淡细边） ----------
+    chk("默认无 hover（中卡不常驻高亮边）", view._hover == -1,
+        "hover=%s" % view._hover)
+    chk("开启鼠标跟踪（悬停显形的前提）", view.hasMouseTracking())
+    src = inspect.getsource(pl.CoverFlowView.paintEvent)
+    chk("中卡不再有 3px 硬描边（源码层）", "3 if ad < 0.5" not in src)
+    chk("高亮边为 1.5px 且 accent 半透明（alpha 90）",
+        "QPen(edge, 1.5)" in src and "setAlpha(90)" in src)
+    chk("hover 跟踪已接通（有 mouseMoveEvent 写 _hover）",
+        "self._hover = i" in inspect.getsource(pl.CoverFlowView.mouseMoveEvent))
+    # 悬停中卡后整卡仍在该位置可命中（边框改动不影响命中几何）
+    c0 = [e for e in view._layout_rects() if e[7] == 0][0]
+    center_pt = QPoint(int(c0[3].boundingRect().center().x()),
+                       int(c0[3].boundingRect().center().y()))
+    chk("中卡中心点可命中（命中项 = 中心项）",
+        view._hit_test(center_pt) == c0[0], "hit=%s" % view._hit_test(center_pt))
 
     # ---------- 7. 缩放层（v3.0.44：整块随视图高度等比放大） ----------
     view.resize(1200, 560)

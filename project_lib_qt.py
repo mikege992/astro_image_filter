@@ -13,6 +13,15 @@
 
 修订记录
 --------
+v3.0.46 2026-10-02  中卡高亮边改「悬停才显形 + 淡细边」（用户：「正中间最大的
+  封面外面一圈蓝色的外框太突兀了」）：
+  1. 中卡常驻的 3px #60cdff 硬描边去掉——平时不描边（焦点靠尺寸 + 无暗化表达），
+     仅在**悬停该卡**或**翻转动画进行中**才显形，且降为 1.5px、accent alpha 90
+     （约 35% 不透明度）的淡细边；侧卡仍是中性 1px 细边不变。
+  2. 修 hover 死字段：`_hover` 此前只在 __init__ 与 leaveEvent 里被写过，
+     没有 mouseMoveEvent 更新 —— 补上移动跟踪（含手型光标），否则「悬停显形」
+     永远触发不了。
+
 v3.0.44 2026-10-02  封面流整块随视图高度等比缩放（用户最大化截图：「flow 封面有点
   小了，改成同界面比例里放大」）：
   1. 新增 `_k()`：`clamp(视图高/560, 1.0, 2.0)`——560 为默认/探针高度，k=1.0 时
@@ -503,7 +512,7 @@ import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的
 # v3.0.30：gear_presets（器材预设联动）与 catalog（离线星表识别）随「器材卡 /
 # 概览卡」一起下线——这两块界面没有了，本文件不再需要它们。
 
-__version__ = "3.0.44"
+__version__ = "3.0.46"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -1173,14 +1182,25 @@ class CoverFlowView(QWidget):
                     p.drawRect(0, 0, pw, ph)
             p.restore()
             # 边框（中心卡保持圆角矩形；侧卡沿梯形四边描）
-            p.setPen(QPen(accent if ad < 0.5 else
-                          (QColor(90, 90, 90) if dark else QColor(200, 200, 200)),
-                          3 if ad < 0.5 else 1))
-            p.setBrush(Qt.NoBrush)
-            if ad < 0.5:
-                p.drawRoundedRect(quad.boundingRect(), 6, 6)
+            # v3.0.46：中卡不再常驻 3px 亮蓝（#60cdff）硬描边——用户「太突兀」。
+            #   改为**悬停或翻转动画进行中才显形**，且降为 1.5px、accent 透明度
+            #   35%（alpha 90）的淡细边；平时中卡不描边（靠尺寸 + 无暗化当焦点），
+            #   侧卡仍是中性 1px 细边（保持暗斜板的轮廓）。
+            hot = (i == self._hover) or (ad < 0.5 and self._timer.isActive())
+            if hot:
+                edge = QColor(accent)
+                edge.setAlpha(90)
+                p.setPen(QPen(edge, 1.5))
+            elif ad < 0.5:
+                p.setPen(Qt.NoPen)
             else:
-                p.drawPolygon(quad)
+                p.setPen(QPen(QColor(90, 90, 90) if dark else QColor(200, 200, 200), 1))
+            p.setBrush(Qt.NoBrush)
+            if hot or ad >= 0.5:
+                if ad < 0.5:
+                    p.drawRoundedRect(quad.boundingRect(), 6, 6)
+                else:
+                    p.drawPolygon(quad)
 
             # 倒影（v3.0.40：只画中卡与紧邻，远处的倒影会连成一片暗 smear）
             if ad < 1.5:
@@ -1355,6 +1375,15 @@ class CoverFlowView(QWidget):
     def leaveEvent(self, ev):
         self._hover = -1
         self.update()
+
+    def mouseMoveEvent(self, ev):
+        """v3.0.46：补上 hover 跟踪——`_hover` 之前只有初始化和 leaveEvent 会写，
+        从未在移动时更新过，所以「悬停才显形」的中卡边框其实永远不显形。"""
+        i = self._hit_test(ev.pos())
+        if i != self._hover:
+            self._hover = i
+            self.setCursor(Qt.PointingHandCursor if i >= 0 else Qt.ArrowCursor)
+            self.update()
 
 
 # ===================================================================== #
