@@ -20,6 +20,17 @@ Windows `%APPDATA%\\AstroImageFilter\\projects.json`，
 
 修订记录
 --------
+v3.0.39 2026-10-02  自动带出的名字剥掉**下划线后缀**（用户要求：文件夹名 / 设备名里
+                    的 `_sub` 之类尾巴不要带进项目名与设备名）：
+                    ① 新增 `NAME_SUFFIXES`（已知帧类型 / 处理状态后缀集合）与
+                      `strip_name_suffix(name, strip_short=False)`：只剥**最后一段**、
+                      大小写不敏感、只认已知后缀——避免把 `M42_窄带_SHO` 砍成
+                      `M42_窄带`、`ASI2600MM_Pro` 砍成 `ASI2600MM`；
+                    ② `strip_short=True`（设备名专用）额外剥纯数字与 ≤3 个 ASCII
+                      字母的短段，但**排除 Title case**（Pro/Max/Mini 是型号词），
+                      且限定 ASCII 字母以免误剥中文尾段；
+                    ③ `probe_device_name` 返回值先过一遍清洗（strip_short=True），
+                      于是 `INSTRUME='ZWO Seestar S50_sub'` → `ZWO Seestar S50`。
 v3.0.38 2026-10-02  新建项目「探设备型号」的两个底层工具（界面层 NewProjectDialog 用）：
                     ① `find_first_fits(root)`：递归找素材目录里的第一个 FITS
                        （.fits/.fit/.fts），只 stat 不读内容，带 50000 条上限——
@@ -398,6 +409,17 @@ SCAN_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
 FITS_EXTS = (".fits", ".fit", ".fts")
 # 设备型号关键字优先级：INSTRUME（仪器/相机）→ TELESCOP（望远镜）→ CAMERA。
 FITS_DEVICE_KEYS = ("INSTRUME", "TELESCOP", "CAMERA")
+
+# v3.0.39：自动带出时剥掉的**已知后缀**（帧类型 / 处理状态那一类）。
+# 大小写不敏感匹配，且**只剥最后一段**——多段名（M42_窄带_SHO）与自带下划线的
+# 型号（ASI2600MM_Pro）都不会被误伤。
+NAME_SUFFIXES = frozenset((
+    "sub", "subs", "light", "lights", "dark", "darks", "flat", "flats",
+    "bias", "biases", "calib", "calibration", "raw", "raws", "frame",
+    "frames", "stack", "stacked", "master", "align", "aligned", "register",
+    "registered", "drizzle", "drizzled", "reject", "rejected", "bad", "good",
+    "ok", "compressed", "conv", "converted", "solved", "debayer", "debayered",
+))
 
 
 # --------------------------------------------------------------------------- #
@@ -936,6 +958,42 @@ def _detect_date(cards, name, mtime):
     return time.strftime("%Y-%m-%d", time.localtime(mtime))
 
 
+def strip_name_suffix(name, strip_short=False):
+    """剥掉尾部的**下划线后缀**；只剥最后一段，大小写不敏感（v3.0.39）。
+
+    自动带出的项目名 / 设备名常常挂着帧类型尾巴（`M42_sub`、`Seestar S50_sub`），
+    用户要的是名字本身。但**不能一律砍最后一段**——多段名 `M42_窄带_SHO` 会被
+    砍成 `M42_窄带`、型号 `ASI2600MM_Pro` 会被砍成 `ASI2600MM`，都是误伤。
+    所以只认**已知后缀**（`NAME_SUFFIXES`，帧类型 / 处理状态那一类）。
+
+    Args:
+        strip_short: True 时额外剥掉「纯数字」或「≤3 个 ASCII 字母」的尾段
+            （设备名专用：`S50_001` 的 `001`；项目名不要开，否则中文短尾段
+            `M42_窄带` 会被剥掉）。
+
+    剥不动就原样返回；空串 / 无下划线 / 尾段为空都不动。
+    """
+    s = (name or "").strip()
+    if "_" not in s:
+        return s
+    head, tail = s.rsplit("_", 1)
+    if not head or not tail:
+        return s                      # 以下划线开头或结尾：不是后缀，不动
+    low = tail.lower()
+    if low in NAME_SUFFIXES:
+        return head
+    if strip_short:
+        if tail.isdigit():
+            return head
+        # 限定 ASCII 字母：中文尾段（「窄带」等）isalpha() 也是 True，不能误剥。
+        # 且**排除 Title case**（Pro / Max / Mini / Plus 这类首字母大写的型号词）——
+        # 只剥全小写或全大写的短标记（cam / v2 不是纯字母、RGB 全大写算标记）。
+        if (len(tail) <= 3 and tail.isascii() and tail.isalpha()
+                and (tail.islower() or tail.isupper())):
+            return head
+    return s
+
+
 def find_first_fits(root, max_items=50000):
     """递归找素材目录里的**第一个** FITS 文件；找不到返回 ""。
 
@@ -974,6 +1032,9 @@ def probe_device_name(root):
 
     探不到（目录里没 FITS、或头里没这几个键）一律返回 **""**，由调用方决定是
     留空还是提示——v3.0.38 起「拍摄设备名称」不再是必填项。
+
+    v3.0.39：读到的值先过 `strip_name_suffix(..., strip_short=True)`，剥掉
+    `Seestar S50_sub` 这类尾巴（设备名额外剥纯数字 / ≤3 字母的短段，如 `_001`）。
     """
     fp = find_first_fits(root)
     if not fp:
@@ -982,7 +1043,8 @@ def probe_device_name(root):
         cards = read_fits_cards(fp)
     except Exception:
         return ""
-    return _hdr_str(cards, *FITS_DEVICE_KEYS)
+    return strip_name_suffix(_hdr_str(cards, *FITS_DEVICE_KEYS),
+                             strip_short=True)
 
 
 def scan_frames(root, exts=None):
