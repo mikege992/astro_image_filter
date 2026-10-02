@@ -1,0 +1,14 @@
+# AstroImageFilter runtime requirements (Python 3.9+)
+numpy>=1.21
+opencv-python>=4.5
+astropy>=5.0
+rawpy>=0.17
+pillow>=9.0
+
+# v3.0.0 Qt / WinUI GUI dependencies
+PySide6>=6.6
+PySide6-Fluent-Widgets>=1.5
+send2trash>=1.8
+
+# (Generated with AI assistance; for reference only)
+（内容由AI生成，仅供参考）

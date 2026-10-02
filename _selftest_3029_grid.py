@@ -1,0 +1,302 @@
+# -*- coding: utf-8 -*-
+"""_selftest_3029_grid.py —— v3.0.29 8pt 栅格间距护栏（三层断言）。
+
+背景：此前界面间距全是字面量，审计 244 处里 68 处（28%）不在 8pt 栅格上
+（6 / 10 / 14 / 2 / 5 / 7 混着用）。v3.0.29 把所有间距收敛到 `ui_metrics.py`
+的令牌表，界面代码不再写字面量。本测试分三层守住这个约定：
+
+  A. 令牌层：刻度值合法、语义层级单调（接近性原则的量化表达）、
+             控件高 + 行距 == 行节距 == 8 的倍数；
+  B. 源码层：三个界面文件里不再出现「不在刻度上」的间距字面量
+             （setSpacing / setContentsMargins / addSpacing 全扫）；
+  C. 运行层：离屏构建详情页与进度浮层，实测
+             · 页根内边距 == PAD_PAGE、框架间距 == FRAME_GAP
+             · 卡片内边距 == PAD_CARD
+             · 卡片横间距 == CARD_GAP、纵间距 == SECTION_GAP
+             · 表单行节距 == ROW_PITCH（= 8×4）
+             · 控件高 == CTRL_H、标签右缘成一条竖线、控件左缘成一条竖线
+             · 浮层宽度 / 边距 / 内边距全部落在 8pt 刻度上
+
+离屏运行（QT_QPA_PLATFORM=offscreen）：几何真实，配色假象不影响本测试。
+"""
+import os
+import re
+import sys
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+from PySide6.QtWidgets import (QApplication, QLabel, QWidget, QScrollArea,  # noqa: E402
+                               QLineEdit, QComboBox, QAbstractSpinBox)
+from qfluentwidgets import CardWidget  # noqa: E402
+
+import ui_metrics as M        # noqa: E402
+import project_lib_qt as pl   # noqa: E402
+import project_model as pm    # noqa: E402
+
+_ok = 0
+_all = 0
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def chk(name, cond, detail=""):
+    global _ok, _all
+    _all += 1
+    if cond:
+        _ok += 1
+        print("  ok %2d  %s" % (_all, name))
+    else:
+        print("  FAIL   %s   %s" % (name, detail))
+
+
+# ===================================================================== #
+# A. 令牌层
+# ===================================================================== #
+def test_tokens():
+    print("\n-- A. 令牌层：刻度与语义层级 --")
+    chk("UNIT == 8（8pt 主格）", M.UNIT == 8, "UNIT=%r" % M.UNIT)
+    chk("HALF == 4（4pt 半格）", M.HALF == 4, "HALF=%r" % M.HALF)
+
+    # 所有刻度值必须是 4 的倍数（半格对齐）
+    bad = [v for v in M.SCALE if v % M.HALF != 0]
+    chk("刻度值全部是 4 的倍数", not bad, "违规 %r" % bad)
+    chk("刻度不含 8pt 之外的「随机值」",
+        set(M.SCALE) == {0, 4, 8, 12, 16, 24, 32, 40}, "%r" % (M.SCALE,))
+
+    chk("is_on_grid(0) 视为合规", M.is_on_grid(0))
+    chk("is_on_grid(6) 判为不合规", not M.is_on_grid(6))
+    chk("is_on_grid(10) 判为不合规", not M.is_on_grid(10))
+
+    # 接近性原则：间距 = 关系强度，层级必须单调
+    chk("INLINE_GAP(4) <= ROW_GAP(4)：行内不比行间疏", M.INLINE_GAP <= M.ROW_GAP)
+    chk("TITLE_GAP(4) <= ROW_GAP(4)：标题与首行同属一卡", M.TITLE_GAP <= M.ROW_GAP)
+    chk("ROW_GAP(4) < CARD_GAP(16)：卡内行成组", M.ROW_GAP < M.CARD_GAP)
+    chk("ROW_GAP(4) < SECTION_GAP(12)：段内行成组", M.ROW_GAP < M.SECTION_GAP)
+    chk("FRAME_GAP(8) < CARD_GAP(16)：框架紧于并列卡片",
+        M.FRAME_GAP < M.CARD_GAP)
+    chk("LABEL_GAP(12) < CARD_GAP(16)：标签贴控件", M.LABEL_GAP < M.CARD_GAP)
+    chk("LABEL_GAP(12) > INLINE_GAP(4)：字段组松于知觉单元",
+        M.LABEL_GAP > M.INLINE_GAP)
+
+    # 容器留白：卡片上下留白 > 行距 —— 「共同区域」分组线索
+    chk("PAD_CARD 全部在刻度上", all(M.is_on_grid(v) for v in M.PAD_CARD),
+        "%r" % (M.PAD_CARD,))
+    chk("PAD_PAGE 全部在刻度上", all(M.is_on_grid(v) for v in M.PAD_PAGE),
+        "%r" % (M.PAD_PAGE,))
+    chk("PAD_CARD 上下(8) > ROW_GAP(4)：贴边比行间松",
+        M.PAD_CARD[1] > M.ROW_GAP and M.PAD_CARD[3] > M.ROW_GAP)
+    chk("FLOAT_PAD 全部在刻度上", all(M.is_on_grid(v) for v in M.FLOAT_PAD),
+        "%r" % (M.FLOAT_PAD,))
+
+    # 尺寸层：行节距必须落在 8pt 主格上
+    chk("CTRL_H(28) 是半格倍数", M.CTRL_H % M.HALF == 0, "%r" % M.CTRL_H)
+    chk("ROW_GAP(4) 在刻度上", M.is_on_grid(M.ROW_GAP))
+    chk("行节距 CTRL_H+ROW_GAP == 32 == 8×4",
+        M.ROW_PITCH == 32 and M.ROW_PITCH % M.UNIT == 0,
+        "节距=%r" % M.ROW_PITCH)
+
+
+# ===================================================================== #
+# B. 源码层：界面文件不再出现「不合刻度」的间距字面量
+# ===================================================================== #
+RE_MARGINS = re.compile(r"setContentsMargins\(\s*([-\d,\s]+?)\s*\)")
+RE_SPACING = re.compile(r"set(?:Horizontal|Vertical)?Spacing\(\s*(\d+)\s*\)")
+RE_ADDSPC = re.compile(r"addSpacing\(\s*(\d+)\s*\)")
+
+
+def scan_literals(path):
+    """返回 [(行号, 调用, 数值)]，只收字面量（走令牌的调用扫不到，正是目的）。"""
+    out = []
+    with open(path, "r", encoding="utf-8") as f:
+        for i, ln in enumerate(f, 1):
+            code = ln.split("#")[0]
+            for m in RE_MARGINS.finditer(code):
+                for n in re.findall(r"-?\d+", m.group(1)):
+                    out.append((i, "setContentsMargins", abs(int(n))))
+            for m in RE_SPACING.finditer(code):
+                out.append((i, "setSpacing", int(m.group(1))))
+            for m in RE_ADDSPC.finditer(code):
+                out.append((i, "addSpacing", int(m.group(1))))
+    return out
+
+
+def test_source():
+    print("\n-- B. 源码层：间距字面量必须落在 8pt 刻度上 --")
+    for name in ("project_lib_qt.py", "astro_filter_gui_qt.py", "stack_page_qt.py"):
+        path = os.path.join(HERE, name)
+        rows = scan_literals(path)
+        bad = [(ln, call, v) for ln, call, v in rows if not M.is_on_grid(v)]
+        chk("%s：%d 处间距字面量全部合规" % (name, len(rows)), not bad,
+            "违规 %r" % bad[:6])
+    # 令牌模块本身必须被三个界面文件引用
+    for name in ("project_lib_qt.py", "astro_filter_gui_qt.py", "stack_page_qt.py"):
+        src = open(os.path.join(HERE, name), "r", encoding="utf-8").read()
+        chk("%s 已 import ui_metrics" % name, "import ui_metrics as M" in src)
+
+
+# ===================================================================== #
+# C. 运行层：实测几何
+# ===================================================================== #
+def _y(w, root):
+    return w.mapTo(root, w.rect().topLeft()).y()
+
+
+def test_detail_runtime(app):
+    print("\n-- C1. 运行层：详情页实测几何 --")
+    page = pl.ProjectDetailView(None)
+    proj = pm.default_project("8pt 栅格自检")
+    proj["name"] = "什么脑星云"
+    page.load_project(proj)
+    page.resize(1600, 940)
+    page.show()
+    for _ in range(3):
+        app.processEvents()
+
+    # 页根
+    root = page.layout()
+    m = root.contentsMargins()
+    chk("页根内边距 == PAD_PAGE",
+        (m.left(), m.top(), m.right(), m.bottom()) == M.PAD_PAGE,
+        "实测 %r" % ((m.left(), m.top(), m.right(), m.bottom()),))
+    chk("页根间距 == FRAME_GAP(8)", root.spacing() == M.FRAME_GAP,
+        "实测 %d" % root.spacing())
+
+    sa = page.findChild(QScrollArea)
+    body = sa.widget()
+    bv = body.layout()
+    chk("正文块间距 == SECTION_GAP(12)", bv.spacing() == M.SECTION_GAP,
+        "实测 %d" % bv.spacing())
+
+    cards = {}
+    for card in body.findChildren(CardWidget):
+        title = ""
+        for lb in card.findChildren(QLabel):
+            if lb.text() and lb.parent() is card:
+                title = lb.text()
+                break
+        cards[title] = card
+    # v3.0.30：概览/器材/校准三卡取消，字段并入处理卡三段
+    chk("详情页三张卡：帧组/处理/输出",
+        {"帧组", "处理", "输出"} <= set(cards) and len(cards) == 3,
+        "实测 %r" % sorted(cards))
+
+    # 卡片内边距
+    for t, c in cards.items():
+        lay = c.layout()
+        if lay is None:
+            continue
+        mm = lay.contentsMargins()
+        got = (mm.left(), mm.top(), mm.right(), mm.bottom())
+        chk("「%s」卡内边距 == PAD_CARD%s" % (t, M.PAD_CARD), got == M.PAD_CARD,
+            "实测 %r" % (got,))
+
+    # 卡片间距：帧组→处理（纵）、处理→输出（横）
+    frames, proc, out = cards.get("帧组"), cards.get("处理"), cards.get("输出")
+    if frames and proc:
+        g = proc.geometry().y() - (frames.geometry().y() + frames.geometry().height())
+        chk("帧组→处理 纵间距 == SECTION_GAP(12)", g == M.SECTION_GAP, "实测 %d" % g)
+    if proc and out:
+        g = out.geometry().x() - (proc.geometry().x() + proc.geometry().width())
+        chk("处理→输出 横间距 == CARD_GAP(16)", g == M.CARD_GAP, "实测 %d" % g)
+
+    # 表单节距 / 控件高 / 对齐线
+    #
+    # 只统计「栅格标签」——定宽 == FORM_LABEL_W 的 QLabel。它们每个字段一个，
+    # 且不像 SwitchButton（24 高在 28 行内居中，有 2px 偏移）或参数格那样带偏移，
+    # 所以标签的 y 序列就是干净的「行网格」。对齐线同样取这些标签的右缘。
+    height_bad, pitch_bad = [], {}
+    first_col_right = {}
+    for t, c in cards.items():
+        lay = c.layout()
+        if lay is None:
+            continue
+        grid = None
+        for i in range(lay.count()):
+            it = lay.itemAt(i)
+            if it is not None and it.layout() is not None:
+                grid = it.layout()
+                break
+        if grid is None:
+            continue
+        ys, rights = set(), []
+        for i in range(grid.count()):
+            it = grid.itemAt(i)
+            w = it.widget() if it is not None else None
+            if w is None:
+                continue
+            if isinstance(w, (QLineEdit, QComboBox, QAbstractSpinBox)) \
+                    and w.height() != M.CTRL_H:
+                height_bad.append((t, type(w).__name__, w.height()))
+            if isinstance(w, QLabel) and w.width() == pl.FORM_LABEL_W:
+                ys.add(w.y())
+                rights.append(w.x() + w.width())
+        if rights:
+            first_col_right[t] = min(rights)
+        order = sorted(ys)
+        # 节距必须是 ROW_PITCH 的整数倍：普通行恰好 1 倍；数值参数格（多行盒子）
+        # 占整数个行位（1 行格 32、2 行格 64、3 行格 96），纵向节奏仍与 8pt 同频。
+        bad = [b - a for a, b in zip(order, order[1:])
+               if (b - a) % M.ROW_PITCH != 0]
+        if bad:
+            pitch_bad[t] = bad
+
+    chk("表单行节距是 ROW_PITCH(%d) 的整数倍" % M.ROW_PITCH, not pitch_bad,
+        "异常 %r" % pitch_bad)
+    chk("输入控件高全部 == CTRL_H(%d)" % M.CTRL_H, not height_bad,
+        "异常 %r" % height_bad[:6])
+    want_right = pl.FORM_LABEL_W + M.PAD_CARD[0]
+    chk("各卡第一列标签右缘 == %d（全页同一条竖线）" % want_right,
+        set(first_col_right.values()) == {want_right},
+        "实测 %r" % first_col_right)
+    inner = sa.widget()
+    chk("1600x940 无横向滚动",
+        inner.sizeHint().width() <= sa.viewport().width(),
+        "内容 %d vs 视口 %d" % (inner.sizeHint().width(), sa.viewport().width()))
+    over = inner.sizeHint().height() - sa.viewport().height()
+    chk("1600x940 纵向溢出 <= 60px（8pt 化后实测约 55px）", over <= 60,
+        "溢出 %d" % over)
+    print("     （参考）纵向溢出 %dpx，内容 %d / 视口 %d"
+          % (over, inner.sizeHint().height(), sa.viewport().height()))
+    page.hide()
+
+
+def test_pipeline_card(app):
+    print("\n-- C2. 运行层：进度浮层几何 --")
+    import astro_filter_gui_qt as ag
+    C = ag.PipelineCard
+    chk("浮层宽 CARD_W 是 4pt 网格倍数（320 = 8×40）",
+        M.is_aligned(C.CARD_W) and C.CARD_W % M.UNIT == 0, "%r" % C.CARD_W)
+    chk("浮层外边距 MARGIN == FLOAT_MARGIN(24)", C.MARGIN == M.FLOAT_MARGIN,
+        "实测 %r" % C.MARGIN)
+    win = QWidget()
+    win.resize(1600, 940)
+    card = C(win)
+    lay = card.layout()
+    cm = lay.contentsMargins()
+    got = (cm.left(), cm.top(), cm.right(), cm.bottom())
+    chk("浮层内边距 == FLOAT_PAD%s" % (M.FLOAT_PAD,), got == M.FLOAT_PAD,
+        "实测 %r" % (got,))
+    chk("浮层根间距 == GAP_SM(8)", lay.spacing() == M.GAP_SM,
+        "实测 %d" % lay.spacing())
+    chk("浮层消息行宽 == CARD_W - 2×12",
+        card.msg_lb.width() == C.CARD_W - 2 * M.FLOAT_PAD[0],
+        "实测 %d" % card.msg_lb.width())
+
+
+def main():
+    app = QApplication.instance() or QApplication([])
+    print("=" * 72)
+    print("v3.0.29 8pt 栅格间距自检")
+    print("=" * 72)
+    test_tokens()
+    test_source()
+    test_detail_runtime(app)
+    test_pipeline_card(app)
+    print("\n" + "=" * 72)
+    print("结果：%d / %d" % (_ok, _all))
+    print("=" * 72)
+    return 0 if _ok == _all else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

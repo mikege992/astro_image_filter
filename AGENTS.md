@@ -1,0 +1,224 @@
+---
+AIGC:
+    Label: "1"
+    ContentProducer: 001191440300708461136T1XGW3
+    ProduceID: dfa9f150cff9920e0afa0d8038a92253_b4e49b2cbb2811f1a1bf52540064ee0f
+    ReservedCode1: 8WiQnslWK8id6jE94KReUHP0cynbWJLcl7j2sH0jQE8JPHiWSREORe720KR5JX1vYmTavLgCccEMn0430gblnw4KIsR1pKuCWRmAWb1EXM53Wk/r54VVUf40sV4dqiCbCrJV3CWoYl5hUMmxpYq5R1ChOMx5Xxe3bK1IjZFP2fuOpYB/iBVHnX6WT9A=
+    ContentPropagator: 001191440300708461136T1XGW3
+    PropagateID: dfa9f150cff9920e0afa0d8038a92253_b4e49b2cbb2811f1a1bf52540064ee0f
+    ReservedCode2: 8WiQnslWK8id6jE94KReUHP0cynbWJLcl7j2sH0jQE8JPHiWSREORe720KR5JX1vYmTavLgCccEMn0430gblnw4KIsR1pKuCWRmAWb1EXM53Wk/r54VVUf40sV4dqiCbCrJV3CWoYl5hUMmxpYq5R1ChOMx5Xxe3bK1IjZFP2fuOpYB/iBVHnX6WT9A=
+---
+
+# AGENTS.md — 面向 AI Agent 的项目入口上下文
+
+> 本文件是接手的 AI Agent **第一份要读的文档**。读完本文件即可安全地开始改代码；需要更深细节再按 §8 的指针跳转。
+
+| 项目 | 内容 |
+|---|---|
+| 项目 | AstroImageFilter |
+| 当前版本 | GUI **v3.0.37**（2026-10-02）／ 识别引擎 v2.10.2 ／ 堆栈引擎 v1.19.2 |
+| 项目根目录（下称 `<ROOT>`） | `H:\astro_image_filter`（2026-09-30 由 AppData 下的 workspace 长路径整体迁来；最长路径 305 → 169 字符，不再受 MAX_PATH 260 限制） |
+| 本文件更新 | 2026-10-02 |
+
+---
+
+## 1. 一句话项目说明
+
+AstroImageFilter 是一个天文摄影工具：**筛选**（算星点数 / FWHM / 过曝 / 拉线 / 卫星线 / 飞机线 / 天光，给出 OK / BAD 与原因）+ **对齐堆栈**（星点对齐 + Kappa-Sigma 等多帧叠加出成品 FITS / PNG）；界面为 PySide6 + qfluentwidgets（WinUI Fluent 风格），两个引擎文件在 GUI 迭代中**一行不改**。
+
+---
+
+## 2. 目录速查
+
+### 2.1 源码与脚本（当前有效，可改 / 必读）
+
+| 文件 | 行数 / 大小 | 版本 | 职责 | 可改 |
+|---|---|---|---|---|
+| `astro_filter_gui_qt.py` | 3322 行 | GUI v3.0.37 | 主窗口 + 筛选识别页 + 配置读写 + 回收站删除 + 自检入口 + 三页导航 + `run_project_from_library` 一键执行入口 + **v3.0.22 全局执行状态条 PipelineBar（三段步骤指示器，_pipeline_hook 注入接线）** + 窗口标题版本来源（`__version__` 双重身份，须跟随发布版本；v3.0.34 仅同步版本标识，本页无逻辑改动） | ✅ 界面层 |
+| `stack_page_qt.py` | 2421 行 | GUI v3.0.37 | 对齐堆栈页（参数区 / 预览 / 帧列表 / 日志 / 左栏宽度策略）；v3.0.19 改 Kappa 默认 "3.0"→整数 "3"；v3.0.20 新增 `_norm_kappa` 清洗（apply_config 时剥 .0 / 截断两档逗号 / 回退 3），修复旧 config 覆盖默认；v3.0.23 _norm_kappa 改为委托 project_model.norm_kappa（数据层唯一定义）；v3.0.29 间距改由 `ui_metrics` 令牌供给；v3.0.34 仅同步版本标识 | ✅ 界面层 |
+| `ui_metrics.py` | 158 行 | GUI **v3.0.29 新增** | **8pt 栅格间距令牌（界面间距的唯一出处）**：主格 `UNIT=8` / 半格 `HALF=4`，刻度 `GAP_XS 4 / GAP_SM 8 / GAP_MD 12 / GAP_LG 16 / GAP_XL 24 / GAP_2X 32 / GAP_3X 40`；语义层按格式塔接近性原则分五级（`INLINE_GAP 4` 同一知觉单元 / `LABEL_GAP 12` 标签↔控件 / `ROW_GAP·TITLE_GAP 4` 卡内 / `CARD_GAP 16` 并列卡片 / `SECTION_GAP 12` 卡段 / `FRAME_GAP 8` 页框架 / `PAD_CARD 12,8,12,8` · `PAD_PAGE 16,8,16,8` · `FLOAT_PAD`）；尺寸层 `CTRL_H 28` + `ROW_GAP 4` = **行节距 32 = 8×4**；工具函数 `is_on_grid()`（间距，值须在刻度上）与 `is_aligned()`（尺寸，须是 4 的倍数） | ✅ 界面层 |
+| `project_model.py` | 1161 行 | GUI v3.0.37 | 项目库**数据层**：`projects.json` 读写、默认模板、字段补齐、统计、封面优先级 `auto_cover()`、**帧组扫描 `scan_frames()` 与筛选三档 `SCREEN_PRESETS`**；**v3.0.34 三档筛选参数改为「内置默认 + 用户自定义」**——`SCREEN_PRESETS` 降级为出厂基准（另有只读快照 `SCREEN_PRESETS_DEFAULT`），新增 `screen_presets_path()` / `screen_presets()` / `save_screen_presets()`（原子写，**只落与默认不同的项**，全等于默认则删文件）/ `reset_screen_presets()` / `screen_presets_effective()` / `SCREEN_PARAM_SPECS`（参数表，界面与校验共用）/ `SCREEN_PARAM_RANGES` / `clean_screen_overrides()`（未知档位·未知键·越界·类型错一律丢弃；`fwhm_max=None` 是合法值＝关上限）；`screen_params()` 改为「内置默认 ← 覆盖」合并，于是 `filter_params_for_project()` 与流水线**一行未改**即读到自定义值。**无 `__version__` 常量，只维护头部修订记录**。**不含 Qt 依赖**，取值表与堆栈页逐项一致 | ✅ 数据层 |
+| `astro_filter_gui_qt.py` 的 `PipelineCard`（左下角进度浮层） | — | GUI **v3.0.28** | 底板改 `paintEvent` 自绘（`BG=#333333` / `BORDER=#5a5a5a` / 圆角 10 / `QGraphicsDropShadowEffect` 投影 / 保留 `WA_StyledBackground` 兜底 / `MARGIN=18`），不再 `setStyleSheet`；**并补上 `QRectF` 的 import——此前 `NodeStrip.paintEvent` 每次重绘都抛 NameError，三个节点从未画出**；`reposition()` 改「activate 布局 + `QTimer.singleShot(0, _settle)` 延迟收口」的收敛式高度计算，消息行定宽 `CARD_W-24`——修掉真机上底板比内容矮、底部两行被切的问题；**v3.0.29 内部间距全部改由 `ui_metrics` 令牌供给**（宽 316→320 = 8×40、`MARGIN` 18→24、内边距 `(12,8,12,8)`、根间距 6→8、body 间距 5→4、节点条高 22→24、排队行距 3→4，`NodeStrip` 自绘的圆点/箭头间距也一并归整） | ✅ 界面层 |
+| `pipeline_runner.py` | 284 行 | v3.0.24 新增 | **独立后台执行器**：直接调识别/堆栈引擎（不占页面 worker）+ FIFO 项目队列（串行、深拷贝快照、可取消/停止）；参数映射 stack_params_for_project / is_seg_all | ✅ 执行层 |
+| `gear_presets.py` | 535 行 | v3.0.13 新增 | **器材预设库**（纯数据）：12 款智能望远镜 + 8 款天文相机的出厂规格，每条附来源 URL；默认 ZWO Seestar S30 Pro；`python gear_presets.py` 自带自检 | ✅ 数据层 |
+| `catalog.py` | 291 行 | v3.0.15 新增 | **天体离线星表**（纯数据 + 查询）：140 个 M/NGC/IC 热门目标，含 类型/星座/RA/Dec/别名；`lookup_object()` 按名称/别名解析；供概览页「识别」按钮自动填天体类型/星座/RA/Dec。`python catalog.py` 自带自检 | ✅ 数据层 |
+| `project_lib_qt.py` | 3209 行 | GUI v3.0.37 | 项目库**界面层**：`CoverFlowView`（自绘 iPod 式翻页 + 3D 透视压缩翻转动画 + 固定 340ms 缓动 + 循环翻页只转一步）+ `ProjectLibraryPage`（①页：封面流/平铺切换 + GPU 检测卡片）+ `NewProjectDialog`（新建项目悬浮卡片，v3.0.30；`GroupNavWidget` 已于 v3.0.24 移除）+ `ProjectDetailView`（项目详情配置：封面图标按钮 / 帧组扫描分组树 / 处理卡三段（堆栈参数·器材匹配·校准）/ 输出目录默认帧组目录 / 底部「一键执行本项目」按钮 / v3.0.18 帧组树 `#frameTree` id 选择器 + viewport 兜底 / v3.0.19 Kappa 默认整数 3、详情页标签「Kappa 阈值」→「Kappa 倍数」/ **v3.0.21 帧组树配色彻底深色化（不再依赖 isDarkTheme）+ 帧组默认收拢** / **v3.0.22 面包屑「项目库 /」+ ESC 返回（归属留在库内，不升顶级页）** / **v3.0.23 Kappa 回填与保存均经 pm.norm_kappa 清洗** / **v3.0.24 详情页单页紧凑布局（撤左导航分页，一行多字段，帧组树限高内嵌）** / **v3.0.25 表单对齐修订（_frow 标签定宽 92×32 右对齐垂直居中、输入控件限宽 220×weight、目录类上限 520、SwitchButton 垂直居中，帧组目录行同规格）** / **v3.0.26 详情页版式重排（头部件只留返回+面包屑+只读项目名；项目名入概览卡、状态显示删除、保存按钮移底部在「一键执行」左侧；版面改 概览|器材|校准 三列 → 帧组整行 → 处理|输出；三列卡片 sizePolicy=Ignored 按 3:4:3 分宽；进详情隐藏库页工具条；新增 `_snapshot`/`is_dirty`/`confirm_leave` 三态保存询问，库页 `request_leave_detail` 供切页与关窗调用）** / **v3.0.27 详情页排版栅格化：移除 `_frow`/`_num_row`/`FORM_FIELD_W`/`FORM_WIDE_W`，改模块级 `FormGrid`（QGridLayout 列结构 [标签列 116 右对齐][控件列 stretch 等分]，pairs 声明每行 1~2 组字段）——标签右缘 / 控件左缘 / 控件右缘三类对齐由布局保证；行内按钮 `_btn()` 定宽、图标按钮 `_ibtn()` 定宽 30、目录文件字段 `_BtnRow` 组合；参数行 `param()` 小标签 44 + 控件 >= 96px；统计小字移页头、继承摘要移帧组卡；帧组表格列宽重设（类型 116、目录/文件吃余宽）** / **v3.0.28 进度浮层底板修复（PipelineCard 改 paintEvent 自绘圆角底 + #333333/#5a5a5a 色阶 + 投影，MARGIN 12→18；补 NodeStrip 漏 import 的 QRectF，节点条恢复显示；3022 自检新增「整树 grab 不抛异常」通用护栏 + 底板高度收敛断言，36 项 → 44 项）** / **v3.0.29 间距全部改由 `ui_metrics` 8pt 栅格令牌供给（标签↔控件 18→12、行距 2→4、控件高 30→28 使行节距恒为 32 = 8×4、卡内边距 (12,5,12,7)→(12,8,12,8)、竖排卡间距 5·6→12、横向卡间距 6→16、页根 (8,4,8,6)→(16,8,16,8)、帧组树行高 26→28 且限高 128/140→120/132、参数格/按钮/开关尺寸一并归整），界面文件不再出现间距字面量）** / **v3.0.30 结构重构：① 新建项目改「悬浮卡片」——新增模块级 `NewProjectDialog(MaskDialogBase)`（半透明遮罩 + 居中圆角卡 + 投影 + 淡入，卡片宽 480 落 4pt 半格），卡内只问 项目名称 / 拍摄设备名称 / 素材存放位置 三项且**全部必填**（素材目录须真实存在，校验不过不关闭）；`new_project()` 改走对话框，创建时写 `name` / `gear.telescope` / `raw_dir`，并清掉搜索过滤避免定位到错项目；② `ProjectDetailView.load_project(proj, auto_scan=)` + `auto_scan_once()`：新建后首次进页自动扫帧组（**仅当目录有效且当前无分组**，已有分组不重扫）；③ 详情页收敛为「页头（返回 + 面包屑 + **18px 加粗只读项目名** + 拍摄设备名次级色 + 封面图标按钮 `btnCoverPick` + 统计小字）→ 帧组整行 → 处理 | 输出 并排 → 底栏保存/一键执行」；④ **概览 / 器材 / 校准三卡取消**（删 `_page_overview`/`_page_gear`/`_page_calib`），字段并入处理卡并用 `FormGrid.section()` 分割线分三段——堆栈参数（原 14 项）/ 器材匹配（增益·传感器温度·Binning·已用滤镜）/ 校准（9 项全留），分割线行高 `FORM_SECTION_H=28` + 行距 4 = 32 与普通行同节距；⑤ 界面下线字段（天体名/类型/星座/RA/Dec/备注、标签、相机类型/型号/传感器/像元/偏置/口径/焦距/焦比/赤道仪/导星）**数据层保留且 collect 时不覆盖**；封面改由 `_cover_path` 经页头按钮管理（删 `_file_box`/`_pick_file`）；⑥ 删除 `_on_recognize_target` / `_on_preset_picked` / `_apply_smart_lock` / `_sync_head_name`，「滤镜」改按钮弹 `RoundMenu`；`catalog`（离线星表）与 `gear_presets`（器材预设）两个 import 退出本文件；⑦ 帧组卡卡尾固定长说明删除，只留「已接入 N 个亮帧组目录」状态反馈；⑧ 收益：1600×940 由纵向溢出 54px 变成免滚**） / **v3.0.31~v3.0.33 项目库三轮修复：新建项目按 id 定位（旧版取降序末位＝最旧项目）、刷新卡顿三处拆解（重复 refresh + 封面缓存 + 平铺视图惰性建）+ 封面模块级缓存、删除后停在原位、开关右对齐贴列右缘、开关三套文本属性（text/onText/offText）全清、校准参数行并入主栅格、开关宽度收回 44 修胶囊右端切角** / **v3.0.34 筛选参数三档可自定义（用户要求「修改入口放在下拉框后面，灰色齿轮图标，点开弹悬浮框，三档参数分三列并排，可改可存」）：① 处理卡「筛选参数」下拉框右侧新增灰色齿轮入口（28×28 `TransparentToolButton` + `FluentIcon.SETTING`，图标取**固定次级灰 `#9a9a9a`** 而非按主题自动取色的 `FluentIconBase`，否则 hover / 主题切换会染回主色；行内用 `_BtnRow(下拉框 + 齿轮)`，于是齿轮右缘落在列右缘上，下拉框相应短 32px——与「已用滤镜」行同构）；② 新增模块级 `ScreenPresetDialog(MaskDialogBase)`：卡片宽 780，遮罩 + 居中 + 淡入与 `NewProjectDialog` 同一套皮肤，卡内 **1 列参数名 + 3 列（严格 / 适中 / 粗略）** × 8 行 = **21 个 `LineEdit`（`presetCell`）+ 3 个「轨迹检出」开关**，参数中文名沿用识别页 `PARAM_GROUPS` 措辞；底部 `恢复默认｜取消｜保存`；③ 语义：**只有「FWHM 上限」允许留空**（＝关闭该上限判据 → `None`，与内置「粗略」档一致），其余 7 项留空即校验失败；校验失败在卡内红字**点名「哪一档的哪个参数」**且不关框；「恢复默认」只填回内置值、**不落盘**，仍需点保存；④ 浮点显示保留小数形态（`_fmt`：`6.0` 不显示成 `6`）；⑤ 下拉框 tooltip 改为**动态**——随档位切换显示该档当前生效阈值摘要并标注「已自定义」，齿轮 tooltip 列出被改过的档位；⑥ 新增 `_selftest_3034_presets.py`（65/65）七节护栏（数据层 / 只存差异 / 坏数据收敛 / 交叉校验 / **端到端：`filter_params_for_project` 真读到自定义值、`fwhm_max=None` → `enable_fwhm_max is False`** / 弹框结构 / 入口与像素——含齿轮图标主色断言 `(154,154,154)`）；⑦ 收尾补修：参数名列宽 `LABEL_W` 148 → **176**（实测最长名「FWHM 上限 (px)」占 168px，148 装不下时右对齐定宽 `QLabel` 会从**左侧**裁字，真机特写下显示成「M 上限 (px)」），并把「（可留空）」后缀从标签挪到该格输入框 `placeholder`（「留空＝不判」）；**v3.0.36 封面流侧卡真 3D 透视（梯形 quad + 透视倒影 + 宽度自适应铺开）+ 命中测试改四点多边形**；**v3.0.37 三档筛选参数补上拉线判据（`elong` 拉线检出总开关 + 拉线形状比 / 小星点拉线形状比 / 拉线占比上限；关掉某档拉线检出 → `_sync_elong` 隐藏该档三格，`_switches` 改按 `(键, 档位)` 索引，隐藏格不参与必填校验）** | ✅ 界面层 |
+| `qt_ui_kit.py` | 111 行 | v3.0.1 特性级 | 控件与主题小工具：`PBtn / TTBtn / Edit / Lbl / HSlider`、`accent_text_color`、`make_scroll_theme_aware`、`apply_splitter_style` | ✅ 界面层 |
+| `astro_image_filter.py` | 1157 行 | 引擎 v2.10.2 | 识别引擎（读图 / 星点 / 判据 / 批量多进程 / CLI） | ❌ **冻结** |
+| `astro_stack.py` | 3648 行 | 引擎 v1.19.2 | 堆栈引擎（对齐 / 分段 / 叠加 / 预览 / 过程文件 / CLI）。原冻结，v1.18.0 / v1.19.0 由已废弃的并行 Agent 线改动，v1.19.1 在用户授权下改（参考帧星点数不再恒显示 150），**v1.19.2 再次在用户授权下改（默认 Kappa 3.0→整数 3，属默认参数一致性修正）**；**再动需用户明确许可** | ❌ 冻结（已破例两次） |
+| `astro_filter_gui.py` | 87KB | Tk 版 v2.10.1 | 旧 Tkinter 筛选界面（保留并存，不受 Qt 版影响） | ⚠️ 仅必要时 |
+| `stack_page.py` | 89KB | Tk 版 v2.12.0 | 旧 Tkinter 堆栈页 | ⚠️ 仅必要时 |
+| `启动_GUI.bat` | 3996 B | 声明 v3.0.37 | Windows 一键启动：依赖自检 + 安装 + 启动 Qt 界面（**GBK + 纯 CRLF**：改版本号必须字节级等长替换并核对 3996 B，勿用 `sed -i`——它会吃掉 CRLF） | ✅ 版本号同步 |
+| `启动_命令行识别.bat` | 494 B | — | 命令行批量识别入口 | ✅ 必要时 |
+| `启动_GUI.command` | 3115 B | v2.1.1 | macOS 启动脚本（仍指向 Tk 版） | ⚠️ 见 §5.2 |
+| `build_mac.sh` | 2839 B | v2.1.1 | macOS 打包脚本（仍指向 Tk 版） | ⚠️ 见 §5.2 |
+| `requirements.txt` | 310 B | — | 依赖清单（含 PySide6 系列） | ✅ 增依赖时更新 |
+| `README.md` | 48KB | 产品 v2.10.0 | 面向用户的完整说明 + 版本记录 + 开发文档索引 | ✅ 可追加 |
+
+### 2.2 留档与产物（**只读，不要改**）
+
+| 名称 | 内容 |
+|---|---|
+| `AstroImageFilter_v3.0.4_win64_exe/` | Windows onedir 分发包（内含 `使用说明.txt`） |
+| `AstroImageFilter_v3.0.4_win64_exe.zip` | 上述包压缩（114,588,936 字节 ≈ 109MB） |
+| `AstroImageFilter_v2.1_win64_exe.zip`、`AstroImageFilter_v2.1_源码版.zip`、`AstroImageFilter_v2.1.1_源码版.zip`、`AstroImageFilter_v2.1.1_macOS_源码版.zip` | 历史发布包 |
+| `_srcpkg/`、`_srcpkg_v2.1/` | 历史源码包目录 |
+| `dist_v1.8/`、`dist_v2.1/` | 历史打包产物 |
+| `verify_160/`、`verify_600f/`、`verify_v300/` | 历史验证留档 |
+| `*.bak_*`、`astro_stack.py.a1 ~ .a4` | 历史备份 / 归档（**不要当成源码改**） |
+| `gui_v29*.png`、`diag_*.png` | 历史界面 / 诊断截图 |
+| `gui_error.log` | 运行期错误日志留档 |
+| `__pycache__/` | 字节码缓存，可忽略 |
+| `macOS 使用说明.md` | macOS 源码版说明（Tk 时代） |
+
+### 2.3 运行期目录（**不在项目根**）
+
+| 用途 | 位置 |
+|---|---|
+| 配置文件 | `%APPDATA%\AstroImageFilter\config.json`（macOS：`~/Library/Application Support/AstroImageFilter/config.json`） |
+| 错误日志 | 同目录下 `error.log` |
+| 自检隔离配置 | 由环境变量 `ASTRO_FILTER_CONFIG_DIR` 指定（**自检必须用它**，避免污染真实配置） |
+
+---
+
+## 3. 常用命令（可直接复制）
+
+> ⚠️ **解释器红线**：本机系统默认 `python` **没有 PySide6**（`ModuleNotFoundError: No module named 'PySide6'`）。凡涉及 Qt 界面，必须用真实解释器：
+> `C:\Users\Administrator\AppData\Local\Python\bin\python.exe`
+
+### 3.1 启动
+
+```powershell
+# ① 一键启动（推荐，自动装依赖）
+cd <ROOT>
+.\启动_GUI.bat
+
+# ② 直接启动 Qt 界面
+& "C:\Users\Administrator\AppData\Local\Python\bin\python.exe" astro_filter_gui_qt.py
+
+# ③ 旧 Tkinter 版（保留并存，不受影响）
+& "C:\Users\Administrator\AppData\Local\Python\bin\python.exe" astro_filter_gui.py
+```
+
+### 3.2 改完代码的最低校验（每次都做）
+
+```powershell
+cd <ROOT>
+$py = "C:\Users\Administrator\AppData\Local\Python\bin\python.exe"
+& $py -m py_compile astro_filter_gui_qt.py stack_page_qt.py qt_ui_kit.py
+if ($LASTEXITCODE -eq 0) { "py_compile OK" }
+```
+
+### 3.3 界面自检（离屏 + 隔离配置，不弹窗、不污染配置）
+
+```powershell
+cd <ROOT>
+$py  = "C:\Users\Administrator\AppData\Local\Python\bin\python.exe"
+$tmp = Join-Path $env:TEMP ("aif_selftest_" + (Get-Date -Format yyyyMMdd_HHmmss))
+$env:QT_QPA_PLATFORM = "offscreen"
+$env:ASTRO_FILTER_CONFIG_DIR = $tmp
+& $py astro_filter_gui_qt.py --selftest shots --out-dir $tmp\shots
+```
+
+可选参数：`--selftest shots|filter|stack`、`--shot <截图路径>`、`--png-only`（只写 1 张 PNG 控体积）、`--input <目录>`、`--limit <N>`、`--json <输出>`、`--out-dir <目录>`。正常使用无需传入任何参数。
+
+### 3.4 引擎 CLI（排查用，引擎冻结仅表示不改代码）
+
+```powershell
+cd <ROOT>
+$py = "C:\Users\Administrator\AppData\Local\Python\bin\python.exe"
+& $py astro_image_filter.py "D:\你的拍摄目录"          # 批量识别（只读，不写文件）
+& $py astro_image_filter.py -h                          # 查看全部参数
+& $py astro_stack.py -h                                 # 堆栈引擎参数
+```
+
+### 3.5 打包 Windows exe（onedir）
+
+见 `DEV_GUIDE.md` §6 的完整步骤；关键点：PyInstaller **onedir + `--windowed`**、入口文件**先 `multiprocessing.freeze_support()` 再转调 `main()`**、剔除 astropy tests / opencv ffmpeg dll / 多余翻译 qm。
+
+### 3.6 依赖安装（GBK 控制台下报错时用镜像）
+
+```powershell
+& "C:\Users\Administrator\AppData\Local\Python\bin\python.exe" -m pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
+```
+
+---
+
+## 4. 改码铁律（违反视为破坏性改动）
+
+| 编号 | 铁律 | 具体做法 |
+|---|---|---|
+| R1 | **版本号必须递增** | 任何对 GUI 的改动都要把 GUI 版本号 +0.0.1（如 v3.0.10 → v3.0.11），并**同步**改：改动文件的文件头、`astro_filter_gui_qt.py` 与 `stack_page_qt.py` 内的版本声明、`启动_GUI.bat` 内声明、窗口标题、`CHANGELOG.md`、必要时 `README.md` |
+| R2 | **补文件头修订记录** | 在改动文件头部按既有格式追加一条：版本号 + 日期（`YYYY-MM-DD`）+ 逐点说明"改了什么、为什么" |
+| R3 | **引擎一行不动** | `astro_image_filter.py`（v2.10.2）与 `astro_stack.py`（v1.19.1）**禁止修改**。堆栈引擎在用户授权下破例改过两次（v1.19.1 参考帧星点数；v1.19.2 默认 Kappa 3.0→整数 3，属默认参数一致性修正，由用户明确要求「kappa 默认应为整数 3」触发）；之后再动仍需用户明确许可。需要引擎侧新能力时，报告为需求，不要顺手改 |
+| R4 | **只改 GUI 层** | 允许改：`astro_filter_gui_qt.py`、`stack_page_qt.py`、`qt_ui_kit.py`、`启动_GUI.bat`、文档 |
+| R5 | **中文日志** | 面向用户的一切日志 / 提示 / 错误原因用中文；代码注释中文，专业术语可保留英文 |
+| R6 | **配置兼容** | `config.json` 键名与取值口径**只增不改**，新增键必须对旧配置无害、缺失时回退默认值；非法值不写盘（保留上次有效值） |
+| R7 | **不阻塞界面** | 耗时工作放 `QThread` 工作线程，通过信号回主线程；界面线程不得做重活 |
+| R8 | **删除可逆** | 文件删除一律走回收站 / 废纸篓接口，禁止 `os.remove` / `shutil.rmtree` 直删用户数据 |
+| R9 | **Windows 路径规范** | 代码与文档中的路径用反斜杠风格；日期格式化**禁止在 `strftime()` 格式串写中文**（会 `UnicodeEncodeError`），用 f-string 拼接 |
+| R10 | **参数兼容 Tk 版** | 界面取值与内部取值口径与 Tk 版逐项一致（见 `PRD.md` §6.4），不要自创取值 |
+
+---
+
+## 5. 禁区
+
+### 5.1 绝对不能做
+
+| 禁区 | 原因 |
+|---|---|
+| 修改 / 删除系统关键目录（`C:\Windows`、`C:\Program Files`、`C:\Program Files (x86)`、`C:\ProgramData`、`C:\Users\Default`） | 系统安全 |
+| 修改 `astro_image_filter.py` / `astro_stack.py` | 引擎冻结（R3） |
+| 修改 `*.bak_*`、`*.a1~a4`、`_srcpkg*`、`dist_*`、`verify_*`、历史 zip / exe 包 | 均为留档，改了会丢失回溯依据 |
+| 改动 `config.json` 的键名或删除旧键 | 破坏向后兼容（R6） |
+| 用系统默认 `python` 跑 Qt 相关代码 | 无 PySide6，必然失败 |
+| 自检时使用真实配置目录 | 会污染用户配置，必须用 `ASTRO_FILTER_CONFIG_DIR` 隔离 |
+| 用 `os.remove` / `rm` / `Remove-Item` 删除用户照片 | 必须走回收站（R8） |
+
+### 5.2 需要注意的"半成品"
+
+| 项 | 现状 |
+|---|---|
+| `启动_GUI.command` / `build_mac.sh` / `macOS 使用说明.md` | 均停留在 v2.1.1 的 **Tk 版**口径（启动 `astro_filter_gui.py`）；Qt 版暂无 macOS 配套脚本。如需在 macOS 上跑 Qt 版，应先确认 PySide6 在该平台可用，再按同结构新增脚本，**不要直接改这两个文件而不改说明** |
+| `astro_filter_gui.py` / `stack_page.py` | Tk 旧版，仅保留并存；新功能一律加在 Qt 版 |
+
+---
+
+## 6. 改完之后的交付清单
+
+1. `py_compile` 通过（§3.2）。
+2. 离屏自检通过（§3.3），无 Traceback。
+3. 版本号已按 R1 同步（可用 §7 的校验命令自查）。
+4. 文件头已补修订记录（R2）。
+5. 引擎文件无改动（`astro_image_filter.py`、`astro_stack.py` 内容不变）。
+6. 文档已同步：`CHANGELOG.md` 追加本次版本条目；影响功能的补 `PRD.md` / `README.md`。
+
+---
+
+## 7. 一致性自查命令
+
+```powershell
+cd <ROOT>
+Write-Host "== 版本声明 =="
+Select-String -Path astro_filter_gui_qt.py,stack_page_qt.py,启动_GUI.bat -Pattern 'v3\.0\.\d' | Select-Object -First 12
+Write-Host "== 引擎版本 =="
+Select-String -Path astro_image_filter.py -Pattern 'v2\.\d+|VERSION|__version__' | Select-Object -First 6
+Select-String -Path astro_stack.py -Pattern 'v1\.\d+|__version__' | Select-Object -First 6
+Write-Host "== 文档落盘 =="
+Get-ChildItem PRD.md,AGENTS.md,ARCHITECTURE.md,DEV_GUIDE.md,CHANGELOG.md,GOTCHAS.md | Select-Object Name,Length
+```
+
+---
+
+## 8. 文档地图（按需跳转）
+
+| 我想知道… | 读这份 |
+|---|---|
+| 产品是什么、有哪些功能、参数默认值、验收标准 | `PRD.md` |
+| 我能改什么、版本号规则、禁区、常用命令 | **`AGENTS.md`（本文件）** |
+| 模块怎么分层、调用链、线程与多进程模型、config.json 结构 | `ARCHITECTURE.md` |
+| 怎么装环境、怎么启动、怎么打包 exe / macOS、日志在哪 | `DEV_GUIDE.md` |
+| v2.x → v3.0.10 每个版本改了什么 | `CHANGELOG.md` |
+| 踩过的坑（现象 / 原因 / 解法） | `GOTCHAS.md` |
+| 面向用户的功能说明与 CLI 用法 | `README.md` |
+*（内容由AI生成，仅供参考）*

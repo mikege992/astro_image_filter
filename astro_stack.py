@@ -1,0 +1,3648 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""AstroImageFilter / AstroStack —— 星点对齐与堆栈引擎
+====================================================
+
+定位：
+    AstroImageFilter（废帧筛选）的下游工序：把通过筛选的亮场帧按星点对齐后
+    堆栈成一张主图，解决「帧间漂移 / 视场旋转导致直接叠加星点变大、噪声压不下去」
+    的问题。纯自研实现（numpy + OpenCV），不依赖 DSS / Siril 等外部程序。
+
+流程：
+    ① 读帧（FITS 走快速解析，其它走 OpenCV / rawpy；单通道 Bayer 原始帧按
+       BAYERPAT 去马赛克成彩色，须在 warp 之前完成）→ 逐帧星点检测
+    ①b 指向分段：按「相邻帧能否对齐 + 段内公共交集不低于原图的 seg_min_frac」把数据
+       切成若干「指向段」（望远镜中途重新指向、视场不重叠时，硬堆在一起会拖垮整张图）；
+       默认只堆帧数最多的段，也可指定段号或逐段各出一张
+    ② 选参考帧（段内星点最多者，或首帧 / 中间帧）→ 逐帧三角形描述子匹配 +
+       RANSAC 相似变换（平移+旋转+缩放），失败帧可回退纯平移，再失败则丢弃并记录
+    ③ 画幅策略：min=全体帧公共交集（默认）；max=全体帧并集（画幅最大，边缘逐像素按
+       实际覆盖到的帧合成，min_cover 可过滤覆盖过少的边缘）；cog=重心（在公共交集
+       内取「每像素都被全部帧覆盖」的最大矩形，位置对准全体帧有效区重心）
+    ④ 对齐后按行带（内存预算内）分块堆栈：Kappa-Sigma 均值（默认）/ 均值 / 中位数
+    ④b 天光背景归一化（可选 sky_norm，默认关闭）：合成前逐帧估计天光水平并加性平移
+       到统一基准，消除大位移 / 多夜次 / 混滤镜造成的区域亮度台阶（只做加法，保通量）
+    ⑤ 输出 FITS（float32 保真）+ PNG 预览（百分位 + asinh 拉伸）+ 对齐报告
+
+设计约束（与项目红线一致）：
+    - 不改动原图；不产生像素级临时文件（帧像素始终留在源文件里）
+    - 堆栈阶段按行带用 np.memmap(mode='r') 只读映射源帧取像素，内存只驻留行带
+    - 算法零外部依赖（不引入 scipy / scikit-image），全部由 numpy / cv2 实现
+
+版本：1.19.0（v1.0 随 AstroImageFilter v2.2 引入；v1.1 增加指向分段与逐段堆栈；
+      v1.2 抽出 _prepare/_release；v1.3 修复「逐段全部输出」退化为重复堆同一段，
+      并让逐段模式复用一次加载/星点/分段结果；v1.4 彩色堆栈：读帧后按 FITS 头部的
+      BAYERPAT 去马赛克（warp 之前完成，避免 Bayer 域插值串色），星点检测走亮度图，
+      堆栈/拉伸/PNG 按 3 通道处理，FITS 头补 NCHAN/DEBAYER/BAYPAT/COLORTYP；
+      v1.5 取消临时 memmap：改为「只读映射源 FITS + 按行带取像素」，临时占用从
+      「帧数 × 全画幅 × 通道 × 4 字节」降到 0（2160p 彩色原先约 99.5MB/帧、707 帧
+      即 70GB），并把「每带都 warp 整幅」改为只 warp 本带，速度随之显著提升；
+      v1.6 画幅策略 + 分段判据修正：新增 canvas_mode（min=公共交集 / max=并集，配
+      min_cover 最低覆盖帧数）与 seg_min_frac（段内公共交集约束）。此前分段只判
+      「相邻帧能否对齐」，缓慢漂移持续累积时会把公共交集已被压到 20% 的帧群判作
+      同一段，成品退化成细长条；画幅也只有交集一种口径。实测 600 帧双指向数据：
+      seg_min_frac=0.5 时正确切成 2 段（A 群 388 帧→1622×3585、B 群 212 帧→
+      1972×3633），最大化画幅可出整幅 3875×4094）；
+      v1.7 FITS 轴序改为标准 RGB 立方体（NAXIS1=W、NAXIS2=H、NAXIS3=3）：此前按
+      (H, W, 3) 写出会让 NAXIS1=3（通道在最内轴），通用 FITS 查看器把 NAXIS1 当
+      宽度，预览成 3 像素宽的细竖条（真实画幅由 NAXIS2×NAXIS3 给出）；
+      v1.8 分段模式补齐「不分段」档：segment_mode="off" 时不做自动切段，全部帧对
+      同一参考帧一起叠加且只输出一张，报告 / FITS 头记 SEGMENT=0、SEGMODE=off；
+      CLI 新增 --no-seg（优先于 --all-segments）。此前该档仅在 GUI 侧映射，
+      引擎无独立开关，也无法在命令行触发；
+      v1.9 参考帧选择扩展：ref_mode 新增 cover（覆盖优先——以帧数最多的指向段为
+      基准、段内取星点最多的帧；不分段时不再被「恰好星点最多的那个偶然帧」把可
+      对齐帧数锁死在它所在的那一段）与 manual（手动指定参考帧：整批 1-based 序号
+      或文件名/片段，配 ref_frame）；manual 未匹配时回退 best 并打印星点最多的
+      前 10 帧候选（含序号，便于直接复制）；FITS 头补 REFMODE/REFIDX；CLI 新增
+      --ref-frame；逐段输出（--all-segments/GUI 逐段）时 cover 与 manual 自动回退
+      为段内 best——各段视场不同，跨段参考帧必然把其它段全判为对齐失败；
+      v1.10 四项借鉴自 Siril 的工程化改进：① 参考帧二级排序——星点数相同时按 FWHM
+      更小（更锐）者优先，选帧不再靠「谁恰好多一颗星」的偶然；② 画幅新增 cog（重心：
+      尺寸取「不超过公共交集、且每像素都被全部帧覆盖」的最大矩形，位置对准全体帧
+      有效区重心 —— 交集框有旋转/边缘不齐时四角并非全帧覆盖，重心裁剪既避开这些
+      未覆盖角又贴近数据重心；交集为规整矩形时自动退化为与 min 一致）；③ 星点缓存
+      （star_cache，可选、默认关）——把星点 / 帧级 FWHM / 高通小图存成单个 .npz，
+      同批数据二次运行跳过读盘与检测；缓存按「文件名+大小+修改时间+检测参数签名」
+      校验，源帧或参数有改动即自动重算，绝不拿旧数据凑合；④ 对齐数据落盘解耦
+      （reg_out / reg_in / compute_only）——每帧变换矩阵写进对齐报告 CSV（新增
+      FWHM 与 M00..M12 列），改画幅 / 堆栈方式时可复用矩阵直接重跑 warp，不必重算对齐。
+      1.10.1 修正 cog：初版把平移量在交集框内钳位求重心，实测恒为 (0,0)（结构性空
+      操作，输出与 min 逐像素一致）；重写为「以全体帧有效区重心为中心，二分搜索不超
+      过公共交集、且每像素都被全部帧覆盖的最大矩形」，长边短边各向独立求解。
+      v1.11 修正彩色帧去马赛克映射表错配：BAYER2CV 表里 GRBG/BGGR 与 RGGB/GBRG
+      两组互换，彩色成品红蓝通道对调、背景发蓝；FITS 头新增 BAYMAP 记录映射表版本，
+      v1.10.1 及更早的彩色成品需重跑。
+      1.12 过程文件落点统一到「目标帧所在文件夹」：星点缓存与对齐报告 / 对齐数据 CSV
+      一律写源帧目录，不再跟随 out_dir、也不落到其它位置（此前缓存实际跟着 out_dir
+      走，与文档写的「源帧目录」不符）。用户在目标文件夹里直接确认 / 清理即可，二次
+      运行也就地命中（缓存复用、矩阵复用）；--save-reg / --use-reg 只给文件名时同样
+      解析到目标帧文件夹。成品（FITS / PNG）仍按 out_dir 输出，不受影响。
+      v1.13 过程文件目录可配置 + 运行后自动清理：① 过程文件默认落「源帧文件夹\
+      process_files」子目录（不再散落在源帧根目录，便于整目录打包/删除）；process_dir
+      参数可指定任意目录（填了就直接用该目录，不再套子目录）。② clean_process=True
+      时，整批运行结束后删除本次写出的过程文件（星点缓存 / 对齐数据 CSV / 对齐报告
+      CSV），目录随之清空则一并移除该空目录；成品 FITS / PNG 不受影响。
+      v1.14 预览口径调整 + 成品 FITS 直读预览：① 默认白点从 99.9% 收到 99.5%
+      （黑点仍是 0.25%），背景中位数抬高、暗弱星云结构在预览里显出来；② 新增
+      png_gain 亮度增益（线性域乘 2^EV 后再拉伸，只影响预览 / PNG，不动 FITS 数据）；
+      ③ 新增 read_stack_hwc / downsample_hwc：GUI「成品预览」直接读已写出的成品
+      FITS 重拉伸，改预览参数不必重跑堆栈、也不落任何 PNG 文件。
+      v1.15 预览黑点改为自动 σ 口径（方案 D）：png_lo_mode="auto_sigma" 时黑点＝
+      各通道中位数 - png_lo_sigma（默认 2.8）× 稳健噪声 σ（1.4826×MAD，不是普通
+      std——亮星 / 星云 / 天光梯度会把 std 抬到背景噪声的几十上百倍，直接减
+      2.8×std 会把黑点压成负数、预览整体发灰）；默认白点再收到 99.0%；png_lo_pct
+      退为 pct 口径的备用参数（lo_mode="pct" 时仍生效）。FITS 头新增 PREVLOMD /
+      PREVSIG。实测两张成品背景中位落在 32 / 90，均干净可用、星云结构可见。
+      --use-reg 裸文件名查找兼容旧位置（先找 process_files，再回退源帧根目录）。
+      v1.15.1 进度与完成口径修正（显示层，算法与像素零改动）：① 堆栈阶段的进度回调
+      文案不再只给裸「带 x/y」，改为同时标明两个维度——「参与叠加 N 帧 ｜ 内存分带
+      x/y」，消除「分带数被误读成帧位」的歧义（实测 639 帧 OK 帧叠加大画幅时，内存
+      预算把画幅切成 240 带，GUI 原样显示「堆栈 12/240」被误读为「只有 240 帧」）；
+      ② 返回值补齐统计字段：n_sel（本批参与对齐帧数）、n_used（实际参与叠加帧数）、
+      n_dropped（被剔除帧数）、n_drop_align / n_drop_read（剔除原因分布：对齐失败 /
+      读取失败，读取失败帧不再被重复计入对齐失败）、n_drop_kept（对齐失败但按原位
+      参与堆栈的帧数，drop_failed=False 时）、n_load_fail、bands / band_h（内存分带数
+      与带高）、drop_dist（原因分布字典），GUI 据此直接输出完成摘要而无需反推；
+      ③ 分带前补一条日志「内存分带：画幅 WxH 共 T 带（每带 bh 行，参与叠加 N 帧）」。
+      返回值与日志为纯新增字段，旧调用方（CLI / 旧 GUI）完全不受影响。
+      v1.16.0 性能自适应与并行加速（算法口径零改动：并行后叠加数值与 v1.15.1 串行
+      结果逐位一致，分带切分保持确定性）：
+      ① 星点检测多进程化：帧级任务（读帧 → 亮度图 → 星点检测 → 高通小图）提交进程池，
+        进程数按并行档位取「物理核数-1」（默认均衡档），子进程初始化时
+        cv2.setNumThreads(1)，防「进程数 × 线程数」超订；子进程只回传星点坐标 /
+        流量 / 帧级 FWHM / 高通小图，像素不回传，主进程内存占用与串行一致；
+      ② 叠加阶段分带并行：每个带内「逐帧 warp」提交同一进程池并发执行，band_buf 仍按
+        aligns 顺序回填、仍由 combine_band 逐带合成，故成品逐位一致；并发带数由可用
+        内存 ÷（单带缓冲 × 3）决定，下限 1（= 串行内存口径），上限为总带数；
+      ③ 内存预算自适应：mem_budget_mb=0（新默认）表示启动时探测可用物理内存并按
+        （可用 - 预留 2GB）× 60% 自动推算，再夹到 64..8192MB；显式给正数则沿用原值
+        （兼容旧配置）；探测失败回退历史保守值 512MB 并如实写日志；
+      ④ 并行档位：parallel_level ∈ eco 省电（单进程）/ balanced 均衡（物理核-1，默认）/
+        aggressive 激进（逻辑核-1）；parallel_workers > 0 时以显式值为准（GUI 滑块 / CLI
+        覆盖）；GUI 提供下拉 + 自动推荐值，CLI 新增 --parallel-level / --workers /
+        --no-parallel；
+      ⑤ GPU 加速旁路（只读探测，不装 Toolkit、不改驱动）：探测 cv2.cuda 设备数与
+        OpenCL；有 CUDA 设备才走 GPU，否则静默回退 CPU。OpenCL（本机 NVD3D11）默认
+        不参与——不同插值实现可能与 CPU 存在 ULP 差异，破坏「逐位一致」红线，仅在
+        gpu_accel="force" 时启用；
+      ⑥ 并行进度聚合：进度改为主进程统一上报「已完成帧数 / 总帧数」（带内 warp 完成
+        数），子进程不直接写日志，消除多进程日志互踩；文案仍保留「参与叠加 N 帧 ｜
+        内存分带 x/y」双维度；
+      ⑦ 修复损坏帧读取兜底：非 FITS 内容的 .fit/.fits（无 SIMPLE 卡）此前会把未捕获
+        的 OSError 抛到最外层、整批任务中断且不计入统计；现统一走既有 load_fail 容错
+        路径（该帧剔除并计入「读取失败 N 帧」）。首帧损坏仍按致命错误处理（没有任何
+        可对齐基准），语义不变。
+      新增参数与返回字段均为纯新增，旧调用方（CLI / 旧 GUI）不传时行为与原一致。
+      v1.16.1 修复「读取失败帧仍混在参与集合里」的连带缺陷（承 v1.16.0 ⑦ 的兜底）：
+       v1.16.0 把损坏 .fit 从「未捕获 OSError 中断整批」改成走 load_fail 之后，这类帧
+       的像素槽位（sources）为 None，却仍留在参与集合 sel 中，随后在选参考帧处
+       `len(star_pts[i])` 抛 TypeError: object of type 'NoneType' has no len()，整批以
+       「未出图」结束——兜底只走了一半。现改为：sel 确定后立即剔除 sources 为 None
+       的帧（它们没有像素，无法参与对齐与叠加），统计口径改用剔除前的 _sel_all 还原
+       （n_sel / n_dropped / n_drop_read 语义不变）；drop_failed=False 时读取失败帧不再
+       混进「按原位参与堆栈」计数，单独计入剔除。实测（37 帧含 1 个非 FITS 坏帧，串行 vs
+       并行各跑一遍）ok=True、n_sel=37 / n_used=36 / n_dropped=1 / n_drop_read=1，两路
+       成品逐位一致（最大绝对差 0）。
+      v1.17.0 新增「对齐全并行」档位（align_strategy：chain 链式默认 / parallel 并行）：
+       ① chain（默认）：完全沿用历史路径 —— 逐帧先与参考帧直接匹配，失败再与「上一
+          成功帧」链式匹配并把相对矩阵复合同参考坐标系；帧间存在 prev 依赖，只能串行。
+          本次实测链式档位成品与 v1.16.1 逐位一致（最大绝对差 0），红线保持。
+       ② parallel：解除逐帧链式约束，每帧只做「独立对同一参考帧解算」，帧间零依赖
+          → 帧级任务提交既有进程池全并行（子进程初始化 cv2.setNumThreads(1)；参考帧
+          星点 + 高通小图随 initializer 每进程下发一次，任务只传本帧星点与小图，像素
+          与结果矩阵都不在进程间来回传）。档位=省电 / parallel_enable=False / 任务数
+          不足 1 时为主进程串行解算，口径与并行完全一致（每帧独立、与提交顺序无关）。
+          代价：大位移或星点稀少时，链式回退能救回的帧在并行档位下会判为对齐失败，
+          像素结果与链式档位可能存在差异（本次实测统计见实测记录，非「逐位一致」）。
+       ③ align_strategy 为纯新增参数，旧调用方（CLI / 旧 GUI）不传时行为与 v1.16.1
+          完全一致；FITS 头新增 ALGNSTG 记录本次实际档位，返回值新增 align_strategy；
+          并行档位下对齐阶段进度按「并行对齐 x/y 帧」由主进程统一上报（子进程不写日志）。
+       ④ CLI 新增 --align-strategy {chain,parallel}（默认 chain）。
+      v1.18.0 修复 max 画幅低覆盖区亮度塌陷（合成口径修正，仅影响 canvas_mode="max"）：
+       ① 缺陷：max 画幅的输出是全体帧并集，边缘像素只有部分帧覆盖；而此前 _finish_band
+          只用全局 keep_mask（cover ≥ min_cover）做 NaN 掩码，未按「每帧自身有效区」
+          屏蔽该帧的越界像素。warp 越界区被 BORDER_CONSTANT 填 0 后仍参与 Kappa-Sigma
+          平均，等于把 0 当有效观测计入逐像素分母 —— 低覆盖区亮度被整体乘上「覆盖率」
+          而变暗（实测：左缘列亮度比 ≈ 该列覆盖率，相关系数 0.978；覆盖率低的左区噪声
+          反而只有中心 0.2 倍，因越界 0 把叠加结果整体压平）。
+       ② 修法：新增 valid_cols_in_band() —— 把输出像素反投影回源图、按行解析求出本带
+          内每帧的覆盖区间（与 valid_mask_for 同口径，边界留 1px 余量），max 画幅下与
+          keep_mask 相与后再置 NaN，使每个像素的 Kappa-Sigma 平均只用真实覆盖该像素的
+          帧。逐带解析成本 O(带高)，不必为 240 个内存分带重复 warp 整幅掩码（也避免逐帧
+          缓存掩码的 GB 级内存）。
+       ③ 边界不变：Kappa-Sigma 迭代 / 行带省内存 / 多进程分带 / 分带切分与合成顺序全部
+          不动；canvas_mode="min" 与 "cog" 的输出与 v1.17.0 逐位一致（这两种画幅每个
+          输出像素本就被全部帧覆盖，vmb 分支不启用）；crop=False 且 canvas=max 时同样
+          受益（画幅为原图，越界区不再把 0 计入分母）。
+       ④ 修复后同一像素亮度与中心一致（比值 → 1.00），噪声按统计规律恢复为
+          √(总帧数 / 该像素覆盖帧数)，这是「只用真实覆盖帧」的正确代价。
+      v1.19.2 默认 Kappa 倍数由 3.0 改为整数 3（语义不变，仅常数默认值；3 与 3.0 在
+          Kappa-Sigma 迭代 `mu ± kappa*σ` 中结果一致）。CLI --kappa 默认值随之变为 3。
+      v1.19.1 修正「参考帧星点数被写成 150」：star_pts 在 detect_align_stars() 里
+          按亮度排序后被 max_stars（默认 150）截断，而参考帧日志打印的是截断后的
+          长度——只要该帧星点多于 150，日志就恒显示 150，看不出参考帧到底多密。
+          现在只在已选出的参考帧上、且仅当截断数已撞上 max_stars 上限时，临时放大
+          max_stars 重检一次取真实检出数，日志改为「星点 N 个（参与匹配 M）」；
+          未撞上限时截断数即真值，不做任何额外检测。手动参考帧未匹配时的候选列表
+          同样在撞上限处标注「（已达上限 150，实际更多）」。
+          不动星点缓存格式、进程池通路与对齐算法，关闭 / 不撞上限时行为与 v1.19.0
+          完全一致。
+      v1.19.0 新增「天光背景归一化」（可选参数 sky_norm，默认关闭；关闭时与 v1.18.0
+      逐位一致）：
+       ① 动机：大位移 / 多夜次 / 混滤镜数据里，成品各区域实际参与合成的帧子集不同，
+          而各帧天光背景水平本就不同（实测 LP 帧天光 1189.9 ADU、IRCUT 帧 2191.6 ADU，
+          比 1.842），叠加后左区与中心残留约 -19.8% 的平滑亮度落差（v1.18.0 已排除
+          分母口径问题，落差全部来自帧子集的天光差）。
+       ② 做法：合成前为每一帧估计一个标量天光水平，再把它加性平移到「全体帧估计值的
+          中位数」这一统一基准。估计值取自画幅中心窗口（默认 256 行，ch<256 时取全高）
+          内该帧有效区的逐通道 sigma-clipped 中位数（3σ × 3 轮，对亮星 / 星云结构不
+          敏感）；窗口只 warp 一次、常量在全画幅一致，故不会在内存分带边界留下亮度
+          台阶（逐带各估一次会因天光梯度产生带间条纹）。
+       ③ 只做加法、绝不乘性缩放：目标相对背景的通量严格不变（平移不改变目标与其背景
+          之差）；NaN（未覆盖 / 被 keep_mask 掩掉）像素保持 NaN，不产生新的无效像素；
+          warp 失败帧仍按零值参与、不被平移到基准（保持原语义）。逐通道独立平移，
+          滤镜造成的背景色偏随之被拉平，目标色比不受影响。
+       ④ 关闭（默认）时 sky_shift 恒为 None，_finish_band 走原分支，与 v1.18.0 逐位
+          一致；Kappa-Sigma 迭代 / 行带省内存 / 多进程 / min·cog·max 三种画幅口径一律
+          不变。新增参数 sky_norm（bool，默认 False）、CLI --sky-norm、FITS 头 SKYNORM
+          与 SKYBASE（本次采用的基准天光水平），返回值新增 sky_norm / sky_base。"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import math
+import os
+import sys
+import time
+from concurrent.futures import ProcessPoolExecutor, as_completed
+
+import numpy as np
+import cv2
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+try:
+    import astro_image_filter as af
+except Exception:                                   # 独立运行时的兜底
+    af = None
+
+__version__ = "1.19.2"
+
+
+# --------------------------------------------------------------------------- #
+# 参数默认值（GUI / CLI / 配置文件共用一套口径）
+# --------------------------------------------------------------------------- #
+
+DEFAULTS = {
+    # 对齐
+    "align_mode": "similarity",   # similarity=平移+旋转+缩放（推荐）；translation=纯平移
+    "ref_mode": "best",           # best=星点最多的帧（默认）；cover=覆盖优先（帧数最多的段内取）；
+                                  # first=首帧；middle=中间帧；manual=手动指定（见 ref_frame）
+    "ref_frame": "",              # ref_mode=manual 时指定参考帧：整批 1-based 序号（如 "37"）
+                                  # 或文件名（可只给片段，忽略大小写）
+    "max_stars": 150,             # 参与匹配的最亮星点数
+    "star_sigma": 6.0,            # 星点检出阈值（背景噪声 sigma 倍数）
+    "star_min_area": 3,           # 星点最小像素面积
+    "star_max_area": 800,         # 星点最大像素面积
+    "neighbor_stars": 6,          # 每颗星的最近邻数（构建三角形用）
+    "max_tris": 800,              # 每帧最多保留的三角形数（按最长边择优）
+    "match_tol": 0.015,           # 三角形形状描述子匹配容差（比值空间）
+    "min_pairs": 8,               # 判定对齐成功所需最少匹配星点对数
+    "ransac_px": 2.0,             # RANSAC 重投影阈值（像素）
+    "ransac_cand_max": 400,       # 送入 RANSAC 的候选点对上限（按投票数取前 N）
+    "scale_min": 0.85,            # 允许的缩放下限（合理性校验）
+    "scale_max": 1.18,            # 允许的缩放上限
+    "max_rot_deg": 8.0,           # 允许的最大旋转角（度）
+    "min_ncc": 0.55,              # 对齐校验：高通降采样 NCC 最低通过值
+    "drop_failed": True,          # 对齐失败的帧是否剔除（False 则按原始位置堆栈）
+    "segment_mode": "largest",    # largest=自动分段后堆最大段；off=不分段（全部帧对同一参考帧）
+    "seg_index": 0,               # >0 时堆第 N 段（1-based），优先于 segment_mode
+    # 堆栈
+    "stack_mode": "kappa",        # kappa=Kappa-Sigma 均值（推荐）；mean=均值；median=中位数
+    "kappa": 3,                   # Kappa 倍数（默认 3σ）
+    "kappa_iters": 2,             # Kappa-Sigma 迭代轮数
+    # v1.19.0 天光背景归一化（默认关闭；关闭时与 v1.18.0 逐位一致）
+    "sky_norm": False,            # True=合成前逐帧估计天光背景（中心窗口内 sigma-clipped
+                                  # 中位数）并加性平移到全体帧中位基准，消除大位移 /
+                                  # 多夜次 / 混滤镜造成的区域亮度台阶；只做加法、不做乘性
+                                  # 缩放，目标上的相对通量不变
+    # v1.16：内存预算自助 —— 0 表示「启动时按本机可用物理内存自动推算」（预留 2GB、
+    # 取可用量的 60%）；显式给正数则沿用原值（旧配置 / 手动压测兼容），范围 64..8192MB
+    "mem_budget_mb": 0,           # 单带处理的内存预算（MB）；0=自动（探测可用物理内存）
+    # v1.16 性能自适应：并行档位 / 进程数 / GPU 旁路（详见文件头 v1.16.0 修订记录）
+    "parallel_level": "balanced",  # eco=省电（单进程）/ balanced=均衡（物理核-1，默认）/
+                                   # aggressive=激进（逻辑核-1）
+    "parallel_workers": 0,        # 手动指定进程数（>0 时优先于 parallel_level；0=按档位自动）
+    "parallel_enable": True,      # 并行总开关（False=强制串行：对照实测 / 排障用）
+    "gpu_accel": "auto",          # auto=有 CUDA 设备才走 GPU，否则静默回退 CPU；
+                                  # force=允许 OpenCL 旁路；off=只用 CPU
+    # v1.17 对齐档位（详见文件头 v1.17.0 修订记录）
+    "align_strategy": "chain",    # chain=链式（默认）：逐帧先直接匹配参考帧、失败再链式
+                                  #       匹配上一成功帧，逐位与历史结果一致，只能串行；
+                                  # parallel=并行：每帧独立对同一参考帧解算，帧间零依赖、
+                                  #       可多进程全并行；解除链式约束，大位移 / 星点稀少时
+                                  #       精度可能略降（链式回退能救回的帧会判为对齐失败）
+    "crop": True,                 # 自动裁掉对齐后无共同数据的边缘
+    "canvas_mode": "min",         # 画幅策略：min=全体帧公共交集（默认，每像素都用满全部帧）；
+                                  #          max=全体帧并集（画幅最大，边缘按实际覆盖到的帧合成）；
+                                  #          cog=重心（尺寸取最大全覆盖矩形，位置对准全体帧有效区重心）
+    "min_cover": 1,               # canvas_mode=max 时，覆盖帧数低于此值的边缘不输出（1=保留全部并集）
+    "seg_min_frac": 0.5,          # 分段判据：加入新帧后段内公共交集（宽或高）低于原图的此比例即切段；
+                                  # 0=关闭该约束（退化为只判相邻帧能否对齐）
+    # 彩色
+    "debayer": True,              # 单通道 Bayer 原始帧按 BAYERPAT 去马赛克（须在 warp 前）
+    "bayer_pattern": "auto",      # auto=读 FITS 头 BAYERPAT；none=关闭；也可强制 GRBG/RGGB/BGGR/GBRG
+    # 输出
+    "out_dir": "",                # 输出目录（空=源帧所在文件夹，不另建子目录）
+    "out_prefix": "STACK",        # 输出文件名前缀
+    "save_fits": True,
+    "save_fits16": True,          # 另存 16 位整数 FITS（Siril / ASIFitsView 通用）
+    "fits16_scale": 0.0,          # 16bit 标度：0=自动（保持源帧 ADU；峰值超 65535 才压缩）
+    "save_png": True,
+    "save_report": True,
+    "png_asinh": 10.0,            # 预览 asinh 拉伸强度（0=线性；越大暗部提得越猛）
+    "png_lo_mode": "auto_sigma",  # 预览黑点口径（v1.15 方案 D）：auto_sigma=各通道中位-lo_sigma×σ
+    "png_lo_sigma": 2.8,          # auto_sigma 口径的稳健 σ 倍数（v1.15 方案 D；越小越黑）
+    "png_lo_pct": 0.25,           # pct 口径的黑点分位（历史口径，auto_sigma 时不生效）
+    "png_hi_pct": 99.0,           # 预览白点分位（v1.15 方案 D：99.5 → 99.0）
+    "png_neutralize": True,       # 预览按通道黑点做背景中性化（去天光/LP 色偏，色比不动）
+    "png_gain": 1.0,              # 预览亮度增益（线性域倍数；UI 的 EV 换算成 2^EV，1.0=不提亮）
+    # 对齐数据复用 / 星点缓存（v1.10，可选，默认全部关闭：不写多余文件）
+    # 过程文件默认落「源帧文件夹\process_files」（v1.13 起为子目录，不跟随 out_dir），
+    # 便于就地清理 / 二次复用；process_dir 可改成任意目录
+    "star_cache": False,          # 复用并保存星点缓存：命中帧跳过读盘与星点检测
+    "star_cache_path": "",        # 缓存文件路径（空=过程文件目录/<out_prefix>_星点缓存.npz）
+    "reg_out": "",                # 把本次对齐数据（每帧变换矩阵+统计）写入该 CSV；
+                                  # 只给文件名时写过程文件目录
+    "reg_in": "",                 # 复用该 CSV 的对齐数据，跳过逐帧对齐（只重做 warp/画幅/堆叠）；
+                                  # 只给文件名时先在过程文件目录找（兼容旧的源帧根目录）
+    "compute_only": False,        # 只算对齐数据（配 reg_out），不 warp、不出成品
+    # 过程文件目录 / 清理（v1.13）
+    "process_dir": "",            # 过程文件目录（空=源帧文件夹\process_files；填了=直接用该目录）
+    "clean_process": False,       # 整批结束后删除本次生成的过程文件（星点缓存 / 对齐数据 / 对齐报告）
+}
+
+_INT_KEYS = ("max_stars", "star_min_area", "star_max_area", "neighbor_stars",
+             "max_tris", "min_pairs", "kappa_iters", "mem_budget_mb", "ransac_cand_max",
+             "seg_index", "min_cover", "parallel_workers")
+_FLOAT_KEYS = ("star_sigma", "match_tol", "ransac_px", "kappa", "scale_min", "scale_max",
+               "max_rot_deg", "min_ncc", "png_asinh", "png_lo_pct", "png_hi_pct",
+               "png_lo_sigma",
+               "seg_min_frac", "fits16_scale", "png_gain")
+
+
+def default_params():
+    return dict(DEFAULTS)
+
+
+def normalize_params(params):
+    """把外部传入的参数归一化：类型纠正 + 非法值回退默认。"""
+    p = dict(DEFAULTS)
+    for k, v in (params or {}).items():
+        if k not in p:
+            continue
+        try:
+            if k in _INT_KEYS:
+                p[k] = int(float(v))
+            elif k in _FLOAT_KEYS:
+                p[k] = float(v)
+            elif isinstance(p[k], bool):
+                p[k] = (v.strip().lower() not in ("0", "false", "no", "off", "")
+                        if isinstance(v, str) else bool(v))
+            else:
+                p[k] = str(v)
+        except (TypeError, ValueError):
+            continue
+    if p["align_mode"] not in ("similarity", "translation"):
+        p["align_mode"] = "similarity"
+    if p["stack_mode"] not in ("kappa", "mean", "median"):
+        p["stack_mode"] = "kappa"
+    if p["ref_mode"] not in ("best", "cover", "first", "middle", "manual"):
+        p["ref_mode"] = "best"
+    p["ref_frame"] = str(p["ref_frame"] or "").strip().strip('"').strip("'")
+    if p["segment_mode"] not in ("largest", "off"):
+        p["segment_mode"] = "largest"
+    if p["canvas_mode"] not in ("min", "max", "cog"):
+        p["canvas_mode"] = "min"
+    p["star_cache_path"] = str(p["star_cache_path"] or "").strip()
+    p["reg_in"] = str(p["reg_in"] or "").strip()
+    p["reg_out"] = str(p["reg_out"] or "").strip()
+    p["process_dir"] = str(p["process_dir"] or "").strip().strip('"').strip("'")
+    if p.get("compute_only") and p.get("clean_process"):
+        # 「只算对齐」模式的唯一产物就是那份对齐数据，清理它等于把结果删掉：忽略清理开关
+        p["clean_process"] = False
+    p["seg_index"] = max(0, min(999, p["seg_index"]))
+    p["min_cover"] = max(1, min(9999, p["min_cover"]))
+    p["seg_min_frac"] = max(0.0, min(0.95, p["seg_min_frac"]))
+    p["fits16_scale"] = max(0.0, min(1000.0, p["fits16_scale"]))
+    p["bayer_pattern"] = str(p["bayer_pattern"] or "auto").strip().upper()
+    if p["bayer_pattern"] not in ("AUTO", "NONE", "GRBG", "RGGB", "BGGR", "GBRG"):
+        p["bayer_pattern"] = "AUTO"
+    p["max_stars"] = max(8, min(1000, p["max_stars"]))
+    p["min_pairs"] = max(4, min(200, p["min_pairs"]))
+    p["neighbor_stars"] = max(2, min(12, p["neighbor_stars"]))
+    p["kappa"] = max(0.5, min(10.0, p["kappa"]))
+    p["kappa_iters"] = max(1, min(5, p["kappa_iters"]))
+    # v1.16 性能自适应：内存预算（0=自动推算，正数=沿用原值并夹幅）、并行档位 / 进程数
+    # 与 GPU 旁路。自动推算在 _prepare 启动时执行（那时才探测本机可用物理内存）。
+    p["mem_budget_mb"] = 0 if p["mem_budget_mb"] <= 0 else max(
+        64, min(8192, p["mem_budget_mb"]))
+    p["parallel_level"] = str(p["parallel_level"] or "balanced").strip().lower()
+    if p["parallel_level"] not in ("eco", "balanced", "aggressive"):
+        p["parallel_level"] = "balanced"
+    p["parallel_workers"] = max(0, min(64, int(p["parallel_workers"])))
+    p["gpu_accel"] = str(p["gpu_accel"] or "auto").strip().lower()
+    if p["gpu_accel"] not in ("auto", "force", "off"):
+        p["gpu_accel"] = "auto"
+    # v1.17 对齐档位：chain=链式（默认，逐位与历史结果一致）；parallel=对齐全并行
+    p["align_strategy"] = str(p["align_strategy"] or "chain").strip().lower()
+    if p["align_strategy"] not in ("chain", "parallel"):
+        p["align_strategy"] = "chain"
+    # v1.15：预览黑点口径（auto_sigma=各通道中位-lo_sigma×σ，方案 D；pct=历史低分位）
+    if str(p["png_lo_mode"]) not in ("auto_sigma", "pct"):
+        p["png_lo_mode"] = "auto_sigma"
+    p["png_lo_sigma"] = max(0.0, min(10.0, p["png_lo_sigma"]))
+    return p
+
+
+# --------------------------------------------------------------------------- #
+# 性能自适应：内存探测 / 并行档位 / GPU 旁路 / 多进程工作单元（v1.16）
+# --------------------------------------------------------------------------- #
+
+MEM_RESERVE_MB = 2048      # 自动推算内存预算时留给系统 / 桌面 / GUI 的余量
+MEM_AUTO_FRAC = 0.60       # 自动预算取「可用 - 预留」的比例
+MEM_FALLBACK_MB = 512      # 探测失败时的保守回退值（= v1.15.1 的历史写死值）
+
+PARALLEL_LEVEL_TEXT = {
+    "eco": "省电（单进程，占用最低）",
+    "balanced": "均衡（物理核-1 进程，默认）",
+    "aggressive": "激进（逻辑核-1 进程，吃满 CPU）",
+}
+GPU_BACKEND_TEXT = {"cpu": "CPU（回退）", "cuda": "CUDA", "opencl": "OpenCL"}
+
+# v1.17 对齐档位口径（GUI 下拉 / 日志 / FITS 头注释共用）
+ALIGN_STRATEGY_TEXT = {
+    "chain": "链式（默认：逐帧依赖上一成功帧，逐位与历史结果一致，只能串行）",
+    "parallel": "并行（每帧独立对同一参考帧解算，可多进程全并行；大位移 / 星点稀少时精度可能略降）",
+}
+ALIGN_STRATEGY_TRANSFORM = {"chain": "prev-chain", "parallel": "ref-only"}
+
+
+def physical_core_count():
+    """物理核数（优先复用 astro_image_filter 的实现，兜底逻辑核折半）。"""
+    try:
+        if af is not None and hasattr(af, "cpu_physical_cores"):
+            n = int(af.cpu_physical_cores())
+            if n > 0:
+                return n
+    except Exception:
+        pass
+    try:
+        n = int(os.cpu_count() or 2)
+    except Exception:
+        n = 2
+    return max(1, (n // 2) if n > 2 else n)
+
+
+def logical_core_count():
+    """逻辑核数（含 SMT 线程）。"""
+    try:
+        return max(1, int(os.cpu_count() or 1))
+    except Exception:
+        return 1
+
+
+def available_memory_mb():
+    """当前可用物理内存（MB）；探测不到返回 None（调用方走保守回退）。
+
+    只读探测，不加载第三方依赖、不改动系统状态：
+    ① psutil（未装则跳过）→ ② Windows kernel32.GlobalMemoryStatusEx →
+    ③ Linux /proc/meminfo MemAvailable。
+    """
+    try:
+        import psutil
+        return max(0, int(psutil.virtual_memory().available) // (1024 * 1024))
+    except Exception:
+        pass
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            class _MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong),
+                            ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong),
+                            ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong),
+                            ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong),
+                            ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+            st = _MEMORYSTATUSEX()
+            st.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+                return max(0, int(st.ullAvailPhys) // (1024 * 1024))
+        except Exception:
+            pass
+    else:
+        try:
+            with open("/proc/meminfo", "r") as fh:
+                for line in fh:
+                    if line.startswith("MemAvailable:"):
+                        return max(0, int(line.split()[1]) // 1024)
+        except Exception:
+            pass
+    return None
+
+
+def auto_mem_budget_mb(log=None, avail_mb=None):
+    """按当前可用物理内存自动推算单带内存预算（v1.16，取代写死的 512MB）。
+
+    口径：budget =（可用 - 预留 2GB）× 60%，再夹到 64..8192MB；可用内存不足预留量
+    时走 64MB 下限（不会算出 0 / 负数）；探测失败回退 512MB 并如实写日志。
+    """
+    if avail_mb is None:
+        avail_mb = available_memory_mb()
+    if avail_mb is None or int(avail_mb) <= 0:
+        if log:
+            log("内存预算：探测可用物理内存失败，回退保守值 %dMB" % MEM_FALLBACK_MB)
+        return MEM_FALLBACK_MB
+    usable = max(0, int(avail_mb) - MEM_RESERVE_MB)
+    budget = max(64, min(8192, int(round(usable * MEM_AUTO_FRAC))))
+    if log:
+        log("内存预算：可用物理内存 %dMB，预留 %dMB 后取 %.0f%% → 自动预算 %dMB"
+            % (int(avail_mb), MEM_RESERVE_MB, MEM_AUTO_FRAC * 100.0, budget))
+    return budget
+
+
+def resolve_parallel_workers(p, n_tasks=None, log=None):
+    """按并行档位算进程数（v1.16）；返回 1 表示串行（不启进程池）。
+
+    eco=1（单进程，占用最低）｜balanced=物理核-1（默认，留 1 核给系统与 GUI）｜
+    aggressive=逻辑核-1（SMT 线程也吃上）。parallel_workers>0 时以显式值为准
+    （GUI 滑块 / CLI 覆盖）；结果再按逻辑核上限与任务数收敛，parallel_enable=False
+    时强制 1（串行对照实测用）。
+    """
+    lvl = str(p.get("parallel_level") or "balanced").lower()
+    phys = physical_core_count()
+    logical = logical_core_count()
+    if lvl == "eco":
+        want = 1
+    elif lvl == "aggressive":
+        want = max(1, logical - 1)
+    else:
+        want = max(1, phys - 1)
+    explicit = int(p.get("parallel_workers", 0) or 0)
+    if explicit > 0:
+        want = explicit
+    want = max(1, min(want, logical))
+    if n_tasks is not None:
+        want = min(want, max(1, int(n_tasks)))
+    if not bool(p.get("parallel_enable", True)):
+        want = 1
+    if log:
+        log("并行档位：%s → %d 进程（物理核 %d / 逻辑核 %d%s）"
+            % (PARALLEL_LEVEL_TEXT.get(lvl, lvl), want, phys, logical,
+               "，手动指定" if explicit > 0 else
+               ("，已按要求关闭并行" if want == 1 else "")))
+    return int(want)
+
+
+def probe_gpu():
+    """只读探测 GPU / OpenCL 加速环境（v1.16；不装 Toolkit、不改驱动、不改全局状态）。"""
+    info = {"cuda_devices": 0, "cuda_name": "", "opencl": False, "opencl_name": "",
+            "backend": "cpu", "detail": ""}
+    try:
+        info["cuda_devices"] = max(0, int(cv2.cuda.getCudaEnabledDeviceCount()))
+        if info["cuda_devices"] > 0:
+            try:
+                info["cuda_name"] = str(cv2.cuda.getDevice())
+            except Exception:
+                info["cuda_name"] = ""
+    except Exception as exc:
+        info["detail"] = "cv2.cuda 探测不可用（%s）" % type(exc).__name__
+    try:
+        if hasattr(cv2, "ocl"):
+            info["opencl"] = bool(cv2.ocl.haveOpenCL())
+            if info["opencl"]:
+                try:
+                    info["opencl_name"] = str(cv2.ocl.Device_getDefault().name())
+                except Exception:
+                    info["opencl_name"] = ""
+    except Exception:
+        info["opencl"] = False
+    return info
+
+
+def resolve_gpu_backend(p, log=None):
+    """决定本轮像素计算后端（v1.16），返回 (backend, info)。
+
+    auto（默认）：只有探测到 CUDA 设备才走 CUDA，否则静默回退 CPU。OpenCL 在 auto
+                 下不参与 —— OpenCL / CUDA 的插值与归一化实现可能与 CPU 有 ULP 级
+                 差异，会破坏「与串行逐位一致」的红线，只在明确要求时才启用；
+    force       ：有 CUDA 用 CUDA，否则 OpenCL 可用则用 OpenCL，再否则 CPU；
+    off         ：只用 CPU。
+    本机（GTX 650 Ti 1GB / 未装 CUDA Toolkit / cv2.cuda 设备数 0）预期静默回退 CPU。
+    """
+    info = probe_gpu()
+    mode = str(p.get("gpu_accel") or "auto").lower()
+    if mode == "off":
+        backend = "cpu"
+        info["detail"] = "gpu_accel=off：按要求只用 CPU"
+    elif mode == "force":
+        if info["cuda_devices"] > 0:
+            backend = "cuda"
+        elif info["opencl"]:
+            backend = "opencl"
+        else:
+            backend = "cpu"
+    else:
+        backend = "cuda" if info["cuda_devices"] > 0 else "cpu"
+    if backend == "opencl":
+        try:
+            cv2.ocl.setUseOpenCL(True)
+        except Exception:
+            backend = "cpu"       # 启用失败：静默回退 CPU，绝不因此中断任务
+    info["backend"] = backend
+    if log:
+        log("GPU 旁路探测：CUDA 设备 %d 个%s ｜ OpenCL %s%s → 计算后端 %s"
+            % (info["cuda_devices"],
+               ("（%s）" % info["cuda_name"]) if info["cuda_name"] else "",
+               "可用" if info["opencl"] else "不可用",
+               ("（%s）" % info["opencl_name"]) if info["opencl_name"] else "",
+               GPU_BACKEND_TEXT.get(backend, backend)))
+    return backend, info
+
+
+def compute_bands_in_flight(n_frames, band_h, band_w, channels, avail_mb=None,
+                            total_bands=None):
+    """并发带数 L（v1.16）：由可用内存决定「同时驻留几份带缓冲」。
+
+    单份带缓冲 = 参与帧数 × 带高 × 带宽 × 通道 × 4 字节（band_buf 本体）；合成期间
+    combine_band 另需 2~3 份同量级临时数组，故按 ×3 估算，可用内存再折半（另一半留
+    给系统 / 帧来源缓存 / 其它进程）。下限 1（= 与串行完全相同的内存口径），上限为
+    总带数。返回 (L, 单份带缓冲字节数)。
+    """
+    one = max(1, int(n_frames) * int(band_h) * int(band_w) * int(channels) * 4)
+    if avail_mb is None:
+        avail_mb = available_memory_mb()
+    if avail_mb is None or int(avail_mb) <= 0:
+        return 1, one
+    usable = max(0, int(avail_mb) - MEM_RESERVE_MB)
+    L = max(1, int((usable * 1024 * 1024 * 0.5) // (one * 3)))
+    if total_bands:
+        L = min(L, max(1, int(total_bands)))
+    return int(L), one
+
+
+def _pool_init_worker(threads=1):
+    """子进程初始化：OpenCV 限成单线程，防「进程数 × 线程数」超订（v1.16）。"""
+    try:
+        import cv2 as _cv2
+        _cv2.setNumThreads(int(threads))
+    except Exception:
+        pass
+
+
+def _detect_worker(task):
+    """星点检测子进程单元（v1.16）：(path, params) ->
+    (pts, flux, fwhm, small, shape, layout, bayer, error)
+
+    子进程内完成「读整帧 → 亮度图 → 星点检测 → 高通小图」，只把星点与降采样小图回传
+    （像素不回传），主进程内存占用与串行一致。任何异常都转成 error 字符串，交主进程按
+    「首帧致命 / 其余帧计入读取失败」处置 —— 损坏 .fit（非 FITS 内容）因此走既有
+    load_fail 容错路径，不再中断整批任务。
+    """
+    path, params = task
+    try:
+        src = FrameSource(path, params).probe(params)
+        hwc = src.full(params)
+        luma = frame_luma(hwc)
+        pts, flux, _fac, fw = detect_align_stars(luma, params)
+        small = highpass_small(luma)
+        return (pts, flux, float(fw or 0.0), small, (src.H, src.W, src.C),
+                src.layout, src.bayer, None)
+    except Exception as exc:
+        return (None, None, 0.0, None, None, "", "",
+                "%s: %s" % (type(exc).__name__, exc))
+
+
+def _warp_band_worker(task):
+    """行带 warp 子进程单元（v1.16）：(path, M, ox, oy, ow, oh, W, H, C, params)
+    -> (sub, error)
+
+    子进程按路径重建只读帧来源（常规 FITS 只读头 + 按行带 memmap，不整帧读），只回传
+    本带 float32 结果 (hh, cw, C)，比回传整帧小得多；path 为 None（读取失败且保留
+    原位）时返回全零带，与串行路径 warp_band(None, ...) 的行为一致。
+    """
+    (path, M, ox, oy, ow, oh, W, H, C, params) = task
+    try:
+        if path is None:
+            return np.zeros((oh, ow, C), np.float32), None
+        src = FrameSource(path, params).probe(params)
+        return warp_band(src, M, ox, oy, ow, oh, W, H, C, params), None
+    except Exception as exc:
+        return None, "%s: %s" % (type(exc).__name__, exc)
+
+
+# --------------------------------------------------------------------------- #
+# 对齐全并行（v1.17）：帧级「独立对参考帧」解算的进程池单元
+# --------------------------------------------------------------------------- #
+
+_ALIGN_REF = {}      # 子进程内的参考帧星点 / 高通小图 / 参数（initializer 下发一次）
+
+
+def _align_one(ref_pts, ref_small, pts, small, p):
+    """单帧「独立对同一参考帧」解算（v1.17）：并行与串行共用同一口径。
+
+    只做「本帧 ↔ 参考帧」的直接匹配（solve_pair），不做 prev 链式复合 —— 一步就是
+    帧间零依赖，可安全全并行。返回 (info, err)：星点不足时 info=None（按对齐失败
+    记账），异常统一转成 err 字符串，绝不中断整批任务。
+    """
+    try:
+        if ref_pts is None or len(ref_pts) < 3 or pts is None or len(pts) < 3:
+            return None, None
+        return solve_pair(ref_pts, ref_small, pts, small, p), None
+    except Exception as exc:
+        return None, "%s: %s" % (type(exc).__name__, exc)
+
+
+def _align_pool_init(ref_pts, ref_small, params):
+    """对齐全并行子进程初始化（v1.17）：OpenCV 限单线程 + 缓存参考帧星点 / 小图。
+
+    参考帧的星点与高通小图每个子进程只驻留一份（不随任务反复 pickle），任务里只带
+    本帧的星点与高通小图 —— 与星点检测并行一样，只在小图量级上通信，不回传像素。
+    """
+    _pool_init_worker(1)
+    _ALIGN_REF["pts"] = ref_pts
+    _ALIGN_REF["small"] = ref_small
+    _ALIGN_REF["params"] = dict(params or {})
+
+
+def _align_worker(task):
+    """对齐全并行子进程单元（v1.17）：(帧下标, 星点, 高通小图) -> (下标, info, err)。"""
+    idx, pts, small = task
+    ref_pts = _ALIGN_REF.get("pts")
+    ref_small = _ALIGN_REF.get("small")
+    params = _ALIGN_REF.get("params") or {}
+    info, err = _align_one(ref_pts, ref_small, pts, small, params)
+    return idx, info, err
+
+
+def solve_align_parallel(sel, ref_i, star_pts, smalls, ref_pts, ref_small, p,
+                         sources=None, files=None, log=None, step=None,
+                         stop_flag=None):
+    """对齐全并行（v1.17）：把「每帧独立对参考帧解算」提交既有进程池全并行。
+
+    返回 (infos, workers)：
+      infos    {帧下标: (info, small_i)}，info 与链式路径 ① 直接匹配的返回同构
+               （M / pairs / rms / ncc / overlap / method / note）；解算不进星点或
+               异常时为 None，由主进程按「对齐失败」记账；
+      workers  实际并发进程数（1 = 主进程串行：档位为 eco / parallel_enable=False /
+               任务数不足 2；此时解算口径与并行完全一致，与提交顺序无关）。
+    被中止（stop_flag 返回 True）时返回 (None, workers)。
+
+    与链式档位的唯一差别：本档位没有 prev 链式回退，因此不会出现「相对上一帧复合同
+    参考帧」的解；大位移 / 星点稀少时，链式能救回的帧在此档位会判为对齐失败 —— 这也
+    正是 GUI 悬停提示要说明的风险点。
+    """
+    tasks = []
+    small_map = {}
+    for i in sel:
+        if i == ref_i:
+            continue
+        si = smalls[i] if i < len(smalls) else None
+        if si is None and sources is not None:
+            # 极少见：检测阶段未产出高通小图时（如缓存只存了星点）在主进程补一份，
+            # 保证与链式路径取到同一份小图，不让两档位出现无谓的像素差
+            try:
+                si = highpass_small(frame_luma(sources[i].full(p)))
+            except Exception:
+                si = None
+        small_map[i] = si
+        tasks.append((i, star_pts[i] if i < len(star_pts) else None, si))
+
+    infos = {}
+    if not tasks:
+        return infos, 1
+    workers = resolve_parallel_workers(p, n_tasks=len(tasks), log=log)
+    workers = max(1, min(int(workers), len(tasks)))
+
+    def _frame_name(idx):
+        try:
+            return os.path.basename(files[idx]) if files is not None else "#%d" % (idx + 1)
+        except Exception:
+            return "#%d" % (idx + 1)
+
+    if log:
+        log("对齐全并行：%d 帧各自独立对参考帧解算（%s；链式约束已解除，大位移 / 星点"
+            "稀少时精度可能略降，追求与链式完全一致的像素结果请改用链式档位）"
+            % (len(tasks),
+               ("%d 进程" % workers) if workers > 1 else "单进程串行（口径与并行一致）"))
+
+    n_done = 0
+    if workers > 1:
+        pool = ProcessPoolExecutor(max_workers=workers,
+                                   initializer=_align_pool_init,
+                                   initargs=(ref_pts, ref_small, dict(p)))
+        futs = {}
+        try:
+            for idx, pts, si in tasks:
+                if stop_flag is not None and stop_flag():
+                    return None, workers
+                futs[pool.submit(_align_worker, (idx, pts, si))] = idx
+            for fut in as_completed(list(futs.keys())):
+                idx = futs[fut]
+                try:
+                    _i, info, err = fut.result()
+                except Exception as exc:
+                    _i, info, err = idx, None, "%s: %s" % (type(exc).__name__, exc)
+                if stop_flag is not None and stop_flag():
+                    return None, workers
+                n_done += 1
+                infos[idx] = (info, small_map.get(idx))
+                if err is not None and log:
+                    log("并行对齐解算异常：%s（%s；该帧按对齐失败处理）"
+                        % (_frame_name(idx), err))
+                if step:
+                    step("align", n_done, len(tasks),
+                         "并行对齐 %d/%d 帧" % (n_done, len(tasks)))
+        finally:
+            stopped = bool(stop_flag is not None and stop_flag())
+            pool.shutdown(wait=not stopped, cancel_futures=stopped)
+    else:
+        for idx, pts, si in tasks:
+            if stop_flag is not None and stop_flag():
+                return None, workers
+            info, err = _align_one(ref_pts, ref_small, pts, si, p)
+            n_done += 1
+            infos[idx] = (info, small_map.get(idx))
+            if err is not None and log:
+                log("并行对齐解算异常：%s（%s；该帧按对齐失败处理）"
+                    % (_frame_name(idx), err))
+            if step:
+                step("align", n_done, len(tasks),
+                     "并行对齐 %d/%d 帧" % (n_done, len(tasks)))
+    return infos, workers
+
+
+def _align_fail_info(note):
+    """并行档位下「未解出 / 解算异常」帧的对齐信息（v1.17，字段与 solve_pair 同构）。"""
+    return {"ok": False, "M": None, "pairs": 0, "rms": float("nan"), "ncc": 0.0,
+            "overlap": 0, "method": "并行对齐", "note": note}
+
+
+# --------------------------------------------------------------------------- #
+# 帧读取
+# --------------------------------------------------------------------------- #
+
+RAW_EXTS = (".cr2", ".nef", ".arw", ".raf", ".dng", ".orf", ".rw2")
+
+
+def read_frame_raw(path):
+    """读取一帧为原始数值数组（float32）。
+
+    FITS 保留原始维度与通道布局（用项目内快速解析器）；其它格式走
+    OpenCV / rawpy。不做任何归一化——堆栈必须在线性原始数值域进行。
+    """
+    ext = os.path.splitext(path)[1].lower()
+    if ext in (".fits", ".fit", ".fts"):
+        if af is not None:
+            data = af.read_fits_array(path)
+        else:
+            from astropy.io import fits
+            with fits.open(path, memmap=False) as hdul:
+                data = hdul[0].data
+        return np.asarray(data, dtype=np.float32)
+
+    if ext in RAW_EXTS:
+        try:
+            import rawpy
+        except ImportError:
+            raise RuntimeError("读取 RAW 需要安装 rawpy：pip install rawpy")
+        with rawpy.imread(path) as raw:
+            data = raw.raw_image_visible.astype(np.float32)
+        return data
+
+    img = cv2.imread(path, cv2.IMREAD_UNCHANGED)
+    if img is None:
+        raise IOError("无法读取图像：%s" % path)
+    return np.asarray(img, dtype=np.float32)
+
+
+def _to_hwc(data):
+    """把帧统一成 (H, W, C) 形式，并返回：
+    hwc 数组、(H, W, C)、原始布局标记（HW / CHW / HWC）。
+    """
+    if data.ndim == 2:
+        return data[:, :, None], "HW"
+    if data.ndim != 3:
+        raise ValueError("不支持的数据维度：%s" % (data.shape,))
+    h, w = data.shape[-2], data.shape[-1]
+    if data.shape[0] in (3, 4) and data.shape[0] < min(h, w):
+        return np.moveaxis(data, 0, -1), "CHW"      # Seestar 彩色 FITS: (3, H, W)
+    if data.shape[-1] in (3, 4):
+        return data, "HWC"
+    raise ValueError("不支持的通道布局：%s" % (data.shape,))
+
+
+def _from_hwc(hwc, layout):
+    if layout == "HW":
+        return hwc[:, :, 0]
+    if layout == "CHW":
+        return np.moveaxis(hwc, -1, 0)
+    return hwc
+
+
+def frame_luma(hwc):
+    """由 (H,W,C) 取亮度图（通道最大值合成，避免暗弱星点被通道均值稀释）。"""
+    if hwc.shape[2] == 1:
+        return hwc[:, :, 0]
+    return np.max(hwc[:, :, :3], axis=2)
+
+
+# --------------------------------------------------------------------------- #
+# 彩色：Bayer 去马赛克（必须在 warp 之前完成）
+# --------------------------------------------------------------------------- #
+
+# FITS BAYERPAT 名 → OpenCV 转换常量（注意：不是同名对应，而是取「对面」常量）
+#
+# FITS 的 BAYERPAT 描述「2x2 单元里 R 的落位」，而 OpenCV 的 COLOR_Bayer<X>2BGR
+# 里 <X> 描述的是输出 BGR 三通道与 2x2 像素的绑定，两套约定相差一格。以
+# BAYERPAT='GRBG'（R 在 (row0,col1)，B 在 (row1,col0)）为例：正确常量是
+# COLOR_BayerGB2BGR（该常量把 (0,1) 取作 R、(1,0) 取作 B）；若按字面同名写成
+# COLOR_BayerGR2BGR，则把 (0,1) 当 B、(1,0) 当 R —— 恰好红蓝互换。
+#
+# v1.10.1 及更早版本按字面同名映射，使全部彩色产物整体偏蓝：LP 滤镜下本就偏红的
+# 天光被染蓝、H-alpha 星云（NGC7000 / IC1805 / IC5070）也偏蓝。v1.11.0 修正为
+# 「对面」映射，并用物理判据复核——星云区扣背景后 R/B 应明显 >1。
+# BAYERPAT 读不到（灰度相机 / 非 FITS）时保持单通道。
+BAYER2CV = {
+    "GRBG": cv2.COLOR_BayerGB2BGR,
+    "RGGB": cv2.COLOR_BayerBG2BGR,
+    "BGGR": cv2.COLOR_BayerRG2BGR,
+    "GBRG": cv2.COLOR_BayerGR2BGR,
+}
+
+
+def read_fits_bayerpat(path):
+    """只读 FITS 头块取 BAYERPAT（不读像素数据）。读不到或非 FITS 返回 ""。"""
+    if os.path.splitext(path)[1].lower() not in (".fits", ".fit", ".fts"):
+        return ""
+    try:                                        # 首选轻量自解析：不依赖 astropy
+        with open(path, "rb") as f:
+            for _ in range(64):                 # 头最多扫 64 个 2880 字节块
+                blk = f.read(2880)
+                if not blk:
+                    break
+                for k in range(0, len(blk) - 79, 80):
+                    card = blk[k:k + 80].decode("ascii", "ignore")
+                    key = card[:8].strip().upper()
+                    if key == "END":
+                        return ""
+                    if key == "BAYERPAT" and "=" in card:
+                        val = card.split("=", 1)[1].split("/")[0]
+                        val = val.strip().strip("'").strip().upper()
+                        return val if val in BAYER2CV else ""
+    except Exception:
+        pass
+    try:                                        # 兜底：astropy
+        from astropy.io import fits
+        with fits.open(path, memmap=False) as hdul:
+            val = str(hdul[0].header.get("BAYERPAT", "") or "").strip().upper()
+        return val if val in BAYER2CV else ""
+    except Exception:
+        return ""
+
+
+def resolve_bayer_pattern(path, p):
+    """决定该帧使用的拜耳图案；返回 "" 表示不做 debayer。"""
+    if not p.get("debayer", True):
+        return ""
+    pat = str(p.get("bayer_pattern", "auto") or "auto").strip().upper()
+    if pat == "NONE":
+        return ""
+    if pat == "AUTO":
+        return read_fits_bayerpat(path)
+    return pat if pat in BAYER2CV else ""
+
+
+def read_frame_hwc(path, p):
+    """读帧并统一成 (H, W, C)，返回 (hwc, layout)。
+
+    单通道 Bayer 原始帧（SeeStar S30 的 2D uint16 + BAYERPAT）在此去马赛克成
+    3 通道浮点数据——必须在 warp 之前完成：直接在 Bayer 域插值对齐会串色产生
+    假彩。已是多通道 / 灰度相机 / 关闭 debayer 时与原来行为一致。
+    """
+    raw = read_frame_raw(path)
+    hwc, layout = _to_hwc(raw)
+    if hwc.shape[2] != 1:
+        return hwc, layout                      # 原生彩色，无需处理
+    pat = resolve_bayer_pattern(path, p)
+    if not pat:
+        return hwc, layout                      # 灰度相机 / 非 FITS / 已关闭
+    gray = np.clip(hwc[:, :, 0], 0, 65535).astype(np.uint16)
+    bgr = cv2.cvtColor(gray, BAYER2CV[pat])
+    # OpenCV 的 Bayer?2BGR 输出是 BGR 序，而下游（拉伸 / PNG 编码 / GUI 预览）
+    # 全链路按 RGB 处理——这里统一翻转成 RGB，否则成品图红蓝互换。
+    return np.ascontiguousarray(bgr[:, :, ::-1]).astype(np.float32), "HWC"
+
+
+# --------------------------------------------------------------------------- #
+# 帧像素来源：堆栈阶段按行带随机访问（零临时文件方案）
+# --------------------------------------------------------------------------- #
+
+FITS_DTYPE = {8: np.uint8, 16: np.int16, 32: np.int32, -32: np.float32, -64: np.float64}
+
+# 源带外扩像素数：debayer 的 3x3 邻域与 warp 的双线性插值各需 ±1 像素，取 8 留足余量
+BAND_MARGIN = 8
+
+
+def parse_fits_geometry(path):
+    """轻量解析 FITS 主头，返回 {offset, dtype, H, W, bscale, bzero}；不可直读返回 None。
+
+    只读头块、不碰像素。NAXIS≠2（彩色立方 / 表扩展 / 压缩）一律返回 None，
+    交给整帧读取兜底，避免误读数据段。
+    """
+    try:
+        cards, nblk = {}, 0
+        with open(path, "rb") as f:
+            while nblk < 64:                       # 头最多扫 64 个 2880 字节块
+                blk = f.read(2880)
+                if len(blk) < 2880:
+                    return None
+                nblk += 1
+                end = False
+                for k in range(0, 2880, 80):
+                    card = blk[k:k + 80].decode("ascii", "ignore")
+                    key = card[:8].strip().upper()
+                    if key == "END":
+                        end = True
+                        break
+                    if "=" in card and key and key not in cards:
+                        cards[key] = card.split("=", 1)[1].split("/")[0].strip()
+                if end:
+                    break
+        bitpix = int(cards.get("BITPIX", "0"))
+        naxis = int(cards.get("NAXIS", "0"))
+        if bitpix not in FITS_DTYPE or naxis != 2:
+            return None
+        return {"offset": nblk * 2880, "dtype": FITS_DTYPE[bitpix],
+                "H": int(cards["NAXIS2"]), "W": int(cards["NAXIS1"]),
+                "bscale": float(cards.get("BSCALE", "1") or 1.0),
+                "bzero": float(cards.get("BZERO", "0") or 0.0)}
+    except Exception:
+        return None
+
+
+class FrameSource(object):
+    """一帧的像素来源：既能整帧读取（星点检测），也能按行带随机访问（分带堆栈）。
+
+    v1.5.0 起堆栈阶段不再把全批帧预写成临时 memmap：未压缩 FITS 的数据段是连续
+    字节流，某几行就是可用偏移直接定位的连续区间，配合 np.memmap(mode='r') 只读
+    映射即可反复取像素——临时占用为 0，内存只驻留当前行带。
+
+    非 FITS（RAW / PNG / TIFF）与非常规 FITS 没有可定位的行带，退回整帧读取后
+    切片：这类帧体积小、也不是 SeeStar 主流程，代价可接受。
+    """
+
+    # 非 FITS 帧的整帧缓存额度（字节，类级）：由 _prepare 按 mem_budget_mb 重置。
+    # 让「无法行带直读」的帧在一次堆栈内只读一遍，同时不让内存失控。
+    _cache_left = 0
+
+    def __init__(self, path, p=None):
+        self.path = path
+        self.geo = None            # FITS 头几何；None 表示只能整帧读取
+        self.H = self.W = 0
+        self.C = 1                 # 处理通道数（Bayer 帧开启 debayer 后为 3）
+        self.layout = "HW"
+        self.bayer = ""
+        self.fast = False          # True = 可走 memmap 行带直读
+        self._cache = None         # 非 fast 帧的整帧缓存（占用 _cache_left 额度）
+
+    def probe(self, p):
+        """确定几何与通道：FITS 只读头，其它格式读一帧。返回 self。"""
+        ext = os.path.splitext(self.path)[1].lower()
+        geo = parse_fits_geometry(self.path) if ext in (".fits", ".fit", ".fts") else None
+        if geo is not None:
+            pat = resolve_bayer_pattern(self.path, p)
+            self.geo = geo
+            self.H, self.W = geo["H"], geo["W"]
+            self.bayer = pat
+            self.C = 3 if pat else 1
+            self.layout = "HWC" if pat else "HW"
+            self.fast = True
+            return self
+        hwc, layout = read_frame_hwc(self.path, p)
+        self.H, self.W, self.C = hwc.shape
+        self.layout = layout
+        self.bayer = resolve_bayer_pattern(self.path, p) if self.C == 1 else ""
+        del hwc
+        return self
+
+    def full(self, p):
+        """整帧读取，返回 (H, W, C) float32。"""
+        hwc, _lay = read_frame_hwc(self.path, p)
+        return hwc
+
+    def region(self, y0, y1, x0, x1, p):
+        """取源图 [y0:y1, x0:x1]，返回 (h, w, C) float32（Bayer 帧已在该带内 debayer）。
+
+        debayer 只做在带上，因此调用方必须保证 y0 / x0 与整帧的 CFA 相位对齐
+        （偶数行 / 列），否则 2x2 相位错位会出高频伪色。
+        """
+        if not self.fast:
+            if self._cache is None:
+                hwc = self.full(p)
+                if hwc.nbytes <= FrameSource._cache_left:
+                    self._cache = hwc            # 额度内才留一份，避免内存失控
+                    FrameSource._cache_left -= hwc.nbytes
+                return np.ascontiguousarray(hwc[y0:y1, x0:x1])
+            return np.ascontiguousarray(self._cache[y0:y1, x0:x1])
+        g = self.geo
+        dt = np.dtype(g["dtype"]).newbyteorder(">")
+        mm = np.memmap(self.path, dtype=dt, mode="r",
+                       offset=g["offset"], shape=(self.H, self.W))
+        try:
+            sub = np.array(mm[y0:y1, x0:x1], dtype=np.float32, copy=True)
+        finally:
+            try:
+                mm._mmap.close()
+            except Exception:
+                pass
+            del mm
+        if g["bscale"] != 1.0 or g["bzero"] != 0.0:
+            sub = sub * np.float32(g["bscale"]) + np.float32(g["bzero"])
+        if not self.bayer:
+            return sub[:, :, None]
+        gray = np.clip(sub, 0, 65535).astype(np.uint16)
+        bgr = cv2.cvtColor(gray, BAYER2CV[self.bayer])
+        return np.ascontiguousarray(bgr[:, :, ::-1]).astype(np.float32)
+
+
+def warp_band(src, M, ox, oy, ow, oh, W, H, C, p):
+    """把一帧按 M 变换后、只取全局画幅中 (ox, oy, ow, oh) 这一带。
+
+    与「整幅 warp 再切片」数值等价，但只对需要的源行带做读取与插值：
+    用 M 的逆把输出带四角反投影回源图求出源行带范围，外扩 BAND_MARGIN 像素
+    （debayer 3x3 与双线性各需 ±1 邻域）后取像素，再折算成带坐标系 warp。
+    src 为 None（对齐失败且未丢弃的帧）时按全 0 处理，与原 mm[i]=0 行为一致。
+    """
+    if src is None:
+        return np.zeros((oh, ow, C), np.float32)
+    Minv = cv2.invertAffineTransform(np.asarray(M, np.float64))
+    # 四个角点都要反投影：旋转/缩放后矩形的像不是轴对齐矩形，
+    # 只取对角两点会漏掉另外两角的极值，源行带取窄 → 输出边缘被填 0。
+    cx = np.array([ox, ox + ow - 1, ox, ox + ow - 1], np.float64)
+    cy = np.array([oy, oy, oy + oh - 1, oy + oh - 1], np.float64)
+    xs = Minv[0, 0] * cx + Minv[0, 1] * cy + Minv[0, 2]
+    ys = Minv[1, 0] * cx + Minv[1, 1] * cy + Minv[1, 2]
+    x0s = int(np.floor(xs.min())) - BAND_MARGIN
+    x1s = int(np.ceil(xs.max())) + BAND_MARGIN + 1
+    y0s = int(np.floor(ys.min())) - BAND_MARGIN
+    y1s = int(np.ceil(ys.max())) + BAND_MARGIN + 1
+    if src.bayer:                      # CFA 相位对齐：源带起点必须是偶数行 / 列
+        x0s -= x0s % 2
+        y0s -= y0s % 2
+    x0s, y0s = max(0, x0s), max(0, y0s)
+    x1s, y1s = min(W, x1s), min(H, y1s)
+    if x1s <= x0s or y1s <= y0s:
+        return np.zeros((oh, ow, C), np.float32)
+    band = src.region(y0s, y1s, x0s, x1s, p)
+    Mb = np.array(M, np.float64, copy=True)
+    Mb[0, 2] += Mb[0, 0] * x0s + Mb[0, 1] * y0s - ox
+    Mb[1, 2] += Mb[1, 0] * x0s + Mb[1, 1] * y0s - oy
+    out = cv2.warpAffine(band, Mb, (ow, oh), flags=cv2.INTER_LINEAR,
+                         borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
+    if out.ndim == 2:
+        out = out[:, :, None]
+    return out
+
+
+# --------------------------------------------------------------------------- #
+# 星点检测（对齐用）
+# --------------------------------------------------------------------------- #
+
+DETECT_MAX_SIDE = 1600.0        # 星点检测的降采样目标最长边（大图自动降采样）
+
+
+def detect_align_stars(gray, p):
+    """检测用于对齐的星点。
+
+    返回 (pts (N,2) float32 原图坐标, flux (N,), 降采样因子, 帧级 FWHM)。
+    pts 按亮度（flux）降序，最多 max_stars 个。帧级 FWHM 取最亮若干颗星 FWHM 的
+    中位数并换算回原图像素（口径与 astro_image_filter 一致：半高像素数 → 等效圆
+    直径），供参考帧二级排序与对齐报告使用。注意它是「检测图上的粗估」，不用于
+    科学测光，只用于「同星点数时挑更锐的那一帧」。
+    """
+    h, w = gray.shape
+    factor = 1
+    if max(h, w) > DETECT_MAX_SIDE:
+        factor = int(round(max(h, w) / DETECT_MAX_SIDE))
+        factor = max(1, factor)
+    g = gray if factor == 1 else cv2.resize(
+        gray, (max(1, w // factor), max(1, h // factor)), interpolation=cv2.INTER_AREA)
+
+    g = g.astype(np.float32, copy=False)
+    med = float(np.median(g))
+    mad = float(np.median(np.abs(g - med)))
+    sigma = 1.4826 * mad
+    if not np.isfinite(sigma) or sigma <= 0:
+        sigma = float(g.std()) or 1.0
+    thr = med + float(p["star_sigma"]) * sigma
+
+    mask = (g > thr).astype(np.uint8)
+    if not mask.any():
+        return (np.zeros((0, 2), np.float32), np.zeros(0, np.float32), factor, 0.0)
+
+    num, labels, stats, _cents = cv2.connectedComponentsWithStats(mask, connectivity=8)
+    min_area = int(p["star_min_area"])
+    max_area = int(p["star_max_area"])
+
+    cand = []
+    for i in range(1, num):
+        area = int(stats[i, cv2.CC_STAT_AREA])
+        if area < min_area or area > max_area:
+            continue
+        bw = int(stats[i, cv2.CC_STAT_WIDTH])
+        bh = int(stats[i, cv2.CC_STAT_HEIGHT])
+        long_side, short_side = max(bw, bh), max(1, min(bw, bh))
+        if long_side > 3 * short_side and long_side >= 6:
+            continue                                   # 长条（轨迹 / 边缘）排除
+        cand.append(i)
+
+    # 亮度加权质心（亚像素）+ 单星 FWHM
+    flux, cxs, cys, fwhms = [], [], [], []
+    for i in cand:
+        x0 = int(stats[i, cv2.CC_STAT_LEFT])
+        y0 = int(stats[i, cv2.CC_STAT_TOP])
+        bw = int(stats[i, cv2.CC_STAT_WIDTH])
+        bh = int(stats[i, cv2.CC_STAT_HEIGHT])
+        sub = g[y0:y0 + bh, x0:x0 + bw]
+        m = labels[y0:y0 + bh, x0:x0 + bw] == i
+        wgt = np.where(m, np.clip(sub - thr, 0.0, None), 0.0)
+        s = float(wgt.sum())
+        if s <= 0:
+            continue
+        yy, xx = np.mgrid[y0:y0 + bh, x0:x0 + bw]
+        cxs.append(float((wgt * xx).sum() / s))
+        cys.append(float((wgt * yy).sum() / s))
+        flux.append(s)
+        vals = sub[m]
+        pk = float(vals.max()) if vals.size else 0.0
+        n_half = int(np.count_nonzero(vals >= 0.5 * pk)) if pk > 0 else 0
+        fwhms.append(2.0 * math.sqrt(n_half / math.pi) if n_half > 0 else 1.0)
+
+    if not flux:
+        return (np.zeros((0, 2), np.float32), np.zeros(0, np.float32), factor, 0.0)
+
+    flux = np.asarray(flux, np.float32)
+    pts = np.stack([np.asarray(cxs, np.float32), np.asarray(cys, np.float32)], axis=1)
+    order = np.argsort(-flux)[: int(p["max_stars"])]
+    pts, flux = pts[order], flux[order]
+    fw = np.asarray(fwhms, np.float32)[order]
+    n_top = int(min(20, fw.size))
+    fwhm_med = float(np.median(fw[:n_top])) * float(factor) if n_top else 0.0
+    if factor != 1:
+        pts = pts * float(factor)                      # 回到原图坐标系
+    return pts, flux, factor, fwhm_med
+
+
+# --------------------------------------------------------------------------- #
+# 三角形描述子匹配（对平移/旋转/缩放均不变）
+# --------------------------------------------------------------------------- #
+
+def _pairwise_dist(pts):
+    diff = pts[:, None, :] - pts[None, :, :]
+    return np.sqrt((diff * diff).sum(axis=-1))
+
+
+def build_triangles(pts, p):
+    """构建三角形描述子。
+
+    返回 (tris (T,3) int32 顶点索引, desc (T,2) float32 形状描述子)。
+    顶点顺序按「对角边由短到长」稳定排列，保证两帧间匹配时顶点一一对应。
+    """
+    n = len(pts)
+    if n < 3:
+        return np.zeros((0, 3), np.int32), np.zeros((0, 2), np.float32)
+
+    dist = _pairwise_dist(pts)
+    nb = int(p["neighbor_stars"])
+    nb = max(2, min(nb, n - 1))
+    near = np.argsort(dist, axis=1)[:, 1:nb + 1]
+
+    tri_set = set()
+    for i in range(n):
+        js = near[i]
+        for a in range(len(js)):
+            for b in range(a + 1, len(js)):
+                t = tuple(sorted((i, int(js[a]), int(js[b]))))
+                tri_set.add(t)
+
+    rows = []
+    for (i, j, k) in tri_set:
+        dij = float(dist[i, j])
+        djk = float(dist[j, k])
+        dik = float(dist[i, k])
+        # 每个顶点的"对边"：i→djk, j→dik, k→dij
+        opp = sorted(((djk, i), (dik, j), (dij, k)))
+        long_side = opp[2][0]
+        if long_side <= 0:
+            continue
+        # 对边最短的顶点在前；描述子 = (中边/长边, 短边/长边)
+        order = (opp[0][1], opp[1][1], opp[2][1])
+        rows.append((order[0], order[1], order[2],
+                     opp[1][0] / long_side, opp[0][0] / long_side, long_side))
+
+    if not rows:
+        return np.zeros((0, 3), np.int32), np.zeros((0, 2), np.float32)
+
+    rows.sort(key=lambda r: -r[5])                     # 大三角形优先（唯一性强）
+    max_tris = int(p["max_tris"])
+    rows = rows[:max(16, max_tris)]
+    tris = np.asarray([r[:3] for r in rows], np.int32)
+    desc = np.asarray([[r[3], r[4]] for r in rows], np.float32)
+    return tris, desc
+
+
+def match_by_triangles(ref_tris, ref_desc, img_tris, img_desc, tol):
+    """按形状描述子匹配三角形并投票，返回候选点对 (ref_idx, img_idx, votes)。"""
+    if len(ref_tris) == 0 or len(img_tris) == 0:
+        return []
+    d2 = ((ref_desc[:, None, :] - img_desc[None, :, :]) ** 2).sum(axis=-1)
+    hit = np.argwhere(d2 <= float(tol) ** 2)
+    if len(hit) == 0:
+        return []
+    votes = {}
+    for ta, tb in hit:
+        rt = ref_tris[ta]
+        it = img_tris[tb]
+        for c in range(3):
+            key = (int(rt[c]), int(it[c]))
+            votes[key] = votes.get(key, 0) + 1
+    return [(k[0], k[1], v) for k, v in votes.items()]
+
+
+VERIFY_FACTOR = 4                # 对齐校验所用降采样倍数
+
+
+def highpass_small(gray, factor=VERIFY_FACTOR):
+    """降采样 + 高通滤波：突出星点结构，供对齐结果校验使用。"""
+    h, w = gray.shape[:2]
+    small = cv2.resize(gray.astype(np.float32, copy=False),
+                       (max(8, w // factor), max(8, h // factor)),
+                       interpolation=cv2.INTER_AREA)
+    return small - cv2.GaussianBlur(small, (0, 0), 2.0)
+
+
+def ncc_small(M, ref_small, img_small, factor=VERIFY_FACTOR, min_overlap=1500):
+    """把 img 小图按 M 变换到 ref 小图坐标系，返回 (NCC, 重叠像素数)。
+
+    NCC 是判定「对齐是否真的正确」的客观依据：同一天区、对齐无误时通常 > 0.8；
+    对错天区或错误变换时接近 0。
+    """
+    if ref_small is None or img_small is None:
+        return 0.0, 0
+    Ms = np.asarray(M, np.float64).copy()
+    Ms[0, 2] /= float(factor)
+    Ms[1, 2] /= float(factor)
+    h, w = ref_small.shape[:2]
+    warped = cv2.warpAffine(img_small, Ms, (w, h), flags=cv2.INTER_LINEAR,
+                            borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
+    ones = cv2.warpAffine(np.ones_like(img_small), Ms, (w, h), flags=cv2.INTER_NEAREST,
+                          borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
+    mask = ones > 0.9
+    n_ov = int(mask.sum())
+    if n_ov < min_overlap:
+        return 0.0, n_ov
+    a = ref_small[mask]
+    b = warped[mask]
+    a = a - float(a.mean())
+    b = b - float(b.mean())
+    denom = float(np.sqrt(float((a * a).sum()) * float((b * b).sum())))
+    if denom <= 0 or not np.isfinite(denom):
+        return 0.0, n_ov
+    return float((a * b).sum() / denom), n_ov
+
+
+def solve_pair(ref_pts, ref_small, img_pts, img_small, p):
+    """求把 img 帧映射到 ref 帧坐标系的变换，并用 NCC 客观校验。
+
+    候选来源（全部交给 NCC 挑选）：
+      a) 星点三角形匹配 → RANSAC 相似变换（附 scale / 旋转合理性校验）
+      b) 相位相关纯平移（正负两个方向各作一候选）
+    只有 NCC 达到 min_ncc 才判定对齐成功——避免「凑够内点的错误变换」污染堆栈。
+
+    返回 dict：{ok, M, pairs, rms, ncc, overlap, method, note}
+    """
+    cands = []
+    notes = []
+    mode = p["align_mode"]
+
+    # a) 星点匹配 + RANSAC 相似变换
+    if len(ref_pts) >= 4 and len(img_pts) >= 4:
+        rt, rd = build_triangles(ref_pts, p)
+        it, idd = build_triangles(img_pts, p)
+        votes = match_by_triangles(rt, rd, it, idd, p["match_tol"])
+        if votes:
+            votes.sort(key=lambda x: -x[2])
+            votes = votes[: int(p["ransac_cand_max"])]
+            src = np.asarray([img_pts[ii] for _, ii, _ in votes], np.float64)
+            dst = np.asarray([ref_pts[ri] for ri, _, _ in votes], np.float64)
+            M, inl = cv2.estimateAffinePartial2D(
+                src, dst, method=cv2.RANSAC, ransacReprojThreshold=float(p["ransac_px"]),
+                maxIters=8000, confidence=0.999, refineIters=20)
+            if M is None:
+                notes.append("RANSAC 未收敛")
+            else:
+                inl = (np.asarray(inl).ravel().astype(bool) if inl is not None
+                       else np.zeros(len(src), bool))
+                n_in = int(inl.sum())
+                a, b = float(M[0, 0]), float(M[1, 0])
+                scale = float(np.hypot(a, b))
+                rot = abs(float(np.degrees(np.arctan2(b, a))))
+                if n_in < int(p["min_pairs"]):
+                    notes.append("内点不足（%d）" % n_in)
+                elif not (p["scale_min"] <= scale <= p["scale_max"]):
+                    notes.append("缩放异常（%.3f）" % scale)
+                elif rot > float(p["max_rot_deg"]):
+                    notes.append("旋转异常（%.2f°）" % rot)
+                else:
+                    if mode == "translation":
+                        disp = dst[inl] - src[inl]
+                        M = np.array([[1.0, 0.0, float(np.median(disp[:, 0]))],
+                                      [0.0, 1.0, float(np.median(disp[:, 1]))]], np.float64)
+                    proj = np.hstack([src[inl], np.ones((n_in, 1))]) @ M.T
+                    rms = float(np.sqrt(np.mean(np.sum((proj - dst[inl]) ** 2, axis=1))))
+                    cands.append(("相似变换" if mode == "similarity" else "纯平移",
+                                  M, n_in, rms))
+        else:
+            notes.append("三角形无匹配")
+
+    # b) 相位相关（纯平移），两个符号方向都作为候选，由 NCC 定夺
+    if ref_small is not None and img_small is not None:
+        try:
+            (dxs, dys), resp = cv2.phaseCorrelate(np.asarray(ref_small, np.float32),
+                                                  np.asarray(img_small, np.float32))
+            if np.isfinite(dxs) and np.isfinite(dys):
+                sx, sy = float(dxs) * VERIFY_FACTOR, float(dys) * VERIFY_FACTOR
+                cands.append(("相位相关(纯平移)",
+                              np.array([[1.0, 0.0, -sx], [0.0, 1.0, -sy]], np.float64),
+                              0, float("nan")))
+                cands.append(("相位相关(纯平移)",
+                              np.array([[1.0, 0.0, sx], [0.0, 1.0, sy]], np.float64),
+                              0, float("nan")))
+                notes.append("相位相关响应 %.3f" % float(resp))
+        except Exception as exc:
+            notes.append("相位相关失败(%s)" % exc)
+
+    out = {"ok": False, "M": None, "pairs": 0, "rms": float("nan"), "ncc": 0.0,
+           "overlap": 0, "method": "-", "note": ""}
+    if not cands:
+        out["note"] = "；".join(notes) or "无候选变换"
+        return out
+
+    best = None
+    for method, M, n_in, rms in cands:
+        ncc, ov = ncc_small(M, ref_small, img_small)
+        if best is None or ncc > best[4]:
+            best = (method, M, n_in, rms, ncc, ov)
+
+    method, M, n_in, rms, ncc, ov = best
+    out.update(M=M, pairs=n_in, rms=rms, ncc=ncc, overlap=ov, method=method)
+    if ncc >= float(p["min_ncc"]):
+        out["ok"] = True
+        out["note"] = "NCC %.3f" % ncc
+    else:
+        out["note"] = "对齐校验未通过（NCC %.3f，重叠 %d）；%s" % (ncc, ov, "；".join(notes))
+    return out
+
+
+def _matrix_bbox(M, W, H):
+    """把 W×H 画幅四角经 2x3 变换 M 投影后，返回轴对齐包围盒 (x0, y0, x1, y1)。"""
+    M = np.asarray(M, np.float64)
+    corners = np.array([[0.0, 0.0], [W, 0.0], [W, H], [0.0, H]], np.float64)
+    dst = corners @ M[:, :2].T + M[:, 2]
+    return (float(dst[:, 0].min()), float(dst[:, 1].min()),
+            float(dst[:, 0].max()), float(dst[:, 1].max()))
+
+
+def split_segments(star_pts, smalls, p, log=None, W=0, H=0):
+    """把帧序列切成若干「指向段」，返回按时间顺序排列的帧索引列表的列表。
+
+    判据（两级）：
+      ① 相邻两帧能通过 solve_pair（含 NCC 客观校验）判为对齐成功；
+      ② 段内公共交集约束：把新帧按累积变换投到段首坐标系后，与该段已有的公共交集
+         求交；若交集宽或高低于原图的 seg_min_frac（默认 0.5），即使相邻两帧能对齐
+         也在此切开。
+    只判 ① 会漏掉「单帧位移不大、但持续累积」的情况：例如某帧只跳 1200px、与上一帧
+    仍有 956px 重叠（能通过 ①），可段内全体帧的公共交集已被压到 443px
+    （443/2160 ≈ 20%），成品会变成细长条。段内所有帧共享同一片天区，可互相堆栈；
+    段间视场不重叠，不能合并堆栈。seg_min_frac=0 时退化为只判 ①（旧行为）。
+    """
+    n = len(star_pts)
+    if n == 0:
+        return []
+    frac = float(p.get("seg_min_frac", 0.0) or 0.0)
+    use_box = bool(frac > 0.0 and W > 0 and H > 0)
+    segs, cur = [], [0]
+    acc = np.eye(3)                              # 段首 → 当前帧的累积变换
+    box = (0.0, 0.0, float(W), float(H))         # 段内公共交集（段首坐标系）
+    for i in range(n - 1):
+        ok = False
+        M_rel = None
+        if (smalls[i] is not None and smalls[i + 1] is not None
+                and len(star_pts[i]) >= 4 and len(star_pts[i + 1]) >= 4):
+            try:
+                info = solve_pair(star_pts[i], smalls[i],
+                                  star_pts[i + 1], smalls[i + 1], p)
+                ok = bool(info["ok"])
+                M_rel = info.get("M")
+            except Exception:
+                ok = False
+        new_acc, new_box, why = None, None, "相邻帧无法对齐"
+        if ok and use_box and M_rel is not None:
+            try:
+                new_acc = (acc @ np.vstack([np.asarray(M_rel, np.float64), [0, 0, 1]]))[:2]
+                bx = _matrix_bbox(new_acc, W, H)
+                nb = (max(box[0], bx[0]), max(box[1], bx[1]),
+                      min(box[2], bx[2]), min(box[3], bx[3]))
+                if (nb[2] - nb[0]) < frac * W or (nb[3] - nb[1]) < frac * H:
+                    why = ("段内公共交集将缩到 %dx%d，低于原图 %.0f%%"
+                           % (max(0, int(round(nb[2] - nb[0]))),
+                              max(0, int(round(nb[3] - nb[1]))), frac * 100.0))
+                    ok = False
+                else:
+                    new_box = nb
+            except Exception:
+                new_acc, new_box = None, None
+        if ok:
+            cur.append(i + 1)
+            if new_acc is not None:
+                acc, box = new_acc, new_box
+        else:
+            segs.append(cur)
+            cur = [i + 1]
+            acc, box = np.eye(3), (0.0, 0.0, float(W), float(H))
+            if log:
+                log("段边界：%d 帧之后（%s）" % (i + 1, why))
+    segs.append(cur)
+    return segs
+
+
+
+# --------------------------------------------------------------------------- #
+# 变换应用
+# --------------------------------------------------------------------------- #
+
+
+def valid_mask_for(M, out_hw):
+    ones = np.ones((out_hw[0], out_hw[1], 1), np.float32)
+    warped = cv2.warpAffine(ones, M, (out_hw[1], out_hw[0]),
+                            flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT,
+                            borderValue=0.0)
+    if warped.ndim == 3:
+        warped = warped[:, :, 0]
+    return warped > 0.999
+
+
+# --------------------------------------------------------------------------- #
+# 堆栈合成
+# --------------------------------------------------------------------------- #
+
+def _axis_range(a, b, lo, hi):
+    """求 {x | lo <= a*x + b <= hi} 的 x 区间（a 为标量或数组，b 同形状）。
+
+    返回 (xl, xr)，空区间时 xl > xr。a == 0（该方向与 x 无关）时按 b 是否落在
+    [lo, hi] 内取 (-inf, +inf) 或空区间。v1.18.0：max 画幅逐帧有效区的解析求解。
+    """
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t0 = (lo - b) / a
+        t1 = (hi - b) / a
+    xl = np.minimum(t0, t1)
+    xr = np.maximum(t0, t1)
+    if np.any(np.asarray(a) == 0.0):
+        flat = (np.asarray(a) == 0.0)
+        inside = (b >= lo) & (b <= hi)
+        xl = np.where(flat, np.where(inside, -np.inf, np.inf), xl)
+        xr = np.where(flat, np.where(inside, np.inf, -np.inf), xr)
+    return xl, xr
+
+
+def valid_cols_in_band(M, ox, oy, ow, oh, W, H, slack=0.25):
+    """v1.18.0：max 画幅下求本带每一行内「被源帧真实覆盖」的 x 区间 [xl, xr]（闭区间）。
+
+    与 valid_mask_for 同口径 —— 把输出像素反投影回源图，最近邻采样点落在源图内
+    （0..W-1 / 0..H-1）即算覆盖 —— 但按行解析求解一维区间，成本 O(oh)，不必为每个
+    内存分带都重复 warp 一整张掩码图（3840 行 × 964 帧全量 warp 约 15s，且掩码无法
+    跨带复用：逐帧整幅掩码缓存需要 GB 级内存）。slack 给边界留 0.25px 余量，用于吸收
+    warpAffine 内部定点运算的精度差：宁可多留一列越界 0（实测残留 0.01%），也绝不把
+    真实覆盖列误判为无效（误判会把该帧在该像素整体剔除，极端情况下产生孤立黑点）。
+
+    实测（与 valid_mask_for 整幅真值对照 13 个相似/纯平移变换）：漏判 0 像素，残留
+    0.013%；slack=0 时残留可降至 4 像素。
+
+    返回 (xl, xr) 两个长度 oh 的 float64 数组，单位为输出画幅列号；某行为空区间时
+    xl > xr（该行在本带内没有任何源像素覆盖）。
+    """
+    Minv = cv2.invertAffineTransform(np.asarray(M, np.float64))
+    yy = np.arange(oy, oy + oh, dtype=np.float64)
+    # 输出像素 (x, y) 反投影到源图：u = Minv[0,0]*x + (Minv[0,1]*y + Minv[0,2])
+    bx = Minv[0, 1] * yy + Minv[0, 2]
+    by = Minv[1, 1] * yy + Minv[1, 2]
+    xl_u, xr_u = _axis_range(Minv[0, 0], bx, -0.5 - slack, (W - 0.5) + slack)
+    xl_v, xr_v = _axis_range(Minv[1, 0], by, -0.5 - slack, (H - 0.5) + slack)
+    xl = np.maximum(xl_u, xl_v)
+    xr = np.minimum(xr_u, xr_v)
+    return np.maximum(xl, float(ox)), np.minimum(xr, float(ox + ow - 1))
+
+
+def combine_band(data, mode, kappa, iters):
+    """对一叠同尺寸切片做合成（data: (n, h, w) float32，无效像素为 NaN）。
+
+    - mean   ：均值
+    - median ：中位数
+    - kappa  ：迭代 Kappa-Sigma 均值（默认），剔除离群像素后取均值
+    全帧无效的像素返回 0。
+    """
+    finite = np.isfinite(data)
+    any_valid = finite.any(axis=0)
+    if mode == "mean":
+        out = np.nanmean(data, axis=0, dtype=np.float32)
+    elif mode == "median":
+        out = np.nanmedian(data, axis=0)
+    else:
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)   # 全 NaN 切片属正常情形
+            masked = np.where(finite, data, np.nan)
+            mu = np.nanmean(masked, axis=0, dtype=np.float32)
+            for _ in range(int(iters)):
+                dev = data - mu
+                var = np.nanmean(np.where(finite & np.isfinite(dev), dev * dev, np.nan),
+                                 axis=0, dtype=np.float32)
+                sd = np.sqrt(var)
+                with np.errstate(invalid="ignore"):
+                    keep = finite & (data >= mu - kappa * sd) & (data <= mu + kappa * sd)
+                # 标准差为 0 或某像素全被剔除时，保留上一轮结果
+                cnt = keep.sum(axis=0)
+                good = cnt > 0
+                new_mu = np.nanmean(np.where(keep, data, np.nan), axis=0, dtype=np.float32)
+                mu = np.where(good & np.isfinite(new_mu), new_mu, mu)
+        out = mu
+    out = np.asarray(out, np.float32)
+    out = np.where(any_valid & np.isfinite(out), out, 0.0)
+    return out
+
+
+def _sky_robust_level(vals):
+    """v1.19.0：sigma-clipped 中位数 —— 稳健估计一帧的天光背景水平（ADU）。
+
+    先用中位数起步（对亮星 / 星云结构天然不敏感），再按 MAD 稳健 σ（1.4826×MAD）
+    迭代裁掉两侧尾部，避免少量亮星或大尺度结构把背景估计抬上去。样本为空返回 None。
+    """
+    v = np.asarray(vals, np.float64).ravel()
+    v = v[np.isfinite(v)]
+    if v.size == 0:
+        return None
+    med = float(np.median(v))
+    for _ in range(3):
+        sd = _sigma_robust(v)
+        if not np.isfinite(sd) or sd <= 0.0:
+            break
+        keep = (v >= med - 3.0 * sd) & (v <= med + 3.0 * sd)
+        if keep.all() or int(keep.sum()) < min(1024, v.size):
+            break
+        v = v[keep]
+        med = float(np.median(v))
+    return med
+
+
+SKY_NORM_WIN_ROWS = 256           # 天光估计窗口高度（取画幅中心，行）
+
+
+def _estimate_sky_shifts(sources, aligns, x0, y0, cw, ch, W, H, C, p, log=None):
+    """v1.19.0：为每帧估计天光水平，返回归一到统一基准的加性平移量 (n, C) float32。
+
+    估计在画幅中心窗口（min(ch, SKY_NORM_WIN_ROWS) 行）内完成，只 warp 一次、常量在
+    全画幅一致 —— 若改成「每个内存分带各估一次」，带间会因天光梯度（含光害梯度）出现
+    亮度台阶。窗口内先用 valid_cols_in_band 掩掉源图边界外的像素（warp 越界填的 0 不
+    参与统计），再逐通道做 sigma-clipped 中位数。
+
+    基准取全体帧估计值的逐通道中位数（比取某一张参考帧稳健）；平移量 = 基准 - 本帧。
+    某帧窗口内无有效像素（极端位移 / warp 失败）时其平移量记 0，不做无依据的平移。
+    只做加法、不做乘性缩放：目标相对背景的通量不变。
+    """
+    wh = int(min(ch, SKY_NORM_WIN_ROWS))
+    yc = int(max(0, (ch - wh) // 2))
+    xx = np.arange(cw, dtype=np.float64)[None, :]
+    est = np.full((len(aligns), C), np.nan, np.float64)
+    for k, (i, M) in enumerate(aligns):
+        try:
+            sub = warp_band(sources[i], M, x0, y0 + yc, cw, wh, W, H, C, p)
+        except Exception as exc:
+            if log:
+                log("天光估计：第 %d 帧中心窗口 warp 失败，该帧不做平移（%s）"
+                    % (i + 1, exc))
+            continue
+        xl, xr = valid_cols_in_band(M, x0, y0 + yc, cw, wh, W, H)
+        m = (xx >= xl[:, None]) & (xx <= xr[:, None])
+        sub = np.where(m[:, :, None], sub, np.nan)
+        for c in range(C):
+            lv = _sky_robust_level(sub[:, :, c])
+            if lv is not None:
+                est[k, c] = lv
+    est = np.where(np.isfinite(est) & (est > 0.0), est, np.nan)
+    base = np.nanmedian(est, axis=0)
+    base = np.where(np.isfinite(base), base, 0.0)
+    shift = np.where(np.isfinite(base[None, :] - est),
+                     base[None, :] - est, 0.0).astype(np.float32)
+    if log:
+        n_ok = int(np.isfinite(est[:, 0]).sum())
+        log("天光归一化：%d/%d 帧完成估计 ｜ 基准 %s ADU ｜ 逐通道平移量 %s .. %s"
+            % (n_ok, len(aligns),
+               " / ".join("%.1f" % b for b in base),
+               " / ".join("%+.1f" % s for s in shift.min(axis=0)),
+               " / ".join("%+.1f" % s for s in shift.max(axis=0))))
+    return shift, base
+
+
+def _band_height(n_frames, width, channels, budget_mb):
+    """按内存预算推算分带高度（每带同时驻留 ~6 份临时数组）。"""
+    bytes_per_row = max(1, n_frames * width * channels * 4)
+    rows = int((budget_mb * 1024 * 1024) / (bytes_per_row * 6))
+    return max(16, min(512, rows))
+
+
+# --------------------------------------------------------------------------- #
+# 输出
+# --------------------------------------------------------------------------- #
+
+def _pct_sample(flat, cap=4_000_000):
+    """算分位数前先抽样：大图直接 percentile 太慢。"""
+    if flat.size > cap:
+        step = flat.size // cap + 1
+        flat = flat[::step]
+    return flat
+
+
+def _sigma_robust(v):
+    """稳健噪声 σ：1.4826 × MAD。
+
+    深空图的大尺度结构（星云 / 亮星 / 天光梯度）会把普通标准差抬得很高，直接用
+    std 会把黑点压到负数、预览整体发灰。MAD（中位绝对偏差）只看像素相对中位的
+    散布，对亮目标和梯度不敏感，能真实反映背景噪声水平。
+    """
+    v = np.asarray(v)
+    med = float(np.median(v))
+    mad = float(np.median(np.abs(v - med)))
+    return 1.4826 * mad
+
+
+def _channel_black(hwc, lo_pct, lo_mode="pct", lo_sigma=2.8):
+    """各通道背景黑点。
+
+    两种口径（v1.15）：
+      pct        —— 低分位（历史口径，lo_pct 生效）；
+      auto_sigma —— 通道中位数 - lo_sigma × 稳健噪声 σ（1.4826×MAD，方案 D）：
+                    黑点跟着背景噪声自适应，背景不再发灰、对比更干净。用稳健 σ 而非
+                    普通 std，避免亮星 / 星云 / 天光梯度把黑点压得过低。统计时保留
+                    全部像素（含边缘压框暗区，按要求不剔除），逐通道各算各的，
+                    只去色偏、不动色比。
+    天光 / LP 滤镜造成的整幅色偏就体现在这里。
+    """
+    auto = str(lo_mode) == "auto_sigma"
+    out = []
+    for c in range(hwc.shape[2]):
+        v = hwc[:, :, c]
+        v = v[np.isfinite(v)]
+        if not v.size:
+            out.append(0.0)
+            continue
+        s = _pct_sample(v)
+        if auto:
+            out.append(float(np.median(s)
+                             - float(lo_sigma) * _sigma_robust(s)))
+        else:
+            out.append(float(np.percentile(s, lo_pct)))
+    return out
+
+
+def stretch_to_8bit(hwc, lo_pct, hi_pct, asinh_k, neutralize=True, gain=1.0,
+                    lo_mode="pct", lo_sigma=2.8):
+    """百分位 + asinh 拉伸到 8bit。
+
+    neutralize=True 且数据为彩色时：先按各通道自身的低分位黑点平移（背景中性化），
+    再用统一白点拉伸——只去色偏，不逐通道单独拉伸，所以星云 / 星点的通道比例
+    原样保留。天光被 LP 滤镜染成某色时，这一步把预览拉回中性，避免把「滤镜色偏」
+    误读成「目标本身颜色」。灰度数据该参数无效。
+
+    gain（v1.14）：线性域亮度增益，在黑点 / 白点归一化之后施加（乘在 0~1 的归一化
+    结果上），1.0 = 不提亮。UI 的 EV 滑块按 gain = 2^EV 换算。
+
+    lo_mode / lo_sigma（v1.15，方案 D）：黑点口径。"auto_sigma" 时黑点＝各通道
+    中位数 - lo_sigma × 稳健噪声 σ（1.4826×MAD，lo_pct 不生效）；"pct" 为历史
+    低分位口径。
+    """
+    d = np.asarray(hwc, np.float32)
+    finite = np.isfinite(d)
+    if not finite.any():
+        return np.zeros(d.shape[:2], np.uint8)
+    color = d.ndim == 3 and d.shape[2] > 1
+    if color and neutralize:
+        d = d.copy()                                   # 不改调用方的原数组
+        his = []
+        for c, lo_c in enumerate(_channel_black(d, lo_pct, lo_mode, lo_sigma)):
+            d[:, :, c] -= lo_c
+            v = d[:, :, c]
+            v = v[np.isfinite(v)]
+            his.append(float(np.percentile(_pct_sample(v), hi_pct)) if v.size else 1.0)
+        lo = 0.0
+        hi = max(his) if his else 1.0                  # 统一白点：亮体色比不被改动
+    else:
+        sample = _pct_sample(d[finite])
+        if str(lo_mode) == "auto_sigma":
+            lo = float(np.median(sample)
+                       - float(lo_sigma) * _sigma_robust(sample))
+        else:
+            lo = float(np.percentile(sample, lo_pct))
+        hi = float(np.percentile(sample, hi_pct))
+    if hi <= lo:
+        hi = lo + 1.0
+    # 亮度增益在归一化之后、clip 之前施加：若提前乘到 d 上，百分位会跟着自适应，
+    # 等于白调。gain>1 提亮、<1 压暗；只影响预览 / PNG，不动 FITS 里的像素。
+    g = float(gain) if gain else 1.0
+    x = np.clip((d - lo) / (hi - lo) * g, 0.0, 1.0)
+    if asinh_k and asinh_k > 0:
+        x = np.arcsinh(x * asinh_k) / np.arcsinh(asinh_k)
+    x = np.where(finite, x, 0.0)
+    if x.ndim == 3 and x.shape[2] > 1:
+        return (x * 255.0 + 0.5).astype(np.uint8)      # RGB
+    return (x[:, :, 0] * 255.0 + 0.5).astype(np.uint8)
+
+
+def read_stack_hwc(path):
+    """读回堆栈成品 FITS，返回 float32 (H, W, C)（纯读取，不写盘）。
+
+    v1.14：GUI「成品预览」的直接数据源——预览改为对已写出的成品 FITS 现场拉伸，
+    调预览参数（亮度 / 白点 / asinh）时不必重跑堆栈，也不需要任何 PNG 文件。
+    BSCALE / BZERO 由 astropy 自动应用；2D 灰度补成单通道；少数「通道在最前」的
+    写法（NAXIS1=C）自动挪到最后一维。
+    """
+    from astropy.io import fits
+    with fits.open(path, memmap=False) as hdul:
+        data = hdul[0].data
+        data = None if data is None else np.asarray(data)
+    if data is None:
+        raise ValueError("FITS 无像素数据：%s" % path)
+    if data.ndim == 2:
+        data = data[:, :, None]
+    elif data.ndim == 3:
+        if data.shape[2] not in (1, 3, 4) and data.shape[0] in (1, 3, 4):
+            data = np.moveaxis(data, 0, -1)
+    elif data.ndim > 3:
+        data = data.reshape(data.shape[0], data.shape[1], -1)
+    return np.ascontiguousarray(data, np.float32)
+
+
+def downsample_hwc(hwc, max_side):
+    """预览用降采样：最长边压到 max_side 以内（整数步进切片，不插值、极快）。
+
+    只用于屏幕显示；成品 FITS 与 PNG 落盘都走全分辨率，不受影响。
+    """
+    if not max_side or max_side <= 0:
+        return hwc
+    h, w = hwc.shape[:2]
+    step = int(math.ceil(float(max(h, w)) / float(max_side)))
+    if step <= 1:
+        return hwc
+    return np.ascontiguousarray(hwc[::step, ::step])
+
+
+def save_fits_stack(path, data, header_extra=None):
+    from astropy.io import fits
+    hdu = fits.PrimaryHDU(np.asarray(data, np.float32))
+    hdr = hdu.header
+    hdr["BZERO"] = 0.0
+    hdr["BSCALE"] = 1.0
+    for k, v in (header_extra or {}).items():
+        try:
+            hdr[k[:8]] = v
+        except Exception:
+            continue
+    hdu.writeto(path, overwrite=True)
+
+
+def save_fits_stack16(path, data, header_extra=None, scale=None):
+    """另存 16 位整数 FITS（BITPIX=16 + BZERO=32768，与 ZWO 相机原始帧同一约定）。
+
+    给 Siril / ZWO ASIFitsView 这类对 16 位整数最友好的查看器用：无符号 16 位 +
+    线性数据，直接可读、可继续在 Siril 里做背景提取 / 拉伸 / 测光。
+
+    标度规则：scale=None 或 0 → 自动。默认不放大（scale=1），即像素值仍是源帧的
+    ADU 标度（天文惯例，便于与单帧同尺度比较、测光结果可比）；只有峰值超过
+    65535 时才按 65535/峰值 等比压缩。绝不引入非线性或逐通道拉伸。
+    """
+    from astropy.io import fits
+    d = np.asarray(data, np.float32)
+    peak = float(np.nanmax(d)) if d.size else 0.0
+    if scale:
+        s = float(scale)
+    elif peak > 65535.0:
+        s = 65535.0 / peak
+    else:
+        s = 1.0
+    arr = np.clip(np.rint(d * s), 0, 65535).astype(np.uint16)
+    hdu = fits.PrimaryHDU(arr)
+    hdr = hdu.header
+    hdr["BZERO"] = 32768.0
+    hdr["BSCALE"] = 1.0
+    hdr["BUNIT"] = "ADU"
+    for k, v in (header_extra or {}).items():
+        try:
+            hdr[k[:8]] = v
+        except Exception:
+            continue
+    hdr["BITDEP"] = 16          # 本文件位深
+    hdr["LINEAR"] = 1           # 线性数据，未做拉伸
+    hdr["ADUSCL"] = float(s)    # 写盘前的等比标度（1=与源帧同 ADU 标度）
+    hdu.writeto(path, overwrite=True)
+
+
+def save_png_preview(path, img8):
+    ok, buf = cv2.imencode(".png", img8 if img8.ndim == 2 else cv2.cvtColor(img8, cv2.COLOR_RGB2BGR))
+    if not ok:
+        raise IOError("PNG 编码失败")
+    with open(path, "wb") as f:
+        f.write(buf.tobytes())
+
+
+# --------------------------------------------------------------------------- #
+# 星点缓存（v1.10）：命中帧跳过读盘与星点检测
+# --------------------------------------------------------------------------- #
+
+STAR_CACHE_VER = "v1"
+
+
+def _star_cache_sig(p):
+    """检测参数签名：任一检测相关参数变化即整体失效（宁可重算，不用错数据）。"""
+    return "|".join([STAR_CACHE_VER, __version__,
+                     "%.3f" % float(p["star_sigma"]), str(int(p["star_min_area"])),
+                     str(int(p["star_max_area"])), str(int(p["max_stars"])),
+                     "1" if p["debayer"] else "0", str(p["bayer_pattern"])])
+
+
+def _frame_key(path):
+    """帧指纹：文件名 + 字节数 + 修改时间；源帧被替换 / 重导过即不再命中。"""
+    try:
+        st = os.stat(path)
+        return "%s|%d|%d" % (os.path.basename(path), int(st.st_size), int(st.st_mtime))
+    except OSError:
+        return os.path.basename(path)
+
+
+PROCESS_SUBDIR = "process_files"      # 过程文件子目录名（v1.13：默认落在源帧文件夹下）
+
+
+def process_dir(p, files):
+    """过程文件（星点缓存 / 对齐数据 / 对齐报告）的落点。
+
+    v1.13：默认落「源帧文件夹\process_files」子目录（不再散落在源帧根目录，便于
+    整目录打包 / 删除）；process_dir 参数填了就直接用该目录（不再套子目录）。
+    一律不跟随 out_dir，二次运行就地命中（缓存复用 / 矩阵复用），不会散到别处。
+    """
+    d = str(p.get("process_dir") or "").strip()
+    if d:
+        return os.path.abspath(os.path.expanduser(d))
+    if files:
+        return os.path.join(os.path.dirname(os.path.abspath(files[0])), PROCESS_SUBDIR)
+    base = os.path.abspath(p["out_dir"]) if p["out_dir"] else os.getcwd()
+    return os.path.join(base, PROCESS_SUBDIR)
+
+
+def process_file(p, files, name):
+    """解析过程文件路径：只给文件名（不含目录部分）时落在过程文件目录。"""
+    name = str(name or "").strip()
+    if not name or os.path.isabs(name) or os.path.dirname(name):
+        return name
+    return os.path.join(process_dir(p, files), name)
+
+
+def clean_process_files(p, files, results=None, log=None):
+    """删除本次运行写出的过程文件（星点缓存 / 对齐数据 CSV / 对齐报告 CSV）。
+
+    clean_process=True 时由引擎在整批结束后调用：只逐条删已知路径（缺失即跳过），
+    绝不做目录通配扫描，因此不会误伤用户的其它文件；删完后若过程目录已空，一并
+    移除这个空目录（只删空目录）。成品 FITS / PNG 不在清理范围内。
+    返回删除的文件数。
+    """
+    def _log(msg):
+        if log:
+            try:
+                log(msg)
+            except Exception:
+                pass
+
+    targets = []
+    if p.get("star_cache"):
+        targets.append(star_cache_path(p, files))
+    for r in (results or []):
+        for k in ("out_reg", "out_report"):
+            v = str((r or {}).get(k) or "")
+            if v:
+                targets.append(v)
+
+    seen, n = set(), 0
+    for path in targets:
+        ap_ = os.path.abspath(path)
+        if ap_ in seen:
+            continue
+        seen.add(ap_)
+        try:
+            if os.path.isfile(ap_):
+                os.remove(ap_)
+                n += 1
+                _log("已清理过程文件：%s" % ap_)
+        except OSError as exc:
+            _log("过程文件清理失败（%s）：%s" % (os.path.basename(ap_), exc))
+    for d in sorted({os.path.dirname(x) for x in seen}):
+        try:
+            if os.path.isdir(d) and not os.listdir(d):
+                os.rmdir(d)
+                _log("已移除空的过程文件目录：%s" % d)
+        except OSError:
+            pass
+    if n == 0:
+        _log("过程文件清理：本次没有可清理的过程文件（成品不受影响）")
+    return n
+
+
+def star_cache_path(p, files):
+    pth = str(p.get("star_cache_path") or "").strip()
+    if pth:
+        return pth
+    return os.path.join(process_dir(p, files), "%s_星点缓存.npz" % p["out_prefix"])
+
+
+def load_star_cache(p, files, geom=None, log=None):
+    """读星点缓存 → {帧指纹: (pts, flux, fwhm, small)}。
+
+    文件缺失 / 参数签名不符 / 帧几何不符 → 返回 {}（调用方老老实实重算）。
+    只取本次参与堆栈的帧，避免无关帧白占内存。
+    """
+    path = star_cache_path(p, files)
+    if not os.path.isfile(path):
+        return {}
+    want = set(_frame_key(f) for f in files)
+    try:
+        with np.load(path, allow_pickle=False) as z:
+            if str(z["sig"]) != _star_cache_sig(p):
+                if log:
+                    log("星点缓存：检测参数已改动，缓存作废并重算（%s）"
+                        % os.path.basename(path))
+                return {}
+            if geom is not None:
+                g = json.loads(str(z["geom"]))
+                got = (int(g.get("H", 0)), int(g.get("W", 0)), int(g.get("C", 0)),
+                       str(g.get("layout", "")), str(g.get("bayer", "")))
+                if got != tuple(geom):
+                    if log:
+                        log("星点缓存：帧几何与本次不一致，缓存作废并重算")
+                    return {}
+            out = {}
+            for i, k in enumerate(str(x) for x in z["keys"].tolist()):
+                if k not in want:
+                    continue
+                out[k] = (z["pts_%d" % i], z["flux_%d" % i],
+                          float(z["fwhm_%d" % i]), z["small_%d" % i])
+        if log and out:
+            log("星点缓存：命中 %d/%d 帧（跳过读盘与星点检测）" % (len(out), len(files)))
+        return out
+    except Exception as exc:
+        if log:
+            log("星点缓存不可用（%s），已忽略并重算" % exc)
+        return {}
+
+
+def save_star_cache(p, files, geom, entries, log=None):
+    """把 entries（帧指纹 → 数据）并入缓存文件（同指纹项覆盖后整体重写）。
+
+    用未压缩 npz：写入快、读取免解压（单帧约 0.5MB：星点 + 高通小图）。写盘经
+    临时文件 + 原子替换，中途中断不会留下半个坏缓存。
+    """
+    if not entries:
+        return ""
+    path = star_cache_path(p, files)
+    try:
+        merged = load_star_cache(p, files, geom=geom)
+        merged.update(entries)
+        keys = sorted(merged.keys())
+        arrs = {"sig": np.array(_star_cache_sig(p)),
+                "geom": np.array(json.dumps({"H": geom[0], "W": geom[1], "C": geom[2],
+                                             "layout": geom[3], "bayer": geom[4]})),
+                "keys": np.array(keys)}
+        for i, k in enumerate(keys):
+            pts, flux, fw, small = merged[k]
+            arrs["pts_%d" % i] = np.asarray(pts, np.float32)
+            arrs["flux_%d" % i] = np.asarray(flux, np.float32)
+            arrs["fwhm_%d" % i] = np.float32(fw)
+            arrs["small_%d" % i] = np.asarray(small, np.float32)
+        tmp = path + ".part.npz"
+        os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
+        np.savez(tmp, **arrs)
+        os.replace(tmp, path)
+        if log:
+            log("星点缓存：已写入 %d 帧（%s，%.1f MB）"
+                % (len(keys), os.path.basename(path),
+                   os.path.getsize(path) / 1048576.0))
+        return path
+    except Exception as exc:
+        if log:
+            log("星点缓存写入失败（%s），已跳过（不影响本次堆栈）" % exc)
+        return ""
+
+
+# --------------------------------------------------------------------------- #
+# 对齐数据（每帧变换矩阵）落盘 / 复用（v1.10）：与对齐报告共用一套 CSV
+# --------------------------------------------------------------------------- #
+
+REG_COLS = ["文件", "段号", "状态", "星点数", "FWHM", "匹配对数", "残差RMS", "NCC",
+            "dx", "dy", "旋转deg", "缩放", "M00", "M01", "M02", "M10", "M11", "M12",
+            "方法", "备注"]
+
+
+def write_reg_csv(path, files, ref_i, rows, geom, seg_no=1, log=None):
+    """把对齐数据（每帧 2x3 变换矩阵 + 统计）写成 CSV。
+
+    首行是 "# meta=..." 注释（记参考帧、几何、段号），供 reg_in 复用；其余为
+    REG_COLS 各列。矩阵列为空表示该帧对齐失败（无矩阵可复用）。
+    """
+    meta = {"ref": os.path.basename(files[ref_i]) if files else "",
+            "ref_index": int(ref_i) + 1, "H": int(geom[0]), "W": int(geom[1]),
+            "C": int(geom[2]), "layout": str(geom[3]), "bayer": str(geom[4] or ""),
+            "seg_no": int(seg_no), "software": "AstroStack %s" % __version__}
+
+    def _num(v, fmt, dflt=""):
+        try:
+            v = float(v)
+        except (TypeError, ValueError):
+            return dflt
+        return fmt % v if np.isfinite(v) else dflt
+
+    os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
+    with open(path, "w", encoding="utf-8-sig", newline="") as f:
+        f.write("# meta=%s\n" % json.dumps(meta, ensure_ascii=False))
+        f.write(",".join(REG_COLS) + "\n")
+        for r in rows:
+            M = r.get("M")
+            # 矩阵按 12 位有效数字落盘：8 位小数会让复用路径与首跑出现约
+            # 1e-8 像素的矩阵差，warp 插值边界随之抖动、成品无法逐像素复现
+            m6 = ["", "", "", "", "", ""] if M is None else [
+                "%.12g" % float(M[a, b]) for a, b in
+                ((0, 0), (0, 1), (0, 2), (1, 0), (1, 1), (1, 2))]
+            vals = [str(r["file"]), str(int(r.get("seg", 1))), str(r.get("status", "")),
+                    str(int(r.get("stars", 0))), _num(r.get("fwhm", 0.0), "%.2f"),
+                    str(int(r.get("pairs", 0))), _num(r.get("rms"), "%.3f"),
+                    _num(r.get("ncc", 0.0), "%.3f"),
+                    _num(r.get("dx"), "%.2f"), _num(r.get("dy"), "%.2f"),
+                    _num(r.get("rot"), "%.2f"), _num(r.get("scale"), "%.5f")] + m6 + \
+                [str(r.get("method", "")), str(r.get("note", "")).replace(",", "；")]
+            f.write(",".join(vals) + "\n")
+    if log:
+        log("已写出对齐数据：%s（%d 帧）" % (path, len(rows)))
+    return path
+
+
+def load_reg_csv(path):
+    """读对齐数据 CSV → (rows_by_name, meta, err)；err 非空表示整体不可用。"""
+    if not os.path.isfile(path):
+        return {}, {}, "文件不存在：%s" % path
+    meta, out = {}, {}
+    try:
+        with open(path, "r", encoding="utf-8-sig", newline="") as f:
+            lines = f.readlines()
+        body = []
+        for ln in lines:
+            if ln.startswith("#"):
+                if "meta=" in ln:
+                    try:
+                        meta = json.loads(ln.split("meta=", 1)[1].strip())
+                    except ValueError:
+                        meta = {}
+                continue
+            body.append(ln)
+        for row in csv.DictReader(body):
+            nm = (row.get("文件") or "").strip()
+            if not nm:
+                continue
+
+            def _f(key, dflt=0.0):
+                try:
+                    return float((row.get(key) or "").strip())
+                except ValueError:
+                    return dflt
+
+            M = None
+            try:
+                if (row.get("M00") or "").strip():
+                    M = np.array([[float(row["M00"]), float(row["M01"]), float(row["M02"])],
+                                  [float(row["M10"]), float(row["M11"]), float(row["M12"])]],
+                                 np.float64)
+            except (KeyError, ValueError):
+                M = None
+            out[nm] = {"seg": int(_f("段号", 1)), "status": (row.get("状态") or "").strip(),
+                       "stars": int(_f("星点数", 0)), "fwhm": _f("FWHM", 0.0),
+                       "pairs": int(_f("匹配对数", 0)),
+                       "rms": _f("残差RMS", float("nan")), "ncc": _f("NCC", 0.0),
+                       "dx": _f("dx", float("nan")), "dy": _f("dy", float("nan")),
+                       "rot": _f("旋转deg", float("nan")), "scale": _f("缩放", float("nan")),
+                       "method": (row.get("方法") or "").strip(),
+                       "note": (row.get("备注") or "").strip(), "M": M}
+    except Exception as exc:
+        return {}, {}, "%s: %s" % (type(exc).__name__, exc)
+    if not out:
+        return {}, {}, "没有可用的对齐数据行（%s）" % path
+    return out, meta, ""
+
+
+# --------------------------------------------------------------------------- #
+# 主流程
+# --------------------------------------------------------------------------- #
+
+
+def _prepare(files, p, on_step=None, stop_flag=None, log=None):
+    """探测几何 + 逐帧星点检测 + 指向分段（v1.5.0 起不缓存像素、零临时文件）。
+
+    逐帧只读一次用于星点检测，读完即丢；像素始终留在源文件里，堆栈阶段由
+    FrameSource 按行带只读映射取用。run_stack 与 run_stack_all_segments 共用：
+    逐段堆栈只准备一次，各段复用同一份 sources / star_pts / smalls / segs。
+    返回 dict（ok=False 时 error 给出原因）。
+    """
+    prep = {"ok": False, "error": "", "stopped": False, "elapsed": 0.0,
+            "layout": "", "H": 0, "W": 0, "C": 0, "bayer": "",
+            "star_pts": [], "star_flux": [], "smalls": [], "load_fail": [],
+            "segs": [], "n_seg": 1, "sources": [],
+            # v1.16 性能自适应：本轮实际生效的并行进程数 / 内存预算 / 可用内存 / GPU 后端
+            "workers": 1, "mem_budget_mb": 0, "avail_mb": 0,
+            "gpu_backend": "cpu", "gpu_info": {}}
+
+    def _log(msg):
+        if log:
+            try:
+                log(msg)
+            except Exception:
+                pass
+
+    def _step(kind, i, total, text=""):
+        if on_step:
+            try:
+                on_step(kind, i, total, text)
+            except Exception:
+                pass
+
+    def _stopped():
+        return bool(stop_flag and stop_flag())
+
+    t0 = time.time()
+    files = [f for f in (files or []) if os.path.isfile(f)]
+    if not files:
+        prep["error"] = "没有可堆栈的帧"
+        return prep
+
+    # ---------------- ⓪ 性能自适应（v1.16）：内存预算 / GPU 旁路 ---------------- #
+    # 只读探测本机可用物理内存 → 自动推算单带内存预算（不再写死 512MB）；并行进程数在
+    # 下列逐帧检测开工前按档位确定。结果都写回 params，run_stack 分带阶段复用同一口径。
+    if int(p.get("mem_budget_mb", 0) or 0) <= 0:
+        p["mem_budget_mb"] = auto_mem_budget_mb(log=_log)
+    avail_mb = available_memory_mb()
+    prep["avail_mb"] = int(avail_mb) if avail_mb else 0
+    prep["mem_budget_mb"] = int(p["mem_budget_mb"])
+    gpu_backend, gpu_info = resolve_gpu_backend(p, log=_log)
+    p["gpu_backend"] = gpu_backend          # 供 run_stack / 报告记录本轮实际计算后端
+    prep["gpu_backend"], prep["gpu_info"] = gpu_backend, gpu_info
+
+    try:
+        # ---------------- ① 探测几何 + 逐帧星点检测（不落任何像素） ---------------- #
+        FrameSource._cache_left = int(p["mem_budget_mb"]) * 1024 * 1024
+        src0 = FrameSource(files[0], p).probe(p)
+        H, W, C = src0.H, src0.W, src0.C
+        layout, bayer = src0.layout, src0.bayer
+        prep.update(H=H, W=W, C=C, layout=layout, bayer=bayer)
+        if bayer:
+            _log("彩色去马赛克：BAYERPAT=%s（warp 前完成）" % bayer)
+
+        # 星点缓存（可选，默认关）：命中帧直接复用星点 / 帧级 FWHM / 高通小图，
+        # 连源文件都不用读 —— 同批数据反复调堆栈参数时省下来的就是读盘 + 检测时间
+        geom = (H, W, C, str(layout), str(bayer or ""))
+        reg_in = str(p.get("reg_in") or "").strip()
+        cache_in = load_star_cache(p, files, geom=geom, log=_log) if p["star_cache"] else {}
+        # 只有「拿现成矩阵重跑 warp」且缓存缺失时才彻底跳过检测；缓存齐全则照常检测
+        skip_detect = bool(reg_in) and not cache_in
+        if skip_detect:
+            _log("复用对齐数据：本轮不做星点检测（段划分与参考帧由数据文件给出）")
+
+        n_files = len(files)
+        # v1.16：结果先按帧序落到槽位，收池后再统一展开 —— 并行也不打乱
+        # sources / star_pts / star_flux / star_fwhm / smalls 与 files 的一一对齐
+        src_slot = [None] * n_files
+        pts_slot = [None] * n_files
+        flux_slot = [None] * n_files
+        fw_slot = [0.0] * n_files
+        small_slot = [None] * n_files
+        err_slot = [None] * n_files
+        src_slot[0] = src0
+        pending = {}
+
+        def _slot(i, src, pts_, flux_, fw_, small_, err):
+            """一帧的检测结果落槽 + 处理副作用（读取失败 / 星点缓存落盘）。"""
+            src_slot[i], pts_slot[i] = src, pts_
+            flux_slot[i], small_slot[i] = flux_, small_
+            fw_slot[i] = float(fw_ or 0.0)
+            err_slot[i] = err
+            if err is not None:
+                if i == 0:
+                    raise RuntimeError(err)      # 首帧读不了：致命，交外层报错
+                _log("读取失败：%s（%s）" % (os.path.basename(files[i]), err))
+                return
+            if (p["star_cache"] and not skip_detect and pts_ is not None
+                    and cache_in.get(_frame_key(files[i])) is None):
+                pending[_frame_key(files[i])] = (pts_, flux_slot[i], fw_slot[i], small_)
+                if len(pending) >= 8:           # 边跑边落盘：长任务中断也不白干
+                    save_star_cache(p, files, geom, pending, log=_log)
+                    pending.clear()
+
+        def _serial_one(i, f):
+            """单帧检测（串行路径 / 并行不可用时）：(src, pts, flux, fw, small, err)。"""
+            hit = cache_in.get(_frame_key(f))
+            try:
+                if i == 0:
+                    src = src0
+                else:
+                    src = FrameSource(f, p).probe(p)
+                    if (src.H, src.W, src.C) != (H, W, C):
+                        raise ValueError("帧尺寸不一致：%s" % ((src.H, src.W, src.C),))
+                if hit is not None:
+                    return src, hit[0], hit[1], hit[2], hit[3], None
+                if skip_detect:
+                    return (src, np.zeros((0, 2), np.float32),
+                            np.zeros(0, np.float32), 0.0, None, None)
+                hwc = src.full(p)
+                luma = frame_luma(hwc)
+                pts_, flux_, _fac, fw_ = detect_align_stars(luma, p)
+                small_ = highpass_small(luma)
+                del luma, hwc
+                return src, pts_, flux_, float(fw_ or 0.0), small_, None
+            except Exception as exc:
+                return None, None, None, 0.0, None, "%s: %s" % (type(exc).__name__, exc)
+
+        # 并行档位（v1.16）：eco=1 / balanced=物理核-1 / aggressive=逻辑核-1（可被
+        # parallel_workers 覆盖）；星点缓存开启 / 复用矩阵 / 强制串行时不启进程池。
+        workers = resolve_parallel_workers(p, n_tasks=n_files, log=_log)
+        use_pool = bool(workers > 1 and n_files > 1 and not skip_detect
+                        and not p["star_cache"])
+        if use_pool:
+            _log("星点检测并行：%d 进程（子进程内 cv2 单线程，像素不回传）" % workers)
+        prep["workers"] = int(workers if use_pool else 1)
+
+        pool = (ProcessPoolExecutor(max_workers=workers,
+                                    initializer=_pool_init_worker)
+                if use_pool else None)
+        futs = {}
+        try:
+            for i, f in enumerate(files):
+                if _stopped():
+                    prep["stopped"] = True
+                    return prep
+                _step("load", i + 1, n_files, os.path.basename(f))
+                hit = cache_in.get(_frame_key(f))
+                if hit is not None:
+                    try:
+                        s = src0 if i == 0 else FrameSource(f, p).probe(p)
+                        _slot(i, s, hit[0], hit[1], hit[2], hit[3], None)
+                    except Exception as exc:
+                        _slot(i, None, None, None, 0.0, None,
+                              "%s: %s" % (type(exc).__name__, exc))
+                    continue
+                if i == 0 or skip_detect or pool is None:
+                    src, pts_, flux_, fw_, small_, err = _serial_one(i, f)
+                    _slot(i, src, pts_, flux_, fw_, small_, err)
+                    continue
+                # 并行：主进程只探几何（常规 FITS 仅读头），像素读取 + 星点检测交子进程
+                try:
+                    src = FrameSource(f, p).probe(p)
+                    if (src.H, src.W, src.C) != (H, W, C):
+                        raise ValueError("帧尺寸不一致：%s" % ((src.H, src.W, src.C),))
+                except Exception as exc:
+                    _slot(i, None, None, None, 0.0, None,
+                          "%s: %s" % (type(exc).__name__, exc))
+                    continue
+                src_slot[i] = src
+                futs[pool.submit(_detect_worker, (f, dict(p)))] = i
+            # 收池：按完成顺序报「已完成帧数 / 提交帧数」，异常帧统一走 load_fail 容错
+            n_sent, n_done = len(futs), 0
+            for fut in as_completed(list(futs.keys())):
+                i = futs[fut]
+                try:
+                    pts_, flux_, fw_, small_, shape, _lay, _bay, err = fut.result()
+                except Exception as exc:
+                    pts_, flux_, fw_, small_, shape, err = (
+                        None, None, 0.0, None, None,
+                        "%s: %s" % (type(exc).__name__, exc))
+                if err is None and shape and tuple(shape) != (H, W, C):
+                    err = "帧尺寸不一致：%s" % ((tuple(shape),),)
+                if err is None:
+                    _slot(i, src_slot[i], pts_, flux_, fw_, small_, None)
+                else:
+                    _slot(i, None, None, None, 0.0, None, err)
+                n_done += 1
+                _step("load", n_done, n_sent, "并行检测 %d/%d 帧" % (n_done, n_sent))
+        finally:
+            if pool is not None:
+                pool.shutdown(wait=not bool(prep.get("stopped")),
+                              cancel_futures=bool(prep.get("stopped")))
+
+        if pending:
+            save_star_cache(p, files, geom, pending, log=_log)
+
+        sources = [src_slot[i] for i in range(n_files)]
+        star_pts = [pts_slot[i] for i in range(n_files)]
+        star_flux = [flux_slot[i] for i in range(n_files)]
+        star_fwhm = [fw_slot[i] for i in range(n_files)]
+        smalls = [small_slot[i] for i in range(n_files)]
+        load_fail = [(files[i], err_slot[i]) for i in range(n_files) if err_slot[i]]
+        n_fast = sum(1 for s in sources
+                     if s is not None and getattr(s, "fast", False))
+        prep.update(sources=sources, star_pts=star_pts, star_flux=star_flux,
+                    star_fwhm=star_fwhm, smalls=smalls, load_fail=load_fail)
+        if n_fast < len(files):
+            _log("%d/%d 帧无行带直读（非常规 FITS / 非 FITS），堆栈阶段按整帧读取"
+                 % (len(files) - n_fast, len(files)))
+
+        # ---------------- ①b 指向分段 ---------------- #
+        # 复用对齐数据时没有星点可比，段划分改由数据文件给出，这里先合成单段占位
+        segs = ([list(range(len(files)))] if skip_detect
+                else split_segments(star_pts, smalls, p, log=_log, W=W, H=H))
+        prep["segs"] = segs
+        prep["n_seg"] = max(1, len(segs))
+        if prep["n_seg"] > 1:
+            _log("指向分段：共 %d 段，各段帧数 %s"
+                 % (prep["n_seg"], "/".join(str(len(s)) for s in segs)))
+        prep["ok"] = True
+        return prep
+    except Exception as exc:
+        prep["error"] = "%s: %s" % (type(exc).__name__, exc)
+        return prep
+    finally:
+        prep["elapsed"] = time.time() - t0
+
+
+def _release(prep):
+    """断开 _prepare() 持有的帧来源引用（v1.5.0 起无临时文件，多次调用安全）。"""
+    if not prep:
+        return
+    prep["sources"] = []
+
+
+REF_MODE_TEXT = {"best": "星点最多的帧", "cover": "覆盖优先（以帧数最多的段为准）",
+                 "first": "首帧", "middle": "中间帧", "manual": "手动指定"}
+
+
+def resolve_manual_ref(spec, files):
+    """把 ref_frame 解析成帧下标（整批 1-based 序号，或文件名片段）。
+
+    支持 "37" / "#37"（序号）与文件名（可只给片段、忽略大小写、可省扩展名）。
+    越界或无匹配时返回 None —— 由调用方回退 best 并打印候选，绝不静默挑一帧。
+    """
+    s = str(spec or "").strip().strip('"').strip("'").strip()
+    if not s:
+        return None
+    num = s.lstrip("#").strip()
+    if num.isdigit():
+        k = int(num) - 1
+        return k if 0 <= k < len(files) else None
+    low = s.lower()
+    hit = [i for i, f in enumerate(files) if low in os.path.basename(f).lower()]
+    return hit[0] if hit else None
+
+
+def pick_ref_frame(p, files, sel, segs, star_pts, star_fwhm=None, log=None):
+    """在当前批次候选集合 sel 内挑参考帧下标（挑不出返回 None）。
+
+    二级排序（v1.10）：先比星点数，星点数相同再比帧级 FWHM（更小 = 更锐 = 更合适
+    作参考）。只比星点数时，偏薄云 / 轻微失焦的那一帧可能因多检出一颗噪声星而当选，
+    参考帧一虚，全体帧的对齐残差都被抬高；FWHM 作第二键即可挡掉这种偶然。
+
+    ref_mode：
+      best   —— sel 内星点最多（同数取更锐）的帧（默认）
+      cover  —— 覆盖优先：先取「帧数最多的指向段」，再在该段与 sel 的交集里取星点
+                最多的帧。不分段时 sel=全部帧，参考帧便落在最大段内 —— 可对齐帧数
+                不再被「恰好星点最多的那个偶然帧」锁死在它所在的那一段。
+      first / middle —— sel 首帧 / 中间帧
+      manual —— ref_frame 指定的帧；允许落在 sel 之外（此时它仅作参考基准，
+                自身不参与堆栈），以支持「用某一帧当锚点去对齐其它段」的用法。
+    """
+    def _say(msg):
+        if log:
+            try:
+                log(msg)
+            except Exception:
+                pass
+
+    def _score(j):
+        """参考帧排序键：星点数多者优先；同数则 FWHM 更小者优先。"""
+        fw = 0.0
+        if star_fwhm and j < len(star_fwhm):
+            try:
+                fw = float(star_fwhm[j])
+            except (TypeError, ValueError):
+                fw = 0.0
+        return (len(star_pts[j]), -fw if fw > 0 else -1e9)
+
+    counts = [len(star_pts[i]) for i in sel]
+    if not counts or max(counts) <= 0:
+        return None
+    mode = p["ref_mode"]
+
+    if mode == "manual":
+        i = resolve_manual_ref(p.get("ref_frame"), files)
+        if i is None:
+            _say("手动参考帧「%s」没匹配到任何帧，已回退为「星点最多」"
+                 % (p.get("ref_frame") or ""))
+            _say("候选（星点最多的前 10 帧，可填序号 #N 或文件名片段）：")
+            for rank, k in enumerate(
+                    sorted(range(len(files)), key=lambda j: -len(star_pts[j]))[:10], 1):
+                # v1.19.1：这里的星点数同样受 max_stars 截断，撞上上限时如实标注，
+                # 免得整列都显示成同一个数（选哪一帧都看不出差别）
+                _nc = len(star_pts[k])
+                _cap = "（已达上限 %d，实际更多）" % int(p["max_stars"]) \
+                    if _nc >= int(p["max_stars"]) else ""
+                _say("  %d) #%d %s（星点 %d%s，FWHM %.2f）"
+                     % (rank, k + 1, os.path.basename(files[k]), _nc, _cap,
+                        float(star_fwhm[k]) if star_fwhm and k < len(star_fwhm) else 0.0))
+            p["ref_mode"] = "best"   # 实际生效的方式，供 FITS 头 / 日志如实标注
+            return int(max(sel, key=_score))
+        if i not in sel:
+            _say("提示：手动参考帧不在本次参与叠加的帧内，仅作参考基准（它本身不进堆栈）")
+        return int(i)
+
+    if mode == "cover":
+        pool = list(sel)
+        if len(segs) > 1:
+            k_big = max(range(len(segs)), key=lambda s: len(segs[s]))
+            big = list(segs[k_big])
+            inter = [i for i in big if i in set(sel)]
+            if inter:
+                pool = inter
+                _say("覆盖优先：以帧数最多的第 %d 段（%d 帧）为参考基准"
+                     % (k_big + 1, len(big)))
+        return int(max(pool, key=_score))
+
+    if mode == "first":
+        return int(sel[0])
+    if mode == "middle":
+        return int(sel[len(sel) // 2])
+    return int(max(sel, key=_score))
+
+
+def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
+              prepared=None):
+    """对齐 + 堆栈主流程。
+
+    参数：
+        files      : 帧路径列表（通常来自筛选结果的 OK 帧）
+        params     : 参数字典（见 DEFAULTS）
+        on_step    : 进度回调 on_step(kind, i, total, text)  kind∈load/align/stack/out
+        stop_flag  : 可调用对象，返回 True 时中止（返回 {"ok": False, "stopped": True}）
+        log        : 文本日志回调 log(str)
+        prepared   : 可选，_prepare() 的返回值。逐段堆栈时复用同一批加载/星点/分段结果，
+                     避免每段重复读盘与重复检测；为 None 时本函数自行准备并负责清理。
+    返回：结果字典（含 out_fits / out_png / rows / 统计信息）
+    """
+    t0 = time.time()
+    p = normalize_params(params)
+    files = [f for f in (files or []) if os.path.isfile(f)]
+    res = {"ok": False, "stopped": False, "n": len(files), "rows": [],
+           "out_fits": "", "out_fits16": "", "out_png": "", "out_report": "", "error": ""}
+
+    def _log(msg):
+        if log:
+            try:
+                log(msg)
+            except Exception:
+                pass
+
+    def _step(kind, i, total, text=""):
+        if on_step:
+            try:
+                on_step(kind, i, total, text)
+            except Exception:
+                pass
+
+    def _stopped():
+        return bool(stop_flag and stop_flag())
+
+    if not files:
+        res["error"] = "没有可堆栈的帧"
+        return res
+
+    own_prep = prepared is None
+    prep = prepared if prepared is not None else _prepare(
+        files, p, on_step=on_step, stop_flag=stop_flag, log=log)
+    if not prep.get("ok"):
+        if own_prep:
+            _release(prep)
+        if prep.get("stopped"):
+            res["stopped"] = True
+        else:
+            res["error"] = prep.get("error") or "预处理失败"
+        return res
+
+    # v1.16：沿用 _prepare 的性能探测结果（单带内存预算 / 可用内存 / 计算后端），
+    # 既避免分段复用路径上重复探测，也避免 mem_budget_mb=0（自动档）落到分带计算里
+    if int(prep.get("mem_budget_mb") or 0) > 0:
+        p["mem_budget_mb"] = int(prep["mem_budget_mb"])
+    elif int(p.get("mem_budget_mb", 0) or 0) <= 0:
+        p["mem_budget_mb"] = auto_mem_budget_mb(log=_log)
+    p["gpu_backend"] = prep.get("gpu_backend") or p.get("gpu_backend", "cpu")
+
+    sources = prep["sources"]
+    layout = prep["layout"]
+    bayer = prep.get("bayer") or ""      # 供对齐数据 / 报告 CSV 的 meta 记录帧几何
+    H, W, C = prep["H"], prep["W"], prep["C"]
+    star_pts, star_flux = prep["star_pts"], prep["star_flux"]
+    star_fwhm = prep.get("star_fwhm") or [0.0] * len(files)
+    smalls, load_fail = prep["smalls"], prep["load_fail"]
+    segs = prep["segs"]
+    reg_in = str(p.get("reg_in") or "").strip()
+    reg_rows, reg_meta = {}, {}
+    if reg_in:
+        if not os.path.isfile(reg_in):
+            # 只给文件名时：先找过程文件目录（v1.13 起的默认落点），再回退源帧根目录
+            # （v1.12 及更早把过程文件直接写在源帧文件夹里，兼容老数据的 --use-reg）
+            cands = [process_file(p, files, reg_in)]
+            if files and not os.path.isabs(reg_in) and not os.path.dirname(reg_in):
+                cands.append(os.path.join(
+                    os.path.dirname(os.path.abspath(files[0])), reg_in))
+            for cand in cands:
+                if cand and cand != reg_in and os.path.isfile(cand):
+                    reg_in = cand
+                    p["reg_in"] = cand
+                    break
+        reg_rows, reg_meta, reg_err = load_reg_csv(reg_in)
+        if reg_err:
+            res["error"] = "复用对齐数据失败：%s" % reg_err
+            return res
+        geom_in = (int(reg_meta.get("H", H)), int(reg_meta.get("W", W)),
+                   int(reg_meta.get("C", C)))
+        if geom_in != (H, W, C):
+            res["error"] = ("复用对齐数据与本次源帧不一致：数据 %s，源帧 %s"
+                            % (geom_in, (H, W, C)))
+            return res
+        _log("复用对齐数据：%s（%d 帧，参考帧 #%s）"
+             % (os.path.basename(reg_in), len(reg_rows), reg_meta.get("ref_index", "?")))
+    res["load_fail"] = load_fail
+    res["prep_elapsed"] = prep.get("elapsed", 0.0)
+    try:
+        # ---------------- ①b 目标段选择（段划分已在 _prepare 中完成） ---------------- #
+        n_seg_auto = max(1, len(segs))          # 自动切段结果（不分段时仅作参考）
+        no_seg = (p["segment_mode"] == "off")
+        if no_seg:
+            # 不分段：全部帧对同一参考帧一起叠加，忽略自动切段结果
+            sel = list(range(len(files)))
+            seg_no = 0                          # 0 = 不分段（报告 / FITS 头如实标注）
+            if n_seg_auto > 1:
+                _log("不分段模式：全部 %d 帧一起叠加（自动分段本会切出 %d 段，已忽略）"
+                     % (len(files), n_seg_auto))
+            else:
+                _log("不分段模式：全部 %d 帧一起叠加" % len(files))
+        elif n_seg_auto <= 1:
+            sel = list(range(len(files)))
+            seg_no = 1
+        else:
+            order = int(p["seg_index"])
+            if not (1 <= order <= n_seg_auto):
+                order = int(np.argmax([len(s) for s in segs])) + 1
+                _log("未指定段号，自动选择帧数最多的第 %d 段" % order)
+            sel = list(segs[order - 1])
+            seg_no = order
+            if len(sel) < len(files):
+                _log("第 %d 段 %d 帧参与堆栈；其余 %d 帧属于其它指向段（视场不重叠），已跳过"
+                     % (seg_no, len(sel), len(files) - len(sel)))
+        n_seg = 1 if no_seg else n_seg_auto      # 本次实际输出批次数（决定文件名/头）
+        res["n_seg"] = n_seg
+        res["n_seg_auto"] = n_seg_auto
+        res["seg_mode"] = p["segment_mode"]
+        res["seg_no"] = seg_no
+        res["segments"] = [len(s) for s in segs]
+
+        # 复用对齐数据：段划分与参考帧一律以数据文件为准（源帧不变即可完全复现）
+        if reg_in:
+            groups = {}
+            for i, f in enumerate(files):
+                r = reg_rows.get(os.path.basename(f))
+                if r:
+                    groups.setdefault(int(r["seg"]), []).append(i)
+            if len(groups) > 1:
+                keys = sorted(groups)
+                res["n_seg_auto"] = len(keys)
+                if no_seg:
+                    sel, seg_no = list(range(len(files))), 0
+                else:
+                    n_seg_auto = len(keys)
+                    order = int(p["seg_index"])
+                    if not (1 <= order <= len(keys)):
+                        order = max(keys, key=lambda k: len(groups[k]))
+                    sel, seg_no = list(groups[order]), order
+                    n_seg = 1 if no_seg else n_seg_auto
+                    res["n_seg"] = n_seg
+            elif groups:
+                if no_seg:
+                    seg_no = 0
+                else:
+                    seg_no = sorted(groups)[0]
+                    res["seg_no"] = seg_no
+                res["n_seg_auto"] = 1
+            if groups:
+                res["segments"] = [len(groups[k]) for k in sorted(groups)]
+
+        # v1.16.0：读取失败的帧（sources 为 None，含损坏 .fit 走 load_fail 的帧）无像素可用，
+        # 不能参与对齐与叠加，从 sel 中剔除；统计块用 _sel_all 还原「剔除前」口径。
+        _sel_all = list(sel)
+        sel = [i for i in sel if i < len(sources) and sources[i] is not None]
+        if not sel:
+            res["error"] = "本次参与堆栈的帧全部读取失败，无法对齐"
+            _log(res["error"])
+            return res
+
+        # 参考帧选择（在当前批次内；cover=覆盖优先、manual=手动指定见 pick_ref_frame）
+        counts = np.array([len(star_pts[i]) for i in sel], np.int32)
+        if counts.max() <= 0 and not reg_in:
+            res["error"] = "所有帧都未检出星点，无法对齐"
+            return res
+        if reg_in:
+            ref_i = int(reg_meta.get("ref_index", 0)) - 1
+            if not (0 <= ref_i < len(files)):
+                ref_i = int(sel[0])
+            res["ref_mode"] = p["ref_mode"]
+            _log("参考帧（来自对齐数据）：#%d %s"
+                 % (ref_i + 1, os.path.basename(files[ref_i])))
+        else:
+            ref_i = pick_ref_frame(p, files, sel, segs, star_pts,
+                                   star_fwhm=star_fwhm, log=_log)
+            if ref_i is None:
+                res["error"] = "所有帧都未检出星点，无法对齐"
+                return res
+            res["ref_mode"] = p["ref_mode"]
+            fw_txt = ("，FWHM %.2f" % star_fwhm[ref_i]
+                      if ref_i < len(star_fwhm) and star_fwhm[ref_i] > 0 else "")
+            # v1.19.1：star_pts 已被 max_stars 截断（默认 150），直接打印它的长度
+            # 会让「星点最多的帧」永远显示 150。这里取真实检出数：未撞上上限时截断
+            # 数就是真值；撞上上限时才对这一帧重检一次（临时放大 max_stars），
+            # 只在选出的参考帧上多一次检测，不动星点缓存 / 进程池的数据通路。
+            n_used = len(star_pts[ref_i]) if ref_i < len(star_pts) else 0
+            n_found = n_used
+            if n_used >= int(p["max_stars"]):
+                try:
+                    _p_all = dict(p)
+                    _p_all["max_stars"] = 10 ** 7
+                    _pts_all, _fx_all, _fac_all, _fw_all = detect_align_stars(
+                        frame_luma(sources[ref_i].full(p)), _p_all)
+                    n_found = int(len(_pts_all))
+                except Exception:
+                    n_found = n_used
+            used_txt = ("，参与匹配 %d" % n_used) if n_found > n_used else ""
+            _log("参考帧：%s（星点 %d 个%s%s ｜ %s）"
+                 % (os.path.basename(files[ref_i]), n_found, fw_txt, used_txt,
+                    REF_MODE_TEXT.get(p["ref_mode"], p["ref_mode"])))
+
+        # ---------------- ② 逐帧估计变换 ---------------- #
+        ref_pts = (star_pts[ref_i] if ref_i < len(star_pts)
+                   else np.zeros((0, 2), np.float32))
+        ref_small = None
+        if not reg_in:
+            ref_small = smalls[ref_i] if smalls[ref_i] is not None else \
+                highpass_small(frame_luma(sources[ref_i].full(p)))
+        # v1.17 对齐全并行档位：先把全段帧的「独立对参考帧」解算批量提交进程池，再走
+        # 同一套记账循环。chain 档位不进入（par_infos 保持 None → 与 v1.16.1 完全一致）。
+        par_infos = None
+        if not reg_in and str(p.get("align_strategy")) == "parallel":
+            par_infos, _par_workers = solve_align_parallel(
+                sel, ref_i, star_pts, smalls, ref_pts, ref_small, p,
+                sources=sources, files=files, log=_log, step=_step,
+                stop_flag=_stopped)
+            if par_infos is None:
+                res["stopped"] = True
+                return res
+            res["align_strategy"] = "parallel"
+            res["align_workers"] = int(_par_workers)
+        aligns = []
+        rows = []
+        usable = []
+        prev = None                      # 上一对齐成功帧：{pts, small, M}（仅链式档位用）
+        for _k, i in enumerate(sel):
+            if _stopped():
+                res["stopped"] = True
+                return res
+            f = files[i]
+            name = os.path.basename(f)
+            if par_infos is None:        # 并行档位进度已在预解算阶段聚合上报
+                _step("align", _k + 1, len(sel), name)
+            if reg_in:
+                # 复用对齐数据：直接取现成矩阵，不读像素、不重算匹配
+                r = reg_rows.get(name)
+                M = r["M"] if r else None
+                ok = M is not None
+                if r is None:
+                    _log("对齐数据缺少该帧：%s" % name)
+                rows.append({
+                    "file": name, "path": f, "status": "OK" if ok else "FAIL",
+                    "seg": int(r["seg"]) if r else seg_no,
+                    "stars": int(r["stars"]) if r else 0,
+                    "fwhm": float(r["fwhm"]) if r else 0.0,
+                    "pairs": int(r["pairs"]) if r else 0,
+                    "rms": (r["rms"] if r else float("nan")),
+                    "ncc": float(r["ncc"]) if r else 0.0,
+                    "dx": (r["dx"] if r else float("nan")),
+                    "dy": (r["dy"] if r else float("nan")),
+                    "rot": (r["rot"] if r else float("nan")),
+                    "scale": (r["scale"] if r else float("nan")),
+                    "method": ((r["method"] or "复用对齐数据") if r else "复用对齐数据"),
+                    "note": (r["note"] if r else "对齐数据中无该帧（未参与堆栈）"),
+                    "M": M,
+                })
+                if ok:
+                    aligns.append((i, M))
+                    usable.append(i)
+                elif not p["drop_failed"]:
+                    aligns.append((i, np.array([[1, 0, 0], [0, 1, 0]], np.float64)))
+                    usable.append(i)
+                else:
+                    _log("丢弃帧：%s（对齐数据中无该帧）" % name)
+                continue
+            if i == ref_i:
+                info = {"ok": True, "M": np.array([[1, 0, 0], [0, 1, 0]], np.float64),
+                        "pairs": int(len(ref_pts)), "rms": 0.0, "ncc": 1.0,
+                        "overlap": 0, "method": "参考帧", "note": "参考帧"}
+                small_i = ref_small
+            elif par_infos is not None:
+                # 对齐全并行（v1.17）：取预解算结果 —— 每帧独立对参考帧，无 prev 链式回退
+                info, small_i = par_infos.get(i, (None, None))
+                if info is None:
+                    info = _align_fail_info("未解出变换（星点不足或解算异常）")
+            else:
+                small_i = smalls[i] if smalls[i] is not None else \
+                    highpass_small(frame_luma(sources[i].full(p)))
+                # ① 直接与全局参考帧匹配
+                info = solve_pair(ref_pts, ref_small, star_pts[i], small_i, p)
+                # ② 直接匹配失败 → 与上一成功帧链式匹配，再复合到参考帧坐标系
+                if not info["ok"] and prev is not None:
+                    rel = solve_pair(prev["pts"], prev["small"], star_pts[i], small_i, p)
+                    if rel["M"] is not None:
+                        M_acc = (np.vstack([prev["M"], [0, 0, 1]]) @
+                                 np.vstack([rel["M"], [0, 0, 1]]))[:2]
+                        ncc, ov = ncc_small(M_acc, ref_small, small_i)
+                        chained = dict(rel, M=M_acc, ncc=ncc, overlap=ov,
+                                       method=str(rel["method"]) + "(链式)")
+                        if ncc >= float(p["min_ncc"]):
+                            chained["ok"] = True
+                            chained["note"] = "链式对齐，NCC %.3f" % ncc
+                            info = chained
+                        else:
+                            chained["ok"] = False
+                            chained["note"] = ("直接匹配失败；链式校验未通过（NCC %.3f，重叠 %d）"
+                                               % (ncc, ov))
+                            if ncc > float(info.get("ncc", 0.0)):
+                                info = chained
+            if i == ref_i:
+                small_i = ref_small
+
+            M = info["M"]
+            dx = dy = rot = float("nan")
+            scale = float("nan")
+            if M is not None:
+                a, b = float(M[0, 0]), float(M[1, 0])
+                scale = float(np.hypot(a, b))
+                rot = float(np.degrees(np.arctan2(b, a)))
+                dx, dy = float(M[0, 2]), float(M[1, 2])
+            status = "OK" if info["ok"] else "FAIL"
+            if info["ok"]:
+                aligns.append((i, M))
+                usable.append(i)
+                prev = {"pts": star_pts[i], "small": small_i, "M": M}
+            elif not p["drop_failed"]:
+                aligns.append((i, M if M is not None else np.array(
+                    [[1, 0, 0], [0, 1, 0]], np.float64)))
+                usable.append(i)
+            else:
+                _log("丢弃帧：%s（%s）" % (name, info["note"]))
+            rows.append({
+                "file": name, "path": f, "status": status, "seg": seg_no,
+                "stars": int(len(star_pts[i])),
+                "fwhm": float(star_fwhm[i]) if i < len(star_fwhm) else 0.0,
+                "pairs": int(info["pairs"]),
+                "rms": info["rms"], "ncc": float(info.get("ncc", 0.0)),
+                "dx": dx, "dy": dy, "rot": rot, "scale": scale,
+                "method": info["method"], "note": info["note"],
+                "M": M,           # 对齐失败时为 None，CSV 中矩阵列留空（不伪装成单位阵）
+            })
+        del ref_small
+
+        if not usable:
+            res["error"] = "没有可用于堆栈的帧（全部对齐失败）"
+            res["rows"] = rows
+            return res
+        if len(usable) < len(sel) and not p["drop_failed"]:
+            _log("注意：%.0f%% 的帧对齐失败，已按原始位置参与堆栈" %
+                 (100.0 * (len(sel) - len(usable)) / len(sel)))
+
+        # ---------------- ②c 帧数口径统计（v1.15.1） ---------------- #
+        # 把「参与帧数 / 剔除帧数 / 剔除原因」一次算清并回传：此前只有 used=len(aligns)，
+        # GUI 拿不到剔除数，进度只能显示裸 x/y，240 个内存分带被误读成「只有 240 帧」。
+        # 口径说明：
+        #   n_sel      本批参与对齐的帧数（段内 / 全量，不剔除前）
+        #   n_used     实际参与叠加的帧数（= 组成 aligns 的帧数，含按原位入栈的失败帧）
+        #   n_dropped  被剔除、未参与叠加的帧数
+        #   n_drop_align / n_drop_read  剔除原因分布（读取失败的帧单独归类，不再重复
+        #              计入「对齐失败」；纯对齐失败＝图像读到了但星点匹配没通过）
+        #   n_drop_kept drop_failed=False 时对齐失败但按原始位置入栈的帧数（未剔除）
+        _fail_paths = set()
+        for _fp, _fmsg in (load_fail or []):
+            try:
+                _fail_paths.add(os.path.abspath(_fp))
+            except Exception:
+                pass
+        _n_sel = len(_sel_all)
+        _n_used = len(aligns)
+        _n_align_bad = _n_sel - len(usable)          # 未参与叠加的帧数（含读取失败帧）
+        _n_drop_read = 0                             # v1.16.0：口径基于剔除前索引集 _sel_all
+        for _i3 in _sel_all:
+            try:
+                if os.path.abspath(files[_i3]) in _fail_paths:
+                    _n_drop_read += 1
+            except Exception:
+                pass
+        if p["drop_failed"]:
+            _n_dropped = _n_align_bad
+            _n_drop_align = _n_dropped - _n_drop_read
+            _n_drop_kept = 0
+        else:
+            # 读取失败的帧没有像素，无法按原位入栈 —— 单独计入剔除，不混进「原位参与」
+            _n_dropped = _n_drop_read
+            _n_drop_align = 0
+            _n_drop_kept = _n_align_bad - _n_drop_read
+        res.update(n_sel=_n_sel, n_used=_n_used, n_dropped=_n_dropped,
+                   # v1.17：本批实际使用的对齐档位与并行解算进程数（1=串行口径）
+                   align_strategy=str(p["align_strategy"]),
+                   align_workers=int(res.get("align_workers", 1) or 1),
+                   n_drop_align=_n_drop_align, n_drop_read=_n_drop_read,
+                   n_drop_kept=_n_drop_kept,
+                   n_aligned_ok=len(usable),
+                   n_load_fail=len(load_fail or []),
+                   drop_dist={"align_fail": _n_drop_align,
+                              "read_fail": _n_drop_read,
+                              "align_fail_kept": _n_drop_kept,
+                              "read_fail_total": len(load_fail or [])})
+
+        # ---------------- ②b 对齐数据落盘 / 只算对齐 ---------------- #
+        if p["reg_out"]:
+            res["out_reg"] = write_reg_csv(process_file(p, files, p["reg_out"]),
+                                           files, ref_i, rows,
+                                           (H, W, C, layout, bayer or ""),
+                                           seg_no=seg_no, log=_log)
+        if p["compute_only"]:
+            # v1.15.1：n_used 统一为「实际参与（名义参与）叠加帧数」= len(aligns)，
+            # 对齐成功帧数另用 n_aligned_ok，避免两个口径在不同分支下含义漂移
+            res.update(ok=True, rows=rows, ref=os.path.basename(files[ref_i]),
+                       ref_index=ref_i, used=len(aligns), n_used=len(aligns),
+                       n_aligned_ok=len(usable), bands=0, band_h=0,
+                       shape=(H, W), layout=layout, elapsed=time.time() - t0,
+                       load_fail=load_fail, compute_only=True, params=p)
+            res["n_seg"] = n_seg
+            res["segments"] = [len(s) for s in segs]
+            res["seg_no"] = seg_no
+            if not p["reg_out"]:
+                _log("只算对齐但未指定输出 CSV，结果仅返回内存（本次不写任何文件）")
+            _log("只算对齐：已跳过 warp 与堆栈，对齐数据共 %d 帧" % len(rows))
+            return res
+
+        # ---------------- ③ 有效区域（画幅策略） ---------------- #
+        # cover[y, x] = 该像素被多少帧覆盖（对齐后落在画幅内的帧数）
+        #   canvas_mode="min"：只留全体帧都覆盖到的像素（交集，每像素都用满全部帧）
+        #   canvas_mode="max"：留至少 min_cover 帧覆盖到的像素（并集，画幅最大；
+        #                      边缘只有部分帧覆盖，合成时逐像素只用有效帧
+        #                      —— v1.18.0 起由 _finish_band 的逐帧有效掩码落实）
+        canvas = p["canvas_mode"]
+        min_cover = max(1, int(p["min_cover"]))
+        keep_mask = None
+        x0, y0, x1, y1 = 0, 0, W, H
+        if p["crop"]:
+            cover = None
+            for i, M in aligns:
+                vm = valid_mask_for(M, (H, W))
+                cover = vm.astype(np.int16) if cover is None else (cover + vm)
+            if cover is not None:
+                need = len(aligns) if canvas in ("min", "cog") else min_cover
+                keep_mask = cover >= need
+                if keep_mask.any():
+                    ys, xs = np.where(keep_mask)
+                    x0, x1 = int(xs.min()), int(xs.max()) + 1
+                    y0, y1 = int(ys.min()), int(ys.max()) + 1
+                    if canvas == "cog":
+                        # 重心策略：以「全体帧有效区重心」为锚点，取不超过公共交集、且每
+                        # 个像素都被全部帧覆盖的**面积最大**矩形 —— 交集框（bbox）在帧间
+                        # 存在旋转 / 边缘不齐时四角并未被全部帧覆盖（min 会在角上留未覆盖
+                        # 像素），重心裁剪既避开这些未覆盖角，又把画幅对准数据重心。
+                        cxs, cys = [], []
+                        for _i2, M2 in aligns:
+                            vm2 = valid_mask_for(M2, (H, W))
+                            yy2, xx2 = np.nonzero(vm2)
+                            if xx2.size:
+                                cxs.append(float(xx2.mean()))
+                                cys.append(float(yy2.mean()))
+                        if cxs:
+                            cx, cy = float(np.mean(cxs)), float(np.mean(cys))
+                        else:
+                            cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+
+                        # 未覆盖像素的积分图：候选框是否全覆盖 O(1) 判定
+                        _bad = np.zeros((H + 1, W + 1), np.int64)
+                        _bad[1:, 1:] = (~keep_mask).astype(np.int64).cumsum(0).cumsum(1)
+
+                        def _cog_unc(_bx, _by, _w, _h):
+                            return int(_bad[_by + _h, _bx + _w] - _bad[_by, _bx + _w]
+                                       - _bad[_by + _h, _bx] + _bad[_by, _bx])
+
+                        def _cog_place(_w, _h):
+                            """把 _w x _h 的框以重心为中心放置，并约束在交集框内。"""
+                            _bx = max(x0, min(int(round(cx - _w / 2.0)), x1 - _w))
+                            _by = max(y0, min(int(round(cy - _h / 2.0)), y1 - _h))
+                            return _bx, _by
+
+                        ok_cog = False
+                        bx0, by0, bw, bh = x0, y0, x1 - x0, y1 - y0
+                        _best = 0
+                        for _w in range(max(16, int((x1 - x0) * 0.3)), (x1 - x0) + 1, 4):
+                            _lo, _hi = 16, y1 - y0
+                            while _lo < _hi:                 # 二分该宽度下可行最大高度
+                                _mid = (_lo + _hi + 1) // 2
+                                _mx, _my = _cog_place(_w, _mid)
+                                if _cog_unc(_mx, _my, _w, _mid) == 0:
+                                    _lo = _mid
+                                else:
+                                    _hi = _mid - 1
+                            _bx, _by = _cog_place(_w, _lo)
+                            if _cog_unc(_bx, _by, _w, _lo) == 0 and _w * _lo > _best:
+                                _best = _w * _lo
+                                ok_cog = True
+                                bx0, by0, bw, bh = _bx, _by, _w, _lo
+                        if ok_cog:
+                            _log("画幅策略：重心（公共交集 %dx%d@%d,%d → 全覆盖 %dx%d@%d,%d，"
+                                 "对准全体帧有效区重心 %.0f,%.0f，平移 %+d,%+d）"
+                                 % (x1 - x0, y1 - y0, x0, y0, bw, bh, bx0, by0,
+                                    cx, cy, bx0 - x0, by0 - y0))
+                            x0, y0, x1, y1 = bx0, by0, bx0 + bw, by0 + bh
+                        else:
+                            _log("画幅策略：重心回退为公共交集（%dx%d，未找到更优全覆盖区域）"
+                                 % (x1 - x0, y1 - y0))
+                    else:
+                        _log("画幅策略：%s（%s）"
+                             % ("最小化 / 公共交集" if canvas == "min"
+                                else "最大化 / 并集",
+                                ("%d 帧全覆盖" % len(aligns)) if canvas == "min"
+                                else ("最低覆盖 %d 帧" % min_cover)))
+                else:
+                    keep_mask = None
+        cw, ch = x1 - x0, y1 - y0
+        _log("输出画幅：%dx%d（原图 %dx%d，裁边 %s）"
+             % (cw, ch, W, H, "开" if p["crop"] else "关"))
+
+        # ---------------- ④ 分带堆栈（v1.16：逐帧 warp 走进程池） ---------------- #
+        bh = _band_height(len(aligns), cw, C, p["mem_budget_mb"])
+        stack_out = np.zeros((ch, cw, C), np.float32)
+        total_bands = int(np.ceil(ch / float(bh)))
+        # 并行进程数（与星点检测同口径：档位 / 显式覆盖 / 强制串行）
+        workers = resolve_parallel_workers(p, n_tasks=None, log=None)
+        # 并发带数由可用内存决定：每份带缓冲 ≈ 参与帧数 × 带高 × 带宽 × 通道 × 4B
+        avail_mb = prep.get("avail_mb") or available_memory_mb()
+        L, one_bytes = compute_bands_in_flight(
+            len(aligns), bh, cw, C, avail_mb=avail_mb, total_bands=total_bands)
+        # v1.15.1：把「内存分带」显式写进日志与进度文案 —— 带数只反映内存预算切分，
+        # 与参与帧数无关；此前 GUI 显示裸「堆栈 12/240」被误读成「只有 240 帧」。
+        _log("内存分带：画幅 %dx%d 共 %d 带（每带 %d 行，参与叠加 %d 帧）"
+             % (cw, ch, total_bands, bh, len(aligns)))
+        _log("叠加并行：%d 进程 × 并发 %d 带（单带缓冲 %.1fMB，可用内存 %dMB）"
+             % (workers, int(min(L, total_bands)), one_bytes / 1048576.0,
+                int(avail_mb or 0)))
+        # v1.19.0 天光背景归一化（可选，默认关）：合成前为每帧估计一个标量天光水平，
+        # 统一加性平移到全体帧的中位基准 —— 消除大位移 / 多夜次 / 混滤镜时「不同区域
+        # 实际参与合成的帧子集不同」造成的亮度台阶。只做加法，目标相对通量不变。
+        sky_shift, sky_base = None, None
+        if bool(p.get("sky_norm")):
+            sky_shift, sky_base = _estimate_sky_shifts(
+                sources, aligns, x0, y0, cw, ch, W, H, C, p, log=_log)
+
+        # 分带任务只用帧路径（子进程按路径重建只读来源，像素不回传）；keep_bands 是各带
+        # 在主进程侧的覆盖掩码切片，合成前应用，与串行路径同一套 NaN 口径
+        paths = [getattr(s, "path", None) if s is not None else None for s in sources]
+        keep_bands = []
+        for bi in range(total_bands):
+            if keep_mask is None:
+                keep_bands.append(None)
+            else:
+                yy0 = bi * bh
+                keep_bands.append(np.ascontiguousarray(
+                    keep_mask[y0 + yy0:y0 + min(ch, yy0 + bh), x0:x1]))
+        band_buf = np.empty((len(aligns), bh, cw, C), np.float32)
+        done_frames = 0
+        n_total_frames = len(aligns) * total_bands
+
+        def _finish_band(bi, subs):
+            """覆盖掩码 → band_buf → 逐通道合成 → 进度（主进程统一上报）。"""
+            nonlocal done_frames
+            yy0 = bi * bh
+            yy1 = min(ch, yy0 + bh)
+            hh = yy1 - yy0
+            km = keep_bands[bi]
+            # v1.18.0：max 画幅下每帧各自只有一片有效区，越界区被 warp 填 0。全局
+            # keep_mask 只保证「该像素有 ≥min_cover 帧覆盖」，并不意味着每一帧都覆盖
+            # 到它 —— 不按帧屏蔽就会把越界 0 计入逐像素平均的分母，低覆盖区被整体乘上
+            # 覆盖率而变暗（实测左缘亮度比 ≈ 该列覆盖率，相关系数 0.978）。此处按每帧
+            # 自身有效区（valid_cols_in_band 解析区间，与 valid_mask_for 同口径）再屏蔽
+            # 一次。min/cog 画幅每个输出像素本就被全部帧覆盖，vmb_list 恒为 None，行为
+            # 与 v1.17.0 完全一致。
+            vmb_list = None
+            if canvas == "max":
+                xx = np.arange(cw, dtype=np.float64)[None, :]
+                vmb_list = []
+                for _i4, _M4 in aligns:
+                    _xl, _xr = valid_cols_in_band(_M4, x0, y0 + yy0, cw, hh, W, H)
+                    vmb_list.append((xx >= _xl[:, None]) & (xx <= _xr[:, None]))
+            for k, sub in enumerate(subs):
+                failed = sub is None            # 本帧本带 warp 失败：按零值参与
+                if failed:
+                    sub = np.zeros((hh, cw, C), np.float32)
+                vm = None if vmb_list is None else vmb_list[k]
+                if km is None:
+                    mask = vm
+                elif vm is None:
+                    mask = km
+                else:
+                    mask = km & vm
+                if mask is not None:
+                    sub = np.where(mask[:, :, None], sub, np.nan)
+                if sky_shift is not None and not failed:
+                    # v1.19.0：天光背景加性平移（NaN 保持 NaN，不新增无效像素；
+                    # warp 失败帧仍按原语义以零值参与，不平移到基准）
+                    sub = sub + sky_shift[k]
+                band_buf[k, :hh, :, :] = sub
+            done_frames += len(aligns)
+            # v1.15.1 双维度口径 + v1.16「已完成帧数 / 总帧数」聚合（多进程不乱序）
+            _step("stack", bi + 1, total_bands,
+                  "参与叠加 %d 帧 ｜ 内存分带 %d/%d ｜ 已完成 %d/%d 帧"
+                  % (len(aligns), bi + 1, total_bands, done_frames, n_total_frames))
+            for c in range(C):
+                stack_out[yy0:yy1, :, c] = combine_band(
+                    band_buf[:, :hh, :, c], p["stack_mode"], p["kappa"], p["kappa_iters"])
+
+        if workers <= 1:
+            # 串行：调用序与 v1.15.1 完全相同（逐带逐帧 warp_band → combine_band）
+            for bi in range(total_bands):
+                if _stopped():
+                    res["stopped"] = True
+                    return res
+                yy0 = bi * bh
+                hh = min(ch, yy0 + bh) - yy0
+                subs = [warp_band(sources[i], M, x0, y0 + yy0, cw, hh, W, H, C, p)
+                        for i, M in aligns]
+                _finish_band(bi, subs)
+        else:
+            # 并行：滑动窗口按带提交（窗口 = 并发带数 L），收齐最小编号带即按序合成 ——
+            # 分带切分、合成顺序与串行完全一致，故叠加数值逐位一致；进度只在主进程上报
+            window = max(1, min(L, total_bands))
+            pool = ProcessPoolExecutor(max_workers=workers,
+                                       initializer=_pool_init_worker)
+            try:
+                inflight, next_band = {}, 0
+                while next_band < total_bands or inflight:
+                    if _stopped():
+                        res["stopped"] = True
+                        return res
+                    while next_band < total_bands and len(inflight) < window:
+                        bi = next_band
+                        yy0 = bi * bh
+                        hh = min(ch, yy0 + bh) - yy0
+                        inflight[bi] = [
+                            pool.submit(
+                                _warp_band_worker,
+                                (paths[i], M, x0, y0 + yy0, cw, hh, W, H, C, dict(p)))
+                            for i, M in aligns]
+                        next_band += 1
+                    bi = min(inflight)
+                    subs = []
+                    for fut in inflight.pop(bi):
+                        sub, err = fut.result()
+                        if err is not None:
+                            _log("行带 warp 失败（该帧本带按零值参与）：%s" % err)
+                            sub = None
+                        subs.append(sub)
+                    _finish_band(bi, subs)
+            finally:
+                pool.shutdown(wait=not bool(res.get("stopped")),
+                              cancel_futures=bool(res.get("stopped")))
+        del band_buf
+
+        # ---------------- ⑤ 输出 ---------------- #
+        _step("out", 1, 1, "写出结果")
+        # FITS 轴序统一为标准 RGB 立方体（NAXIS1=W、NAXIS2=H、NAXIS3=3）：
+        # 通用 FITS 查看器按「NAXIS1=宽 / NAXIS2=高」解析，若通道落在最内轴
+        # （NAXIS1=3）会被渲染成 3 像素宽的细竖条；灰度帧仍写 2D。
+        out_data = _from_hwc(stack_out, "CHW" if C > 1 else "HW")
+        # 输出目录：默认直接写回源帧所在文件夹（不另建子目录，避免多占空间）
+        out_dir = (p["out_dir"] or os.path.dirname(files[0]))
+        os.makedirs(out_dir, exist_ok=True)
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        if n_seg > 1:
+            base = "%s_seg%d_%dframes_%s" % (p["out_prefix"], seg_no, len(aligns), stamp)
+        else:
+            base = "%s_%dframes_%s" % (p["out_prefix"], len(aligns), stamp)
+
+        n_chan = int(stack_out.shape[-1])
+        bayer_pat = resolve_bayer_pattern(files[0], p) if n_chan == 3 else ""
+        header = {
+            "COLORTYP": "RGB" if n_chan == 3 else "MONO",
+            "OBJECT": "stack", "NCOMBINE": len(aligns), "STACKMOD": p["stack_mode"],
+            "ALIGNMOD": p["align_mode"], "KAPPA": float(p["kappa"]),
+            # v1.17 对齐档位（chain=链式 / parallel=对齐全并行）与并行解算进程数
+            "ALGNSTG": str(p["align_strategy"]),
+            "ALGNWRK": int(res.get("align_workers", 1) or 1),
+            "REFFRAME": os.path.basename(files[ref_i])[:60],
+            "REFMODE": p["ref_mode"], "REFIDX": int(ref_i + 1),
+            "SEGMENT": int(seg_no), "NSEG": int(n_seg),
+            "SEGMODE": "off" if no_seg else "largest",
+            "ORIGW": W, "ORIGH": H, "CROPX": x0, "CROPY": y0,
+            "CANVASM": p["canvas_mode"], "MINCOV": int(p["min_cover"]),
+            "SEGMINF": 0.0 if no_seg else float(p["seg_min_frac"]),
+            "NCHAN": n_chan, "DEBAYER": int(bool(bayer_pat)),
+            "BAYPAT": bayer_pat or "NONE",
+            "BAYMAP": "v1.11+",       # 去马赛克映射表版本（v1.10.1- 为错配，红蓝互换）
+            "PREVNTRL": int(bool(p["png_neutralize"])),
+            # v1.15：把本次预览口径写进头，便于事后复现同一张预览
+            # （黑点=各通道中位-2.8σ 自动口径，边缘压框暗区保留不剔除）
+            "PREVLOMD": str(p["png_lo_mode"]), "PREVSIG": float(p["png_lo_sigma"]),
+            "PREVLO": float(p["png_lo_pct"]), "PREVHI": float(p["png_hi_pct"]),
+            "PREVASIN": float(p["png_asinh"]), "PREVGAIN": float(p["png_gain"]),
+            # v1.19.0 天光背景归一化：开关状态 + 本次采用的基准水平（ADU，逐通道）
+            "SKYNORM": int(bool(p.get("sky_norm"))),
+            "SKYBASE": ("NONE" if sky_base is None else
+                        "/".join("%.2f" % b for b in sky_base)),
+            "SOFTWARE": "AstroImageFilter AstroStack %s" % __version__,
+        }
+        if p["save_fits"]:
+            path = os.path.join(out_dir, base + ".fits")
+            save_fits_stack(path, out_data, header)
+            res["out_fits"] = path
+            _log("已写出 FITS：%s" % path)
+            # v1.14：顺手把成品回读一份（降采样到 1800px 内）交给 GUI 做「成品预览」
+            # 的数据源——预览只依赖这份成品数据，改亮度 / 白点 / asinh 时不必重跑堆栈、
+            # 也不写任何 PNG。文件刚落盘、还在系统缓存里，读取开销很小；失败不影响出图。
+            try:
+                res["preview_src"] = downsample_hwc(read_stack_hwc(path), 1800)
+                res["preview_src_scale"] = int(max(1, round(
+                    float(max(out_data.shape[0], out_data.shape[1])) /
+                    float(max(res["preview_src"].shape[0], res["preview_src"].shape[1])))))
+            except Exception as exc:
+                _log("成品回读供预览失败（不影响出图）：%s: %s" % (type(exc).__name__, exc))
+        if p["save_fits16"]:
+            path = os.path.join(out_dir, base + "_16bit.fits")
+            save_fits_stack16(path, out_data, header, p["fits16_scale"])
+            res["out_fits16"] = path
+            _log("已写出 16bit FITS：%s" % path)
+        # 预览图始终在内存中生成（供 GUI 直接显示），仅 save_png 时才落盘
+        img8 = stretch_to_8bit(stack_out, p["png_lo_pct"], p["png_hi_pct"],
+                               p["png_asinh"], neutralize=p["png_neutralize"],
+                               gain=p["png_gain"], lo_mode=p["png_lo_mode"],
+                               lo_sigma=p["png_lo_sigma"])
+        res["preview8"] = img8
+        if p["save_png"]:
+            path = os.path.join(out_dir, base + ".png")
+            save_png_preview(path, img8)
+            res["out_png"] = path
+            _log("已写出 PNG 预览：%s" % path)
+        if p["save_report"]:
+            # 过程文件统一落「目标帧所在文件夹」（不跟随 out_dir），便于用户就地
+            # 确认 / 清理，二次运行也可直接 --use-reg 复用这份矩阵数据
+            path = os.path.join(process_dir(p, files), base + "_对齐报告.csv")
+            # 报告与「对齐数据」共用一套 CSV：除统计列外还含每帧变换矩阵（M00..M12）
+            # 与帧级 FWHM，首行 # meta= 记参考帧 / 几何 / 段号，可直接被 --use-reg 复用
+            if res.get("out_reg") and os.path.abspath(res["out_reg"]) == os.path.abspath(path):
+                res["out_report"] = res["out_reg"]
+                _log("对齐报告与对齐数据为同一文件（目标帧文件夹）：%s" % path)
+            else:
+                write_reg_csv(path, files, ref_i, rows, (H, W, C, layout, bayer or ""),
+                              seg_no=seg_no, log=None)
+                res["out_report"] = path
+                _log("已写出对齐报告（目标帧文件夹）：%s" % path)
+
+        res.update(ok=True, rows=rows, ref=os.path.basename(files[ref_i]),
+                   ref_index=ref_i, used=len(aligns), n_used=len(aligns),
+                   bands=total_bands, band_h=bh, src_shape=(H, W),
+                   out_reg=res.get("out_reg", ""), compute_only=False,
+                   canvas_mode=p["canvas_mode"], min_cover=int(p["min_cover"]),
+                   seg_no=seg_no, n_seg=n_seg, segments=[len(s) for s in segs],
+                   seg_used=len(sel),
+                   shape=(ch, cw), crop=[x0, y0, x1, y1], layout=layout,
+                   elapsed=time.time() - t0, load_fail=load_fail,
+                   stack_mode=p["stack_mode"], params=p,
+                   # v1.19.0：天光归一化开关与本段采用的基准水平（未启用时为 None）
+                   sky_norm=bool(p.get("sky_norm")),
+                   sky_base=(None if sky_base is None else
+                             [float(b) for b in sky_base]),
+                   process_dir=process_dir(p, files))
+        return res
+    except Exception as exc:
+        import traceback
+        res["error"] = "%s: %s" % (type(exc).__name__, exc)
+        res["traceback"] = traceback.format_exc()
+        return res
+    finally:
+        # 帧来源引用只在「本次自行准备」时释放；复用外部 prep 时由调用方统一收尾
+        if own_prep:
+            _release(prep)
+        # v1.13：勾了「运行结束后自动清理」时，无论成功 / 失败 / 中止都清掉本次写出的
+        # 过程文件（逐段堆栈由 run_stack_all_segments 在整批结束后统一清理，不重复删）
+        if p.get("clean_process"):
+            res["cleaned"] = clean_process_files(p, files, [res], log=_log)
+
+
+def run_stack_all_segments(files, params=None, on_step=None, stop_flag=None, log=None):
+    """对每个「指向段」分别堆栈，返回结果列表（按段号顺序，每段一个 dict）。
+
+    段划分由 split_segments 自动判定（相邻帧能否对齐）。用于望远镜中途重新指向、
+    数据被切成多片天区的情况：逐段堆栈，每段各得一张可用的叠加图。
+
+    实现要点：
+      · 加载 / 星点检测 / 分段只做一次（_prepare），各段复用同一份缓存，
+        避免每段都重新读盘与重新检测；
+      · 段号用 seg_index 显式下发，不依赖 segment_mode 的外部取值。历史上 GUI 把
+        「逐段全部输出」映射成了 "off"（=不分段），循环里退化成「全量帧对同一参考帧」，
+        段间帧全被丢弃、每段出的其实是同一段 —— 这里强制覆盖为 "largest" 兜底；
+      · segment_mode="off"（不分段）与逐段输出互斥：此时全部帧对同一参考帧一起
+        叠加，只返回一张结果（不分段本就没有「段」可逐段输出）。
+    """
+    p = normalize_params(params)
+    files = [f for f in (files or []) if os.path.isfile(f)]
+    if not files:
+        return [{"ok": False, "stopped": False, "n": 0, "rows": [],
+                 "out_fits": "", "out_png": "", "out_report": "",
+                 "error": "没有可堆栈的帧"}]
+
+    # 逐段过程中先关掉自动清理（否则第一段跑完就把后续段要复用的过程文件删了），
+    # 勾选 clean_process 时改为整批结束后统一清理一次
+    p_run = dict(p, clean_process=False)
+    _all = []
+    prep = _prepare(files, p, on_step=on_step, stop_flag=stop_flag, log=log)
+    try:
+        if not prep.get("ok"):
+            return [{"ok": False, "stopped": bool(prep.get("stopped")),
+                     "n": len(files), "rows": [], "out_fits": "", "out_png": "",
+                     "out_report": "", "error": prep.get("error") or "预处理失败"}]
+
+        if p["segment_mode"] == "off" or p["compute_only"]:
+            # 不分段：全部帧一起叠加，只出一张成品（逐段输出对该模式无意义）；
+            # 只算对齐（compute_only）同理：一次跑完写一份对齐数据，不逐段重复
+            if log:
+                log("只算对齐模式：按单批处理，只输出一份对齐数据" if p["compute_only"]
+                    else "不分段模式：全部帧一起叠加，只输出一张")
+            _all = [run_stack(files, p_run, on_step=on_step, stop_flag=stop_flag,
+                              log=log, prepared=prep)]
+            return _all
+
+        n_seg = int(prep.get("n_seg", 1) or 1)
+        if log:
+            log("预处理完成：%d 帧，耗时 %.1fs" % (len(files), prep.get("elapsed", 0.0)))
+
+        if n_seg <= 1:
+            # 数据本就连续（只有一段）：按单段流程跑一遍即可
+            _all = [run_stack(files, dict(p_run, segment_mode="largest", seg_index=1),
+                              on_step=on_step, stop_flag=stop_flag, log=log,
+                              prepared=prep)]
+            return _all
+
+        if log:
+            log("共 %d 个指向段，逐段堆栈" % n_seg)
+            if p["ref_mode"] in ("cover", "manual"):
+                log("逐段输出：参考帧选择由「%s」回退为「段内星点最多」——各段视场不同，"
+                    "跨段参考帧会把其它段整段判成对齐失败"
+                    % REF_MODE_TEXT.get(p["ref_mode"], p["ref_mode"]))
+        results = []
+        for k in range(1, n_seg + 1):
+            if stop_flag is not None and stop_flag():
+                if log:
+                    log("已中止：剩余 %d 段未处理" % (n_seg - k + 1))
+                break
+            if log:
+                log("—— 第 %d/%d 段 ——" % (k, n_seg))
+            results.append(run_stack(files,
+                                     dict(p_run, segment_mode="largest", seg_index=k,
+                                          ref_mode="best"),
+                                     on_step=on_step, stop_flag=stop_flag,
+                                     log=log, prepared=prep))
+        _all = results
+        return results
+    finally:
+        _release(prep)
+        # v1.13：整批结束后统一清理本次写出的过程文件（未勾选 clean_process 时为 no-op）
+        if p.get("clean_process"):
+            n_cleaned = clean_process_files(p, files, _all, log=log)
+            for r in _all:
+                r["cleaned"] = n_cleaned        # 整批一次清理，逐段结果只作提示
+
+
+# --------------------------------------------------------------------------- #
+# 命令行入口
+# --------------------------------------------------------------------------- #
+
+def _collect(input_path):
+    if af is not None:
+        return af.collect_files(input_path, af.SUPPORTED_EXTS)
+    exts = tuple(DEFAULTS_EXT)
+    out = []
+    if os.path.isfile(input_path):
+        return [input_path]
+    for root, _dirs, names in os.walk(input_path):
+        for nm in sorted(names):
+            if nm.lower().endswith(exts):
+                out.append(os.path.join(root, nm))
+    return sorted(out)
+
+
+DEFAULTS_EXT = (".fits", ".fit", ".fts", ".tif", ".tiff", ".png", ".jpg", ".jpeg",
+                ".cr2", ".nef", ".arw", ".raf", ".dng")
+
+
+def cli_main(argv=None):
+    ap = argparse.ArgumentParser(
+        description="AstroStack —— 星点对齐与堆栈（AstroImageFilter 组件 v%s）" % __version__)
+    ap.add_argument("input", help="亮场目录或单帧路径")
+    ap.add_argument("--out-dir", default="", help="输出目录（默认 源帧所在文件夹）")
+    ap.add_argument("--prefix", default="STACK", help="输出文件名前缀")
+    ap.add_argument("--align", default="similarity", choices=["similarity", "translation"],
+                    help="对齐模式：similarity=平移+旋转+缩放（默认），translation=纯平移")
+    ap.add_argument("--align-strategy", default=DEFAULTS["align_strategy"],
+                    dest="align_strategy", choices=["chain", "parallel"],
+                    help="对齐档位（v1.17，默认 chain）：chain=链式（逐帧先直接匹配参考帧、"
+                         "失败再链式匹配上一成功帧，逐位与历史结果一致，只能串行）；"
+                         "parallel=对齐全并行（每帧独立对同一参考帧解算，帧间零依赖、可多进程；"
+                         "解除链式约束，大位移 / 星点稀少时精度可能略降）")
+    ap.add_argument("--ref", default="best",
+                    choices=["best", "cover", "first", "middle", "manual"],
+                    help="参考帧选择：best=星点最多（默认）；cover=覆盖优先（帧数最多的段内取）；"
+                         "first=首帧；middle=中间帧；manual=手动指定（配 --ref-frame）")
+    ap.add_argument("--ref-frame", default="", dest="ref_frame",
+                    help="--ref manual 时的参考帧：整批 1-based 序号（如 37 或 #37）"
+                         "或文件名片段（忽略大小写，可省扩展名）")
+    ap.add_argument("--stack-mode", default="kappa", choices=["kappa", "mean", "median"],
+                    help="堆栈模式，默认 kappa（Kappa-Sigma 均值）")
+    ap.add_argument("--kappa", type=float, default=DEFAULTS["kappa"], help="Kappa 倍数（默认 3.0）")
+    ap.add_argument("--kappa-iters", type=int, default=DEFAULTS["kappa_iters"],
+                    help="Kappa-Sigma 迭代轮数（默认 2）")
+    ap.add_argument("--sky-norm", action="store_true", dest="sky_norm",
+                    help="天光背景归一化（v1.19，默认关）：合成前逐帧估计天光水平并加性平移到"
+                         "全体帧中位基准，消除大位移 / 多夜次 / 混滤镜造成的区域亮度台阶；"
+                         "只做加法（保目标相对通量），关闭时与 v1.18.0 逐位一致")
+    ap.add_argument("--keep-failed", action="store_true", help="对齐失败的帧按原始位置参与堆栈")
+    ap.add_argument("--no-crop", action="store_true", help="不自动裁掉无共同数据的边缘")
+    ap.add_argument("--canvas", default="min", choices=["min", "max", "cog"],
+                    help="画幅策略：min=全体帧公共交集（默认）；max=全体帧并集（画幅最大）；"
+                         "cog=重心（尺寸取最大全覆盖矩形，位置对准全体帧有效区重心）")
+    ap.add_argument("--min-cover", type=int, default=DEFAULTS["min_cover"],
+                    help="--canvas max 时的最低覆盖帧数（默认 1=保留全部并集边缘）")
+    ap.add_argument("--seg-min-frac", type=float, default=DEFAULTS["seg_min_frac"],
+                    help="分段判据：段内公共交集低于原图的此比例即切段（默认 0.5，0=关闭；--no-seg 时不生效）")
+    ap.add_argument("--no-png", action="store_true", help="不输出 PNG 预览")
+    ap.add_argument("--no-fits16", action="store_true",
+                    help="不另存 16 位整数 FITS（默认写出：Siril / ASIFitsView 通用）")
+    ap.add_argument("--fits16-scale", type=float, default=DEFAULTS["fits16_scale"],
+                    help="16bit FITS 标度：0=自动（保持源帧 ADU 标度；峰值超 65535 才等比压缩）")
+    ap.add_argument("--no-neutral-png", action="store_true",
+                    help="PNG 预览不做背景中性化（默认开启：按通道黑点去天光 / LP 色偏，色比不动）")
+    ap.add_argument("--no-debayer", action="store_true",
+                    help="单通道 Bayer 原始帧不转彩色（保持单通道堆栈，省内存）")
+    ap.add_argument("--bayer", default="auto",
+                    choices=["auto", "GRBG", "RGGB", "BGGR", "GBRG", "none"],
+                    help="拜耳图案（默认 auto=读 FITS 头 BAYERPAT）")
+    ap.add_argument("--mem-mb", type=int, default=DEFAULTS["mem_budget_mb"],
+                    help="分带堆栈内存预算 MB（默认 0=自动：探测可用物理内存，"
+                         "预留 2GB 后取 60%，夹到 64..8192；给正数则沿用原值）")
+    ap.add_argument("--parallel-level", default=DEFAULTS["parallel_level"],
+                    choices=["eco", "balanced", "aggressive"],
+                    help="并行档位（默认 balanced）：eco=省电（单进程）/ "
+                         "balanced=均衡（物理核-1）/ aggressive=激进（逻辑核-1）")
+    ap.add_argument("--parallel-workers", type=int, default=DEFAULTS["parallel_workers"],
+                    help="显式指定并行进程数（默认 0=按档位自动；>0 时优先于档位）")
+    ap.add_argument("--no-parallel", action="store_true",
+                    help="强制串行（关闭全部并行：星点检测与分带叠加；用于对照实测 / 排障）")
+    ap.add_argument("--gpu", default=DEFAULTS["gpu_accel"],
+                    choices=["auto", "force", "off"],
+                    help="GPU 旁路（默认 auto）：auto=有 CUDA 设备才用、否则回退 CPU；"
+                         "force=允许 OpenCL 旁路；off=只用 CPU")
+    ap.add_argument("--no-seg", action="store_true",
+                    help="不分段：全部帧对同一参考帧一起叠加（忽略自动切段；优先于 --all-segments）")
+    ap.add_argument("--seg", type=int, default=0,
+                    help="只堆第 N 段（1-based，按时间顺序）；默认自动选帧数最多的段")
+    ap.add_argument("--all-segments", action="store_true",
+                    help="数据集含多个指向段时，每段各堆一张")
+    ap.add_argument("--star-cache", action="store_true",
+                    help="复用 / 保存星点缓存（默认关闭）：同批数据二次运行免读盘、免星点检测")
+    ap.add_argument("--star-cache-path", default="",
+                    help="星点缓存文件（默认 过程文件目录/<前缀>_星点缓存.npz）")
+    ap.add_argument("--save-reg", default="", dest="reg_out",
+                    help="把本次对齐数据（每帧变换矩阵 + 统计）写入该 CSV"
+                         "（只给文件名时写过程文件目录）")
+    ap.add_argument("--use-reg", default="", dest="reg_in",
+                    help="复用该 CSV 的对齐数据：跳过逐帧对齐，只重做 warp / 画幅 / 堆叠"
+                         "（只给文件名时先在过程文件目录找，再回退源帧文件夹）")
+    ap.add_argument("--compute-only", action="store_true",
+                    help="只算对齐数据（配 --save-reg），不出成品图")
+    ap.add_argument("--process-dir", default="", dest="process_dir",
+                    help="过程文件目录（星点缓存 / 对齐数据 / 对齐报告）："
+                         "默认 源帧文件夹\\process_files；填了就直接用该目录")
+    ap.add_argument("--clean-process", action="store_true",
+                    help="运行结束后删除本次生成的过程文件（星点缓存 / 对齐数据 / 对齐报告），"
+                         "成品 FITS / PNG 不受影响")
+    # v1.14 预览口径（只影响 PNG 预览，不动 FITS 里的像素）；v1.15 黑点改自动口径
+    ap.add_argument("--png-lo-mode", default=DEFAULTS["png_lo_mode"], dest="png_lo_mode",
+                    choices=["auto_sigma", "pct"],
+                    help="预览黑点口径（默认 auto_sigma＝各通道中位-2.8×稳健σ，方案 D；"
+                         "pct＝旧的低分位口径）")
+    ap.add_argument("--png-lo-sigma", type=float, default=DEFAULTS["png_lo_sigma"],
+                    dest="png_lo_sigma",
+                    help="auto_sigma 口径的稳健 σ 倍数（默认 2.8；越小背景越黑）")
+    ap.add_argument("--png-hi", type=float, default=DEFAULTS["png_hi_pct"], dest="png_hi",
+                    help="PNG 预览白点分位（默认 99.0；越大背景越黑、亮核越通透）")
+    ap.add_argument("--png-asinh", type=float, default=DEFAULTS["png_asinh"], dest="png_asinh",
+                    help="PNG 预览 asinh 强度（默认 10；0 = 线性）")
+    ap.add_argument("--png-gain", type=float, default=DEFAULTS["png_gain"], dest="png_gain",
+                    help="PNG 预览亮度增益（默认 1.0；等于 2^EV，1.25 ≈ +0.32EV）")
+    args = ap.parse_args(argv)
+
+    files = _collect(args.input)
+    if not files:
+        print("未找到可处理的帧：%s" % args.input)
+        return 2
+    print("待堆栈帧数：%d" % len(files))
+    params = {
+        "align_mode": args.align, "ref_mode": args.ref, "stack_mode": args.stack_mode,
+        "align_strategy": args.align_strategy,      # v1.17：chain / parallel
+        "ref_frame": args.ref_frame,
+        "kappa": args.kappa, "kappa_iters": args.kappa_iters,
+        "sky_norm": args.sky_norm,                  # v1.19.0：天光背景归一化（默认关）
+        "drop_failed": not args.keep_failed, "crop": not args.no_crop,
+        "canvas_mode": args.canvas, "min_cover": args.min_cover,
+        "seg_min_frac": args.seg_min_frac,
+        "save_png": not args.no_png, "mem_budget_mb": args.mem_mb,
+        # v1.16 性能自适应：并行档位 / 进程数 / 强制串行 / GPU 旁路
+        "parallel_level": args.parallel_level,
+        "parallel_workers": args.parallel_workers,
+        "parallel_enable": not args.no_parallel,
+        "gpu_accel": args.gpu,
+        "save_fits16": not args.no_fits16, "fits16_scale": args.fits16_scale,
+        "png_neutralize": not args.no_neutral_png,
+        "png_hi_pct": args.png_hi, "png_asinh": args.png_asinh,
+        "png_gain": args.png_gain,
+        "png_lo_mode": args.png_lo_mode, "png_lo_sigma": args.png_lo_sigma,
+        "out_dir": args.out_dir, "out_prefix": args.prefix,
+        "seg_index": args.seg, "debayer": not args.no_debayer,
+        "segment_mode": "off" if args.no_seg else "largest",
+        "bayer_pattern": args.bayer,
+        "star_cache": args.star_cache, "star_cache_path": args.star_cache_path,
+        "reg_out": args.reg_out, "reg_in": args.reg_in,
+        "compute_only": args.compute_only,
+        "process_dir": args.process_dir, "clean_process": args.clean_process,
+    }
+    last = {"t": 0.0}
+
+    def on_step(kind, i, total, text):
+        now = time.time()
+        if now - last["t"] < 0.2 and i != total:
+            return
+        last["t"] = now
+        # v1.15.1：堆栈阶段的 text 已自带「参与叠加 N 帧 ｜ 内存分带 x/y」两个维度，
+        # 再前置 kind 的裸 x/y 既重复、也会让带数再次被误读成帧位，故直接打印 text
+        if kind == "stack" and text:
+            sys.stdout.write("\r%s" % text[:70])
+        else:
+            sys.stdout.write("\r[%s] %d/%d %s" % (kind, i, total, text[:50]))
+        sys.stdout.flush()
+
+    if args.all_segments:
+        results = run_stack_all_segments(files, params, on_step=on_step,
+                                         log=lambda s: print("\n" + s))
+        okr = [r for r in results if r.get("ok")]
+        print("\n完成：共 %d 段，成功堆栈 %d 段" % (len(results), len(okr)))
+        for r in okr:
+            # v1.15.1：完成摘要补齐口径 —— 参与 / 剔除 / 分带 / 画幅一次给全
+            _sh = tuple(r.get("shape") or (0, 0))
+            print("  段 %s：参与叠加 %d 帧 ｜ 剔除 %d 帧 ｜ 分带 %d ｜ 画幅 %dx%d → %s"
+                  % (r.get("seg_no"), r.get("used", 0), r.get("n_dropped", 0),
+                     r.get("bands", 0), int(_sh[1]), int(_sh[0]),
+                     r.get("out_png") or r.get("out_reg") or ""))
+            if r.get("n_dropped"):
+                print("     剔除原因：对齐失败 %d 帧 ｜ 读取失败 %d 帧"
+                      % (r.get("n_drop_align", 0), r.get("n_drop_read", 0)))
+        if any(r.get("cleaned") for r in results):
+            print("过程文件：已清理（clean_process 开启；成品 FITS / PNG 已保留）")
+        return 0 if okr else 1
+    res = run_stack(files, params, on_step=on_step, log=lambda s: print("\n" + s))
+    print("")
+    if res.get("stopped"):
+        print("已中止")
+        return 130
+    if not res.get("ok"):
+        print("失败：%s" % res.get("error"))
+        if res.get("traceback"):
+            print(res["traceback"])
+        return 1
+    if int(res.get("n_seg", 1)) > 1:
+        print("指向分段：共 %d 段，各段帧数 %s；本次堆栈第 %d 段"
+              % (res["n_seg"], "/".join(str(v) for v in res.get("segments", [])),
+                 res.get("seg_no", 1)))
+    if res.get("compute_only"):
+        print("完成：只算对齐，%d 帧（%.1fs）" % (res["used"], res["elapsed"]))
+        print("对齐数据：%s" % (res.get("out_reg") or "（未指定 --save-reg，未落盘）"))
+        return 0
+    # v1.15.1：完成摘要统一为「参与叠加 N 帧 ｜ 剔除 M 帧 ｜ 分带 T ｜ 画幅 WxH」，
+    # 剔除原因分布单独一行给出（对齐失败 / 读取失败分开，读取失败不再重复计入对齐失败）
+    _sh = tuple(res.get("shape") or (0, 0))
+    print("完成：参与叠加 %d 帧 ｜ 剔除 %d 帧 ｜ 分带 %d（带高 %d 行）｜ 画幅 %dx%d（%.1fs）"
+          % (res["used"], res.get("n_dropped", 0), res.get("bands", 0),
+             res.get("band_h", 0), int(_sh[1]), int(_sh[0]), res["elapsed"]))
+    if res.get("n_dropped"):
+        print("剔除原因：对齐失败 %d 帧 ｜ 读取失败 %d 帧"
+              % (res.get("n_drop_align", 0), res.get("n_drop_read", 0)))
+    elif res.get("n_drop_kept"):
+        print("对齐失败 %d 帧已按原位参与堆栈（未剔除）" % res.get("n_drop_kept", 0))
+    print("FITS：%s" % res["out_fits"])
+    if res.get("out_fits16"):
+        print("FITS16：%s" % res["out_fits16"])
+    print("PNG ：%s" % res["out_png"])
+    if res.get("cleaned"):
+        print("过程文件：已清理 %d 个（星点缓存 / 对齐数据 / 对齐报告；成品已保留）"
+              % res["cleaned"])
+    print("报告：%s" % ("（已随过程文件清理）" if res.get("cleaned") and res.get("out_report")
+                        else (res["out_report"] or "（未写盘）")))
+    if res.get("out_reg"):
+        print("对齐数据：%s" % ("（已随过程文件清理）" if res.get("cleaned")
+                                else res["out_reg"]))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(cli_main())

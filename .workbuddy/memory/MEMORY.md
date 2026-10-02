@@ -1,0 +1,85 @@
+# AstroImageFilter 项目长期记忆
+
+## 项目位置（2026-09-30 迁移）
+
+**新根目录：`H:\astro_image_filter`**（由 `C:\Users\Administrator\AppData\Roaming\Tencent\Marvis\User\oAN1i2U7WTRXD4uMPlp0u2MtyFNE\workspace\conv_1a004bfb991_4fa5c71a49ea\output\astro_image_filter` 整体迁来，旧位置内容已清空）。
+最长路径由 305 降到 169 字符，不再受 MAX_PATH 260 限制，打包/解压不会再静默丢文件。
+五份文档的路径与版本口径已于 2026-09-30 上午对齐（见下）。
+
+## 所有权
+
+用户于 2026-09-29 20:21 明确：**已抛弃另一条 Agent 线（marvis）**，本项目此后由本会话独占开发。所有历史改动（含 marvis 线的 v1.18.0 / v1.19.0）一律继承并负责，不再有并行 Agent。
+
+## 版本基线（以源码 `__version__` 为准）
+
+截至 2026-09-30 11:30 实测：
+
+- GUI：**v3.0.13**（`astro_filter_gui_qt.py`、`stack_page_qt.py`、`project_lib_qt.py`、`启动_GUI.bat`）
+- 识别引擎 `astro_image_filter.py`：**v2.10.2**（1157 行，冻结，至今未动）
+- 堆栈引擎 `astro_stack.py`：**v1.19.1**（3646 行；v1.18.0/v1.19.0 由已被抛弃的 marvis 线改，v1.19.1 由本线在用户授权下改）
+
+## 三页结构（v3.0.11 起）
+
+- **① 项目库**（`project_lib_qt.py` + `project_model.py` + `gear_presets.py`）：Cover Flow 浏览 + 项目详情配置；数据存 `config_dir()/projects.json`。项目 `process` 分组键名与堆栈页 `collect_config()` 一致，**seg / src_mode / canvas 按完整中文文本存取，其余按英文键**——写联动代码时必须逐字核对 `stack_page_qt` 的取值表。
+- **器材预设**（v3.0.13）：`gear_presets.py` 存 20 款智能望远镜 / 天文相机规格，默认 **ZWO Seestar S30 Pro**；详情页「相机型号」是可编辑下拉，选中即自动填光学参数。
+- **封面优先级**（v3.0.13）：成片导出图 > 堆栈成品 FITS > 手动指定 > 程序化占位；单帧 FITS 走 `astro_stack.read_frame_hwc()` + `stretch_to_8bit()` 渲染（含 Bayer 去马赛克）。
+- ② 筛选识别 ③ 对齐堆栈：原有功能不变。
+- config.json 新增 `last_page`（只增键）：启动回到上次停留页。
+
+## 产品口径变化（v3.0.8 起）
+
+- **只保留深色配色**：浅色模式与明暗切换入口已移除。`apply_theme()` 忽略入参恒为深色；`config.json` 的 `theme` 键仍写 "dark" 以兼容旧配置，但读取时不再生效。
+- ①页单帧预览有「色彩：彩色 / 黑白」按钮；无彩色信息的文件自动置灰。
+- **结果表格配色（v3.0.9，用户拍板选的方案 B）**：行底一律中性深灰 `#2b2b2b`/`#2f2f2f`；判定列用 `VerdictDelegate` 画圆角徽章——BAD 实心 `#c42b1c` + 白字加粗，OK 描边 `#6ccb5f`、ERROR 描边 `#8a8a8a`，都不铺底；BAD 行文件名转 `#ff99a4`。
+  教训：**不要照抄 Fluent 官方 `CRITICAL_BACKGROUND`（`#442726`），它与中性灰行底对比度仅 1.00**，深色模式下要让 BAD 突出只能靠高饱和实心块。旧色值是照搬 Tk 老版深蓝 `#13233c`，与 Fluent 深灰不同系，别再用。
+- **切页无动画（v3.0.10）**：`FluentWindow.stackedWidget` 内部是 `PopUpAniStackedWidget`，默认 `deltaY=76` + 300ms 弹入，切页会「整页下拉一下」。已在 `_setup_top_navigation()` 调 `setAnimationEnabled(False)`，并在 `_switch_page()` 传 `popOut=False` + `page.move(0,0)` 兜底。**今后新增任何切页入口都要保证不重新打开该动画。**
+- **🚫 禁止对 qfluentwidgets 控件调 `setStyleSheet`**（v3.0.12 事故）：库把整套 Fluent QSS 挂在控件自身，再 setStyleSheet 会整个替换掉，控件退化成 Qt 原生样式（深色下突兀的灰白块），且恢复时机不可预测。改外观只用几何属性（`setFixedWidth/Height`、`setMinimumWidth`）或自绘 `paintEvent`。左栏导航 `GroupNavWidget` 就是因此自绘的。
+
+## 项目硬约束（来自接手文档，仍然有效）
+
+- R1 版本号必递增并同步：文件头修订记录 / GUI 版本常量 / `启动_GUI.bat` title / 窗口标题 / `CHANGELOG.md` / `README.md`。
+- R2 引擎不动（识别引擎严格冻结；堆栈引擎已被授权破例一次，再动需用户明确许可）。
+- R3 面向用户的日志、提示、错误原因一律中文。
+- R4 `config.json` 键名与取值口径只增不改，缺失/非法项逐项回退默认值，非法值不写盘（`projects.json` 同此规则）。
+- R5 耗时工作放 `QThread`，控件只在主线程改。
+- R6 只做最小验证（编译 + 离屏构造 + 断言），不做截图与端到端实拍。
+- 自检必须用 `ASTRO_FILTER_CONFIG_DIR` 隔离配置，禁止污染 `%APPDATA%\AstroImageFilter\config.json`。
+- 删除用户文件一律走回收站，禁止 `os.remove` / `rm`。
+
+## 环境红线
+
+- 项目真实解释器：`C:\Users\Administrator\AppData\Local\Python\bin\python.exe`（Python 3.14.6）。**系统默认 `python` 没有 PySide6**，凡 Qt 相关命令必须显式用该路径。
+- 离屏验证固定写法：
+  `QT_QPA_PLATFORM=offscreen` + `ASTRO_FILTER_CONFIG_DIR=<temp>` + 构造 `MainWindow()`，期望输出 `selftest ok <版本>`。
+
+## 文档状态（2026-09-30 上午已对齐）
+
+五份文档（`AGENTS.md` / `ARCHITECTURE.md` / `PRD.md` / `DEV_GUIDE.md` / `GOTCHAS.md`）的路径已全部改为 `H:\astro_image_filter`，"当前版本"口径对齐到 v3.0.10（当天下午又升到 v3.0.11，AGENTS.md 的目录速查已含项目库两文件并标到 v3.0.11）。历史条目按原样保留。
+
+## 分发包（2026-09-29 重打）
+
+- 当前交付物：`AstroImageFilter_v3.0.8_win64_exe.zip`（104.9 MB）。旧包 `AstroImageFilter_v3.0.4_win64_exe.zip`（v3.0.4 + 引擎 v1.17.0）作为历史留档保留，**勿删**。
+- **落后源码三个版本（v3.0.9 表格配色 / v3.0.10 去动画 / v3.0.11 项目库），下次交付前需重打。**
+- PyInstaller 的 `--exclude-module PySide6.QtQml/QtQuick/...` 对体积**无效**（Qt hook 按 Qt6Core 全量收 dll），瘦身只能打包后手动删文件（DEV_GUIDE §5.2 ④ 有实测清单）。
+
+## 已知技术债
+
+1. 引擎 v1.17.0 / v1.18.0 源码在 ROOT 下无备份副本；可回溯的只有 `AstroImageFilter_v3.0.4_win64_exe.zip`（内含 v1.17.0 编译产物）。
+2. `astro_stack.py:1946` 存在 `SyntaxWarning: "\p" is an invalid escape sequence`（v1.13 文档串内的 `源帧文件夹\process_files`），未来 Python 版本会报错；修它必须动引擎文件。
+3. 分发包落后源码三个版本，交付前需重打（见上节）。
+
+## 深色主题下原生控件的配色约定（v3.0.21 血泪教训）
+
+**本应用自 v3.0.8 起只保留深色，不再提供浅色切换。** 因此给原生控件
+（`QTreeWidget` / `QListWidget` / viewport / `QHeaderView::section`）配色时：
+
+- **不要**用 `isDarkTheme()` 取深/浅两套色再分支。控件若构造早于主题生效、
+  或换个 Qt 样式组合导致 QSS 被重涂，就会走到浅色分支露出「白底黑字」。
+  v3.0.15 写入配色、v3.0.18 换 `#id` 选择器加固都仍依赖该分支 → 反复复现。
+- **直接写死深色值**（底 `#2b2b2b`、表头 `#343434`、字 `#e6e6e6`，
+  hover `rgba(255,255,255,0.07)`、选中 `rgba(96,205,255,0.22)`）。
+- 选择器用 `#objectName`（如 `#frameTree` / `#tileList`），优先级高于
+  qfluentwidgets 的类型选择器；再给 `viewport()` 兜底底色。
+- 兜底重涂：接 `qconfig.themeChanged` 回调，防换主题时自定义 QSS 被清掉。
+- **别用 `setStyleSheet` 标记选中/加粗** —— qfluentwidgets 把整套 Fluent QSS
+  挂在自己身上，再 `setStyleSheet` 会整个替换掉、退化成 Qt 原生样式。
