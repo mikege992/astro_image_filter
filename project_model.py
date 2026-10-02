@@ -20,6 +20,20 @@ Windows `%APPDATA%\\AstroImageFilter\\projects.json`，
 
 修订记录
 --------
+v3.0.49 2026-10-02  封面缩略图**落盘**配套（生成与显示都在界面层 `project_lib_qt.py`，
+  本文件只提供数据层支撑）：
+  1. 新增项目字段 `cover_file`（生成的缩略图文件）/ `cover_origin`（来源）/
+     `cover_error`（失败原因），`normalize_project()` 自动补齐旧项目并统一成
+     字符串；
+  2. `auto_cover()` 优先级**重排为 手动指定 > 成片导出 > 堆栈成品**——原实现把
+     「手动指定」放在末位，用户自己挑的封面会被输出目录里的成片盖住；手动命中
+     时提前返回，连输出目录都不扫；
+  3. 新增 `ensure_cover_dir()` / `safe_filename()`（清洗 Windows 9 个非法字符、
+     去尾部点下划线、空名回退 `project`）/ `cover_file_path_for()`（文件名=项目名，
+     重名加 `_2`；**本项目自己的旧封面文件复用不递增**）/ `cover_file_valid()`；
+  4. 新增常量 `COVER_FILE_EXT=".jpg"` / `COVER_FILE_W=240` / `COVER_FILE_H=320`，
+     与界面 `COVER_W×COVER_H` 同一口径（界面层引用本处，避免两处打架）。
+
 v3.0.39 2026-10-02  自动带出的名字剥掉**下划线后缀**（用户要求：文件夹名 / 设备名里
                     的 `_sub` 之类尾巴不要带进项目名与设备名）：
                     ① 新增 `NAME_SUFFIXES`（已知帧类型 / 处理状态后缀集合）与
@@ -451,6 +465,66 @@ def cover_dir():
     return os.path.join(config_dir(), "project_covers")
 
 
+# v3.0.49：封面缩略图落盘（用户要求「新建项目流程里生成并持久化一份封面文件」）
+COVER_FILE_EXT = ".jpg"          # 统一 JPG（240×320 星空图约 10~20KB，PNG 要大一个量级）
+COVER_FILE_W = 240               # 与界面 COVER_W×COVER_H 保持一致（3:4）
+COVER_FILE_H = 320
+_ILLEGAL_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]')   # Windows 文件名非法字符
+
+
+def ensure_cover_dir():
+    """确保封面目录存在；建不出来（权限 / 只读盘）返回 ""，由调用方记录原因。"""
+    d = cover_dir()
+    try:
+        os.makedirs(d, exist_ok=True)
+        return d if os.path.isdir(d) else ""
+    except OSError:
+        return ""
+
+
+def safe_filename(name, default="project"):
+    """把项目名洗成合法文件名：非法字符 → `_`，压空白，去尾点。
+
+    中文是可用的（Windows / macOS / Linux 都允许），只处理**真的会写失败**的
+    9 个 Windows 保留字符 + 控制字符；名字洗完为空时回退 `default`，
+    保证「始终有封面落库」（用户边界要求）。
+    """
+    s = _ILLEGAL_RE.sub("_", (name or "").strip())
+    # 尾部点 / 下划线 / 空格一并去掉：Windows 文件名不能以点或空格结尾，而下划线
+    # 尾巴（"M42_sub*" → "M42_sub_"）看着像没洗干净的残留
+    s = re.sub(r"\s+", " ", s).strip().rstrip("._")
+    s = re.sub(r"_{2,}", "_", s)      # 连续下划线压成一个
+    return s or default
+
+
+def cover_file_path_for(proj, ext=COVER_FILE_EXT):
+    """算出本项目封面的落盘路径：`<项目名>.jpg`，重名则 `<项目名>_2.jpg`。
+
+    重名判据是「目标文件已存在**且不属于本项目**」——本项目自己的旧封面文件
+    直接复用原路径覆盖，否则每重建一次就多一个序号、目录里堆一堆废图。
+    """
+    d = cover_dir()
+    base = safe_filename((proj or {}).get("name"))
+    cur = str((proj or {}).get("cover_file") or "").strip()
+    cur_abs = os.path.abspath(cur) if cur else ""
+    target = os.path.join(d, base + ext)
+    if not os.path.exists(target) or os.path.abspath(target) == cur_abs:
+        return target
+    i = 2
+    while i < 1000:
+        alt = os.path.join(d, "%s_%d%s" % (base, i, ext))
+        if not os.path.exists(alt) or os.path.abspath(alt) == cur_abs:
+            return alt
+        i += 1
+    return os.path.join(d, "%s_%s%s" % (base, (proj or {}).get("id") or "x", ext))
+
+
+def cover_file_valid(proj):
+    """已落盘的封面缩略图是否还在（项目换机器 / 手删目录后应重新生成）。"""
+    f = str((proj or {}).get("cover_file") or "").strip()
+    return bool(f) and os.path.isfile(f)
+
+
 def screen_presets_path():
     """三档筛选参数的用户自定义文件（v3.0.34）。"""
     return os.path.join(config_dir(), SCREEN_FILENAME)
@@ -540,6 +614,11 @@ def default_project(name="新建项目"):
         "tags": [],
         "raw_dir": "",            # 原始素材目录（一键执行的筛选输入源；缺则回退首个亮帧组目录）
         "cover": "",              # 封面图路径（空=用默认星空占位）
+        # v3.0.49：封面缩略图**落盘**。`cover` 是**源图**（用户选的那张大图），
+        # `cover_file` 才是界面显示用的小缩略图——二者不要混用。
+        "cover_file": "",         # 生成的封面缩略图文件（<配置目录>/project_covers/）
+        "cover_origin": "",       # 来源：手动指定 / 成片导出 / 堆栈成品 / 默认封面
+        "cover_error": "",        # 上次生成失败的原因（成功为空）
         "status": "进行中",        # 进行中 / 已完成 / 搁置
         "gear": {
             "camera_type": "osc",
@@ -661,6 +740,10 @@ def normalize_project(proj):
     p = _fill(proj, default_project(proj.get("name") or "新建项目"))
     if not p.get("id"):
         p["id"] = new_id()
+    # v3.0.49：封面三字段一律归一成字符串——老库里没有这些键时由 _fill 补 ""，
+    # 若被写成 None / 数字，界面 `os.path.isfile(None)` 会抛，故再兜一层。
+    for _k in ("cover", "cover_file", "cover_origin", "cover_error"):
+        p[_k] = str(p.get(_k) or "")
     g = p["gear"]
     if g.get("camera_type") not in CAMERA_TYPES:
         g["camera_type"] = "osc"
@@ -1119,12 +1202,14 @@ def scan_frames(root, exts=None):
 def auto_cover(proj):
     """按优先级挑封面图路径，返回 (路径, 来源说明)。
 
-    优先级（v3.0.13，用户要求「有堆栈好的图就用它，有导出成片就用成片」）：
-      1. 成片导出图：输出目录里最新的成品位图（PNG / JPG / TIF）——通常就是
-         堆栈出图后再做后期、导出的那张；
-      2. 堆栈成品图：输出目录里最新的 FITS（.fits/.fit/.fts）；
-      3. 手动指定：proj["cover"]；
-      4. 都不存在 → 返回 ("", "")，界面用程序化星空占位。
+    优先级（**v3.0.49 重排**——用户要求「自定义封面优先级最高」；v3.0.13~v3.0.48
+    把「手动指定」排在最后，于是用户自己挑的图会被输出目录里的成片盖住）：
+      1. 手动指定：proj["cover"]（用户选的那张，命中即返回，**连输出目录都不扫**）；
+      2. 成片导出图：输出目录里最新的成品位图（PNG / JPG / TIF）——通常就是
+         堆栈出图后再做后期、导出的那张（对应「堆栈预览图」这一级）；
+      3. 堆栈成品图：输出目录里最新的 FITS（.fits/.fit/.fts），只取**一张**，
+         绝不遍历 / 解码 / 合成全部帧；
+      4. 都不存在 → 返回 ("", "")，界面用程序化星空占位（v3.0.49 起占位也会落盘）。
 
     判定「成片 vs 堆栈成品」用文件修改时间：位图比 FITS 新则视为成片导出
     （因为导出必然晚于堆栈）。目录不存在 / 为空时直接降级，不抛异常。
@@ -1135,6 +1220,10 @@ def auto_cover(proj):
     """
     if not isinstance(proj, dict):
         return "", ""
+    # v3.0.49：手动指定提到第 1 级——命中就直接回，省掉一次输出目录扫描
+    manual = (proj.get("cover") or "").strip()
+    if manual and os.path.isfile(manual):
+        return manual, "手动指定"
     out_dir = ((proj.get("output") or {}).get("dir") or "").strip()
     BITMAP = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp")
     FITS = (".fits", ".fit", ".fts")
@@ -1164,9 +1253,6 @@ def auto_cover(proj):
         return img_path, "成片导出"
     if fits_path:
         return fits_path, "堆栈成品"
-    manual = (proj.get("cover") or "").strip()
-    if manual and os.path.isfile(manual):
-        return manual, "手动指定"
     return "", ""
 
 

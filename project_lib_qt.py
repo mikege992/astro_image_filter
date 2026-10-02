@@ -13,6 +13,22 @@
 
 修订记录
 --------
+v3.0.49 2026-10-02  封面缩略图**落盘 + 绑定项目**（用户六条需求，AskUserQuestion 定案：
+  配置目录 project_covers / 文件名=项目名(清洗非法字符,重名加序号) / JPG 240×320 q85 /
+  新建+换封面+旧项目补齐）：
+  1. 触发与收敛：三种来源（手动选择封面 / 自定义封面 / 系统自动匹配）统一走
+     `build_cover_file()`——按优先级取源（**自定义 > 成片导出 > 堆栈成品 > 默认**，
+     数据层 auto_cover 的「手动指定」由末位提到首位），产出一份 240×320 的 JPG
+     写进 `<配置目录>/project_covers/`，路径写回项目记录 `cover_file`（配套
+     `cover_origin` / `cover_error`）。
+  2. 性能：位图源走 `_read_image_scaled()`——`QImageReader.setScaledSize` 让解码器
+     在解码阶段就降采样，**不再先整解 45MB 再缩**；FITS 源只取**一张**（`_fits_image`），
+     绝不遍历 / 合成全部帧。生成只在后台 `_CoverFileWorker`（单线程 + 按项目 id
+     去重）里做一次，之后显示直接读十几 KB 的缩略图。
+  3. 落库保证：源缺失 / 源读不出来 → 画程序化星空占位**也落盘**（origin=默认封面），
+     项目名非法字符清洗、重名加 `_2` 序号，目录不可写才把 `cover_file` 留空并把
+     原因写进 `cover_error`——**绝不抛异常打断新建流程**。
+
 v3.0.48 2026-10-02  帧组表头列间浅灰竖线（用户截图标注「表头列与列之间用浅灰色
   线隔开」）：`QHeaderView::section` 增加 `border-right:1px solid #4e4e4e`
   ——比表头底色 #343434 亮一档、比文字 #cfcfcf 暗，只碰表头行不动数据行
@@ -503,7 +519,7 @@ from PySide6.QtCore import (Qt, QTimer, QRect, QRectF, QPoint, QPointF, QSize,
 from PySide6.QtGui import (QPainter, QPixmap, QColor, QLinearGradient, QFont,
                            QPen, QBrush, QRadialGradient, QImage, QTransform,
                            QPolygonF, QIcon, QIntValidator, QDoubleValidator,
-                           QFontMetricsF)
+                           QImageReader, QFontMetricsF)
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
                                QFrame, QSizePolicy, QFileDialog, QScrollArea,
                                QLabel, QStackedWidget, QAbstractItemView,
@@ -525,7 +541,7 @@ import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的
 # v3.0.30：gear_presets（器材预设联动）与 catalog（离线星表识别）随「器材卡 /
 # 概览卡」一起下线——这两块界面没有了，本文件不再需要它们。
 
-__version__ = "3.0.48"
+__version__ = "3.0.49"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -586,6 +602,8 @@ HINT_COLOR = "#9a9a9a"   # 次级文字（页头设备名 / 弹框说明 / 齿�
 
 COVER_W = 240          # 中间封面宽
 COVER_H = 320          # 中间封面高
+# v3.0.49：封面缩略图落盘参数（尺寸 / 格式与数据层同一口径，避免两处打架）
+COVER_FILE_QUALITY = 85    # JPG 质量：240×320 星空图约 10~20KB
 REFLECT_H = 90         # 倒影高度（v3.0.40 起只用于既有 minHeight 约定）
 # v3.0.40 经典 Cover Flow 版式：倒影更克制（60px），标题统一在一条基线上
 REFLECT_DRAW = 60      # 实际绘制的倒影高度（旧版 90 太张扬且连成暗片）
@@ -597,8 +615,12 @@ SIDE_STEP = 132        # 相邻封面水平间距（透视后递减）
 # ===================================================================== #
 # 封面
 # ===================================================================== #
-def _placeholder_cover(seed_text, w=COVER_W, h=COVER_H):
-    """程序化生成星空占位封面（没有缩略图时用）：按项目名取种子，稳定不闪烁。"""
+def _placeholder_image(seed_text, w=COVER_W, h=COVER_H):
+    """程序化生成星空占位封面（**QImage 版**，v3.0.49：可在后台线程里直接落盘）。
+
+    没有缩略图时用；按项目名取种子，稳定不闪烁。QPixmap 版见下面
+    `_placeholder_cover`（绘制路径用，QPixmap 只能主线程建）。
+    """
     seed = int(hashlib.md5((seed_text or "astro").encode("utf-8")).hexdigest()[:8], 16)
     rnd_state = seed
 
@@ -636,7 +658,34 @@ def _placeholder_cover(seed_text, w=COVER_W, h=COVER_H):
         p.setBrush(QColor(255, 255, 255, a))
         p.drawEllipse(QRectF(x, y, r, r))
     p.end()
-    return QPixmap.fromImage(img)
+    return img
+
+
+def _placeholder_cover(seed_text, w=COVER_W, h=COVER_H):
+    """`_placeholder_image` 的 QPixmap 包装（主线程绘制路径用）。"""
+    return QPixmap.fromImage(_placeholder_image(seed_text, w, h))
+
+
+def _read_image_scaled(path, w=COVER_W, h=COVER_H):
+    """按**目标尺寸**读位图（v3.0.49）：大图不全解码，让解码器边解边缩。
+
+    45MB 的成片如果先整解再缩，等于把整张图读进内存再丢掉 95%——这正是
+    v3.0.42 实测「25 张封面冷生成 7842 ms」的根因。`QImageReader.setScaledSize`
+    让 JPEG / PNG 解码器在解码阶段就降采样（Qt 的 JPEG 插件走 IDCT 缩放），
+    内存与时间都按目标尺寸算，而不是按原图尺寸算。
+    """
+    try:
+        r = QImageReader(path)
+        r.setAutoTransform(True)                 # 尊重 EXIF 方向
+        sz = r.size()
+        if sz.isValid() and (sz.width() > w * 2 or sz.height() > h * 2):
+            r.setScaledSize(sz.scaled(w * 2, h * 2, Qt.KeepAspectRatioByExpanding))
+        img = r.read()
+        if img.isNull():
+            return QImage()
+        return _fill_crop(img, w, h)
+    except Exception:
+        return QImage()
 
 
 def _fill_crop(pix, w, h):
@@ -716,6 +765,7 @@ def _cover_cache_key(proj, w, h):
     return (proj.get("id") or proj.get("name") or "",
             proj.get("modified") or "",
             (proj.get("cover") or "").strip(),
+            (proj.get("cover_file") or "").strip(),      # v3.0.49：缩略图换了也要失效
             ((proj.get("output") or {}).get("dir") or "").strip(),
             int(w), int(h))
 
@@ -739,6 +789,16 @@ def cover_pixmap(proj, w=COVER_W, h=COVER_H):
 
 
 def _cover_pixmap_uncached(proj, w, h):
+    # v3.0.49：已落盘的封面缩略图优先——它是 240×320 的 JPG，读它等于读一张
+    # 十几 KB 的小图，不必再去解码几十 MB 的成片 / FITS（冷启动首屏的主要开销）
+    _cf = (proj.get("cover_file") or "").strip()
+    if _cf and os.path.isfile(_cf):
+        try:
+            _pix = QPixmap(_cf)
+            if not _pix.isNull():
+                return _fill_crop(_pix, w, h)
+        except Exception:
+            pass
     auto, _origin = pm.auto_cover(proj)
     for path in (auto, (proj.get("cover") or "").strip()):
         if not path or not os.path.isfile(path):
@@ -807,9 +867,19 @@ def cover_pixmap_cached(proj, w=COVER_W, h=COVER_H):
 def _cover_image_uncached(proj, w, h):
     """`_cover_pixmap_uncached` 的 QImage 版：可在后台线程调用。
 
-    失败（没素材 / 读不了）返回**空 QImage**，由调用方补程序化占位——占位是靠
-    QPainter 画的，只能回主线程做。
+    失败（没素材 / 读不了）返回**空 QImage**，由调用方补程序化占位；v3.0.49 起
+    占位可以直接用 `_placeholder_image` 在后台画（QImage 版），不必回主线程。
+
+    v3.0.49：与 `_cover_pixmap_uncached` 一样，优先读已落盘的封面缩略图。
     """
+    _cf = (proj.get("cover_file") or "").strip()
+    if _cf and os.path.isfile(_cf):
+        try:
+            _img = QImage(_cf)
+            if not _img.isNull():
+                return _fill_crop(_img, w, h)
+        except Exception:
+            pass
     auto, _origin = pm.auto_cover(proj)
     for path in (auto, (proj.get("cover") or "").strip()):
         if not path or not os.path.isfile(path):
@@ -891,6 +961,125 @@ def cover_request(proj):
     _COVER_QUEUE.append((key, proj))
     _start_cover_worker()
     return True
+
+
+# --------------------------------------------------------------------- #
+# v3.0.49：封面缩略图**落盘**（用户：「新建项目流程中实现封面生成与持久化」）
+# --------------------------------------------------------------------- #
+# 三种来源（手动选择封面 / 自定义封面 / 系统自动匹配）在这里收敛成**一处**：
+#   按优先级取源 → 缩到 240×320 → 存 JPG → 路径写回项目记录 `cover_file`。
+#
+# 两条硬约束：
+#   1. **不解大图**：位图走 `_read_image_scaled`（解码器边解边缩），FITS 只取
+#      **一张**（`_fits_image`）——绝不遍历 / 解码 / 合成全部帧；
+#   2. **不阻塞**：只在后台 `_CoverFileWorker` 里做，一个线程顺序跑 + 按项目 id
+#      去重，请求方立即返回——新建项目 / 详情页保存 / 打开详情页都不等它。
+#
+# 失败一律降级：源缺失 → 画星空占位**也落盘**（保证「始终有封面落库」）；只有
+# 目录不可写 / 写失败才把 `cover_file` 留空，原因写进 `cover_error`，**不抛异常**。
+
+_COVER_FILE_QUEUE = []        # [proj] 待生成
+_COVER_FILE_QUEUED = set()    # 已入队的项目 id（防重复、防并发）
+_COVER_FILE_WORKER = None
+_COVER_FILE_SINKS = []        # 生成完的回写出口（项目库页注册）
+
+
+def build_cover_file(proj, w=pm.COVER_FILE_W, h=pm.COVER_FILE_H):
+    """生成封面缩略图文件并落盘，返回 (path, origin, error)。
+
+    同步版（后台线程与自检都用它）。三来源按 `pm.auto_cover` 的优先级取
+    （自定义 > 成片导出 > 堆栈成品），都没有就画程序化星空占位——**占位也落盘**，
+    于是任何情况下项目都有一张封面文件可显示。
+    """
+    try:
+        if not pm.ensure_cover_dir():
+            return "", "", "封面目录不可用：%s" % pm.cover_dir()
+        target = pm.cover_file_path_for(proj)
+        src, origin = pm.auto_cover(proj)
+        img = QImage()
+        if src and os.path.isfile(src):
+            ext = os.path.splitext(src)[1].lower()
+            if ext in (".fits", ".fit", ".fts"):
+                img = _fits_image(src, w, h)          # 只解码这一帧
+            else:
+                img = _read_image_scaled(src, w, h)   # 解码器直出缩略尺寸
+        if not img.isNull():
+            if img.save(target, "JPG", COVER_FILE_QUALITY):
+                return target, (origin or "自动封面"), ""
+            return "", "", "封面写入失败：%s" % target
+        # 没源 / 源读不出来：默认星空封面照落盘（新建项目最常见的情况）
+        img = _placeholder_image((proj or {}).get("name") or "astro", w, h)
+        if img.isNull() or not img.save(target, "JPG", COVER_FILE_QUALITY):
+            return "", "", "默认封面生成失败：%s" % target
+        err = "" if not src else "封面源读取失败：%s" % src
+        return target, "默认封面", err
+    except Exception as exc:
+        return "", "", "封面生成异常：%r" % (exc,)
+
+
+class _CoverFileWorker(QThread):
+    """顺序消费封面落盘队列，跑空即退（与 _CoverWorker 同构）。"""
+
+    done_one = Signal(object, object, object, object)  # (proj_id, path, origin, error)
+
+    def run(self):
+        while True:
+            try:
+                proj = _COVER_FILE_QUEUE.pop(0)
+            except IndexError:
+                return
+            pid = (proj or {}).get("id") or ""
+            try:
+                path, origin, err = build_cover_file(proj)
+            except Exception as exc:        # 兜底：绝不让线程死在半路
+                path, origin, err = "", "", "封面生成异常：%r" % (exc,)
+            self.done_one.emit(pid, path, origin, err)
+
+
+def _start_cover_file_worker():
+    global _COVER_FILE_WORKER
+    if _COVER_FILE_WORKER is not None and _COVER_FILE_WORKER.isRunning():
+        return                              # 已有线程在跑，它会自动取走新任务
+    w = _CoverFileWorker()
+    w.done_one.connect(_on_cover_file_done)
+    w.finished.connect(_on_cover_file_worker_done)
+    _COVER_FILE_WORKER = w
+    w.start()
+
+
+def _on_cover_file_done(pid, path, origin, err):
+    """后台生成完一张：把结果交给所有注册方（项目库页写回记录并落盘）。"""
+    for fn in list(_COVER_FILE_SINKS):
+        try:
+            fn(pid, path, origin, err)
+        except Exception:
+            traceback.print_exc()
+
+
+def _on_cover_file_worker_done():
+    global _COVER_FILE_WORKER
+    _COVER_FILE_WORKER = None
+    if _COVER_FILE_QUEUE:                   # 跑的过程中又排了新任务
+        _start_cover_file_worker()
+
+
+def cover_file_request(proj):
+    """请求生成封面文件：**入队后立即返回**，不阻塞新建 / 保存 / 打开详情页。
+
+    按项目 id 去重：同一项目在生成完之前重复请求只会排队一次。
+    """
+    pid = (proj or {}).get("id") or ""
+    if not pid or pid in _COVER_FILE_QUEUED:
+        return False
+    _COVER_FILE_QUEUED.add(pid)
+    _COVER_FILE_QUEUE.append(proj)
+    _start_cover_file_worker()
+    return True
+
+
+def cover_file_forget(proj):
+    """允许该项目下次再生成一次（换封面 / 源变了时用）。"""
+    _COVER_FILE_QUEUED.discard((proj or {}).get("id") or "")
 
 
 # ===================================================================== #
@@ -1534,6 +1723,8 @@ class ProjectLibraryPage(QWidget):
         self.detail.onSaved.connect(self._on_detail_saved)
         self.detail.onBack.connect(self._on_detail_back)
         self.stack.addWidget(self.detail)
+        # v3.0.49：封面缩略图生成完的回写出口（后台线程 → 项目记录 → 落盘）
+        _COVER_FILE_SINKS.append(self._on_cover_file_ready)
 
         root.addWidget(self.stack, 1)
 
@@ -1722,6 +1913,8 @@ class ProjectLibraryPage(QWidget):
         self.projects.append(p)
         self._save()
         self.refresh(keep_index=False)
+        # v3.0.49：封面缩略图后台生成——新建完立刻进详情页，不等封面
+        cover_file_request(p)
         # v3.0.31：按 id 在「排序 + 过滤后」的可见列表里定位刚建的项目。
         # 旧版取列表末位（len-1），而默认按修改时间**降序**排列 → 末位恰恰是
         # 最旧的项目，于是点「创建」后打开的是别人的项目，三要素自然「看不见」。
@@ -1778,6 +1971,9 @@ class ProjectLibraryPage(QWidget):
         proj = items[index]
         self._detail_index = self._find_index(proj)
         self.detail.load_project(proj, auto_scan=auto_scan)
+        # v3.0.49：旧项目（还没有或丢了封面文件）进详情页时后台补一张
+        if not pm.cover_file_valid(proj):
+            cover_file_request(proj)
         self._enter_detail()
 
     # ---------------- 详情 / 浏览 切换（v3.0.26） ---------------- #
@@ -1835,6 +2031,7 @@ class ProjectLibraryPage(QWidget):
         self.request_leave_detail()
 
     def _on_detail_saved(self, _proj=None):
+        self._maybe_rebuild_cover(_proj)
         for p in self.projects:
             pm.project_stats(p)
         self._save()
@@ -1848,6 +2045,77 @@ class ProjectLibraryPage(QWidget):
                             position=InfoBarPosition.TOP, parent=self)
         except Exception:
             pass
+
+    def _maybe_rebuild_cover(self, proj):
+        """详情页保存后按需重建封面（v3.0.49）。
+
+        两条：① 有自定义封面 → **每次都重新生成**（用户明确要求）；
+        ② 没有 cover_file 或文件已不在 → 补一张。都走后台，保存动作不等它。
+        """
+        if not isinstance(proj, dict):
+            return
+        if not ((proj.get("cover") or "").strip() or not pm.cover_file_valid(proj)):
+            return
+        try:
+            cover_file_forget(proj)        # 换了图 / 重新补，允许再排队一次
+            cover_file_request(proj)
+        except Exception:
+            traceback.print_exc()
+
+    def _on_cover_file_ready(self, pid, path, origin, err):
+        """封面文件生成完（后台线程）：写回项目记录 → 落盘 → 让封面流重画。"""
+        hit = None
+        for p in self.projects:
+            if (p.get("id") or "") == pid:
+                hit = p
+                break
+        if hit is None:
+            return
+        # v3.0.49：先记下详情页此刻**本来**是不是脏的。后台补封面写回的三个字段
+        # 不是用户改的——不记住就会把「刚打开、什么都没动」的详情页判成有未保存
+        # 修改，用户一按返回就被白问一句「是否保存」（自检 _selftest_3026 里更是
+        # 直接卡在模态框上）。
+        try:
+            _d = self.detail
+            _dp = (_d.proj or {}) if _d is not None else {}
+            _same = bool(self.in_detail()) and _d is not None \
+                and (_dp.get("id") or "") == pid
+            _was_dirty = bool(_same and _d.is_dirty())
+        except Exception:
+            _same, _was_dirty = False, False
+        hit["cover_file"] = path or ""
+        hit["cover_origin"] = origin or ""
+        hit["cover_error"] = err or ""
+        try:
+            self._save()
+        except Exception:
+            traceback.print_exc()
+        # 缓存键含 cover_file，键变了旧缓存自然不命中；这里主动清掉同项目的
+        # 旧键，让界面立刻换成新缩略图（不清也不会错，只是多占一点缓存）
+        for _k in [k for k in _COVER_CACHE if k and k[0] == pid]:
+            _COVER_CACHE.pop(_k, None)
+        for v in list(_COVER_VIEWS):
+            try:
+                v.update()
+            except Exception:
+                pass
+        try:
+            self.flow.update()
+        except Exception:
+            pass
+        try:
+            if self.in_detail() and self.detail is not None:
+                dp = self.detail.proj or {}
+                if (dp.get("id") or "") == pid:
+                    self.detail._refresh_cover_hint()
+        except Exception:
+            pass
+        if _same and not _was_dirty:
+            # 本来干净 → 把「补了封面」这件事排除在未保存修改之外
+            try:
+                _d._baseline = _d._snapshot()
+            except Exception:
+                pass
 
     # ---------------- 与其它页联动 ---------------- #
     def _light_dir(self, proj):
@@ -3505,6 +3773,14 @@ class ProjectDetailView(QWidget):
             path, origin = pm.auto_cover(self.proj or {})
         except Exception:
             path, origin = "", ""
+        # v3.0.49：已落盘的缩略图优先——界面上真正显示的就是这个文件
+        try:
+            _cf = (self.proj.get("cover_file") or "").strip()
+        except Exception:
+            _cf = ""
+        if _cf and os.path.isfile(_cf):
+            path = _cf
+            origin = origin or (self.proj.get("cover_origin") or "默认封面")
         if path and origin:
             msg = "封面：%s（%s）\n点击更换" % (origin, os.path.basename(path))
         elif path:
