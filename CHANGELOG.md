@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.0.42**（堆栈引擎 `astro_stack.py` 至 v1.19.2） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.0.50**（堆栈引擎 `astro_stack.py` 至 v1.19.2） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -37,6 +37,39 @@ AIGC:
 ## 1. v3.x —— Qt（WinUI-Fluent）界面期
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
+
+### v3.0.50 — 2026-10-02 「库首页信息行：项目名 + 天体分类自动判断 / 已堆栈状态 / 双累计时间 / 有新素材；GPU 条隐藏」
+
+用户红框点名信息行五处。本期的难点不在排版，而在**补数据基础**——界面要显示
+「已堆栈」，而项目数据里原本**没有任何处理状态字段**（`p["status"]` 是新建时手填
+的「进行中」，跟跑没跑过处理毫无关系）。
+
+| # | 需求 | 落地 |
+|---|---|---|
+| 1 | 开头用项目名称 | 信息行改「项目名（天体分类）」；分类**自动判断**：项目名 → 目标名走 `cat.lookup_object()` 星表反查 → 手填 target.type → 「未分类」。旧版显示手填天体类型，常年空着，于是永远挂着一个「—」 | 状态显示堆栈与否 | 新增**堆栈结果信息文件** `{输出目录}/stack_result.json`——一键自动处理成功时由 `pipeline_runner` 落盘（try 包裹，失败不影响处理结果）；有此文件即「已堆栈」 |
+| 3 | 总积分改名 + 并列堆栈时间 | 「素材累计时间」（原 light_hours）与「堆栈累计时间」（结果文件 stack_seconds ÷ 3600，未堆栈 0.00 h） |
+| 4 | 有新素材提示 | `pm.new_material_frames()`：结果文件里的帧集合 vs 帧组逐帧清单，差集非空 → 末尾追加「有新素材 N 帧」；只比对路径不扫盘，没堆栈过 / 没扫过就不提示 |
+| 5 | GPU 状态条整条隐藏 | `gpu_card.hide()`；卡片与 `_detect_gpu()` 入口保留，可一键恢复；隐藏期间不探测，省一次 OpenCV CUDA/OpenCL 枚举 |
+
+数据层新增（`project_model.py`，纯数据层无 Qt 依赖）：`STACK_RESULT_NAME` /
+`STACK_RESULT_VERSION` / `stack_result_path()` / `frame_exposure_map()` /
+`stack_integration_seconds()` / `save_stack_result()`（.tmp + `os.replace` 原子写）/
+`load_stack_result()`（mtime 缓存，翻页不重复读盘）/ `new_material_frames()`。
+
+> 旧项目升级：没有结果文件的一律显示「未堆栈」，需**重跑一次一键自动处理**；
+> 「有新素材」要在帧组**点过「扫描」**拿到逐帧清单后才会出现。
+>
+> 发布同步由本版一并完成：gui / stack / `启动_GUI.bat` 7 处 / README / CHANGELOG /
+> AGENTS / HANDOFF 全部对齐 v3.0.50。
+
+自检：`_selftest_3050_infobar.py` 47/47。
+
+### v3.0.48 — 2026-10-02 「帧组表头列间浅灰竖线」
+
+用户截图要求「帧组表头列与列之间用浅灰色线隔开」：`QHeaderView::section` 增加
+`border-right:1px solid #4e4e4e`——比表头底色 #343434 亮一档、比文字 #cfcfcf 暗一档，
+看得见但不抢戏；**只碰表头行**，数据行的列分隔仍靠默认留白，避免整表加线后显得过碎。
+同一版还独立收编了另一对话尚未提交的 v3.0.47（输出 / 过程目录默认）。
 
 ### v3.0.49 — 2026-10-02 「封面缩略图落盘 + 绑定项目记录」
 

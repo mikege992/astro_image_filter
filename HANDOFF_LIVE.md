@@ -17,7 +17,7 @@
 | v3.0.49 | 已提交 `bfe7333` | 封面缩略图落盘 + 绑定项目记录 |
 | v3.0.50 | 已提交 `24a0557` | 库首页信息行四项改造 + GPU 条隐藏（信息行对话） |
 | v3.0.51 | **空闲，下一可用** | 取号后立刻把本行改为「已占用（未提交）」并写明主题 |
-| 3.0.45 | gui / stack 实际值 | **发布同步未完成**（`astro_filter_gui_qt.py` / `stack_page_qt.py` 的 `__version__`），见 §4 |
+| ~~3.0.45~~ | ✅ 已同步（commit 待填） | 发布同步 v3.0.50 已完成：`astro_filter_gui_qt.py` / `stack_page_qt.py` 的 `__version__` 3.0.45 → 3.0.50，`启动_GUI.bat` 7 处（仍 4585 B / 135 CRLF）、README / CHANGELOG（补 v3.0.48 + v3.0.50 条目）/ AGENTS / HANDOFF_PROMPT 全部对齐 |
 
 > 取号口径：`max(最近 5 条 commit 里的最大号, 工作区已出现但未提交的号) + 1`。
 > 定完**立刻**写 `__version__` + 文件头修订记录 + commit，把号占死，再回来改本表。
@@ -48,7 +48,7 @@
 
 ## 4 待办 / 待同步
 
-- [ ] **发布同步未完成**：`astro_filter_gui_qt.py` `stack_page_qt.py` 的 `__version__` 仍为 **3.0.45**，应同步到 3.0.49（连带 `启动_GUI.bat` 标题 / `CHANGELOG.md` / `README.md`）。按 §9-C3 **同一时刻只由一方做**，需用户指定执行方。
+- [x] **发布同步已完成**（信息行对话，` 待补 commit`）：gui / stack `__version__` 3.0.45 → 3.0.50；`启动_GUI.bat` 7 处版本（字节仍 4585 / CRLF 135）；README「当前版本」与 CHANGELOG 覆盖范围对齐；CHANGELOG 补 v3.0.48、v3.0.50 两条；AGENTS §1 当前版本与各模块标注刷新；HANDOFF_PROMPT 版本行全刷新并去掉「发布同步未完成」字样。VERSION_GUARD PASS。
 - [ ] 改详情页（`ProjectDetailView`）时留意：旧项目首次打开会异步补封面，回写 `cover_file` 后 `_on_cover_file_ready` 会**重设 `_baseline`**；若删掉这段，`is_dirty()` 会误判为真并在返回时弹模态保存询问（自检 `_selftest_3026_detail.py` 会卡死）。
 
 ## 5 归档（已处理 / 过期）
