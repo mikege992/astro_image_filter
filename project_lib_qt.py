@@ -13,6 +13,14 @@
 
 修订记录
 --------
+v3.0.47 2026-10-02  新建项目：输出 / 过程目录默认取**原始素材目录**（用户：“项目详情页
+  输出卡里的输出目录、过程目录都使用原始素材目录的位置”）：
+  1. NewProjectDialog 收下素材目录后，new_project() 顺手把 output.dir 与
+     output.process_dir 一并写成这个目录——新建完进详情页，两个框直接有值。
+     此前二者留空，由引擎按「帧组首个亮帧所在文件夹」兜底，那个目录常常是素材
+     目录下的 light 子目录，跟用户以为的素材目录并不是同一个。
+  2. 只在**新建时**写一次：界面上仍然随便改、随便清空，打开详情页不回填，
+     旧项目不受影响（留空的旧语义也照旧保留）。
 v3.0.46 2026-10-02  中卡高亮边改「悬停才显形 + 淡细边」（用户：「正中间最大的
   封面外面一圈蓝色的外框太突兀了」）：
   1. 中卡常驻的 3px #60cdff 硬描边去掉——平时不描边（焦点靠尺寸 + 无暗化表达），
@@ -512,7 +520,7 @@ import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的
 # v3.0.30：gear_presets（器材预设联动）与 catalog（离线星表识别）随「器材卡 /
 # 概览卡」一起下线——这两块界面没有了，本文件不再需要它们。
 
-__version__ = "3.0.46"
+__version__ = "3.0.47"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -1698,6 +1706,14 @@ class ProjectLibraryPage(QWidget):
         p = pm.default_project(d["name"])
         p["gear"]["telescope"] = d["telescope"]    # 拍摄设备名称（本页只读显示）
         p["raw_dir"] = d["raw_dir"]                # 素材存放位置 → 帧组卡自动扫描
+        # v3.0.47：输出 / 过程目录默认取**原始素材目录**——用户要的是“成品就放
+        # 在素材目录里”，不是留空让引擎按帧组首个亮帧目录兜底。只在新建时写
+        # 一次；之后界面上改了或清空了都以界面为准，不再自动回填。
+        _raw = (d.get("raw_dir") or "").strip()
+        if _raw:
+            o = p.setdefault("output", {})
+            o["dir"] = _raw
+            o["process_dir"] = _raw
         self.projects.append(p)
         self._save()
         self.refresh(keep_index=False)
