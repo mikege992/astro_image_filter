@@ -19,6 +19,14 @@ AstroImageFilter GUI（Qt / WinUI-Fluent 版）—— 天文摄影照片识别�
 
 界面修订记录
 ------------
+v3.0.38 2026-10-02  同步版本标识（本页无逻辑改动）：新建项目卡片改为**素材存放位置
+                    排首行**，选好 / 手敲目录后自动带出项目名（文件夹名）与
+                    拍摄设备名称（从素材里第一个 FITS 的头探 INSTRUME→TELESCOP→
+                    CAMERA），**拍摄设备名称取消必填**，探不到就留空。
+                    改动落在 project_model.py（新增 find_first_fits /
+                    probe_device_name）与 project_lib_qt.py 的 NewProjectDialog
+                    （_apply_dir 自动带出 + 「不覆盖手填」策略）。
+                    标题栏版本号取自本文件 __version__，已随发布同步为 3.0.38。
 v3.0.37 2026-10-02  同步版本标识（本页无逻辑改动）：三档筛选参数补上**拉线判据**
                     ——「拉线检出」总开关 + 拉线形状比 / 小星点拉线形状比 /
                     拉线占比上限，内置默认严格 1.8/1.4/0.02、适中 2.2/1.6/0.05、
@@ -394,7 +402,7 @@ from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
                        apply_splitter_style, make_scroll_theme_aware)
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
 
-__version__ = "3.0.37"
+__version__ = "3.0.38"
 
 # ---------------------------------------------------------------- #
 # 配置持久化（与 Tkinter 版同名同位置同结构，直接复用已有 config.json）

@@ -13,6 +13,27 @@
 
 修订记录
 --------
+v3.0.38 2026-10-02  新建项目卡片：素材位置提到首行 + 自动带出项目名与设备名
+                    （用户：「素材存放位置那一行改到最上面；选好之后自动用文件夹
+                    名设项目名；自动查素材 FITS 头里的设备型号填设备名，设备型号
+                    取消必填」）：
+  1. NewProjectDialog 三行顺序改为 **素材存放位置 → 项目名称 → 拍摄设备名称**；
+     光标初始落在素材位置（第一行），不再落在项目名。
+  2. 新增 `_apply_dir(d)`：项目名取 `os.path.basename`（文件夹名）；设备名走
+     `pm.probe_device_name(d)`。两条路径都会触发——点「选目录」按钮，以及
+     手敲 / 粘贴路径后的 `editingFinished`（非有效目录不探，避免误触发）。
+  3. **不覆盖手填**：用 `_auto_name` / `_auto_dev` 记住上次自动填的值，只有格子
+     为空或内容仍等于上次自动值时才改写；用户手动改过，换目录也不再动它。
+     这是用户明确选定的策略（另一选项是每次都覆盖，会冲掉已有输入）。
+  4. **拍摄设备名称取消必填**：标签去掉 `*`，placeholder 改「…（可留空）」，
+     `_accept()` 删掉该字段的必填校验；探不到型号就留空，页头显示空串。
+  5. 数据层 project_model 新增 `find_first_fits(root)`（递归找第一个 FITS，
+     遍历顺序稳定便于复现，带 50000 条上限防指到磁盘根目录时卡死）与
+     `probe_device_name(root)`（INSTRUME→TELESCOP→CAMERA 取第一个非空，
+     只读头块不读像素），复用已有的 `read_fits_cards` / `_hdr_str`。
+  6. 新增 `_selftest_3038_newproj.py`（35/35）：数据层（递归命中 / 无型号不硬凑
+     / 坏头不炸）、结构（栅格第 0 行确是素材位置、设备标签无星号）、自动带出
+     （手填不被覆盖、手敲路径也触发）、端到端（设备留空仍可创建、页头空串）。
 v3.0.37 2026-10-02  三档筛选参数补上**拉线判据**（用户：「拉线形状比、小星点拉线
                     形状比、拉线占比上限，这三个参数都要」）：
   1. 数据层 project_model：三档字典与 SCREEN_PARAM_SPECS 各加
@@ -393,7 +414,7 @@ import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的
 # v3.0.30：gear_presets（器材预设联动）与 catalog（离线星表识别）随「器材卡 /
 # 概览卡」一起下线——这两块界面没有了，本文件不再需要它们。
 
-__version__ = "3.0.37"
+__version__ = "3.0.38"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -1712,8 +1733,18 @@ class NewProjectDialog(MaskDialogBase):
     """新建项目悬浮卡片（v3.0.30）。
 
     屏幕正中弹出：半透明遮罩 + 居中圆角卡片 + 投影 + 淡入（MaskDialogBase 自带），
-    卡内只问三件核心信息——项目名称 / 拍摄设备名称 / 素材存放位置，三项**全部必填**，
-    且素材目录必须真实存在。点「创建」后由调用方写库、进入详情页并自动扫描。
+    卡内只问三件核心信息——**素材存放位置 / 项目名称 / 拍摄设备名称**（v3.0.38
+    起素材位置排第一），其中名称与素材位置必填，素材目录必须真实存在。
+    点「创建」后由调用方写库、进入详情页并自动扫描。
+
+    v3.0.38 自动带出
+    ----------------
+    选好（或手敲）素材目录后立即做两件事，且都遵守「**不覆盖手填**」——
+    当前为空、或内容仍是上次自动填的值时才改写，用户手动改过就不再动：
+      · 项目名称 ← 文件夹名（`os.path.basename`）；
+      · 拍摄设备名称 ← 目录里**第一个 FITS** 的头，按 INSTRUME → TELESCOP →
+        CAMERA 取第一个非空值（见 pm.probe_device_name，只读头块不读像素）。
+    探不到设备型号就留空——**该字段已取消必填**，留空照样能创建。
 
     用法：
         dlg = NewProjectDialog(self)
@@ -1726,6 +1757,10 @@ class NewProjectDialog(MaskDialogBase):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.data = None
+        # v3.0.38：记录「上一次自动填进去的值」，用于实现「不覆盖手填」——
+        # 只有格子为空、或内容仍等于上次自动值时才改写，用户手动改过就不再动
+        self._auto_name = ""
+        self._auto_dev = ""
         self._build()
 
     # ---------------- 界面 ---------------- #
@@ -1755,10 +1790,8 @@ class NewProjectDialog(MaskDialogBase):
         v.addLayout(grid)
         fg = FormGrid(grid, self.widget, pairs=1)
 
-        self.e_name = Edit("", self.widget, placeholder="如 M42 窄带 SHO")
-        fg.row([("项目名称 *", self.e_name, 1)])
-        self.e_dev = Edit("", self.widget, placeholder="如 ZWO Seestar S30 Pro")
-        fg.row([("拍摄设备名称 *", self.e_dev, 1)])
+        # v3.0.38：**素材存放位置提到第一行**——选完目录会自动带出项目名与
+        # 设备名，所以它必须是第一个填的东西，否则「自动填」根本没机会触发。
         self.e_dir = Edit("", self.widget,
                           placeholder="放原始帧的文件夹（创建后自动扫描）")
         # 素材位置在 _BtnRow 里（不在栅格直接子件上），高度要自己统一
@@ -1766,9 +1799,21 @@ class NewProjectDialog(MaskDialogBase):
         b_pick = TTBtn(_icon("FOLDER"), parent=self.widget)
         b_pick.setObjectName("formIconBtn")
         b_pick.setFixedSize(FORM_ICON_W, FORM_CTRL_H)
-        b_pick.setToolTip("选择素材存放位置")
+        b_pick.setToolTip("选择素材存放位置（自动带出项目名与设备名）")
         b_pick.clicked.connect(self._pick_dir)
+        # 手敲 / 粘贴路径也要自动带出，不能只认「点按钮」那一条路
+        self.e_dir.editingFinished.connect(self._apply_dir_from_text)
         fg.row([("素材存放位置 *", _BtnRow(self.widget, self.e_dir, [b_pick]), 1)])
+
+        self.e_name = Edit("", self.widget, placeholder="如 M42 窄带 SHO")
+        fg.row([("项目名称 *", self.e_name, 1)])
+
+        # v3.0.38：**拍摄设备名称取消必填**（标签去掉星号）。选目录时会自动从
+        # 素材里第一个 FITS 的头探 INSTRUME/TELESCOP/CAMERA；探不到就留空，
+        # 用户可手填，也可以就空着创建。
+        self.e_dev = Edit("", self.widget,
+                          placeholder="如 ZWO Seestar S30 Pro（可留空）")
+        fg.row([("拍摄设备名称", self.e_dev, 1)])
 
         # 校验提示：用原生 QLabel + QSS（Fluent 的 Label 会被全局样式表夺走颜色）
         self.lb_err = QLabel("", self.widget)
@@ -1794,9 +1839,36 @@ class NewProjectDialog(MaskDialogBase):
         self.b_ok = b_ok
         self.setClosableOnMaskClicked(True)
         try:
-            self.e_name.setFocus()
+            self.e_dir.setFocus()      # v3.0.38：第一行是素材位置，光标落这里
         except Exception:
             pass
+
+    # ---------------- 自动带出（v3.0.38） ---------------- #
+    def _apply_dir_from_text(self):
+        """手敲 / 粘贴路径时也自动带出（只有确实是有效目录才探，避免误触发）。"""
+        d = self.e_dir.text().strip()
+        if d and os.path.isdir(d):
+            self._apply_dir(d)
+
+    def _apply_dir(self, d):
+        """选好素材目录后：项目名取文件夹名，设备名从第一个 FITS 的头里探。
+
+        两个格子都遵守「**不覆盖手填**」：当前为空、或内容仍是上次自动填的值时
+        才改写；用户一旦手动改过，换目录也不再动它——否则会冲掉已有的输入。
+        设备名探不到就什么都不做（留空），不报错。
+        """
+        base = os.path.basename(os.path.normpath(d))
+        if base:
+            cur = self.e_name.text().strip()
+            if not cur or cur == self._auto_name:
+                self.e_name.setText(base)
+                self._auto_name = base
+        dev = pm.probe_device_name(d)
+        if dev:
+            cur = self.e_dev.text().strip()
+            if not cur or cur == self._auto_dev:
+                self.e_dev.setText(dev)
+                self._auto_dev = dev
 
     # ---------------- 动作 ---------------- #
     def _pick_dir(self):
@@ -1805,20 +1877,23 @@ class NewProjectDialog(MaskDialogBase):
         if d:
             self.e_dir.setText(d)
             self.lb_err.setText("")
+            self._apply_dir(d)
 
     def _warn(self, msg):
         self.lb_err.setText(msg)
         return None
 
     def _accept(self):
-        """三项必填校验通过后收下数据并关闭卡片（校验不过不关闭）。"""
+        """校验通过后收下数据并关闭卡片（校验不过不关闭）。
+
+        v3.0.38：**拍摄设备名称不再是必填项**——探不到型号时留空也能创建，
+        详情页页头那行就显示空。仍然必填的只剩项目名称与素材存放位置。
+        """
         name = self.e_name.text().strip()
         dev = self.e_dev.text().strip()
         raw = self.e_dir.text().strip()
         if not name:
             return self._warn("请填写项目名称")
-        if not dev:
-            return self._warn("请填写拍摄设备名称")
         if not raw:
             return self._warn("请填写素材存放位置")
         if not os.path.isdir(raw):

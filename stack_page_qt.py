@@ -47,6 +47,12 @@ v3.0.1 (2026-09-27)
   3. 页面切换导航由「左侧导航栏」改为「窗口顶部横向导航栏」（改动在主文件
      astro_filter_gui_qt.py），本页自身功能与布局不变。
 
+v3.0.38 (2026-10-02)
+  同步版本标识（本页无逻辑改动）：新建项目卡片「素材存放位置」提到首行并自动
+  带出项目名（文件夹名）与拍摄设备名称（探素材 FITS 头的 INSTRUME/TELESCOP/
+  CAMERA），拍摄设备名称取消必填。改动在 project_model.py 与
+  project_lib_qt.py。本页自身功能与布局不变。
+
 v3.0.37 (2026-10-02)
   同步版本标识（本页无逻辑改动）：三档筛选参数补上拉线判据（拉线检出开关 +
   拉线形状比 / 小星点拉线形状比 / 拉线占比上限），在 project_model.py 与
@@ -286,7 +292,7 @@ try:
 except Exception:
     af = None
 
-__version__ = "3.0.37"
+__version__ = "3.0.38"
 
 EXTS = tuple(getattr(af, "SUPPORTED_EXTS", (
     ".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng", ".orf",
