@@ -241,6 +241,7 @@ Get-ChildItem PRD.md,AGENTS.md,ARCHITECTURE.md,DEV_GUIDE.md,CHANGELOG.md,GOTCHAS
 | **C5** | **运行与验证互斥** | 自检/探针一律用 `ASTRO_FILTER_CONFIG_DIR` 隔离配置；不要同时启动两个 GUI 实例抢同一份配置与输出目录。**跑批自检出现的偶发失败先单独复跑再判定**（2026-10-02 出现过 61/65，复跑 80/80，系跑批顺序/配置态造成的假阳性） |
 | **C6** | **新文件命名分区、不删别人的护栏** | 自检 `_selftest_<版本>_<主题>.py`、探针 `_probe_<主题>.py`、截图 `_shot_<主题>.png`；只增不改别人写的自检 |
 | **C7** | **共享模块改动先报备** | 改 `project_lib_qt.py` / `project_model.py` / `ui_metrics.py` 的**公共签名或数据结构**时，先告诉用户，由用户转述给另一对话 |
+| **C8** | **取版本号前双查**（2026-10-02 补） | 定版本号前必须 **`git log --oneline -5` 和 `git status` 各看一次**：对方**未提交的改动也占号**——v3.0.47 就是这么撞过来的（两个对话同时取 3.0.47）。取号下限 = 「最近 5 条 commit 里的最大号」与「工作区已出现但未提交的版本号」取大者，再 +1；定完立刻把 `__version__` 与修订记录写进去并 commit，把号占住 |
 
 ### 9.2 git 速查（首个 commit：`3f714c2` 初始快照 v3.0.39）
 
@@ -249,6 +250,7 @@ cd <ROOT>
 git status                      # 谁改了什么（含另一对话的未提交改动）
 git diff                        # 看具体差异
 git log --oneline -10           # 看双方改动历史（消息带 [UI]/[逻辑] 前缀）
+git log --oneline -5; git status  # 取版本号前双查（C8）：对方未提交的改动也占号
 git add -A; git commit -m "[UI] v3.0.xx 简述"
 git restore <file>              # 丢弃该文件未提交改动（谨慎，会连对方的改动一起丢）
 ```
