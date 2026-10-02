@@ -143,7 +143,9 @@ def main():
     chk("normalize 后输出目录仍在", (keep.get("output") or {}).get("dir") == raw)
     chk("normalize 后过程目录仍在",
         (keep.get("output") or {}).get("process_dir") == raw)
-    chk("版本号 = 3.0.47", pl.__version__ == "3.0.47", pl.__version__)
+    # v3.0.48 起版本断言改「不低于」式：后续 bump 不再让本套护栏假报
+    _v47 = tuple(int(x) for x in pl.__version__.split(".")[:3])
+    chk("版本号 ≥ 3.0.47（本特性随 3.0.47 入库）", _v47 >= (3, 0, 47), pl.__version__)
 
     # ================= 3. 详情页：新建的项目两个框有值 ====================== #
     print("== 3. 详情页回填（新建项目）==")

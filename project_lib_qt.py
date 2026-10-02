@@ -13,6 +13,11 @@
 
 修订记录
 --------
+v3.0.48 2026-10-02  帧组表头列间浅灰竖线（用户截图标注「表头列与列之间用浅灰色
+  线隔开」）：`QHeaderView::section` 增加 `border-right:1px solid #4e4e4e`
+  ——比表头底色 #343434 亮一档、比文字 #cfcfcf 暗，只碰表头行不动数据行
+  （数据行的列分隔仍靠默认留白，避免整表加线后过碎）。
+
 v3.0.47 2026-10-02  新建项目：输出 / 过程目录默认取**原始素材目录**（用户：“项目详情页
   输出卡里的输出目录、过程目录都使用原始素材目录的位置”）：
   1. NewProjectDialog 收下素材目录后，new_project() 顺手把 output.dir 与
@@ -520,7 +525,7 @@ import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的
 # v3.0.30：gear_presets（器材预设联动）与 catalog（离线星表识别）随「器材卡 /
 # 概览卡」一起下线——这两块界面没有了，本文件不再需要它们。
 
-__version__ = "3.0.47"
+__version__ = "3.0.48"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -3112,6 +3117,7 @@ class ProjectDetailView(QWidget):
         item_txt = "#e6e6e6"
         head_bg = "#343434"
         head_txt = "#cfcfcf"
+        HEAD_SEP = "#4e4e4e"   # v3.0.48：表头列间浅灰竖线（比底色亮一档，比文字暗）
         hover = "rgba(255,255,255,0.07)"
         sel = "rgba(96,205,255,0.22)"
         # id 选择器（#frameTree）优先级最高，不会被 qfluentwidgets 的全局样式覆盖；
@@ -3126,10 +3132,11 @@ class ProjectDetailView(QWidget):
             "QTreeWidget#frameTree::item:hover{background-color:%s;}"
             "QTreeWidget#frameTree::item:selected{background-color:%s;color:%s;}"
             "QTreeWidget#frameTree QHeaderView::section{background-color:%s;"
-            "border:none;border-bottom:1px solid %s;padding:4px 8px;color:%s;"
+            "border:none;border-bottom:1px solid %s;"
+            "border-right:1px solid %s;padding:4px 8px;color:%s;"
             "font-weight:600;}"
             % (bg, item_txt, item_txt, bg, hover, sel, item_txt,
-               head_bg, head_bg, head_txt))
+               head_bg, head_bg, HEAD_SEP, head_txt))
         try:
             self.tree.viewport().setStyleSheet("background-color:%s;" % bg)
         except Exception:
