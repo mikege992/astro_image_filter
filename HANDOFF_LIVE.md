@@ -20,11 +20,13 @@
 
 > 取号口径：`max(最近 5 条 commit 里的最大号, 工作区已出现但未提交的号) + 1`。
 > 定完**立刻**写 `__version__` + 文件头修订记录 + commit，把号占死，再回来改本表。
+> `[文档]` / `[协作]` 类改动**不占版本号**（本交接板自身即如此），当前下一可用号仍是 **v3.0.50**。
 
 ## 2 最近改动（倒序，最新的在上）
 
 | commit | 版本 | 一句话 | 影响文件 |
 |---|---|---|---|
+| `5981819` | —（不占号） | 新增跨对话共享交接板 `HANDOFF_LIVE.md`；`AGENTS.md` 加 §9-C9「交接板必读必写」+ 顶部开工顺序；`HANDOFF_PROMPT.md` 版本刷新 v3.0.10 → v3.0.49 | `HANDOFF_LIVE.md` `AGENTS.md` `HANDOFF_PROMPT.md` |
 | `bfe7333` | v3.0.49 | 封面统一由 `build_cover_file()` 落盘 240×320 JPG 并绑定 `cover_file` 字段；异步单线程 + 按项目 id 去重；失败降级默认封面且不中断新建 | `project_lib_qt.py` `project_model.py` `_selftest_3049_coverfile.py` |
 | `5cdc5b3` | — | §9 新增 C8「取版本号前双查」 | `AGENTS.md` |
 | `85ec8ed` | — | AGENTS.md 版本同步 3.0.47 → 3.0.48 | `AGENTS.md` |
@@ -38,6 +40,7 @@
 | 2026-10-02 | 封面落盘对话 | **`project_model.py` 数据结构新增字段**：`cover_file` / `cover_origin` / `cover_error`（`normalize_project` 会补齐，旧 `projects.json` 直接兼容）；新增常量 `COVER_FILE_W=240` `COVER_FILE_H=320` `COVER_FILE_EXT=".jpg"`；新增函数 `safe_filename()` `cover_file_path_for()` `cover_file_valid()` `ensure_cover_dir()` | 待对方确认 |
 | 2026-10-02 | 封面落盘对话 | **`auto_cover()` 优先级已重排**：自定义封面 > 成片导出 > 堆栈成品（原来「手动指定」在最末位，会被成片盖住，属行为变更） | 待对方确认 |
 | 2026-10-02 | 封面落盘对话 | `project_lib_qt.py` 新增公共符号：`build_cover_file()` / `cover_file_request()` / `cover_file_forget()` / `_read_image_scaled()` | 待对方确认 |
+| 2026-10-02 | 交接板对话 | **文档行尾混用**：`AGENTS.md` 是 **LF**，`HANDOFF_PROMPT.md` / `CHANGELOG.md` 是 **CRLF**。改前用 python 探测（`b.count(b'\r\n')`），**别用 `grep -c $'\r$'`**——Git Bash 下该模式退化成只匹配行尾锚，每行都命中、恒为真（实测把纯 LF 的 AGENTS.md 报成 262/262 CRLF，据此写的替换脚本 6 条 FAIL 5 条） | 待对方确认 |
 
 ## 4 待办 / 待同步
 
