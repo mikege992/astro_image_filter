@@ -19,6 +19,24 @@ AstroImageFilter GUI（Qt / WinUI-Fluent 版）—— 天文摄影照片识别�
 
 界面修订记录
 ------------
+v3.0.42 2026-10-02  启动体验两处修正（用户：「双击 bat 后主界面为什么要等 10 秒，
+  且主界面出现时一开始是全白的」）：
+  1. **顶层窗口不再闪白**（`_apply_app_palette`）：Qt 的顶层窗口默认不按
+     QPalette.Window 绘制自身，于是 showMaximized() 之后、子控件完成
+     polish / 布局之前，露出的是系统白底——就是用户看到的「先全白一下」。
+     加 `setAutoFillBackground(True)` 后窗口一出现即为深色。
+     刻意走调色板而非 setStyleSheet：后者会整个替换 FluentWindow 自身的
+     样式表，把 Fluent 控件打回 Qt 原生外观。
+  2. 配套 `启动_GUI.bat` 第 4 段由「写死 ping -n 11 干等 10 秒」改为
+     **短轮询**（2 秒先看一次，查不到再续等两次 5 秒）。那 10 秒本就不是在
+     等界面（`start` 是异步起的），只是为了让 tasklist 能查到进程以判断
+     启动成败；改后通常 2 秒即提示「已启动」，失败仍会正确报出。
+  3. 实测归因（探针 `_probe_boot.py` / `_probe_boot2.py` / `_probe_boot3.py`）：
+     进程→首帧约 9.0 s，其中 import ~0.7 s、MainWindow() 构造 ~2.2 s、
+     show 后到内容画完 ~5.9 s；而 5.9 s 里 **5.7 s 属于 ProjectLibraryPage
+     的 show**（另两页各 36 ms），根因是封面流首次 paintEvent 同步生成
+     14 张封面（每张都要 auto_cover 扫目录 + 读原图 + 缩放），缓存只在
+     第二次以后生效。该项另案处理（改 project_lib_qt）。
 v3.0.39 2026-10-02  同步版本标识（本页无逻辑改动）：新建项目自动带出的**项目名与
                     设备名剥掉下划线后缀**（`M42_sub` → `M42`），只剥已知帧类型后缀
                     且只剥最后一段，多段名与自带下划线的型号不被误砍。
@@ -409,7 +427,7 @@ from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
                        apply_splitter_style, make_scroll_theme_aware)
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
 
-__version__ = "3.0.39"
+__version__ = "3.0.42"
 
 # ---------------------------------------------------------------- #
 # 配置持久化（与 Tkinter 版同名同位置同结构，直接复用已有 config.json）
@@ -2946,6 +2964,13 @@ class MainWindow(FluentWindow):
         if app is not None:
             app.setPalette(pal)
         self.setPalette(pal)
+        # v3.0.41：顶层窗口开启「自动填充背景」。
+        # Qt 的顶层窗口默认**不**用 QPalette.Window 绘制自身（调色板只被子控件
+        # 继承），于是 showMaximized() 之后、子控件完成 polish / 布局之前，露出
+        # 的是系统白底——用户看到的就是「主界面先全白一下」。打开自动填充后，
+        # 窗口一出现即为深色。这里走调色板而不是 setStyleSheet：后者会整个替换
+        # 掉 FluentWindow 自身的样式表，把 Fluent 控件打回 Qt 原生外观。
+        self.setAutoFillBackground(True)
         # 页面内原生容器显式透出窗口背景
         for page in (self.filter_page, self.stack_page):
             for attr in ("scroll", "_param_panel", "_panel"):

@@ -2,10 +2,10 @@
 setlocal
 cd /d "%~dp0"
 chcp 936 >nul 2>nul
-title AstroImageFilter v3.0.39
+title AstroImageFilter v3.0.42
 
 echo ==================================================
-echo    AstroImageFilter v3.0.39   天文照片废帧筛选 / 对齐堆栈
+echo    AstroImageFilter v3.0.42   天文照片废帧筛选 / 对齐堆栈
 echo    （Qt 新版界面：PySide6 + qfluentwidgets）
 echo ==================================================
 echo.
@@ -66,7 +66,7 @@ echo [3/4] Qt 界面依赖不完整，正在自动安装（首次约 100-300 MB，需联网）...
 "%PY%" %PYARGS% -c "import PySide6, qfluentwidgets, send2trash" >nul 2>nul
 if not errorlevel 1 goto :qt_ok
 echo.
-echo [警告] Qt 新版界面（v3.0.39）依赖安装失败，无法启动 Qt 界面。
+echo [警告] Qt 新版界面（v3.0.42）依赖安装失败，无法启动 Qt 界面。
 echo         常见原因：网络不通 / pip 源不可用 / Python 版本过旧（建议 3.9 及以上）。
 echo         可联网后在本窗口手动重试：
 echo             "%PY%" %PYARGS% -m pip install -r requirements.txt
@@ -76,24 +76,35 @@ goto :fallback
 echo [3/4] Qt 界面依赖检查通过
 echo.
 
-rem ---- 4) 启动 Qt 新版界面（v3.0.39）----
+rem ---- 4) 启动 Qt 新版界面（v3.0.42）----
 set "BEFORE=0"
 for /f %%C in ('tasklist /fi "imagename eq %IMG%" /nh 2^>nul ^| find /c /i "%IMG%"') do set "BEFORE=%%C"
-echo [4/4] 正在启动 v3.0.39（Qt）界面，请稍等 10 秒 ...
+echo [4/4] 正在启动 v3.0.42（Qt）界面 ...
 start "" "%PYW%" %PYARGS% astro_filter_gui_qt.py
-ping -n 11 127.0.0.1 >nul 2>nul
+rem 轮询等界面进程出现：通常 2 秒内就绪即放行，最多约 12 秒才判失败。
+rem 旧版写死 ping -n 11（干等 10 秒）不是为了等界面，只是为了等 tasklist
+rem 能查到进程；改成「先短等、查不到再续等」后，绝大多数情况 2 秒就提示。
+ping -n 3 127.0.0.1 >nul 2>nul
+set "AFTER=0"
+for /f %%C in ('tasklist /fi "imagename eq %IMG%" /nh 2^>nul ^| find /c /i "%IMG%"') do set "AFTER=%%C"
+if %AFTER% GTR %BEFORE% goto :launched
+ping -n 5 127.0.0.1 >nul 2>nul
+set "AFTER=0"
+for /f %%C in ('tasklist /fi "imagename eq %IMG%" /nh 2^>nul ^| find /c /i "%IMG%"') do set "AFTER=%%C"
+if %AFTER% GTR %BEFORE% goto :launched
+ping -n 5 127.0.0.1 >nul 2>nul
 set "AFTER=0"
 for /f %%C in ('tasklist /fi "imagename eq %IMG%" /nh 2^>nul ^| find /c /i "%IMG%"') do set "AFTER=%%C"
 if %AFTER% GTR %BEFORE% goto :launched
 echo.
-echo [警告] v3.0.39（Qt）界面没有启动成功（未检测到新的界面进程）。
+echo [警告] v3.0.42（Qt）界面没有启动成功（未检测到新的界面进程）。
 echo         可能原因：PySide6 与当前 Python 版本不匹配、显卡 / 远程桌面环境限制等。
 echo         请把本窗口截图反馈，或先用旧版界面应急。
 echo.
 goto :fallback
 :launched
 echo.
-echo AstroImageFilter v3.0.39（Qt 新版）已启动，本窗口可关闭。
+echo AstroImageFilter v3.0.42（Qt 新版）已启动，本窗口可关闭。
 exit /b 0
 
 :core_fail
