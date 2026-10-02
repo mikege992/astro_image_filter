@@ -106,8 +106,11 @@
   只增不改别人写的自检。
 - **改共享模块的公共签名 / 数据结构先报备**（C7）：`project_lib_qt.py` /
   `project_model.py` / `ui_metrics.py` 由用户转述给另一对话。
-- **bat 指纹**：`启动_GUI.bat` 恒 **3996 B / 124 CRLF / GBK 可解**，改版本号用
-  字节级等长替换（`open(p,'rb')` / `'wb'`），勿用 `sed -i` 与文本模式读写。
+- **bat 指纹**：`启动_GUI.bat` 仍是 **GBK + 纯 CRLF、0 孤立 LF**，改版本号用
+  字节级替换（`open(p,'rb')` / `'wb'`），勿用 `sed -i` 与文本模式读写。
+  **字节数已不再是 3996**：v3.0.42 把第 4 段的 `ping -n 11`（干等 10 秒）改成
+  短轮询后增至 **4585 B / 135 CRLF**。**3996 B / 124 CRLF 是 v3.0.42 之前的旧指纹**，
+  见到旧记录不要当成错误、也不要去「修」回去。
 
 ## v3.0.39 工作备忘（2026-10-02）
 
@@ -125,3 +128,49 @@
 - 版本 → **v3.0.39**，护栏 `_selftest_3038_newproj.py` 35 → **52/52**。
 - 真机截图 `_shot_3039.py` 验证：`M42_sub` → 项目名 `M42`；头里
   `INSTRUME='ZWO Seestar S50_sub'` → 设备名 `ZWO Seestar S50`。
+
+
+## v3.0.42 工作备忘（2026-10-02）· 启动体验
+
+用户反馈：「双击 启动_GUI.bat 后，程序主界面出来为什么要等 10 秒？且 GUI 主界面
+出现的时候一开始是一个全白的」。
+
+### 结论：两个 10 秒撞在一起，且第二个还附带白屏
+
+1. **假 10 秒（bat）**：`start` 是异步起界面的，后面的 `ping -n 11` 只是为了等
+   进程注册进 `tasklist` 以判断成败，**根本不是在等界面**。但控制台那句「已启动」
+   必然 10 秒后才出现。→ 改短轮询（2 秒先看，查不到再续等两次 5 秒）。
+2. **真 9 秒 + 全白（封面同步解码）**：分阶段探针实测
+   import 0.7s + `MainWindow()` 2.2s + show→首帧 0.24s + **首帧后 5.9s**。
+   逐页面归因：`ProjectLibraryPage` show **5704ms**，另两页各 36ms。
+   再拆：25 张封面冷生成 **7842ms**，99.8% 是解码 15~45MB 成片；
+   `pm.auto_cover()` 找路径只占 **12ms**——**不是扫描慢，是解码慢**。
+   这段全在 `paintEvent` 里同步做，于是窗口框架先出来（Qt 顶层窗口默认系统白底），
+   干等 6 秒才有内容。
+
+### 三条修复
+
+- 绘制路径不再触发解码：`paintEvent` 改走 `cover_pixmap_cached()`（只查缓存），
+  未命中画 `cover_placeholder()` 占位块 + `cover_request()` 入队，`_CoverWorker`
+  **单线程**顺序生成，好了 `update()` 补画。占位块是真实 QPixmap，
+  于是 `pix.rect()`/`width()`/`drawPixmap` 下游一行未改。
+- **QPixmap 只能在 GUI 线程创建** → 线程内产出 QImage（新增 `_cover_image_uncached`
+  / `_fits_image`），回主线程 `QPixmap.fromImage` 落 `_COVER_CACHE`。
+  `_fill_crop` 只用到 isNull/scaled/width/height/copy，QImage 与 QPixmap 同名同义，
+  可直接喂 QImage，不必另写一份。
+- 顶层窗口 `setAutoFillBackground(True)`：Qt 顶层窗口默认**不**按 `QPalette.Window`
+  绘制自身，show 后到子控件 polish 完之前露系统白底。走调色板而非 `setStyleSheet`
+  ——后者会整个替换 FluentWindow 自身样式表，把 Fluent 控件打回 Qt 原生外观。
+
+### 效果
+
+`showMaximized()` 阻塞 **6138ms → 135ms**；进程→首帧 **9.0s → 4.2s**
+（剩余 4.2s 里约 3.9s 是 Python 冷启动 + 页面构造，此阶段还没有窗口）。
+
+### 复用经验
+
+- 定位「启动慢 / 白屏」这类问题，**先写分阶段计时探针再动手改**，别猜。
+  三层就够：① 分段计时 ② 给窗口挂 eventFilter 打 Show/Resize/Paint/ShowToParent
+  时间戳 ③ 逐页面单独 show 归因。探针留在仓库：`_probe_boot*.py`。
+- `_selftest_3035_coverfit.py` 第 3 节依赖「截屏能截到真封面」，异步化后必须
+  先 `pl.cover_pixmap(proj)` 预热，否则截到占位块报「整屏都没扫到红圆」。
