@@ -36,9 +36,10 @@ check(right_w < mid_w * 0.8, "右侧相邻封面明显收窄（透视梯形外�
 # 变成「窄薄片」，外接宽度比例由 (0.4,1.0) 收敛到 (0.2,0.5)
 check(0.2 < (left_w / (pl.COVER_W)) < 0.5, "侧封外接宽度比例落在 (0.2,0.5)")
 
-# 2) _x_for_delta：相邻中心间距 < 满宽（侧封与中封重叠 = 层叠翻转观感）
+# 2) _x_for_delta：相邻中心间距有界（v3.0.42 起铺满优先：项目少时 gap 可超
+#    COVER_W，但受 1.2×COVER_W 防夸张上限约束，不会散到不成排）
 gap = abs(rects[3][0] - rects[2][0])
-check(gap < pl.COVER_W, "相邻封面中心距 < 满宽（层叠排布）")
+check(gap <= pl.COVER_W * 1.2 + 0.01, "相邻封面中心距 ≤ 1.2×满宽（防夸张上限）")
 
 # 3) 动画：set_current_index(animate=True) 会启动定时器并朝目标插值
 cf.set_current_index(0, animate=True)

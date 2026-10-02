@@ -92,6 +92,15 @@ v3.0.37 2026-10-02  三档筛选参数补上**拉线判据**（用户：「拉�
      前者只认「被显式隐藏」，后者在弹框还没 show 时恒为 False，
      离屏自检会把全部格子误判成隐藏（_collect 直接 KeyError）。
 
+v3.0.42 2026-10-02  封面流铺满优先（用户最大化截图第三次反馈「两边留白太多」）：
+  1. v3.0.41 的 `_gap()` 用旧基准封顶，项目 ≤9 个时行宽只有 64~69%——防过散
+     的封顶压过了铺满宽度的需求。本版反转优先级：gap 直接取宽度预算反解值
+     （最远可见卡中心贴到 R=窗宽/2-0.35·COVER_W），仅保留防夸张上限
+     1.2×COVER_W 与防挤下限 0.30×COVER_W；`_spread()` 随之成为死代码，删除。
+  2. 实测（n=9）：1080px 行宽 69%→95%、1900px 64%→84%；n=15 维持 89%/94%。
+     自检 `_selftest_3036` 扩到 22 项（新增 n=9 铺满护栏）。
+  3. 另：用户截图中的长倒影再次确认为**旧进程**（v3.0.40 修复需重启 GUI）。
+
 v3.0.41 2026-10-02  封面流标题重设计 + 间距随项目数收紧（用户截图反馈三项）：
   1. **倒影**：用户截图中的 ~250px 长影实为**旧进程**——v3.0.40 的幽灵影修复
      需重启 GUI 才生效（Python 启动时加载代码），本版不改倒影代码，经真机渲染
@@ -433,13 +442,15 @@ import math
 import os
 import time
 import traceback
+import weakref
 
 from PySide6.QtCore import (Qt, QTimer, QRect, QRectF, QPoint, QPointF, QSize,
                             Signal, QPropertyAnimation, QEasingCurve, Property,
                             QThread, QEvent)
 from PySide6.QtGui import (QPainter, QPixmap, QColor, QLinearGradient, QFont,
                            QPen, QBrush, QRadialGradient, QImage, QTransform,
-                           QPolygonF, QIcon, QIntValidator, QDoubleValidator)
+                           QPolygonF, QIcon, QIntValidator, QDoubleValidator,
+                           QFontMetricsF)
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
                                QFrame, QSizePolicy, QFileDialog, QScrollArea,
                                QLabel, QStackedWidget, QAbstractItemView,
@@ -461,7 +472,7 @@ import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的
 # v3.0.30：gear_presets（器材预设联动）与 catalog（离线星表识别）随「器材卡 /
 # 概览卡」一起下线——这两块界面没有了，本文件不再需要它们。
 
-__version__ = "3.0.41"
+__version__ = "3.0.42"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -604,12 +615,11 @@ def _fill_crop(pix, w, h):
     return out.copy(x, y, int(min(w, out.width())), int(min(h, out.height())))
 
 
-def _fits_pixmap(path, w=COVER_W, h=COVER_H):
-    """把单帧 FITS（含 Bayer 原始帧）渲染成封面 QPixmap。
+def _fits_image(path, w=COVER_W, h=COVER_H):
+    """`_fits_pixmap` 的 QImage 版（v3.0.42）：可在**后台线程**里调用。
 
-    走堆栈引擎的读帧链路（去马赛克 + 百分位/asinh 拉伸），与筛选页单帧预览同源，
-    因此 SeeStar / DWARF 这类输出 Bayer FITS 的智能望远镜文件也能正常显示，
-    不会是全黑。引擎只调用不修改（R2）。
+    QPixmap 是屏幕相关资源、只能在 GUI 线程创建，封面要挪到后台就必然先产出
+    QImage。`qimg.copy()` 已脱离 numpy 缓冲区，跨线程持有是安全的。
     """
     try:
         import numpy as np
@@ -624,9 +634,19 @@ def _fits_pixmap(path, w=COVER_W, h=COVER_H):
                       ww, hh, 3 * ww, QImage.Format_RGB888)
         qimg = qimg.copy()                       # 脱离 numpy 缓冲区
         # v3.0.34：缩放到刚好盖住目标框后**居中裁切**（见 _fill_crop）
-        return _fill_crop(QPixmap.fromImage(qimg), w, h)
+        return _fill_crop(qimg, w, h)
     except Exception:
-        return QPixmap()
+        return QImage()
+
+
+def _fits_pixmap(path, w=COVER_W, h=COVER_H):
+    """把单帧 FITS（含 Bayer 原始帧）渲染成封面 QPixmap。
+
+    走堆栈引擎的读帧链路（去马赛克 + 百分位/asinh 拉伸），与筛选页单帧预览同源，
+    因此 SeeStar / DWARF 这类输出 Bayer FITS 的智能望远镜文件也能正常显示，
+    不会是全黑。引擎只调用不修改（R2）。
+    """
+    return QPixmap.fromImage(_fits_image(path, w, h))
 
 
 _COVER_CACHE = {}          # (id, modified, cover, out_dir, w, h) -> QPixmap
@@ -684,6 +704,142 @@ def _cover_pixmap_uncached(proj, w, h):
     return _placeholder_cover(proj.get("name") or "astro", w, h)
 
 
+# --------------------------------------------------------------------- #
+# v3.0.42：封面后台生成（冷启动首屏不再干等）
+# --------------------------------------------------------------------- #
+# 实测归因：25 个项目的封面冷生成要 **7842 ms**，其中 99.8% 是「解码大图 +
+# 缩放」（源文件 15~45 MB 级），而 `pm.auto_cover()` 找路径只占 12 ms。
+# 原先这段全在 `paintEvent` 里同步做——表现就是主界面先空白好几秒才出内容。
+#
+# 改为：未命中先画占位块，真封面交给**一个**后台线程顺序生成，好了再重画。
+#
+# 两条硬约束：
+#   1. **QPixmap 只能在 GUI 线程创建**（屏幕相关资源）。所以线程里产出
+#      QImage，回主线程再 `QPixmap.fromImage` 写入 `_COVER_CACHE`。
+#   2. **一个线程串行走完**，不开 N 个线程——封面生成是磁盘 / CPU 密集，
+#      并发只会互相抢 IO，总量不变却把界面线程拖得更卡。
+#
+# `_fill_crop` 只用 isNull / scaled / width / height / copy，QImage 与 QPixmap
+# 同名同义，因此可以直接喂 QImage，不必另写一份。
+
+_COVER_PLACEHOLDER = None
+_COVER_QUEUE = []                  # [(cache_key, proj)] 待生成
+_COVER_QUEUED = set()              # 已入队 / 已生成过的 key，防重复排队
+_COVER_WORKER = None
+_COVER_VIEWS = weakref.WeakSet()   # 需要重画的封面流（弱引用，视图销毁自摘）
+
+
+def cover_placeholder(w=COVER_W, h=COVER_H):
+    """占位封面（模块级只建一次）：真封面还没生成完之前顶上去。
+
+    返回真实 QPixmap 而非 None，这样 paintEvent 里 `pix.rect()` / `width()` /
+    `drawPixmap` 等下游代码一行都不用改。
+    """
+    global _COVER_PLACEHOLDER
+    if _COVER_PLACEHOLDER is None:
+        pix = QPixmap(w, h)
+        pix.fill(QColor(38, 38, 38))
+        _COVER_PLACEHOLDER = pix
+    return _COVER_PLACEHOLDER
+
+
+def cover_pixmap_cached(proj, w=COVER_W, h=COVER_H):
+    """只查缓存、**绝不生成**：命中返回 QPixmap，未命中返回 None。
+
+    给绘制路径用——绘制里绝不能触发同步解码（那正是卡住首屏的原因）。
+    """
+    return _COVER_CACHE.get(_cover_cache_key(proj, w, h))
+
+
+def _cover_image_uncached(proj, w, h):
+    """`_cover_pixmap_uncached` 的 QImage 版：可在后台线程调用。
+
+    失败（没素材 / 读不了）返回**空 QImage**，由调用方补程序化占位——占位是靠
+    QPainter 画的，只能回主线程做。
+    """
+    auto, _origin = pm.auto_cover(proj)
+    for path in (auto, (proj.get("cover") or "").strip()):
+        if not path or not os.path.isfile(path):
+            continue
+        ext = os.path.splitext(path)[1].lower()
+        try:
+            if ext in (".fits", ".fit", ".fts"):
+                img = _fits_image(path, w, h)
+            else:
+                img = QImage(path)
+            if not img.isNull():
+                return _fill_crop(img, w, h)
+        except Exception:
+            continue
+    return QImage()
+
+
+class _CoverWorker(QThread):
+    """顺序消费封面队列，跑空即退。"""
+
+    done_one = Signal(object, object)      # (cache_key, QImage 或 None)
+
+    def run(self):
+        while True:
+            try:
+                key, proj = _COVER_QUEUE.pop(0)
+            except IndexError:
+                return
+            img = _cover_image_uncached(proj, COVER_W, COVER_H)
+            self.done_one.emit(key, img)
+
+
+def _start_cover_worker():
+    global _COVER_WORKER
+    if _COVER_WORKER is not None and _COVER_WORKER.isRunning():
+        return                              # 已有线程在跑，它会自动取走新任务
+    w = _CoverWorker()
+    w.done_one.connect(_on_cover_ready)
+    w.finished.connect(_on_cover_worker_done)
+    _COVER_WORKER = w
+    w.start()
+
+
+def _on_cover_ready(key, img):
+    """后台生成完一张：转 QPixmap 落缓存，并让所有在场的封面流重画。"""
+    try:
+        if img is not None and not img.isNull():
+            if len(_COVER_CACHE) >= _COVER_CACHE_MAX:
+                _COVER_CACHE.clear()
+                # 缓存整清后必须同步清「已入队」标记，否则这些 key 被认为
+                # 「已在队列」而永不重排，封面会一直停在占位块
+                _COVER_QUEUED.clear()
+            _COVER_CACHE[key] = QPixmap.fromImage(img)
+        for v in list(_COVER_VIEWS):
+            try:
+                v.update()
+            except Exception:
+                pass
+    except Exception:
+        traceback.print_exc()
+
+
+def _on_cover_worker_done():
+    global _COVER_WORKER
+    _COVER_WORKER = None
+    if _COVER_QUEUE:                        # 跑的过程中又排了新任务
+        _start_cover_worker()
+
+
+def cover_request(proj):
+    """封面未就绪时调用：入队后台生成并**立即返回**，不阻塞绘制。
+
+    返回 True 表示「已入队，调用方请先画占位」。
+    """
+    key = _cover_cache_key(proj, COVER_W, COVER_H)
+    if key in _COVER_CACHE or key in _COVER_QUEUED:
+        return False
+    _COVER_QUEUED.add(key)
+    _COVER_QUEUE.append((key, proj))
+    _start_cover_worker()
+    return True
+
+
 # ===================================================================== #
 # Cover Flow 浏览控件
 # ===================================================================== #
@@ -710,6 +866,11 @@ class CoverFlowView(QWidget):
         self._timer.timeout.connect(self._tick)
         self._hover = -1
         self._covers = {}            # id -> QPixmap 缓存
+        # v3.0.42：登记到封面后台生成的通知名单（弱引用，视图销毁自动摘除）
+        try:
+            _COVER_VIEWS.add(self)
+        except Exception:
+            pass
         # 动画状态（v3.0.17：固定时长 + 缓动曲线，翻转动画明显）
         self._anim_from = 0.0
         self._anim_t0 = 0.0
@@ -772,15 +933,6 @@ class CoverFlowView(QWidget):
     # 2.4 的梯形张角最接近 iPod 实机观感；越小透视越猛）
     _FOCAL_MUL = 2.4
 
-    def _spread(self):
-        """v3.0.36：封面流铺开系数随窗口宽度自适应。
-
-        旧版间距固定（COVER_W×0.62），最大化后一排封面只占中间一小条，两边大片
-        留白。现在窗口越宽铺得越开：≤1100px 维持原样（1.0），1900px 放大到约
-        1.73，封顶 1.9 防止超宽屏拉得过散。
-        """
-        return min(1.9, max(1.0, self.width() / 1100.0))
-
     def _max_ad(self):
         """v3.0.41：可见环数——项目多时放宽（4.2 → 至多 7.0），多露卡。
 
@@ -793,22 +945,22 @@ class CoverFlowView(QWidget):
         return min(7.0, float(max(1, (n - 1) // 2)))
 
     def _gap(self):
-        """v3.0.41：基础间距——由「宽度预算」反解，项目越多越密、行宽越满。
+        """v3.0.42：基础间距——由「宽度预算」反解，铺满优先。
 
-        回答用户「项目多了间距会不会缩小」：旧版不会（只随窗口宽度）。现在
-        用最远可见卡的目标半径 R（窗宽一半减边距）反解 gap：参与定宽的环数
-        dmax = min(7, (n-1)//2) 随项目数增长 → gap = (R - 远程步进补偿)/(0.5+0.5·dmax)
-        随之收紧；再用旧基准（COVER_W×0.55×_spread()）封顶——项目少时不硬撑
-        铺满，维持 v3.0.40 观感；下限 0.30×COVER_W 防止挤成一团。
+        用户三次强调「最大化后两边留白太多」（v3.0.36 铺开、v3.0.41 自适应、
+        本次截图再提）。v3.0.41 用旧基准（COVER_W×0.55×_spread()）封顶，导致
+        项目 ≤9 个时行宽只有 64~69%——防过散的封顶压过了铺满的需求。本版反转
+        优先级：gap 直接取宽度预算反解值（最远可见卡的中心贴到 R=窗宽/2-
+        0.35·COVER_W），只保留防夸张上限 1.2×COVER_W 与防挤成一团下限
+        0.30×COVER_W。项目越多 → 参与定宽的环数 dmax 越多 → gap 自动收紧。
         """
         n = len(self._items)
-        base = COVER_W * 0.55 * self._spread()
-        if n <= 9:
-            return base
+        if n <= 0:
+            return COVER_W * 0.55
         R = self.width() / 2.0 - COVER_W * 0.35
         dmax = max(1, min(7, (n - 1) // 2))
         gap_fill = (R - 6.0 * (dmax - 1)) / (0.5 + 0.5 * dmax)
-        return max(COVER_W * 0.30, min(base, gap_fill))
+        return max(COVER_W * 0.30, min(COVER_W * 1.2, gap_fill))
 
     def _x_for_delta(self, d):
         """相邻封面中心相对中线的水平偏移（带透视：近处密、远处疏）。"""
@@ -866,7 +1018,7 @@ class CoverFlowView(QWidget):
 
         v3.0.36：侧封从「宽 × cos 倾角的平面横向压缩（矩形）」升级为真 3D 透视
         （`_persp_quad`：绕竖轴旋转 + 透视除法 → 梯形），与 iPod Cover Flow 一致。
-        间距另乘 `_spread()` 随窗口宽度自适应铺开。
+        间距由 `_gap()` 按窗宽+项目数反解（v3.0.42：铺满优先）。
         """
         n = len(self._items)
         if n == 0:
@@ -940,8 +1092,17 @@ class CoverFlowView(QWidget):
             pid = (proj.get("id") or proj.get("name"), proj.get("modified") or "")
             pix = self._covers.get(pid)
             if pix is None:
-                pix = cover_pixmap(proj)
-                self._covers[pid] = pix
+                # v3.0.42：绘制路径里**绝不**触发同步解码。25 张封面冷生成实测
+                # 7.8 s，全卡在 paintEvent 里就是「主界面先空白好几秒才出内容」。
+                # 命中缓存直接用；未命中先顶上占位块并交给后台线程，它生成完会
+                # update() 回来重画。占位块**不**写进 self._covers，否则这一格
+                # 就再也不会去取真封面了。
+                pix = cover_pixmap_cached(proj)
+                if pix is None:
+                    cover_request(proj)
+                    pix = cover_placeholder()
+                else:
+                    self._covers[pid] = pix
             # v3.0.36：真 3D 透视——把封面图整张投到四边形 quad 上（中心卡 quad
             # 就是矩形，走同一条路）。暗化渐变在**变换空间**里画：贴着卡片面，
             # 近边（亮）到远边（暗），随梯形一起被透视。
@@ -986,7 +1147,9 @@ class CoverFlowView(QWidget):
             # v3.0.41：「现代极简细字」重设计（用户：「标题一点设计感也没有」）——
             #   去粗体；中卡 12pt + 2px 字距（呼吸感）；统计改全大写小字宽字距的
             #   「标注」风格且更淡；侧卡 9pt 细字、不透明度降到 0.30 随距离衰减。
-            if ad < 2.2:
+            # v3.0.42：标题只画中卡与紧邻（ad<1.5，与倒影同界）——密排后 d=±2
+            # 的淡标题会与 d=±1 互相叠字，且远端淡字本就是噪音。
+            if ad < 1.5:
                 p.save()
                 p.setOpacity(1.0 if ad < 0.5 else max(0.30, 0.55 - 0.18 * ad))
                 f = QFont()
@@ -999,9 +1162,17 @@ class CoverFlowView(QWidget):
                 tgt = (proj.get("target", {}) or {}).get("name") or ""
                 txt = name if not tgt else "%s · %s" % (name, tgt)
                 brct = quad.boundingRect()
-                tr = QRectF(brct.left() - 20, self._title_y(),
-                            brct.width() + 40, TITLE_BAND_H)
-                p.drawText(tr, Qt.AlignHCenter | Qt.AlignTop | Qt.TextWordWrap, txt)
+                # v3.0.42：标题槽位——侧卡钳到相邻间距内（密排后卡距 ~105px，
+                # 旧的 brct+40=280px 会让相邻标题互相叠字）
+                slot = brct.width() + 40 if ad < 0.5 else min(
+                    brct.width() + 40, self._gap() * 0.92)
+                tr = QRectF(brct.center().x() - slot / 2.0, self._title_y(),
+                            slot, TITLE_BAND_H)
+                # v3.0.42：超长目标名（如 GAIA J7948…）单行省略号截断，
+                # 不再折行压到相邻标题（TextWordWrap 会折成两行）
+                fm = QFontMetricsF(f)
+                txt = fm.elidedText(txt, Qt.ElideRight, tr.width() * 0.96)
+                p.drawText(tr, Qt.AlignHCenter | Qt.AlignTop | Qt.TextSingleLine, txt)
                 st = proj.get("stats", {}) or {}
                 if ad < 0.5 and st:
                     # 统计：全大写 + 1.5px 字距的「标注」小字，比标题淡一档

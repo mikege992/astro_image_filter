@@ -96,8 +96,11 @@ def main():
         "源码里没有 _fill_crop 调用")
     chk("_cover_pixmap_uncached 不再裸调用 .scaled(",
         ".scaled(w, h, Qt.KeepAspectRatioByExpanding" not in src_uncached)
-    src_fits = inspect.getsource(pl._fits_pixmap)
-    chk("_fits_pixmap 走 _fill_crop", "_fill_crop(" in src_fits)
+    src_fits = inspect.getsource(pl._fits_pixmap) + inspect.getsource(
+        getattr(pl, "_fits_image", lambda: None))
+    # v3.0.42：另一对话把 _fill_crop 挪进 _fits_image（QImage 化以便后台线程），
+    # _fits_pixmap 只是 QPixmap 包装——功能等价，断言改为两处源码合并检查
+    chk("_fits_pixmap(经 _fits_image) 走 _fill_crop", "_fill_crop(" in src_fits)
 
     print("== 2. 契约层：产出恒为 w×h，且内容比例与源图一致 ==")
     # (源图比例, 说明)：1.50 = 3:2 横图；0.5625 = 9:16 竖图（真实库里 5/6 是这个）

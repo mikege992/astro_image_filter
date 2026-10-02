@@ -130,10 +130,15 @@ def main():
     chk("梯形之外的旧矩形区域不误判", not q1.containsPoint(dead, Qt.OddEvenFill))
 
     view.resize(1000, 560)
-    chk("_spread(1000) == 1.0（≤1100px 观感不变）", abs(view._spread() - 1.0) < 1e-9)
+    gap1000 = view._gap()
+    chk("_gap(1000, n=9) 落在 [0.30, 1.2]×COVER_W",
+        pl.COVER_W * 0.30 <= gap1000 <= pl.COVER_W * 1.2 + 0.01,
+        "gap=%.1f" % gap1000)
     view.resize(1900, 560)
-    chk("_spread(1900) > 1.5（宽窗铺开）", view._spread() > 1.5,
-        "spread=%.3f" % view._spread())
+    gap1900 = view._gap()
+    chk("_gap(1900) 随窗宽增大且不超上限",
+        gap1900 > gap1000 and gap1900 <= pl.COVER_W * 1.2 + 0.01,
+        "gap1000=%.1f gap1900=%.1f" % (gap1000, gap1900))
     quads = [e[3] for e in view._layout_rects()]
     lo = min(q.boundingRect().left() for q in quads)
     hi = max(q.boundingRect().right() for q in quads)
@@ -159,6 +164,8 @@ def main():
         len(view._layout_rects()) >= 13, "visible=%d" % len(view._layout_rects()))
     chk("15 张的行宽占比 > 9 张（更密且更满，而非变窄）",
         row15 > row9 * 1.05, "row15=%.0f row9=%.0f" % (row15, row9))
+    chk("n=9 行宽占比 ≥ 78%（v3.0.42 铺满优先，不再 64%）",
+        row9 >= 1900 * 0.78, "row9=%.0f (%.0f%%)" % (row9, row9 / 19.0))
     chk("间距不低于 0.30×COVER_W（不挤成一团）",
         gap15 >= pl.COVER_W * 0.30 - 0.01, "gap15=%.1f" % gap15)
     view.set_projects(_fake_projects(9))
