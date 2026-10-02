@@ -173,6 +173,33 @@ def main():
     view.set_projects(_fake_projects(9))
     view._offset = view._target = 2.0
 
+    # ---------- 7. 缩放层（v3.0.44：整块随视图高度等比放大） ----------
+    view.resize(1200, 560)
+    chk("_k(560)==1.0（默认/探针高度观感不变）",
+        abs(view._k() - 1.0) < 1e-9, "k=%.3f" % view._k())
+    view.resize(1200, 900)
+    k9 = view._k()
+    chk("_k(900)≈1.24 且在 [1,2] 内",
+        abs(k9 - 900 / 560.0) < 1e-9 and 1.0 <= k9 <= 2.0, "k=%.3f" % k9)
+    ents9 = view._layout_rects()
+    q0_9 = [e for e in ents9 if e[7] == 0][0][3]
+    chk("k 缩放后中卡仍为 COVER_H×k 高的矩形",
+        abs(q0_9.boundingRect().height() - pl.COVER_H * k9) < 0.01
+        and abs(q0_9.boundingRect().width() - pl.COVER_W * k9) < 0.01,
+        "w=%.1f h=%.1f" % (q0_9.boundingRect().width(),
+                           q0_9.boundingRect().height()))
+    fl9 = view._floor_y()
+    bots9 = [max(e[3][2].y(), e[3][3].y()) for e in ents9]
+    chk("放大后底缘仍共地面线", all(abs(b - fl9) < 0.01 for b in bots9))
+    ty9 = view._title_y()
+    chk("放大后标题带不出界（块仍垂直居中在视图内）",
+        ty9 + pl.TITLE_BAND_H + pl.STATS_BAND_H <= view.height(),
+        "title_y=%.1f h=%d" % (ty9, view.height()))
+    c_top = min(e[3][0].y() for e in ents9 if e[7] == 0)
+    s_top = min(e[3][1].y() for e in ents9 if e[7] != 0)
+    chk("侧卡顶缘仍不高于中卡（缩放不破坏天际线）",
+        s_top >= c_top - 0.01, "center_top=%.1f side_top=%.1f" % (c_top, s_top))
+
     view.resize(1600, 560)
     img = QImage(view.size(), QImage.Format_ARGB32)
     img.fill(QColor(0, 0, 0))

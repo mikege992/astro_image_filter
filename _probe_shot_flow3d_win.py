@@ -19,8 +19,8 @@ import project_lib_qt as pl                                  # noqa: E402
 import project_model as pm                                   # noqa: E402
 
 
-def shoot(view, width, out):
-    view.resize(width, 560)
+def shoot(view, width, out, height=560):
+    view.resize(width, height)
     img = QImage(view.size(), QImage.Format_ARGB32)
     img.fill(QColor(0, 0, 0))
     view.render(img)
@@ -50,6 +50,7 @@ def main():
     view._offset = view._target = 2.0
     shoot(view, 1000, "_shot_flow36_w1000.png")
     shoot(view, 1900, "_shot_flow36_w1900.png")
+    shoot(view, 1900, "_shot_flow44_max.png", height=900)   # v3.0.44 最大化
 
 
 if __name__ == "__main__":

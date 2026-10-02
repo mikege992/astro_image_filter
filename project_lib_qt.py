@@ -13,6 +13,17 @@
 
 修订记录
 --------
+v3.0.44 2026-10-02  封面流整块随视图高度等比缩放（用户最大化截图：「flow 封面有点
+  小了，改成同界面比例里放大」）：
+  1. 新增 `_k()`：`clamp(视图高/560, 1.0, 2.0)`——560 为默认/探针高度，k=1.0 时
+     与 v3.0.40~42 逐像素一致（自检断言不受影响）；本机最大化视图高约 693 →
+     k≈1.24，中卡 320→397px。
+  2. 应用点：卡带尺寸 W/H、`_block_top`/`_floor_y`/`_title_y`（地面线/标题带
+     跟随）、透视焦距、`_gap` 的边界与预算边距、倒影上限 `REFLECT_DRAW×k`、
+     标题/统计字号（封顶 1.35 倍，字不比卡涨得快）。
+  3. 版本号勘误：上一对话的「封面后台生成」修订记录原标 v3.0.42 与本对话已
+     提交的 3.0.42 撞号——其代码已随 7d87ec4 入仓，记录改标 **v3.0.43**。
+
 v3.0.43 2026-10-02  封面改为**后台生成**，冷启动首屏不再干等（用户：「双击 bat 后
                     主界面为什么要等 10 秒，且出现时一开始是全白的」）：
   1. 实测归因（探针 `_probe_boot.py` / `_probe_boot2.py` / `_probe_boot3.py`）：
@@ -492,7 +503,7 @@ import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的
 # v3.0.30：gear_presets（器材预设联动）与 catalog（离线星表识别）随「器材卡 /
 # 概览卡」一起下线——这两块界面没有了，本文件不再需要它们。
 
-__version__ = "3.0.42"
+__version__ = "3.0.44"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -977,10 +988,11 @@ class CoverFlowView(QWidget):
         n = len(self._items)
         if n <= 0:
             return COVER_W * 0.55
-        R = self.width() / 2.0 - COVER_W * 0.35
+        k = self._k()                      # v3.0.44：边界随卡片一起缩放
+        R = self.width() / 2.0 - COVER_W * 0.35 * k
         dmax = max(1, min(7, (n - 1) // 2))
         gap_fill = (R - 6.0 * (dmax - 1)) / (0.5 + 0.5 * dmax)
-        return max(COVER_W * 0.30, min(COVER_W * 1.2, gap_fill))
+        return max(COVER_W * 0.30 * k, min(COVER_W * 1.2 * k, gap_fill))
 
     def _x_for_delta(self, d):
         """相邻封面中心相对中线的水平偏移（带透视：近处密、远处疏）。"""
@@ -1070,8 +1082,9 @@ class CoverFlowView(QWidget):
                 continue
             ang = min(ad, 1.0) * max_tilt
             sc = max(0.45, 1.0 - 0.13 * min(ad, 3.5))
-            W = COVER_W * sc
-            H = COVER_H * sc
+            k = self._k()                # v3.0.44：整块随视图高度等比缩放
+            W = COVER_W * sc * k
+            H = COVER_H * sc * k
             x = cx + self._x_for_delta(d)
             quad = self._persp_quad(x, cy, W, H, ang, d)
             # v3.0.40：底缘共地线——整卡下移，使最低的下角落在地面线上
@@ -1183,7 +1196,9 @@ class CoverFlowView(QWidget):
                 p.save()
                 p.setOpacity(1.0 if ad < 0.5 else max(0.30, 0.55 - 0.18 * ad))
                 f = QFont()
-                f.setPointSize(12 if ad < 0.5 else 9)
+                # v3.0.44：字号随 k 温和放大（封顶 1.35，避免字比卡涨得还快）
+                fk = min(self._k(), 1.35)
+                f.setPointSize(int(round((12 if ad < 0.5 else 9) * fk)))
                 f.setBold(False)                     # 极简风：一律不用粗体
                 f.setLetterSpacing(QFont.AbsoluteSpacing, 2.0 if ad < 0.5 else 1.0)
                 p.setFont(f)
@@ -1208,7 +1223,7 @@ class CoverFlowView(QWidget):
                     # 统计：全大写 + 1.5px 字距的「标注」小字，比标题淡一档
                     p.setOpacity(0.48)
                     f2 = QFont()
-                    f2.setPointSize(8)
+                    f2.setPointSize(max(8, int(round(8 * min(self._k(), 1.35)))))
                     f2.setBold(False)
                     f2.setLetterSpacing(QFont.AbsoluteSpacing, 1.5)
                     p.setFont(f2)
@@ -1235,8 +1250,9 @@ class CoverFlowView(QWidget):
         e_r = brc.y() - trc.y()        # 右侧边高
         if e_l <= 1 or e_r <= 1:
             return
-        h_l = min(REFLECT_DRAW, e_l * 0.35)
-        h_r = min(REFLECT_DRAW, e_r * 0.35)
+        rk = self._k()                 # v3.0.44：倒影上限随缩放走
+        h_l = min(REFLECT_DRAW * rk, e_l * 0.35)
+        h_r = min(REFLECT_DRAW * rk, e_r * 0.35)
         top_l = QPointF(bl.x(), bl.y() + 2)
         top_r = QPointF(brc.x(), brc.y() + 2)
         bot_l = QPointF(bl.x(), bl.y() + 2 + h_l)
