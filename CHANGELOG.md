@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.0.39**（堆栈引擎 `astro_stack.py` 至 v1.19.2） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.0.42**（堆栈引擎 `astro_stack.py` 至 v1.19.2） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -37,6 +37,59 @@ AIGC:
 ## 1. v3.x —— Qt（WinUI-Fluent）界面期
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
+
+### v3.0.42 — 2026-10-02 「启动体验：不再等 10 秒、主界面不再先全白」
+
+用户反馈：「双击 启动_GUI.bat 后，程序主界面出来为什么要等 10 秒？且 GUI 主界面
+出现的时候一开始是一个全白的」。实测归因后确认两处根因**彼此独立**：
+
+**① 假 10 秒（bat）**：`start` 是异步起界面的，紧随其后的 `ping -n 11`（约 10 秒）
+只是为了等进程注册进 `tasklist` 以便判断启动成败——**它根本不是在等界面**，但控制台
+最后那句「已启动」因此必然 10 秒后才出现。改为短轮询：2 秒先看一次，查不到再续等
+两次 5 秒，通常 2 秒即放行，失败仍能正确报出。
+
+**② 真 9 秒 + 全白（封面在绘制里同步解码）**：分阶段探针实测——
+
+| 阶段 | 耗时 |
+|---|---|
+| import（numpy / cv2 / astropy / PySide6 / qfluentwidgets） | 0.7 s |
+| `MainWindow()` 构造（建 3 页 + 读库 + project_stats） | 2.2 s |
+| `showMaximized()` → 首帧 | 0.24 s |
+| 首帧后递归 show 子控件 + 封面流首次绘制 | **5.9 s** |
+
+逐页面归因（1600×940 单独 show）：`ProjectLibraryPage` **5704 ms**，另两页各 36 ms。
+再往下拆：25 张封面冷生成 **7842 ms**，其中 99.8% 是「解码大图 + 缩放」（成片
+15~45 MB 级），而 `pm.auto_cover()` 找路径只占 **12 ms**——**不是目录扫描慢，是解码
+慢**。这段活全在 `paintEvent` 里同步做，于是窗口框架先弹出来（Qt 顶层窗口默认系统
+白底），干等 6 秒才有内容，就是用户看到的「全白」。
+
+修复三条：
+
+- **绘制路径不再触发解码**：`paintEvent` 改走 `cover_pixmap_cached()`（只查缓存），
+  未命中画 `cover_placeholder()` 占位块并 `cover_request()` 入队，后台线程生成完
+  `update()` 补画。占位块是真实 QPixmap，于是 `pix.rect()` / `width()` /
+  `drawPixmap` 等下游代码一行未改。
+- **QPixmap 只能在 GUI 线程创建**（屏幕相关资源）→ 线程里产出 QImage（新增
+  `_cover_image_uncached` / `_fits_image`），回主线程 `QPixmap.fromImage` 写缓存。
+  `_fill_crop` 只用到 isNull / scaled / width / height / copy，QImage 与 QPixmap
+  同名同义，可直接喂 QImage，不必另写一份。
+- **一个线程顺序跑完，不开 N 个线程**：磁盘 / CPU 密集，并发只互相抢 IO。
+- 顶层窗口加 `setAutoFillBackground(True)`：Qt 顶层窗口默认不按 `QPalette.Window`
+  绘制自身，所以 show 后、子控件 polish 完成前露出的是系统白底。刻意走调色板而非
+  `setStyleSheet`——后者会整个替换 FluentWindow 自身的样式表，把 Fluent 控件打回
+  Qt 原生外观。
+
+**效果**：`showMaximized()` 阻塞 **6138 ms → 291 ms**；进程→首帧 **9.0 s → 4.2 s**。
+剩余 4.2 s 里约 3.9 s 是 Python 冷启动 + 页面构造（此阶段还没有窗口），窗口一旦
+出现 228 ms 就画出内容。
+
+- **护栏 / 工具**：新增 `_probe_boot.py` / `_probe_boot2.py` / `_probe_boot3.py`
+  三个真机启动耗时探针（分阶段计时 / 事件时间戳归因 / 逐页面归因）；
+  `_selftest_3035_coverfit.py` 第 3 节补预热（异步后截图会截到占位块），仍 34/34；
+  全量 19 套自检全绿。
+- **注意**：`启动_GUI.bat` 由 **3996 B 增至 4585 B**（新增轮询块，功能改动必然
+  变长），仍保持 135 CRLF / 0 孤立 LF / GBK 可解；AGENTS.md 的字节指纹记录已同步。
+- 平铺视图 `_build_tiles` 未改（共享同一份封面缓存，且只在切到平铺时才建）。
 
 ### v3.0.39 — 2026-10-02 「自动带出的名字剥掉下划线后缀」
 
@@ -1154,7 +1207,7 @@ OSC / Mono、型号、像素尺寸、增益、Offset、制冷温度、Bin、望�
 | `astro_filter_gui_qt.py` | 文件头修订记录 + 版本常量（**兼作窗口标题**，必须同步） |
 | `stack_page_qt.py` | 文件头修订记录 + 版本常量 |
 | `project_model.py` | 文件头修订记录（数据层；**无** `__version__` 常量，只改修订记录） |
-| `启动_GUI.bat` | 文件内声明的版本号（7 处；GBK + 纯 CRLF，恒 3996 B） |
+| `启动_GUI.bat` | 文件内声明的版本号（7 处；GBK + 纯 CRLF，v3.0.42 起 4585 B） |
 | 窗口标题 | `AstroImageFilter vX.Y.Z`（取自 `astro_filter_gui_qt.__version__`） |
 | `CHANGELOG.md` | 本文件：覆盖范围行 + 新增一条 |
 | `README.md` | CHANGELOG 索引行、版本总述段、必要时的功能章节 |
@@ -1168,7 +1221,7 @@ OSC / Mono、型号、像素尺寸、增益、Offset、制冷温度、Bin、望�
 
 | 文件 | 行尾 / 编码 | 指纹 |
 |---|---|---|
-| `启动_GUI.bat` | GBK + CRLF | **恒 3996 B**、124 CRLF、0 孤立 LF |
+| `启动_GUI.bat` | GBK + CRLF | **4585 B**（v3.0.42 前为恒 3996 B）、135 CRLF、0 孤立 LF |
 | `astro_filter_gui_qt.py` | UTF-8 + **CRLF** | 字节数 = 行数 + 单字节内容量（与 `wc -l` 对得上） |
 | `stack_page_qt.py` | UTF-8 + **CRLF** | 同上 |
 | `project_lib_qt.py` | UTF-8 + **CRLF** | 同上 |
