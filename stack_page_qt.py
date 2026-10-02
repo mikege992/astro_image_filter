@@ -47,6 +47,10 @@ v3.0.1 (2026-09-27)
   3. 页面切换导航由「左侧导航栏」改为「窗口顶部横向导航栏」（改动在主文件
      astro_filter_gui_qt.py），本页自身功能与布局不变。
 
+v3.0.45 (2026-10-02)  同步版本标识（本页无逻辑改动）：自动处理消息卡三处修饰
+  （删「项目：」重复行 / 停止按钮紧凑化 / 图标提示框改 ToolTipFilter），见
+  astro_filter_gui_qt.py 的 v3.0.45 条目。
+
 v3.0.42 (2026-10-02)  同步版本标识（本页无逻辑改动）：启动体验两处修正——顶层
   窗口不再闪白（Qt 顶层窗口默认不按 QPalette.Window 绘制自身，改为开启
   setAutoFillBackground）、`启动_GUI.bat` 的第 4 段由「写死 ping -n 11 干等
@@ -302,7 +306,7 @@ try:
 except Exception:
     af = None
 
-__version__ = "3.0.42"
+__version__ = "3.0.45"
 
 EXTS = tuple(getattr(af, "SUPPORTED_EXTS", (
     ".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng", ".orf",

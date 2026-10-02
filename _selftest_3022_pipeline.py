@@ -147,7 +147,8 @@ card.on_snapshot([{"id": "a", "name": "M42", "state": "running"},
                   {"id": "b", "name": "M31", "state": "pending"}])
 chk("23 排队行渲染（1 个排队）", card.pend_lay.count() == 1,
     card.pend_lay.count())
-chk("24 运行项目名上卡", "M42" in card.proj_lb.text(), card.proj_lb.text())
+chk("24 运行项目名上卡（v3.0.45 起「项目：」行并入摘要行）",
+    "M42" in card.summary_lb.text(), card.summary_lb.text())
 card.on_stage("a", "filter", 5, 10)
 chk("25 进度条跟进 5/10", card.prog.value() == 5 and card.prog.maximum() == 10,
     (card.prog.value(), card.prog.maximum()))

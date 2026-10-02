@@ -19,6 +19,15 @@ AstroImageFilter GUI（Qt / WinUI-Fluent 版）—— 天文摄影照片识别�
 
 界面修订记录
 ------------
+v3.0.45 2026-10-02  自动处理消息卡三处修饰（用户截图反馈）：
+  1. 删除「项目：×××」行——与摘要行「正在处理：×××」完全重复
+     （用户：「第二行 项目：*** 多余了」），运行/空闲状态由摘要行承担；
+  2. 「停止当前项目」按钮紧凑化：默认 33px 高 → 28px（4pt 半格）+ 9pt 字
+     （用户：「按钮太大了」）；
+  3. 收起/关闭/取消排队三个图标的提示框从 native setToolTip（深色主题下弹
+     系统浅色黄框，配色不对）改为 qfluentwidgets ToolTipFilter——跟随主题
+     的深色气泡。
+
 v3.0.42 2026-10-02  启动体验两处修正（用户：「双击 bat 后主界面为什么要等 10 秒，
   且主界面出现时一开始是全白的」）：
   1. **顶层窗口不再闪白**（`_apply_app_palette`）：Qt 的顶层窗口默认不按
@@ -427,7 +436,7 @@ from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
                        apply_splitter_style, make_scroll_theme_aware)
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
 
-__version__ = "3.0.42"
+__version__ = "3.0.45"
 
 # ---------------------------------------------------------------- #
 # 配置持久化（与 Tkinter 版同名同位置同结构，直接复用已有 config.json）
@@ -2378,9 +2387,15 @@ class PipelineCard(QWidget):
         head.addStretch(1)
         self.btn_fold = TTBtn(FluentIcon.UP.icon(), parent=self)
         self.btn_fold.setToolTip("收起 / 展开")
+        # v3.0.45：native setToolTip 在深色主题下弹系统浅色黄框，配色不对
+        # （用户反馈）。换 qfluentwidgets 的 ToolTipFilter——跟随主题的深色气泡。
+        self.btn_fold.installEventFilter(
+            ToolTipFilter(self.btn_fold, 300, ToolTipPosition.TOP))
         self.btn_fold.clicked.connect(self._toggle_fold)
         self.btn_close = TTBtn(FluentIcon.CLOSE.icon(), parent=self)
         self.btn_close.setToolTip("隐藏（后台任务继续运行）")
+        self.btn_close.installEventFilter(
+            ToolTipFilter(self.btn_close, 300, ToolTipPosition.TOP))
         self.btn_close.clicked.connect(self.hide)
         head.addWidget(self.btn_fold)
         head.addWidget(self.btn_close)
@@ -2395,9 +2410,9 @@ class PipelineCard(QWidget):
         self.body = QWidget(self)
         bl = QVBoxLayout(self.body)
         bl.setContentsMargins(0, 0, 0, 0)
-        bl.setSpacing(M.ROW_GAP)   # 4：项目名 / 节点条 / 进度条 / 消息 / 按钮，同一信息块
-        self.proj_lb = Lbl(StrongBodyLabel, "", self.body)
-        bl.addWidget(self.proj_lb)
+        bl.setSpacing(M.ROW_GAP)   # 4：节点条 / 进度条 / 消息 / 按钮，同一信息块
+        # v3.0.45：删除「项目：×××」行——与摘要行「正在处理：×××」完全重复
+        # （用户：「第二行 项目：*** 多余了」），运行/空闲状态由摘要行承担
         self.nodes = self.NodeStrip(self.body)
         bl.addWidget(self.nodes)
         self.prog = ProgressBar(self.body)
@@ -2411,6 +2426,12 @@ class PipelineCard(QWidget):
         self.msg_lb.setFixedWidth(self.CARD_W - 2 * M.FLOAT_PAD[0])
         bl.addWidget(self.msg_lb)
         self.btn_stop = PBtn("停止当前项目", FluentIcon.CANCEL, parent=self.body)
+        # v3.0.45：紧凑化——PushButton 默认 33px 高 + 默认字号，在消息卡里
+        # 比例失衡（用户：「停止当前项目按钮太大了」）。28px（4pt 半格）+ 9pt 字。
+        self.btn_stop.setFixedHeight(28)
+        _bf = self.btn_stop.font()
+        _bf.setPointSize(9)
+        self.btn_stop.setFont(_bf)
         self.btn_stop.clicked.connect(self._stop_running)
         bl.addWidget(self.btn_stop, 0, Qt.AlignLeft)
         # 排队列表
@@ -2505,10 +2526,8 @@ class PipelineCard(QWidget):
         running = next((x for x in self._snap if x.get("state") == "running"), None)
         pend = [x for x in self._snap if x.get("state") == "pending"]
         if running:
-            self.proj_lb.setText("项目：%s" % running.get("name"))
             self.btn_stop.setEnabled(True)
         else:
-            self.proj_lb.setText("项目：（空闲）")
             self.btn_stop.setEnabled(False)
         # 重建排队行
         while self.pend_lay.count():
@@ -2526,6 +2545,7 @@ class PipelineCard(QWidget):
             rl.addWidget(lb, 1)
             b = TTBtn(FluentIcon.CLOSE.icon(), parent=row)
             b.setToolTip("取消排队")
+            b.installEventFilter(ToolTipFilter(b, 300, ToolTipPosition.TOP))
             pid = x.get("id")
             b.clicked.connect(lambda _c=False, _p=pid: self._cancel(_p))
             rl.addWidget(b, 0)
