@@ -83,3 +83,45 @@
 - 兜底重涂：接 `qconfig.themeChanged` 回调，防换主题时自定义 QSS 被清掉。
 - **别用 `setStyleSheet` 标记选中/加粗** —— qfluentwidgets 把整套 Fluent QSS
   挂在自己身上，再 `setStyleSheet` 会整个替换掉、退化成 Qt 原生样式。
+
+## Git 协作约定（2026-10-02 起，用户对所有对话统一要求）
+
+> 上面「所有权」一节写的是「独占开发、不再有并行 Agent」，那是 2026-09-29 的
+> 状态；2026-10-02 起用户重新开了并行对话，故本节取代之。细则见 `AGENTS.md` §9。
+
+- **仓库**：项目根 `H:\astro_image_filter` 已 `git init`，首 commit `3f714c2`
+  （初始快照 v3.0.37）。`core.autocrlf=false`。
+- **改前三件事**：`git status` → `git diff`（看另一对话刚改了什么）→ **先 Read
+  出精确片段再局部 Edit**。
+- **禁止整篇重写文件**：整篇 Write 会把对方在你读取之后的改动直接抹掉
+  （2026-10-02 真实发生过，靠双方都是局部 Edit 才没丢东西）。
+- **commit 消息加前缀**：`[UI]` / `[逻辑]` / `[协作]`，正文写影响文件 + 要点；
+  一次一主题、**改完即 commit**（C2）。
+- **版本同步单方执行**（C3）：`astro_filter_gui_qt.py` / `stack_page_qt.py` /
+  `启动_GUI.bat` 7 处 / `CHANGELOG.md` / `README.md` / `AGENTS.md` 同一时刻只由
+  一方做；只 bump 自己改的文件的 `__version__` 不算发布，要写明「待同步」。
+- **引擎冻结**（C4）对所有对话有效：`astro_image_filter.py` / `astro_stack.py`
+  不得改。
+- **新文件命名分区**（C6）：`_selftest_<版本>_<主题>.py`、`_shot_<主题>.py`；
+  只增不改别人写的自检。
+- **改共享模块的公共签名 / 数据结构先报备**（C7）：`project_lib_qt.py` /
+  `project_model.py` / `ui_metrics.py` 由用户转述给另一对话。
+- **bat 指纹**：`启动_GUI.bat` 恒 **3996 B / 124 CRLF / GBK 可解**，改版本号用
+  字节级等长替换（`open(p,'rb')` / `'wb'`），勿用 `sed -i` 与文本模式读写。
+
+## v3.0.39 工作备忘（2026-10-02）
+
+用户指令：「1、文件夹名称后面跟的后缀比如 _sub 就不要填入项目名称里去了；
+2、设备名读取到之后可能有下划线_的后缀，也舍弃掉，只要保留设备名称就行，
+后缀信息不要填进去。」
+
+- `project_model.py` 新增 `NAME_SUFFIXES` + `strip_name_suffix(name, strip_short=False)`。
+  - 项目名（默认）：只剥已知帧类型 / 处理状态后缀，只剥最后一段，大小写不敏感；
+    `M42_sub` → `M42`，`M42_窄带_SHO` / `M42_Ha` 不受影响。
+  - 设备名（`strip_short=True`）：额外剥纯数字 / ≤3 个 ASCII 字母短段，但**排除
+    Title case**（`Pro`/`Max`/`Mini` 保留），避免 `ASI2600MM_Pro` 被误砍。
+- `probe_device_name()` 内部清洗返回值（`strip_short=True`）。
+- `project_lib_qt.py` `_apply_dir()` 项目名走 `pm.strip_name_suffix(文件夹名)`。
+- 版本 → **v3.0.39**，护栏 `_selftest_3038_newproj.py` 35 → **52/52**。
+- 真机截图 `_shot_3039.py` 验证：`M42_sub` → 项目名 `M42`；头里
+  `INSTRUME='ZWO Seestar S50_sub'` → 设备名 `ZWO Seestar S50`。
