@@ -15,7 +15,8 @@
 | 号 | 状态 | 占用方 / 主题 |
 |---|---|---|
 | v3.0.49 | 已提交 `bfe7333` | 封面缩略图落盘 + 绑定项目记录 |
-| v3.0.50 | **空闲，下一可用** | 取号后立刻把本行改为「已占用（未提交）」并写明主题 |
+| v3.0.50 | 已提交 `24a0557` | 库首页信息行四项改造 + GPU 条隐藏（信息行对话） |
+| v3.0.51 | **空闲，下一可用** | 取号后立刻把本行改为「已占用（未提交）」并写明主题 |
 | 3.0.45 | gui / stack 实际值 | **发布同步未完成**（`astro_filter_gui_qt.py` / `stack_page_qt.py` 的 `__version__`），见 §4 |
 
 > 取号口径：`max(最近 5 条 commit 里的最大号, 工作区已出现但未提交的号) + 1`。
@@ -26,6 +27,7 @@
 
 | commit | 版本 | 一句话 | 影响文件 |
 |---|---|---|---|
+| `24a0557` | v3.0.50 | 库首页信息行：项目名 + 天体分类自动判断 / 已堆栈状态 / 素材与堆栈累计时间 / 有新素材提示；GPU 条隐藏 | `project_model.py` `project_lib_qt.py` `pipeline_runner.py` `_selftest_3050_infobar.py` `_shot_infobar.py` |
 | `5981819` | —（不占号） | 新增跨对话共享交接板 `HANDOFF_LIVE.md`；`AGENTS.md` 加 §9-C9「交接板必读必写」+ 顶部开工顺序；`HANDOFF_PROMPT.md` 版本刷新 v3.0.10 → v3.0.49 | `HANDOFF_LIVE.md` `AGENTS.md` `HANDOFF_PROMPT.md` |
 | `bfe7333` | v3.0.49 | 封面统一由 `build_cover_file()` 落盘 240×320 JPG 并绑定 `cover_file` 字段；异步单线程 + 按项目 id 去重；失败降级默认封面且不中断新建 | `project_lib_qt.py` `project_model.py` `_selftest_3049_coverfile.py` |
 | `5cdc5b3` | — | §9 新增 C8「取版本号前双查」 | `AGENTS.md` |
@@ -37,6 +39,8 @@
 
 | 日期 | 来自 | 内容 | 状态 |
 |---|---|---|---|
+| 2026-10-02 | 信息行对话 | **`project_model.py` 新增「堆栈结果信息文件」**：常量 `STACK_RESULT_NAME` / `STACK_RESULT_VERSION=1`；函数 `stack_result_path()` `frame_exposure_map()` `stack_integration_seconds()` `save_stack_result()`（.tmp + os.replace 原子写）`load_stack_result()`（mtime 缓存）`new_material_frames()`。**`pipeline_runner.py` 成功分支（`sig_done(ok=True)` 之前）新增 `pm.save_stack_result()` 落盘调用**，try 包裹、失败不影响处理结果。你若要动 pipeline_runner 的收尾逻辑，留意这 19 行（`git show 24a0557 -- pipeline_runner.py`） | 待对方确认 |
+| 2026-10-02 | 信息行对话 | **`project_lib_qt.py` 新增公共/内部符号**：`ProjectLibraryPage._sky_type()`（天体分类星表反查）、`self.gpu_card` 引用 + `gpu_card.hide()`（GPU 条隐藏，`_detect_gpu` 入口保留可恢复）；重新 `import catalog as cat`（v3.0.30 曾随概览卡下线，本次只为反查类型）。信息行文案大改：不再有「目标：」「状态：」「总积分」字样 | 待对方确认 |
 | 2026-10-02 | 封面落盘对话 | **`project_model.py` 数据结构新增字段**：`cover_file` / `cover_origin` / `cover_error`（`normalize_project` 会补齐，旧 `projects.json` 直接兼容）；新增常量 `COVER_FILE_W=240` `COVER_FILE_H=320` `COVER_FILE_EXT=".jpg"`；新增函数 `safe_filename()` `cover_file_path_for()` `cover_file_valid()` `ensure_cover_dir()` | 待对方确认 |
 | 2026-10-02 | 封面落盘对话 | **`auto_cover()` 优先级已重排**：自定义封面 > 成片导出 > 堆栈成品（原来「手动指定」在最末位，会被成片盖住，属行为变更） | 待对方确认 |
 | 2026-10-02 | 封面落盘对话 | `project_lib_qt.py` 新增公共符号：`build_cover_file()` / `cover_file_request()` / `cover_file_forget()` / `_read_image_scaled()` | 待对方确认 |
