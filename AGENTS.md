@@ -221,4 +221,39 @@ Get-ChildItem PRD.md,AGENTS.md,ARCHITECTURE.md,DEV_GUIDE.md,CHANGELOG.md,GOTCHAS
 | v2.x → v3.0.10 每个版本改了什么 | `CHANGELOG.md` |
 | 踩过的坑（现象 / 原因 / 解法） | `GOTCHAS.md` |
 | 面向用户的功能说明与 CLI 用法 | `README.md` |
+
+---
+
+## 9. 多 Agent 对话并行协作约定（2026-10-02 起生效）
+
+> 背景：用户可能**同时开多个对话**改同一目录（例如一个只管界面美观，一个管功能逻辑）。
+> 两个对话之间**没有直接通信通道**，各自 `.workbuddy/memory` 也**相互隔离**——
+> 唯一共享面 = 磁盘上的项目文件夹 + 用户转述。项目已 `git init`（§9.2）提供版本兜底。
+
+### 9.1 冲突规避铁律（C1~C7）
+
+| 编号 | 规矩 | 具体做法 |
+|---|---|---|
+| **C1** | **先读再改、局部 Edit** | 动手前 `git status` + `git diff` 看别人刚改了什么；然后 **先 Read 出精确片段再小范围替换**，**禁止整篇重写文件**——整篇重写会把对方在你读取之后的改动直接抹掉（2026-10-02 真实发生过：`project_lib_qt.py` 被两个对话同时改，靠双方都是局部 Edit 才没丢东西） |
+| **C2** | **一次一主题、改完即 commit** | commit 消息带 `[UI]` / `[逻辑]` 前缀 + 影响文件，让对方 `git log` 一眼看全 |
+| **C3** | **发布同步单方执行** | 版本同步（`astro_filter_gui_qt.py` / `stack_page_qt.py` / `启动_GUI.bat` 7 处 / `CHANGELOG.md` / `README.md` / 本文件）**同一时刻只由一方做**；只 bump 自己改的文件的 `__version__` 不算发布，交付时必须写明"待同步" |
+| **C4** | **引擎仍冻结** | R3 对**所有对话**有效：`astro_image_filter.py` / `astro_stack.py` 不得改 |
+| **C5** | **运行与验证互斥** | 自检/探针一律用 `ASTRO_FILTER_CONFIG_DIR` 隔离配置；不要同时启动两个 GUI 实例抢同一份配置与输出目录。**跑批自检出现的偶发失败先单独复跑再判定**（2026-10-02 出现过 61/65，复跑 80/80，系跑批顺序/配置态造成的假阳性） |
+| **C6** | **新文件命名分区、不删别人的护栏** | 自检 `_selftest_<版本>_<主题>.py`、探针 `_probe_<主题>.py`、截图 `_shot_<主题>.png`；只增不改别人写的自检 |
+| **C7** | **共享模块改动先报备** | 改 `project_lib_qt.py` / `project_model.py` / `ui_metrics.py` 的**公共签名或数据结构**时，先告诉用户，由用户转述给另一对话 |
+
+### 9.2 git 速查（首个 commit：`3f714c2` 初始快照 v3.0.37）
+
+```powershell
+cd <ROOT>
+git status                      # 谁改了什么（含另一对话的未提交改动）
+git diff                        # 看具体差异
+git log --oneline -10           # 看双方改动历史（消息带 [UI]/[逻辑] 前缀）
+git add -A; git commit -m "[UI] v3.0.xx 简述"
+git restore <file>              # 丢弃该文件未提交改动（谨慎，会连对方的改动一起丢）
+```
+
+> ⚠️ 本仓库设了 `core.autocrlf=false`：`启动_GUI.bat` 必须保持 **3996 字节 / 124 处纯 CRLF**，
+> 严禁被换行符规范化。改版本号用**字节级等长替换**（见 §2.1 表格备注），勿用 `sed -i`。
+
 *（内容由AI生成，仅供参考）*
