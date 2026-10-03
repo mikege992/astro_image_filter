@@ -15,3 +15,6 @@ __pycache__/
 *.log
 _selftest_cfg_*/
 AstroImageFilter_v*/
+
+# v3.0.56 文件分区：截图产物目录（一次性取证图，不入仓；历史副本仍在 commit 里可回溯）
+_shots/
