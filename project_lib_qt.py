@@ -13,6 +13,20 @@
 
 修订记录
 --------
+v3.0.54 2026-10-03  封面清晰度（用户「分辨率很低」）：
+  1. **主因是尺寸不是压缩**：落盘与缓存的目标尺寸一直写死 240×320，而那只是
+     **布局基准**——v3.0.44 起中心卡按 `k=min(2.0, h/560)` 放大，4K 全屏实际要
+     480×640，240×320 等于放大 2 倍。实测锐度：240×320 放大后 4.6 / 360×480 35.6 /
+     480×640 223.3。只提 JPG 质量救不回来；
+  2. 新增 `COVER_SRC_W/H`(=480×640)：图源 / 缓存目标尺寸，与布局基准 `COVER_W/H`
+     **分离**（后者是卡间距 / 透视焦距 / minHeight 的基准，绝不能动）；
+     `cover_pixmap_cached` / `cover_request` / worker 三处统一改用它——
+     **三者必须用同一尺寸**，否则缓存永不命中、每帧重复入队；
+  3. `COVER_FILE_QUALITY` 85 → 92（星空图暗部噪点 + 细星点的块效应）；
+  4. `_COVER_CACHE_MAX` 64 → 32（480×640 的 QPixmap 约 1.2MB/张，32 张约 39MB）；
+  5. 旧封面自动重建：`pm.cover_file_valid()` 增加尺寸校验（纯 Python 读 JPEG SOF 头，
+     数据层不依赖 Qt），不足 480×640 即判失效；库页首次 refresh 时扫一遍补建。
+
 v3.0.53 2026-10-03  封面加载顺序改为「从中间焦点往两边」：
   1. 现象：启动后封面缓慢加载，且是**从两侧往中间**填，焦点项目最后才出来；
   2. 根因：`_COVER_QUEUE` 是 FIFO，而入队顺序 = 绘制顺序 = 「远的先画」
@@ -587,7 +601,7 @@ import catalog as cat       # v3.0.50：天体分类自动判断（星表反查�
 # 注：catalog 也曾随「概览卡」一起下线（v3.0.30），v3.0.50 因信息行要自动判断
 # 天体分类重新引入——只用于 lookup_object 反查类型，不重建任何界面。
 
-__version__ = "3.0.53"
+__version__ = "3.0.54"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -646,10 +660,16 @@ DIVIDER_COLOR = "#4a4a4a"  # 区块分割线
 ERR_COLOR = "#ff7b72"    # 表单校验错误提示
 HINT_COLOR = "#9a9a9a"   # 次级文字（页头设备名 / 弹框说明 / 齿轮图标）
 
-COVER_W = 240          # 中间封面宽
+COVER_W = 240          # 中间封面宽（**布局基准**：卡间距 / 透视焦距 / minHeight 全按它算）
 COVER_H = 320          # 中间封面高
 # v3.0.49：封面缩略图落盘参数（尺寸 / 格式与数据层同一口径，避免两处打架）
-COVER_FILE_QUALITY = 85    # JPG 质量：240×320 星空图约 10~20KB
+# v3.0.54：封面**图源 / 缓存**的目标尺寸——与布局基准**分开**。中心卡实际显示是
+#   `COVER_W × sc × k`，k=min(2.0, h/560) 最大 2.0 → 4K 全屏要 480×640；
+#   图源若只有 240×320 就得放大 2 倍（实测锐度 4.6，糊），480×640 则 1:1（锐度 223）。
+#   必须与 `pm.COVER_FILE_W/H` 同值，否则落盘图与缓存图尺寸不一致。
+COVER_SRC_W = pm.COVER_FILE_W     # 480
+COVER_SRC_H = pm.COVER_FILE_H     # 640
+COVER_FILE_QUALITY = 92   # v3.0.54：85 → 92（星空图暗部噪点 + 细星点，q85 块效应明显）
 REFLECT_H = 90         # 倒影高度（v3.0.40 起只用于既有 minHeight 约定）
 # v3.0.40 经典 Cover Flow 版式：倒影更克制（60px），标题统一在一条基线上
 REFLECT_DRAW = 60      # 实际绘制的倒影高度（旧版 90 太张扬且连成暗片）
@@ -798,7 +818,9 @@ def _fits_pixmap(path, w=COVER_W, h=COVER_H):
 
 
 _COVER_CACHE = {}          # (id, modified, cover, out_dir, w, h) -> QPixmap
-_COVER_CACHE_MAX = 64
+# v3.0.54：64 → 32。图源提到 480×640 后每张 QPixmap 约 1.2MB（原 240×320 约 0.3MB），
+# 64 张会到 78MB；32 张约 39MB，仍够覆盖可见范围（封面流可见约 7~9 张）。
+_COVER_CACHE_MAX = 32
 
 
 def _cover_cache_key(proj, w, h):
@@ -906,10 +928,15 @@ def cover_placeholder(w=COVER_W, h=COVER_H):
     return _COVER_PLACEHOLDER
 
 
-def cover_pixmap_cached(proj, w=COVER_W, h=COVER_H):
+def cover_pixmap_cached(proj, w=COVER_SRC_W, h=COVER_SRC_H):
     """只查缓存、**绝不生成**：命中返回 QPixmap，未命中返回 None。
 
     给绘制路径用——绘制里绝不能触发同步解码（那正是卡住首屏的原因）。
+
+    v3.0.54：默认尺寸改为图源尺寸 480×640（`COVER_SRC_W/H`）。绘制时由
+    `quadToQuad` 投到卡片 quad 上，卡片只有 240×320×k，多出来的采样密度就是
+    清晰度。**必须与 `cover_request()` 用同一个尺寸**，否则缓存永不命中、
+    每帧都重复入队。
     """
     return _COVER_CACHE.get(_cover_cache_key(proj, w, h))
 
@@ -1017,7 +1044,7 @@ class _CoverWorker(QThread):
             if not picked:
                 return
             key, proj = picked
-            img = _cover_image_uncached(proj, COVER_W, COVER_H)
+            img = _cover_image_uncached(proj, COVER_SRC_W, COVER_SRC_H)
             self.done_one.emit(key, img)
 
 
@@ -1068,7 +1095,7 @@ def cover_request(proj):
     焦点项目排到最后。
     """
     global _COVER_SEQ
-    key = _cover_cache_key(proj, COVER_W, COVER_H)
+    key = _cover_cache_key(proj, COVER_SRC_W, COVER_SRC_H)
     if key in _COVER_CACHE or key in _COVER_QUEUED:
         return False
     _COVER_QUEUED.add(key)
@@ -1921,6 +1948,17 @@ class ProjectLibraryPage(QWidget):
                        silent=True)
         self.btn_to_filter.setEnabled(n > 0)
         self.btn_to_stack.setEnabled(n > 0)
+        # v3.0.54：旧封面（v3.0.53 及更早落盘的 240×320）尺寸不足 → 后台重建一次。
+        # 只在库页**首次** refresh 时扫一遍（打开详情页 / 保存后另有触发点），
+        # 否则每次返回库页都要把所有项目重查一遍尺寸。
+        if not getattr(self, "_cover_size_checked", False):
+            self._cover_size_checked = True
+            for _p in items:
+                try:
+                    if not pm.cover_file_valid(_p):
+                        cover_file_request(_p)
+                except Exception:
+                    pass
 
     def _save(self):
         return pm.save_library(self.projects)

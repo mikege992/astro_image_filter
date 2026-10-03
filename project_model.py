@@ -20,6 +20,14 @@ Windows `%APPDATA%\\AstroImageFilter\\projects.json`，
 
 修订记录
 --------
+v3.0.54 2026-10-03  封面清晰度：落盘缩略图 240×320 → **480×640**（用户「分辨率很低」）：
+  1. 尺寸才是主因——界面 `COVER_W×COVER_H`(240×320) 是**布局基准**，而 v3.0.44 起
+     中心卡会按 `k=min(2.0, h/560)` 放大，4K 全屏实际要 480×640，240×320 等于放大
+     2 倍（实测锐度 4.6 vs 223）。落盘尺寸必须按**显示上限**定；
+  2. 新增 `jpeg_size()`：纯 Python 读 JPEG SOF 头取尺寸（数据层不依赖 Qt）；
+  3. `cover_file_valid()` 增加**尺寸校验**，不足 480×640 即判失效 → 旧封面自动
+     后台重建；尺寸读不出来时判为有效（避免反复重建）。
+
 v3.0.51 2026-10-02  移除「指定段号」策略与 `seg_no` 参数（用户点名删除）：
   1. `SEG_TEXTS` 由 4 项减为 3 项（删「指定段号」）——索引含义已变，调用方
      一律改用末项 `SEG_TEXTS[-1]` 判定「不分段」，不再依赖硬编码索引 3；
@@ -489,9 +497,13 @@ def cover_dir():
 
 
 # v3.0.49：封面缩略图落盘（用户要求「新建项目流程里生成并持久化一份封面文件」）
-COVER_FILE_EXT = ".jpg"          # 统一 JPG（240×320 星空图约 10~20KB，PNG 要大一个量级）
-COVER_FILE_W = 240               # 与界面 COVER_W×COVER_H 保持一致（3:4）
-COVER_FILE_H = 320
+COVER_FILE_EXT = ".jpg"          # 统一 JPG（480×640 星空图约 40KB，PNG 要大一个量级）
+# v3.0.54：240×320 → **480×640**。界面 `COVER_W×COVER_H`(240×320) 是**布局基准**
+#（卡间距 / 透视焦距 / minHeight 都按它算，k 最大放大 2.0），实际显示最大到
+# 480×640——缩略图只有 240×320 就得放大 2 倍，实测锐度 4.6（糊），480×640 是 223。
+# 落盘尺寸必须按**显示上限**定，不能按布局基准定。
+COVER_FILE_W = 480
+COVER_FILE_H = 640
 _ILLEGAL_RE = re.compile(r'[\\/:*?"<>|\x00-\x1f]')   # Windows 文件名非法字符
 
 
@@ -542,10 +554,60 @@ def cover_file_path_for(proj, ext=COVER_FILE_EXT):
     return os.path.join(d, "%s_%s%s" % (base, (proj or {}).get("id") or "x", ext))
 
 
+def jpeg_size(path):
+    """只读 JPEG 头取 (w, h)，**不解图**（数据层不许依赖 Qt）。
+
+    走到 SOF 段（FFC0~FFCF）就能拿到尺寸，通常在文件头几百字节内；EXIF 可能
+    在它前面，故一次读 256KB 兜底。解析不出来返回 (0, 0)——调用方对此应按
+    「不当成失效」处理，避免因为读不出尺寸就反复重建。
+    """
+    try:
+        with open(path, "rb") as f:
+            data = f.read(262144)
+    except Exception:
+        return (0, 0)
+    if data[:2] != b"\xff\xd8":
+        return (0, 0)
+    n = len(data)
+    i = 2
+    while i < n - 9:
+        if data[i] != 0xFF:
+            i += 1
+            continue
+        m = data[i + 1]
+        if m in (0xD8, 0x01) or 0xD0 <= m <= 0xD7 or m == 0xFF:
+            i += 2
+            continue
+        seg = int.from_bytes(data[i + 2:i + 4], "big")
+        if m in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
+                 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+            return (int.from_bytes(data[i + 7:i + 9], "big"),
+                    int.from_bytes(data[i + 5:i + 7], "big"))
+        if seg <= 0:
+            break
+        i += 2 + seg
+    return (0, 0)
+
+
 def cover_file_valid(proj):
-    """已落盘的封面缩略图是否还在（项目换机器 / 手删目录后应重新生成）。"""
+    """已落盘的封面缩略图是否**可直接用**（不用重建）。
+
+    两条判据：
+      1. 文件还在（项目换机器 / 手删目录后应重新生成）；
+      2. v3.0.54：**尺寸够不够**——旧项目落盘的是 240×320，而现目标是
+         COVER_FILE_W×COVER_FILE_H（480×640）。尺寸不足即判失效，触发后台
+         重建，否则用户打开软件看到的还是会被放大 2 倍的老缩略图。
+
+    尺寸读不出来（非 JPEG / 头损坏）时**判为有效**——宁可先显示，也不要因为
+    解析失败就每进一次详情页都重建一遍。
+    """
     f = str((proj or {}).get("cover_file") or "").strip()
-    return bool(f) and os.path.isfile(f)
+    if not f or not os.path.isfile(f):
+        return False
+    w, h = jpeg_size(f)
+    if not w or not h:
+        return True
+    return w >= COVER_FILE_W and h >= COVER_FILE_H
 
 
 def screen_presets_path():
