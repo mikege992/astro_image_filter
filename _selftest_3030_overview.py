@@ -220,6 +220,10 @@ def main():
     chk("分割线行高 == FORM_SECTION_H(%d)，与普通行同节距"
         % pl.FORM_SECTION_H,
         all(s.height() == pl.FORM_SECTION_H for s in secs))
+    # v3.0.57：校准段默认折叠——**隐藏件拿不到几何**（x/y 恒为 0），量段内
+    # 字段归属前先展开（折叠行为本身由 _selftest_3057_newproj.py 守）。
+    d.calib_fold.set_collapsed(False)
+    app.processEvents()
     # 段内字段归属：靠 y 坐标判断「在哪条分割线之下」
     ys = sorted(s.mapTo(cards["处理"], s.rect().topLeft()).y() for s in secs)
 

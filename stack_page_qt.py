@@ -47,6 +47,13 @@ v3.0.1 (2026-09-27)
   3. 页面切换导航由「左侧导航栏」改为「窗口顶部横向导航栏」（改动在主文件
      astro_filter_gui_qt.py），本页自身功能与布局不变。
 
+v3.0.57 (2026-10-03)  新建项目默认分段策略同步为「不分段：全部帧一起叠加」：
+  1. `seg_box` 默认值由 SEG_LARGEST（只堆最大段）改为 **SEG_OFF**（不分段），
+     与项目详情页「新建项目」的默认口径一致（用户要求：新建项目默认不分段、
+     全部帧一起叠加）；
+  2. 只改**默认值**——用户手选过的仍由 config.json 的 stack 节回填，
+     旧配置不受影响。
+
 v3.0.51 (2026-10-02)  移除「指定段号」叠加策略与「段号」参数（用户：「分段策略
   里面有个指定段号策略，删除不要了，相应的段号参数也不要了」）：
   1. 删掉 `SEG_ONE` 常量并从 `SEG_VALUES` 移除，下拉只剩 只堆最大段（推荐）/
@@ -317,7 +324,7 @@ try:
 except Exception:
     af = None
 
-__version__ = "3.0.51"
+__version__ = "3.0.57"
 
 EXTS = tuple(getattr(af, "SUPPORTED_EXTS", (
     ".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng", ".orf",
@@ -1139,7 +1146,8 @@ class StackPageQt(QWidget):
 
         self.seg_box = ComboBox()
         self.seg_box.addItems(SEG_VALUES)
-        self.seg_box.setCurrentText(SEG_LARGEST)
+        # v3.0.57：默认改为「不分段：全部帧一起叠加」（与项目详情页新建项目一致）
+        self.seg_box.setCurrentText(SEG_OFF)
         self.seg_box.currentTextChanged.connect(lambda _t: self._sync_seg_state())
         self._bind_tip(self.seg_box, SEG_VALUES)
         _row("分段方式", self.seg_box, texts=SEG_VALUES, ratio=0.85)

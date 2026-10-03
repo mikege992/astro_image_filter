@@ -13,6 +13,21 @@
 
 修订记录
 --------
+v3.0.57 2026-10-03  新建项目默认「不分段」+ 暗平自动判断 + 校准段折叠：
+  1. **默认分段策略改「不分段：全部帧一起叠加」**：详情页下拉默认值与回填兜底
+     都由 SEG_TEXTS[0] 改 SEG_TEXTS[-1]（数据层默认值同步改，见 project_model）；
+  2. **「使用暗平」按帧组自动判断**：新增 `_apply_auto_flat_dark()`（调数据层
+     pm.auto_use_flat_dark），只在**新建项目首次扫描后**跑一次——`load_project(
+     auto_scan=True)` 置位 `self._auto_calib`，`_on_scan_done()` 里消费并立即清位；
+     已建项目不置位，用户手工设过的值不会被改；同时写控件与 proj，保证「不保存
+     就返回」与「立刻保存」两条路一致；
+  3. **校准段默认折叠**：新增 `_FoldBox` / `_FoldHeader`（点标题行展开 / 收起，
+     默认收起）。内容区是**与外层同构**的 QGridLayout（同列数 / 列宽 / 列距、
+     零内边距），展开后标签右缘 / 控件左缘仍与外层各行同一条竖线——另起一个带
+     内边距的子容器会把整块右移，正是 v3.0.32 修掉的老毛病。标题行 objectName
+     沿用 formSection（既有排版护栏按它数「处理卡三段」），收起时右侧给
+     「暗平 开 / 关」摘要，自动判断的结果**折叠状态下也看得见**。
+
 v3.0.56 2026-10-03  点击侧卡按距离翻到中间 + 单击不再打开详情：
   1. 动画时长**按距离给**：新增 `ANIM_DUR_NEAR`(0.15) / `ANIM_DUR_FAR`(0.34)。
      点击紧邻卡（环形距离 |d|<=1）用 0.15s——0.34s 太拖、不跟手；远处卡
@@ -626,7 +641,7 @@ import catalog as cat       # v3.0.50：天体分类自动判断（星表反查�
 # 注：catalog 也曾随「概览卡」一起下线（v3.0.30），v3.0.50 因信息行要自动判断
 # 天体分类重新引入——只用于 lookup_object 反查类型，不重建任何界面。
 
-__version__ = "3.0.56"
+__version__ = "3.0.57"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -2709,6 +2724,97 @@ class FormGrid:
         return self
 
 
+class _FoldHeader(QWidget):
+    """折叠区块标题行（v3.0.57）：整行可点，右侧给「展开 / 收起」。
+
+    沿用 `FormGrid.section()` 的观感（小标题 + 一条横线，占一整行节距），
+    objectName 也仍是 `formSection`——既有排版护栏按它数「处理卡三段分割线」。
+    标题 / 横线 / 提示文字都是普通子控件，点它们时鼠标事件会冒泡到本行，
+    所以点行内任何位置都能展开 / 收起。
+    """
+
+    def __init__(self, parent, text=""):
+        super().__init__(parent)
+        self._fold = parent
+        self.setObjectName("formSection")
+        h = QHBoxLayout(self)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(M.GAP_SM)
+        if text:
+            h.addWidget(Lbl(CaptionLabel, text, self))
+        ln = QFrame(self)
+        ln.setObjectName("formDivider")
+        ln.setFixedHeight(1)
+        ln.setStyleSheet("QFrame#formDivider{background:%s;border:none;}"
+                         % DIVIDER_COLOR)
+        h.addWidget(ln, 1)
+        self.summary = Lbl(CaptionLabel, "", self)
+        h.addWidget(self.summary)
+        self.hint = Lbl(CaptionLabel, "展开", self)
+        self.hint.setStyleSheet("color:%s;" % accent_text_color())
+        h.addWidget(self.hint)
+        self.setFixedHeight(FORM_SECTION_H)
+        self.setCursor(Qt.PointingHandCursor)
+
+    def mousePressEvent(self, e):
+        self._fold.toggle()
+        super().mousePressEvent(e)
+
+
+class _FoldBox(QWidget):
+    """可折叠表单区块（v3.0.57）：点标题行展开 / 收起，**默认收起**（校准段用）。
+
+    内容区是一份**与外层同构**的 QGridLayout（pairs*2 列、偶数列定宽
+    FORM_LABEL_W、奇数列 stretch=1、外边距 0、列距行距与外层一致），因此展开后
+    标签右缘 / 控件左缘与外层常规行严格落在同一条竖线上——若另起一个带内边距的
+    子容器，整块会右移，肉眼就是「没和上面对齐」（v3.0.32 修的正是这个）。
+
+    收起用 `setVisible(False)`：布局不给隐藏件分配几何，所以折叠时内容区的
+    坐标 / 宽高**不可测**——既有排版护栏要量校准段控件，须先 `set_collapsed(False)`。
+    """
+
+    def __init__(self, parent, text="", pairs=1, collapsed=True):
+        super().__init__(parent)
+        self.setObjectName("formFold")
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+        self.head = _FoldHeader(self, text)
+        v.addWidget(self.head)
+        self.body = QWidget(self)
+        g = QGridLayout(self.body)
+        g.setContentsMargins(0, 0, 0, 0)
+        g.setHorizontalSpacing(FORM_COL_GAP)
+        g.setVerticalSpacing(FORM_ROW_GAP)
+        v.addWidget(self.body)
+        self.form = FormGrid(g, parent, pairs=pairs)
+        self._collapsed = None
+        self.set_collapsed(bool(collapsed))
+
+    def set_collapsed(self, on):
+        """收起 / 展开：收起时内容区隐藏（不留白、不占位）。"""
+        on = bool(on)
+        self._collapsed = on
+        self.body.setVisible(not on)
+        try:
+            self.head.hint.setText("展开" if on else "收起")
+        except Exception:
+            pass
+
+    def is_collapsed(self):
+        return bool(self._collapsed)
+
+    def toggle(self):
+        self.set_collapsed(not self._collapsed)
+
+    def set_summary(self, text):
+        """标题行右侧的只读摘要（如「暗平 关」）——折叠时也看得见关键状态。"""
+        try:
+            self.head.summary.setText(text or "")
+        except Exception:
+            pass
+
+
 class _BtnRow(QWidget):
     """行内「控件 + 固定宽按钮」组合（天体名 + 识别 / 目录 + 浏览）。
 
@@ -3228,6 +3334,10 @@ class ProjectDetailView(QWidget):
         self.proj = None
         self._w = {}
         self._baseline = None      # v3.0.26：未保存修改判断基线（界面值快照）
+        # v3.0.57：新建项目首次扫描后自动定「使用暗平」的一次性开关——
+        # 只由 load_project(auto_scan=True) 置位，_on_scan_done 里消费并清位；
+        # 已建项目不置位，用户手工设过的值不会被改。
+        self._auto_calib = False
         # v3.0.30：封面改由页头图标按钮管理，路径存这里（不再是一个输入框控件）
         self._cover_path = ""
         self._build_ui()
@@ -3652,7 +3762,9 @@ class ProjectDetailView(QWidget):
                 ("Kappa 迭代", self._edit("kappa_iters", "3"), 1)])
         # v3.0.51：「指定段号」策略与「段号」参数一并移除；单字段行由 FormGrid
         # 末字段自动横跨整卡宽度，无需补位。
-        fg.row([("分段策略", self._combo("seg", pm.SEG_TEXTS, pm.SEG_TEXTS[0]), 1)])
+        # v3.0.57：默认改为「不分段：全部帧一起叠加」（= SEG_TEXTS[-1]，
+        # 列表末项；v3.0.51 起索引含义变过，不要再写死数字下标）
+        fg.row([("分段策略", self._combo("seg", pm.SEG_TEXTS, pm.SEG_TEXTS[-1]), 1)])
         fg.row([("交集门限", self._combo("seg_min_frac",
                                          ["0.60", "0.70", "0.80", "0.90", "0.95"],
                                          "0.80"), 1),
@@ -3683,15 +3795,26 @@ class ProjectDetailView(QWidget):
                 ("已用滤镜", _BtnRow(self, f_edit, [b_add]), 1)])
 
         # ③ 校准：9 项全留（有路径才走校准，空着就是「不校准」）
-        fg.section("校准")
+        # v3.0.57：整段**默认折叠**（用户「校准下面的参数全部折叠起来」）——日常
+        # 只是偶尔才动暗场库 / 容差，铺开纯属噪音。点标题行展开 / 收起，收起时
+        # 标题右侧给「暗平 开 / 关」摘要（自动判断的结果仍要看得见）。
+        fold = _FoldBox(self, "校准", pairs=2)
+        self.calib_fold = fold        # 自检用（折叠时几何不可测，量之前先展开）
+        fg.full(fold)
+        cfold = fold.form
         mode = self._combo("calib_mode", ["主校准库", "同批帧", "不校准"], "主校准库")
         self._tip(mode, "主校准库：用长期积累的暗场 / 平场库；同批帧：用本次拍摄的校准帧")
-        fd = self._switch("use_flat_dark", True)
-        self._tip(fd, "平场本身的暗场，短曝光平场可不用")
-        fg.row([("校准方式", mode, 1), ("使用暗平", fd, 1)])
-        fg.row([("暗场库", self._dir_box("dark_lib"), 1)])
-        fg.row([("偏置库", self._dir_box("bias_lib"), 1),
-                ("平场库", self._dir_box("flat_lib"), 1)])
+        # v3.0.57：默认**关**——新建项目首次扫描后由 _apply_auto_flat_dark() 按
+        # 帧组决定（有暗场 / 暗平帧组才开，只有亮场保持关）。
+        fd = self._switch("use_flat_dark", False)
+        self._tip(fd, "平场本身的暗场，短曝光平场可不用；新建项目按帧组自动判断")
+        fd.checkedChanged.connect(lambda on: fold.set_summary(
+            "暗平 %s" % ("开" if on else "关")))
+        fold.set_summary("暗平 %s" % ("开" if fd.isChecked() else "关"))
+        cfold.row([("校准方式", mode, 1), ("使用暗平", fd, 1)])
+        cfold.row([("暗场库", self._dir_box("dark_lib"), 1)])
+        cfold.row([("偏置库", self._dir_box("bias_lib"), 1),
+                   ("平场库", self._dir_box("flat_lib"), 1)])
         tt = self._dspin("match_temp_tol", 2.0, 0.0, 20.0, 1)
         self._tip(tt, "暗场与亮帧传感器温度差在此范围内才匹配")
         gt = self._spin("match_gain_tol", 0, 0, 1000)
@@ -3702,7 +3825,9 @@ class ProjectDetailView(QWidget):
         # v3.0.32：param 内部改为**直接铺进主栅格**，标签右缘 / 控件左缘与上面
         # 每一行完全重合（旧版把整行包在子栅格里，子标签列只有 44 宽，整行右移
         # 56px，肉眼就是「没和上面对齐」）。
-        fg.param([("温度±℃", tt), ("增益", gt), ("曝光±s", et)], ncols=2)
+        # v3.0.57：改铺进**折叠块内层的同构栅格**（同样的列数 / 列宽 / 列距、
+        # 零内边距），展开后仍与外层各行同一条列线。
+        cfold.param([("温度±℃", tt), ("增益", gt), ("曝光±s", et)], ncols=2)
 
     # ---------------- 帧组：目录扫描 + 分组树（v3.0.14 重构） ---------------- #
     def _page_sessions_card(self, fg):
@@ -3855,8 +3980,36 @@ class ProjectDetailView(QWidget):
             pass
         if self.proj is not None:
             self.proj["sessions"] = sessions
+            # v3.0.57：新建项目首次扫描后按帧组自动定「使用暗平」（一次性）
+            if self._auto_calib:
+                self._auto_calib = False
+                self._apply_auto_flat_dark()
             self._refresh_stat()
             self._refresh_inherit_hint()
+
+    def _apply_auto_flat_dark(self):
+        """按帧组自动定「使用暗平」（v3.0.57；只对新建项目的首次扫描生效）。
+
+        规则在数据层 `pm.auto_use_flat_dark()`：帧组里有 dark（暗场）或 flatdark
+        （暗平）任一种 → 开；只有亮场 / 平场 / 偏置 → 关。
+
+        同时写控件与 self.proj：这样「不保存就返回」与「立刻保存」两条路结果一致；
+        不重设 `_baseline`——扫描本身已经让项目变脏，返回时的保存询问是预期的
+        （与 v3.0.30 起扫描后的行为一致）。
+        """
+        if self.proj is None:
+            return
+        try:
+            on = bool(pm.auto_use_flat_dark(self.proj))
+        except Exception:
+            return
+        sw = self._w.get("use_flat_dark")
+        if sw is not None:
+            sw.setChecked(on)
+        try:
+            self.proj.setdefault("calib", {})["use_flat_dark"] = on
+        except Exception:
+            pass
 
     def _fill_sessions(self, sessions=None):
         if sessions is None:
@@ -4009,6 +4162,7 @@ class ProjectDetailView(QWidget):
             auto_scan: True 时（新建项目首次进页）自动触发一次帧组扫描。
         """
         self.proj = proj
+        self._auto_calib = bool(auto_scan)   # v3.0.57：新建项目才自动定「使用暗平」
         self._fill_from_project()
         self._fill_sessions()
         self._goto("overview")
@@ -4197,7 +4351,8 @@ class ProjectDetailView(QWidget):
         w["ref_frame"].setText(pr.get("ref_frame") or "")
         w["kappa"].setText(pm.norm_kappa(pr.get("kappa")))          # v3.0.23
         w["kappa_iters"].setText(pm.norm_kappa(pr.get("kappa_iters")))
-        w["seg"].setCurrentText(pr.get("seg") or pm.SEG_TEXTS[0])
+        # v3.0.57：缺省兜底同步改为「不分段」（与新建默认一致）
+        w["seg"].setCurrentText(pr.get("seg") or pm.SEG_TEXTS[-1])
         w["seg_min_frac"].setCurrentText(str(pr.get("seg_min_frac") or "0.80"))
         cv = pr.get("canvas")
         w["canvas"].setCurrentText(cv if cv in pm.CANVAS_VALUES.values()

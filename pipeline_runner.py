@@ -61,7 +61,8 @@ def stack_params_for_project(proj):
     p["ref_mode"] = pr.get("ref") or "best"
     p["ref_frame"] = (pr.get("ref_frame") or "").strip()
 
-    seg = pr.get("seg") or pm.SEG_TEXTS[0]
+    # v3.0.57：缺省兜底同步改为「不分段」（与新建项目默认一致）
+    seg = pr.get("seg") or pm.SEG_TEXTS[-1]
     if seg == pm.SEG_TEXTS[-1]:                   # 不分段：全部帧一起叠加（列表末项）
         p["segment_mode"] = "off"
         p["seg_index"] = 0
@@ -105,7 +106,7 @@ def stack_params_for_project(proj):
 
 def is_seg_all(proj):
     """分段策略是否为「逐段全部输出」（对应引擎 run_stack_all_segments）。"""
-    return ((proj.get("process") or {}).get("seg") or pm.SEG_TEXTS[0]) == pm.SEG_TEXTS[1]
+    return ((proj.get("process") or {}).get("seg") or pm.SEG_TEXTS[-1]) == pm.SEG_TEXTS[1]
 
 
 # --------------------------------------------------------------------------- #

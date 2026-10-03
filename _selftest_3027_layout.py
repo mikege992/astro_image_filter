@@ -178,6 +178,11 @@ def main():
         str([(b.width(), b.height()) for b in ibtns]))
 
     print("== 6. 数值参数格不被挤没 ==")
+    # v3.0.57：校准段默认折叠——隐藏件的 width() 是「没被布局分配过」的
+    # 默认值（实测 100，恰好也 ≥ FORM_CELL_MIN_W，会**假绿**），量之前先
+    # 展开拿真实列宽（折叠行为本身由 _selftest_3057_newproj.py 守）。
+    page.calib_fold.set_collapsed(False)
+    app.processEvents()
     cells = [(k, page._w[k].width()) for k in
              ("gain", "sensor_temp", "binning", "match_temp_tol",
               "match_gain_tol", "match_exp_tol") if k in page._w]

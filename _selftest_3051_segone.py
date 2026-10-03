@@ -60,8 +60,9 @@ chk("4 首项仍是「只堆最大段（推荐）」",
 print("== 2 默认模板不再产出 seg_no ==")
 d = pm.default_project("默认项目")
 chk("5 process 不含 seg_no 键", "seg_no" not in d["process"], sorted(d["process"]))
-chk("6 process.seg 默认等于 SEG_TEXTS[0]",
-    d["process"]["seg"] == pm.SEG_TEXTS[0], d["process"]["seg"])
+# v3.0.57：新建默认由「只堆最大段」改为「不分段：全部帧一起叠加」＝末项
+chk("6 process.seg 默认等于 SEG_TEXTS[-1]（不分段）",
+    d["process"]["seg"] == pm.SEG_TEXTS[-1], d["process"]["seg"])
 
 print("== 3 旧数据兼容：回退 seg、保留 seg_no ==")
 old = pm.default_project("旧项目选过指定段号")
@@ -119,8 +120,9 @@ chk("28 3022 自检的索引已同步修复",
     "pm.SEG_TEXTS[3]" not in src("_selftest_3022_pipeline.py"))
 # v3.0.52 起改为「不低于」式：后续版本继续升号不应把本护栏判红
 #（写死 3.0.51 时，v3.0.52 一提交这里就误报）
-def _lib_ver_ge(v):
-    for ln in s_lib.splitlines():
+def _ver_ge(src_text, v):
+    """源码里的 __version__ 是否 >= v（不低于式：后续升号不误报）。"""
+    for ln in src_text.splitlines():
         if ln.startswith("__version__"):
             try:
                 cur = tuple(int(x) for x in ln.split('"')[1].split("."))
@@ -130,9 +132,10 @@ def _lib_ver_ge(v):
     return False
 
 
-chk("29 project_lib_qt 版本号 ≥ 3.0.51", _lib_ver_ge("3.0.51"))
-chk("30 stack_page_qt 版本号 ≥ 3.0.51",
-    '__version__ = "3.0.51"' in s_stack)
+chk("29 project_lib_qt 版本号 ≥ 3.0.51", _ver_ge(s_lib, "3.0.51"))
+# v3.0.57：原先对 stack_page_qt 写死 '__version__ = "3.0.51"'，堆栈页一升号
+# 就误报（本次升到 3.0.57 时踩到）→ 与 29 一样改「不低于」式
+chk("30 stack_page_qt 版本号 ≥ 3.0.51", _ver_ge(s_stack, "3.0.51"))
 
 print("")
 print("合计 %d 项，失败 %d 项" % (N[0], len(FAILS)))

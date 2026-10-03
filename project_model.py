@@ -20,6 +20,18 @@ Windows `%APPDATA%\\AstroImageFilter\\projects.json`，
 
 修订记录
 --------
+v3.0.57 2026-10-03  新建项目默认「不分段」+「使用暗平」按帧组自动判断（用户要求）：
+  1. `default_project()` 的 process.seg 由 SEG_TEXTS[0]（只堆最大段）改为
+     **SEG_TEXTS[-1]（不分段：全部帧一起叠加）**——新建项目默认先把全部帧叠
+     在一起，要按段出图再自己改；
+  2. calib.use_flat_dark 默认 True → **False**（只有亮场时不该开），真值由
+     新建项目首次扫描后的 `auto_use_flat_dark()` 决定；
+  3. 新增 `auto_use_flat_dark(proj)` + 常量 `AUTO_FLATDARK_KINDS`：
+     帧组里存在 dark（暗场）或 flatdark（暗平）任一种 → True，否则 False。
+     纯数据、无 Qt 依赖（与 auto_cover 同层）；
+  4. `normalize_project()` 里 seg 非法值回退仍是 SEG_TEXTS[0]——**只改新建默认、
+     不改既有数据**，旧项目的合法取值一律不动。
+
 v3.0.54 2026-10-03  封面清晰度：落盘缩略图 240×320 → **480×640**（用户「分辨率很低」）：
   1. 尺寸才是主因——界面 `COVER_W×COVER_H`(240×320) 是**布局基准**，而 v3.0.44 起
      中心卡会按 `k=min(2.0, h/560)` 放大，4K 全屏实际要 480×640，240×320 等于放大
@@ -728,7 +740,9 @@ def default_project(name="新建项目"):
             "dark_lib": "",
             "flat_lib": "",
             "bias_lib": "",
-            "use_flat_dark": True,
+            # v3.0.57：默认**关**（只有亮场时不该开）；新建项目首次扫描后
+            # 由 auto_use_flat_dark() 按帧组决定。
+            "use_flat_dark": False,
             "match_temp_tol": 2.0,   # 暗场匹配温度容差 ℃
             "match_gain_tol": 0,     # 暗场匹配增益容差
             "match_exp_tol": 0.0,    # 暗场匹配曝光容差 秒
@@ -753,7 +767,9 @@ def default_project(name="新建项目"):
             "ref_frame": "",
             "kappa": "3",
             "kappa_iters": "3",
-            "seg": SEG_TEXTS[0],
+            # v3.0.57：默认改为**不分段：全部帧一起叠加**（用户要求）。
+            # 判定「不分段」一律用末项 SEG_TEXTS[-1]（v3.0.51 起索引含义已变）。
+            "seg": SEG_TEXTS[-1],
             "seg_min_frac": "0.80",
             "canvas": CANVAS_VALUES["max"],   # v3.0.15：画幅默认最大化
             "min_cover": "1",                  # v3.0.15：最小覆盖帧数（整数；引擎语义，非百分比）
@@ -853,6 +869,8 @@ def normalize_project(proj):
         pr["parallel"] = "balanced"
     if pr.get("gpu") not in GPU_VALUES:
         pr["gpu"] = "auto"
+    # v3.0.57：非法值回退仍是 SEG_TEXTS[0]——**只改新建默认、不改既有数据**：
+    # normalize 只在读到非法值（如旧版「指定段号」）时才动它，合法取值一律保留。
     if pr.get("seg") not in SEG_TEXTS:
         pr["seg"] = SEG_TEXTS[0]
     if pr.get("src_mode") not in SRC_TEXTS:
@@ -1338,6 +1356,36 @@ def auto_cover(proj):
     if fits_path:
         return fits_path, "堆栈成品"
     return "", ""
+
+
+# --------------------------------------------------------------------------- #
+# 使用暗平：按帧组自动判断（v3.0.57）
+# --------------------------------------------------------------------------- #
+# 用户：「使用暗平 根据帧组 自动判断要不要打开，只有亮场的话应该是关闭的」。
+# 判定规则（与用户确认）：帧组里**存在 dark（暗场）或 flatdark（暗平）任一种**
+# 就开，否则关——不要求同时有平场（平场由主校准库 / 同批帧另给，是另一件事）。
+#
+# 调用时机由界面层掌握：**只在新建项目首次自动扫描后调一次**（ProjectDetailView
+# ._apply_auto_flat_dark）；已建项目（含用户手工设过的）一律不动，也不新增
+# 「是否已经自动过」的数据字段——改了就是改了，界面所见即所得。
+
+AUTO_FLATDARK_KINDS = ("dark", "flatdark")
+
+
+def auto_use_flat_dark(proj):
+    """按帧组判断「使用暗平」该不该开（v3.0.57）。
+
+    Returns:
+        bool：有 dark / flatdark 帧组 → True；否则（只有亮场 / 平场 / 偏置）→ False。
+    """
+    if not isinstance(proj, dict):
+        return False
+    for s in proj.get("sessions", []) or []:
+        if not isinstance(s, dict):
+            continue
+        if str(s.get("kind") or "").strip().lower() in AUTO_FLATDARK_KINDS:
+            return True
+    return False
 
 
 # --------------------------------------------------------------------------- #

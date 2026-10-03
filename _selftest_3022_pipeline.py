@@ -64,7 +64,12 @@ chk("4 base_filter_params 与 PARAM_GROUPS 默认值一致", not diff, diff)
 proj = pm.default_project("参数测试")
 sp = plr.stack_params_for_project(proj)
 chk("5 堆栈参数 kappa 浮点 3.0", sp["kappa"] == 3.0, sp["kappa"])
-chk("6 堆栈参数 segment largest", sp["segment_mode"] == "largest", sp)
+# v3.0.57：新建默认改为「不分段：全部帧一起叠加」→ 默认就是 off
+chk("6 默认 seg=不分段 → segment off", sp["segment_mode"] == "off",
+    sp["segment_mode"])
+proj["process"]["seg"] = pm.SEG_TEXTS[0]
+chk("6b 选「只堆最大段」→ segment largest",
+    plr.stack_params_for_project(proj)["segment_mode"] == "largest")
 proj["process"]["seg"] = pm.SEG_TEXTS[1]
 chk("7 逐段全部输出识别", plr.is_seg_all(proj) is True, proj["process"]["seg"])
 proj["process"]["seg"] = pm.SEG_TEXTS[-1]   # v3.0.51：不分段（末项，不再依赖硬编码索引 3）
