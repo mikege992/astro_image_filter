@@ -242,3 +242,19 @@
 - **坑**：判行尾必须用 python 计数（`b.count(b'\r\n')`）——Git Bash 下 `grep -c $'\r$'`
   会退化成只匹配行尾锚，**每行都命中、恒为真**（实测把纯 LF 的 AGENTS.md 报成 262/262 CRLF，
   按它写的 CRLF 替换脚本因此 6 条里 FAIL 5 条）。
+
+### v3.0.51 移除「指定段号」策略 + 段号参数（2026-10-02）
+- 数据层 `SEG_TEXTS` 由 4 项减为 3 项（删「指定段号」）——**索引含义全变**：
+  判定「不分段」一律用 `SEG_TEXTS[-1]`，不要再写死 3；写死 `[2]` 的（原指定段号）整段删除。
+- 旧项目选过「指定段号」的，由 `normalize_project()` 里 `seg not in SEG_TEXTS` 自动回退
+  为「只堆最大段（推荐）」；已存 `seg_no` 字段**不清理也不再读取**（用户拍板：不动旧数据）。
+- 界面两处：堆栈页删 `SEG_ONE` 常量与 `segno_edit` 控件（`SEG_VALUES` 剩三项）；
+  详情页处理卡删段号 SpinBox——**FormGrid 单字段行会自动横跨整卡宽度，不用补位**。
+- `astro_stack.py` 引擎未动（仍支持段号），只是 GUI 不再让用户指定。
+- 护栏 `_selftest_3051_segone.py`（30/30）；回归 3022 44/44、3047 18/18、3049 44/44、3026 30/30。
+
+### 行尾实测清单（订正 v3.0.51）
+- **LF**：AGENTS.md / CHANGELOG.md / README.md / project_model.py / pipeline_runner.py
+- **CRLF**：HANDOFF_PROMPT.md / PRD.md / project_lib_qt.py / stack_page_qt.py
+- 字节级替换脚本：**raw 与 old/new 都归一成 LF 再匹配，输出时按探测到的原行尾还原**——
+  否则 CRLF 文件整批 count=0（v3.0.51 第一次跑 9 条 FAIL 7 条）。
