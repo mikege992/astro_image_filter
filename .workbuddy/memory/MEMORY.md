@@ -325,3 +325,25 @@
   （动画中 + 悬停也必须 False），比抄一份判定式更防漏改；`_refresh_hover` 三分支。
 - 回归：3054 33/33、3053 19/19、3052 35/35、3026 30/30、3049 44/44、3047 18/18、
   3051 30/30、3022 44/44。
+
+### v3.0.56 点击侧卡按距离翻到中间 + 单击不再打开详情（2026-10-03）
+- 用户口径（AskUserQuestion 两问）：① 动画时长**按距离给**；② 单击只翻页，
+  打开详情改为**双击**。
+- 「点击侧卡翻到中间」其实**本来就有**（`mousePressEvent` 里命中非中卡即
+  `set_current_index(i)`），用户真正不满的是 0.34s 太拖、不跟手。
+- 新增常量 `ANIM_DUR_NEAR=0.15` / `ANIM_DUR_FAR=0.34`；`set_current_index()`
+  新增 `dur=None`（不传即旧行为，向后兼容，其它 6 处调用点无需改）。
+- 距离按**环形**算：`d = min(abs(i-cur), n-abs(i-cur))` —— 封面流循环翻页，
+  焦点在 0 时点末项实际距离是 1，应走 NEAR（别用线性 abs）。
+- **交互防线**：`mousePressEvent` 命中中卡直接 return（翻页时鼠标常正好落在中卡上，
+  单击进详情太容易误触）；打开详情只剩 `mouseDoubleClickEvent` 一条路径，
+  它会先 `set_current_index(i, animate=False)` 保证详情页与眼前一致。
+  `keyPressEvent` 的 Enter 仍 emit `itemActivated`（键盘打开详情保留）。
+- 连带：v3.0.55 的 `_refresh_hover()` 只挂在动画结束分支，本次给 `animate=False`
+  分支也补上了（双击瞬时换人，不重算会串位）。
+- 护栏 `_selftest_3056_clickfocus.py`（21/21）：环形距离→时长、单击侧卡只翻页、
+  单击中卡不误触、双击才进详情。造鼠标事件用 `QMouseEvent(QEvent.MouseButtonPress,
+  QPointF, Qt.LeftButton, Qt.LeftButton, Qt.NoModifier)` 直接调 `view.mousePressEvent(ev)`
+  （构造签名已 deprecated 但能用，只是告警）。
+- 回归：3055 22/22、3052 35/35、3026 30/30、3054 33/33、3053 19/19、3049 44/44、
+  3047 18/18、3051 30/30、3022 44/44。
