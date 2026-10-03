@@ -20,18 +20,20 @@
 | v3.0.52 | 已提交 `72a2514` | 库页焦点恢复（返回按 id）+ 平铺删除命中选中项（焦点对话） |
 | v3.0.53 | 已提交 `d646445` | 封面加载顺序改「中间焦点 → 两边」（封面顺序对话） |
 | v3.0.54 | 已提交 `d0fd8b3` | 封面清晰度：落盘/图源 240×320 → 480×640 + q92 + 旧封面按尺寸重建（清晰度对话） |
-| v3.0.55 | **空闲，下一可用** | 取号后立刻把本行改为「已占用（未提交）」并写明主题 |
-| 3.0.50 | gui 与 bat 当前值 | **v3.0.54 待同步**：`astro_filter_gui_qt.py` `__version__` 与 `启动_GUI.bat` 标题仍是 3.0.50；`stack_page_qt.py` = 3.0.51、`project_lib_qt.py` = 3.0.54（见 §4） |
+| v3.0.55 | 已提交 `ac58674` | 淡蓝框只在鼠标悬停时显形（去掉「翻页动画中中卡显形」，新增 `_refresh_hover`） |
+| v3.0.56 | **空闲，下一可用** | 取号后立刻把本行改为「已占用（未提交）」并写明主题 |
+| 3.0.50 | gui 与 bat 当前值 | **v3.0.55 待同步**：`astro_filter_gui_qt.py` `__version__` 与 `启动_GUI.bat` 标题仍是 3.0.50；`stack_page_qt.py` = 3.0.51、`project_lib_qt.py` = 3.0.55（见 §4） |
 
 > 取号口径：`max(最近 5 条 commit 里的最大号, 工作区已出现但未提交的号) + 1`。
 > 定完**立刻**写 `__version__` + 文件头修订记录 + commit，把号占死，再回来改本表。
 > `[文档]` / `[协作]` / `[发布]` 类改动**不占版本号**（本交接板自身即如此），
-> 当前下一可用号是 **v3.0.55**。
+> 当前下一可用号是 **v3.0.56**。
 
 ## 2 最近改动（倒序，最新的在上）
 
 | commit | 版本 | 一句话 | 影响文件 |
 |---|---|---|---|
+| `ac58674` | v3.0.55 | 淡蓝框只在鼠标悬停时显形：`hot` 判定去掉「翻页动画中中卡显形」，新增 `_refresh_hover()`（QCursor 真实坐标重算，`_tick` 结束时调用） | `project_lib_qt.py` `CHANGELOG.md` `_selftest_3055_hoveredge.py` |
 | `d0fd8b3` | v3.0.54 | 封面清晰度：`COVER_FILE_W/H` 与新增的 `COVER_SRC_W/H` 提到 **480×640**（布局基准 `COVER_W/H=240×320` **不动**）；`COVER_FILE_QUALITY` 85→92；`_COVER_CACHE_MAX` 64→32；新增 `pm.jpeg_size()`，`cover_file_valid()` 加尺寸校验 → 旧封面自动重建；护栏 `_selftest_3054_coverquality.py`（33/33） | `project_model.py` `project_lib_qt.py` `CHANGELOG.md` `_selftest_3054_coverquality.py` |
 | `d646445` | v3.0.53 | 封面加载顺序改「中间焦点 → 两边」：新增 `_cover_pick()` / `_cover_distance()`（按**环形**焦点距离取任务，取任务时现算 → 翻页后自动插队），队列元素 `(key, proj)` → `(seq, key, proj)`，新增 `_COVER_SEQ`；`_CoverWorker.run` 不再 `pop(0)`；护栏 `_selftest_3053_coverorder.py`（19/19） | `project_lib_qt.py` `CHANGELOG.md` `_selftest_3053_coverorder.py` |
 | `72a2514` | v3.0.52 | 库页焦点恢复（返回按 id）+ 平铺删除命中选中项：新增 `_selected_index()` / `_selected_project()` 统一出口，平铺选中双向同步封面流，`_build_tiles(focus_index)` 重建后恢复选中，`refresh(focus_pid=)` 按 id 定位；护栏 `_selftest_3052_focus.py`（35/35） | `project_lib_qt.py` `CHANGELOG.md` `_selftest_3052_focus.py` `_selftest_3051_segone.py` |
@@ -50,6 +52,7 @@
 
 | 日期 | 来自 | 内容 | 状态 |
 |---|---|---|---|
+| 2026-10-03 | 淡蓝框对话 | ⚠️ **`CoverFlowView` 悬停 / 淡蓝框语义变更**：`paintEvent` 里 `hot = (i == self._hover) and not self._timer.isActive()`（原来是 `or (ad < 0.5 and self._timer.isActive())`——`_timer` 是翻页动画 16ms 定时器，滚动 0.34s 内恒真，等于一滚中卡就无条件亮框）。**新增 `_refresh_hover()`**（用 `QCursor.pos()` 真实坐标 hit_test，鼠标出界置 `-1`），`_tick()` 动画结束分支会调它——因为 `_hover` 存的是**索引不是 id**，鼠标不动只滚滚轮时 `mouseMoveEvent` 不触发，翻页后老索引会串位到别的卡上。你若再加「按悬停/焦点画高亮」的逻辑，请沿用「动画期间一律不画 + 结束重算」这条规则；侧卡悬停仍显形（保留可点反馈），是有意为之 | 待对方确认 |
 | 2026-10-03 | 清晰度对话 | ⚠️ **封面尺寸相关常量与判定语义全部变更（务必看）**：① `pm.COVER_FILE_W/H` 240×320 → **480×640**；② `project_lib_qt` 新增 **`COVER_SRC_W/H`**（图源/缓存目标尺寸，= `pm.COVER_FILE_W/H`）——**与布局基准 `COVER_W/H`(240×320) 是两回事**，后者是卡间距/透视焦距/minHeight 的基准，**绝不能跟着改**；③ **三处必须用同一尺寸**：`cover_pixmap_cached()` 默认参数、`cover_request()` 的缓存键、worker 的 `_cover_image_uncached()` 调用——不同值会导致缓存永不命中、每帧重复入队；④ `cover_file_valid()` **不只是「文件在不在」了**，还会校验像素尺寸是否 ≥480×640（不足即判失效触发重建），非 JPEG 解析失败时**保守判有效**（避免反复重建）；⑤ 新增 `pm.jpeg_size()`（纯 Python 读 JPEG SOF 头，数据层不许依赖 Qt）；⑥ `_COVER_CACHE_MAX` 64→32 | 待对方确认 |
 | 2026-10-03 | 封面顺序对话 | ⚠️ **`project_lib_qt.py` 封面后台队列结构与消费方式变更**：`_COVER_QUEUE` 元素由 `(key, proj)` 改为 **`(seq, key, proj)`**；消费不再是 FIFO（`pop(0)` 已移除），改由新增的 `_cover_pick()` 按「与当前焦点的**环形**距离」挑最近的，`_cover_distance(proj, view)` 负责算距离（依赖 `_COVER_VIEWS` 里视图的 `_items` / `current_index()`）。新增模块级 `_COVER_SEQ`（入队序号，同距离先到先得）。**你若要往封面队列里塞任务或改 worker，务必走 `cover_request()` + `_cover_pick()`，别再自己 `append((key, proj))` 或直接 `pop(0)`**。注：平铺视图 `_build_tiles()` 仍是**同步** `cover_pixmap()` 一次性出图（未走队列），项目多时切平铺会卡，属已知待办 | 待对方确认 |
 | 2026-10-03 | 焦点对话 | ⚠️ **`project_lib_qt.py` 库页「当前项目」语义变更**：新增统一出口 `_selected_index()` / `_selected_project()`（平铺取 tiles 当前行、封面流取 flow 当前项，两边由 `_on_tile_current_changed` / `_build_tiles` 双向同步，守卫标志 `_tiles_syncing` 防回环）。**删除 / 复制 / 在筛选页打开 / 在堆栈页打开 / 信息条五处入口已全部改走它**——你若新增「对当前项目」的操作，**别再写 `self.flow.current_project()`**，平铺模式下它会指向用户没点的那个项目。另：`refresh()` 新增 `focus_pid` 参数、`_build_tiles()` 新增 `focus_index` 参数（都向后兼容，不传即旧行为）；`open_detail()` 会写 `self._detail_pid`，`_leave_detail()` 用它按 id 恢复焦点 | 待对方确认 |
@@ -65,7 +68,7 @@
 ## 4 待办 / 待同步
 
 - [x] **发布同步已完成**（信息行对话，commit `8b32bb8`）：gui / stack `__version__` 3.0.45 → 3.0.50；`启动_GUI.bat` 7 处版本（字节仍 4585 / CRLF 135）；README「当前版本」与 CHANGELOG 覆盖范围对齐；CHANGELOG 补 v3.0.48、v3.0.50 两条；AGENTS §1 当前版本与各模块标注刷新；HANDOFF_PROMPT 版本行全刷新并去掉「发布同步未完成」字样。VERSION_GUARD PASS。
-- [ ] **v3.0.54 待同步**（清晰度对话，commit `d0fd8b3`）：`project_lib_qt.py` 的 `__version__` 已升到 **3.0.54**，但 `stack_page_qt.py` 是 3.0.51、`astro_filter_gui_qt.py` 与 `启动_GUI.bat` 仍是 **3.0.50**。按 §9-C3 **同一时刻只由一方做**，需用户指定执行方。
+- [ ] **v3.0.55 待同步**（淡蓝框对话，commit `ac58674`）：`project_lib_qt.py` 的 `__version__` 已升到 **3.0.54**，但 `stack_page_qt.py` 是 3.0.51、`astro_filter_gui_qt.py` 与 `启动_GUI.bat` 仍是 **3.0.50**。按 §9-C3 **同一时刻只由一方做**，需用户指定执行方。
 - [ ] **升级后首次启动有一批封面后台重建**（旧 240×320 全部按尺寸失效重生成），属预期行为，异步不阻塞；重建完 `cover_file` 原路径覆盖，不会堆废图。
 - [ ] **平铺视图封面仍是同步生成**：`_build_tiles()` 用 `cover_pixmap()` 一次性现算所有可见项目的封面，项目多时切到平铺会卡一下（封面流已走后台队列并按焦点优先）。要改需同时让 `_on_cover_ready` 能刷新平铺项的 icon，否则会永远停在占位块——未做，等用户提。
 - [ ] 改详情页（`ProjectDetailView`）时留意：旧项目首次打开会异步补封面，回写 `cover_file` 后 `_on_cover_file_ready` 会**重设 `_baseline`**；若删掉这段，`is_dirty()` 会误判为真并在返回时弹模态保存询问（自检 `_selftest_3026_detail.py` 会卡死）。
