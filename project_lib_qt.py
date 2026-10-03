@@ -13,6 +13,18 @@
 
 修订记录
 --------
+v3.0.55 2026-10-03  淡蓝框只在鼠标悬停时显形（用户「滚动时中间项目四周会冒出淡蓝框」）：
+  1. 根因就是 paintEvent 里的一行：`hot = (i == self._hover) or (ad < 0.5 and
+     self._timer.isActive())` —— 第二项的 `_timer` 是翻页动画的 16ms 定时器，
+     滚动 / 翻页的 0.34s 里恒为真，中心卡于是整段动画无条件画 accent 淡蓝边，
+     与鼠标在哪儿无关（v3.0.46 注释写「悬停或动画中」，后者架空前者）；
+  2. 去掉该条件 → `hot = (i == self._hover) and not self._timer.isActive()`：
+     动画期间一律不画，停下才按鼠标位置画；
+  3. 附带修「串位」：`_hover` 存索引不存 id，鼠标不动只滚滚轮时 mouseMoveEvent
+     不触发，老索引翻页后落到别的卡上。新增 `_refresh_hover()`（用 QCursor 真实
+     坐标重新 hit_test），`_tick` 的动画结束分支调一次；
+  4. 侧卡悬停仍显形（保留「这张可点」的反馈），不限制只中卡。
+
 v3.0.54 2026-10-03  封面清晰度（用户「分辨率很低」）：
   1. **主因是尺寸不是压缩**：落盘与缓存的目标尺寸一直写死 240×320，而那只是
      **布局基准**——v3.0.44 起中心卡按 `k=min(2.0, h/560)` 放大，4K 全屏实际要
@@ -577,7 +589,7 @@ from PySide6.QtCore import (Qt, QTimer, QRect, QRectF, QPoint, QPointF, QSize,
 from PySide6.QtGui import (QPainter, QPixmap, QColor, QLinearGradient, QFont,
                            QPen, QBrush, QRadialGradient, QImage, QTransform,
                            QPolygonF, QIcon, QIntValidator, QDoubleValidator,
-                           QImageReader, QFontMetricsF)
+                           QImageReader, QFontMetricsF, QCursor)
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
                                QFrame, QSizePolicy, QFileDialog, QScrollArea,
                                QLabel, QStackedWidget, QAbstractItemView,
@@ -601,7 +613,7 @@ import catalog as cat       # v3.0.50：天体分类自动判断（星表反查�
 # 注：catalog 也曾随「概览卡」一起下线（v3.0.30），v3.0.50 因信息行要自动判断
 # 天体分类重新引入——只用于 lookup_object 反查类型，不重建任何界面。
 
-__version__ = "3.0.54"
+__version__ = "3.0.55"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -1527,10 +1539,15 @@ class CoverFlowView(QWidget):
             p.restore()
             # 边框（中心卡保持圆角矩形；侧卡沿梯形四边描）
             # v3.0.46：中卡不再常驻 3px 亮蓝（#60cdff）硬描边——用户「太突兀」。
-            #   改为**悬停或翻转动画进行中才显形**，且降为 1.5px、accent 透明度
-            #   35%（alpha 90）的淡细边；平时中卡不描边（靠尺寸 + 无暗化当焦点），
-            #   侧卡仍是中性 1px 细边（保持暗斜板的轮廓）。
-            hot = (i == self._hover) or (ad < 0.5 and self._timer.isActive())
+            #   改为**悬停**才显形，且降为 1.5px、accent 透明度 35%（alpha 90）的
+            #   淡细边；平时中卡不描边（靠尺寸 + 无暗化当焦点），侧卡仍是中性 1px
+            #   细边（保持暗斜板的轮廓）。
+            # v3.0.55：删掉「翻转动画进行中中卡也显形」——`_timer` 是翻页动画的
+            #   16ms 定时器，滚动 / 翻页的 0.34s 里 `isActive()` 恒为真，等于一滚
+            #   中心卡就无条件亮框，与鼠标位置无关（v3.0.46 注释写「悬停或动画
+            #   中」，后者把前者架空）。现规则：**动画期间一律不画**，停下才按
+            #   鼠标真实位置画（位置由 `_tick` 结束时 `_refresh_hover()` 重算）。
+            hot = (i == self._hover) and not self._timer.isActive()
             if hot:
                 edge = QColor(accent)
                 edge.setAlpha(90)
@@ -1657,6 +1674,8 @@ class CoverFlowView(QWidget):
         if t >= 1.0:
             self._offset = self._target
             self._timer.stop()
+            # v3.0.55：翻页后索引已换人，按鼠标**真实位置**重算 hover，避免淡蓝框串位
+            self._refresh_hover()
             self.update()
             self.currentChanged.emit(self.current_index())
             return
@@ -1728,6 +1747,24 @@ class CoverFlowView(QWidget):
             self._hover = i
             self.setCursor(Qt.PointingHandCursor if i >= 0 else Qt.ArrowCursor)
             self.update()
+
+    def _refresh_hover(self):
+        """v3.0.55：按**鼠标当前真实位置**重算 `_hover`。
+
+        `_hover` 存的是**索引**而不是项目 id——鼠标不动、只滚滚轮翻页时
+        `mouseMoveEvent` 根本不会触发，翻页后这个老索引会落到另一张卡上，
+        淡蓝框就「串位」到鼠标底下的别的卡上。翻页动画结束时调一次本方法，
+        用 `QCursor` 的真实坐标重新命中测试，框就能精确落在鼠标底下那张卡；
+        鼠标已移出控件则置 -1（不画）。
+        """
+        pos = self.mapFromGlobal(QCursor.pos())
+        if not self.rect().contains(pos):
+            i = -1
+        else:
+            i = self._hit_test(pos)
+        if i != self._hover:
+            self._hover = i
+            self.setCursor(Qt.PointingHandCursor if i >= 0 else Qt.ArrowCursor)
 
 
 # ===================================================================== #
