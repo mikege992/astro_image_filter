@@ -14,7 +14,7 @@ AIGC:
 | 项 | 内容 |
 |---|---|
 | 用途 | 一段可**整段复制**投喂给其他 AI Agent 的项目交接提示词 |
-| 对应版本 | GUI **v3.0.50**（`project_lib_qt.py` 内 `__version__ = "3.0.50"`；三处 `__version__` 已同步为 `"3.0.50"`（发布同步已完成））/ 识别引擎 `astro_image_filter.py`（v2.10.2 线）/ 堆栈引擎 `astro_stack.py` **v1.19.2** |
+| 对应版本 | GUI **v3.0.57**（`project_lib_qt.py` 内 `__version__ = "3.0.57"`；三处 `__version__` 已同步为 `"3.0.57"`（发布同步已完成））/ 识别引擎 `astro_image_filter.py`（v2.10.2 线）/ 堆栈引擎 `astro_stack.py` **v1.19.2** |
 | 配套文档 | **`HANDOFF_LIVE.md`（开工先读）** `AGENTS.md`（必看 §9 并行协作约定） `ARCHITECTURE.md` `PRD.md` `DEV_GUIDE.md` `CHANGELOG.md` `GOTCHAS.md` |
 | 维护 | 代码升版后同步更新本文件 §2 的版本号与 §4 的文档清单；**跨对话的协作状态一律写 `HANDOFF_LIVE.md`，不写在本文件** |
 
@@ -33,7 +33,7 @@ AIGC:
 AstroImageFilter：天文摄影（深空 / 星野）桌面工具。第一步批量筛选废帧（星点数 / FWHM / 过曝 / 卫星线 / 飞机线 / 星点拉线 / 背景天光，只提示、不替用户判死刑、不改原图、不产出文件）；第二步把通过筛选的亮场按星点对齐 + Kappa-Sigma 堆栈成一张成品 FITS（可选 PNG）。纯本地运行，无网络依赖。
 
 当前状态 / 技术栈 / 环境
-- 版本：GUI **v3.0.50**（`project_lib_qt.py` 内 `__version__ = "3.0.50"`；`astro_filter_gui_qt.py` / `stack_page_qt.py` 内 `__version__ = "3.0.50"`（已同步））；识别引擎 `astro_image_filter.py`（v2.10.2 线）；堆栈引擎 `astro_stack.py` **v1.19.2**；旧 Tkinter 版 `astro_filter_gui.py` / `stack_page.py` 保留可用（勿删勿改）。
+- 版本：GUI **v3.0.57**（`project_lib_qt.py` 内 `__version__ = "3.0.57"`；`astro_filter_gui_qt.py` / `stack_page_qt.py` 内 `__version__ = "3.0.57"`（已同步））；识别引擎 `astro_image_filter.py`（v2.10.2 线）；堆栈引擎 `astro_stack.py` **v1.19.2**；旧 Tkinter 版 `astro_filter_gui.py` / `stack_page.py` 保留可用（勿删勿改）。
 - 技术栈：Python + PySide6 6.11.2 + PySide6-Fluent-Widgets 1.11.3（WinUI Fluent 风格）；两页 =「① 筛选识别」「② 对齐堆栈」；顶部横向导航 + 浅 / 暗主题一键切换。
 - 环境：Windows 10 (Build 19045)；项目真实解释器 `C:\Users\Administrator\AppData\Local\Python\bin\python.exe`（Python 3.14.6）。**系统默认 `python` 没有 PySide6**，凡 Qt 相关命令必须用该解释器。
 - 依赖（`requirements.txt`）：numpy / opencv-python / astropy / rawpy / pillow + PySide6 / PySide6-Fluent-Widgets / send2trash。
@@ -49,7 +49,7 @@ ROOT = `H:\astro_image_filter\`
 | `astro_filter_gui.py` / `stack_page.py` | 旧 Tkinter 版（保留，勿动） |
 | `astro_image_filter.py` | 识别引擎（**勿改**）；CLI：`python astro_image_filter.py <目录>` |
 | `astro_stack.py` | 堆栈引擎（**勿改**）；CLI：`python astro_stack.py <目录> [选项]` |
-| `启动_GUI.bat` | Windows 一键启动（自动定位解释器、补装依赖、启动 v3.0.50，失败可退回旧版）。**纯 CRLF 4585 字节，改版本号必须字节级等长替换** |
+| `启动_GUI.bat` | Windows 一键启动（自动定位解释器、补装依赖、启动 v3.0.57，失败可退回旧版）。**纯 CRLF 4585 字节，改版本号必须字节级等长替换** |
 | `启动_命令行识别.bat` | 命令行批量识别 |
 | `启动_GUI.command` / `build_mac.sh` | macOS 启动 / 打包（脚本仍指向旧 Tk 版，未适配 Qt） |
 | `requirements.txt` / `README.md` | 依赖清单 / 用户向说明（含文档索引） |
@@ -67,7 +67,7 @@ ROOT = `H:\astro_image_filter\`
 | 2 | `ARCHITECTURE.md` | 分层与模块职责、调用链、QThread / 多进程模型、内存策略、`config.json` 键结构 |
 | 3 | `PRD.md` | 功能清单与参数含义、界面布局约定、版本里程碑、验收标准（改功能前对照） |
 | 4 | `DEV_GUIDE.md` | 装依赖、启动、打包（Win exe / macOS）、日志与配置位置、最小验证方法 |
-| 5 | `CHANGELOG.md` | v1.x → v3.0.50 逐版本变更（含界面换皮、加速改造、左栏布局三次修复、封面落盘） |
+| 5 | `CHANGELOG.md` | v1.x → v3.0.57 逐版本变更（含界面换皮、加速改造、左栏布局三次修复、封面落盘） |
 | 6 | `GOTCHAS.md` | 22 条踩坑（现象 / 原因 / 解法）。**动手写码前扫一遍** |
 
 分工：命令看 AGENTS / DEV_GUIDE，结构看 ARCHITECTURE，需求看 PRD，历史看 CHANGELOG，避坑看 GOTCHAS，协作状态看 HANDOFF_LIVE。
@@ -88,7 +88,7 @@ $ROOT = "H:\astro_image_filter"
 $py = "C:\Users\Administrator\AppData\Local\Python\bin\python.exe"
 cd $ROOT
 
-启动 Qt 界面（v3.0.50，推荐）：  & $py astro_filter_gui_qt.py
+启动 Qt 界面（v3.0.57，推荐）：  & $py astro_filter_gui_qt.py
 启动旧版界面（Tkinter）：      & $py astro_filter_gui.py
 装依赖（GBK 控制台下崩溃时走镜像）： & $py -m pip install -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple
 编译自检： & $py -m py_compile astro_filter_gui_qt.py stack_page_qt.py qt_ui_kit.py
@@ -97,7 +97,7 @@ cd $ROOT
 命令行批量识别： & $py astro_image_filter.py "D:\frames"
 命令行对齐堆栈： & $py astro_stack.py "D:\frames" --out-dir "D:\out"
 打包 Win exe（onedir；先在构建目录放入源码 + 自建 `frozen_entry.py`）：
-  pyinstaller --noconfirm --onedir --windowed --name AstroImageFilter_v3.0.50 --hidden-import astro_image_filter --hidden-import astro_stack frozen_entry.py
+  pyinstaller --noconfirm --onedir --windowed --name AstroImageFilter_v3.0.57 --hidden-import astro_image_filter --hidden-import astro_stack frozen_entry.py
 macOS 打包（现状：脚本仍指向旧 Tk 版 v2.1.1）： ./build_mac.sh
 
 ## 7 禁区与常见坑
