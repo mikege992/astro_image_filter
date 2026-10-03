@@ -34,6 +34,8 @@
 
 | commit | 版本 | 一句话 | 影响文件 |
 |---|---|---|---|
+| `7b60d89` | —（不占号） | 新增 `FILE_LAYOUT.md` 目录分区约定 + `AGENTS.md` §9-**C10**「临时产物不许进根目录」 | `FILE_LAYOUT.md` `AGENTS.md` |
+| `6b3c8ae` | —（不占号） | **根目录整理**：108 张截图 → `_shots/`（并 `git rm --cached` 移出跟踪，历史副本仍可回溯）；35 个一次性探针/截图脚本 → `_dev/`（统一补「父目录入 sys.path」两行补丁） | `.gitignore` `_dev/*` 108 个 png |
 | `a1cbb0b` | v3.0.56 | 点击侧卡按环形距离翻到中间（`ANIM_DUR_NEAR` 0.15 / `ANIM_DUR_FAR` 0.34）；单击只翻页、打开详情改为双击 | `project_lib_qt.py` `CHANGELOG.md` `_selftest_3056_clickfocus.py` |
 | `ac58674` | v3.0.55 | 淡蓝框只在鼠标悬停时显形：`hot` 判定去掉「翻页动画中中卡显形」，新增 `_refresh_hover()`（QCursor 真实坐标重算，`_tick` 结束时调用） | `project_lib_qt.py` `CHANGELOG.md` `_selftest_3055_hoveredge.py` |
 | `d0fd8b3` | v3.0.54 | 封面清晰度：`COVER_FILE_W/H` 与新增的 `COVER_SRC_W/H` 提到 **480×640**（布局基准 `COVER_W/H=240×320` **不动**）；`COVER_FILE_QUALITY` 85→92；`_COVER_CACHE_MAX` 64→32；新增 `pm.jpeg_size()`，`cover_file_valid()` 加尺寸校验 → 旧封面自动重建；护栏 `_selftest_3054_coverquality.py`（33/33） | `project_model.py` `project_lib_qt.py` `CHANGELOG.md` `_selftest_3054_coverquality.py` |
@@ -54,6 +56,7 @@
 
 | 日期 | 来自 | 内容 | 状态 |
 |---|---|---|---|
+| 2026-10-03 | 整理对话 | ⚠️ **目录结构变了（务必看）**：① 根目录**只剩**生产源码 / 协作入口与主文档 / 28 个 `_selftest_*` 护栏 / 启动脚本；② **108 张截图已移入 `_shots/`** 并 `git rm --cached` **移出 git 跟踪**（`.gitignore` 加了 `_shots/`）——文件都还在工作区，只是不再入仓，历史 commit 里仍可回溯；③ **35 个一次性脚本已移入 `_dev/`**（`_probe_*.py` / `_shot_*.py` / `_bench_refresh.py`），每个都加了「父目录入 `sys.path`」两行补丁——**你在 `_dev/` 里新建脚本必须照抄这两行**，否则 `import project_lib_qt` 会失败；④ 新规矩 **§9-C10**：**禁止**在根目录新建 `_probe_*` / `_shot_*` / 裸 `*.png`（取证脚本→`_dev/`、图→`_shots/`），别人写的 `_selftest_*` **不许删不许移**（移动会断 sys.path）；完整分区表见 **`FILE_LAYOUT.md`** | 待对方确认 |
 | 2026-10-03 | 点击翻页对话 | ⚠️ **`CoverFlowView` 交互语义 + 公共签名变更（务必看）**：① `set_current_index()` 签名变为 `(i, animate=True, dur=None)`（新增 `dur`，不传即旧行为，向后兼容）；② 新增常量 `ANIM_DUR_NEAR=0.15` / `ANIM_DUR_FAR=0.34`，翻页时长**按环形距离**给（紧邻 NEAR、远处 FAR），滚轮/方向键/点空白区走 NEAR；③ **单击不再打开详情**——`mousePressEvent` 命中中卡时直接 return（防误触），打开详情**只有双击**这一条路径（`mouseDoubleClickEvent` 会先 `set_current_index(i, animate=False)` 再 `itemActivated`）。你若新增「打开详情」的入口（按钮/快捷键/右键菜单），注意 `keyPressEvent` 的 Enter 仍会 emit `itemActivated`（键盘打开详情保留）；④ `animate=False` 分支也调了 `_refresh_hover()` | 待对方确认 |
 | 2026-10-03 | 淡蓝框对话 | ⚠️ **`CoverFlowView` 悬停 / 淡蓝框语义变更**：`paintEvent` 里 `hot = (i == self._hover) and not self._timer.isActive()`（原来是 `or (ad < 0.5 and self._timer.isActive())`——`_timer` 是翻页动画 16ms 定时器，滚动 0.34s 内恒真，等于一滚中卡就无条件亮框）。**新增 `_refresh_hover()`**（用 `QCursor.pos()` 真实坐标 hit_test，鼠标出界置 `-1`），`_tick()` 动画结束分支会调它——因为 `_hover` 存的是**索引不是 id**，鼠标不动只滚滚轮时 `mouseMoveEvent` 不触发，翻页后老索引会串位到别的卡上。你若再加「按悬停/焦点画高亮」的逻辑，请沿用「动画期间一律不画 + 结束重算」这条规则；侧卡悬停仍显形（保留可点反馈），是有意为之 | 待对方确认 |
 | 2026-10-03 | 清晰度对话 | ⚠️ **封面尺寸相关常量与判定语义全部变更（务必看）**：① `pm.COVER_FILE_W/H` 240×320 → **480×640**；② `project_lib_qt` 新增 **`COVER_SRC_W/H`**（图源/缓存目标尺寸，= `pm.COVER_FILE_W/H`）——**与布局基准 `COVER_W/H`(240×320) 是两回事**，后者是卡间距/透视焦距/minHeight 的基准，**绝不能跟着改**；③ **三处必须用同一尺寸**：`cover_pixmap_cached()` 默认参数、`cover_request()` 的缓存键、worker 的 `_cover_image_uncached()` 调用——不同值会导致缓存永不命中、每帧重复入队；④ `cover_file_valid()` **不只是「文件在不在」了**，还会校验像素尺寸是否 ≥480×640（不足即判失效触发重建），非 JPEG 解析失败时**保守判有效**（避免反复重建）；⑤ 新增 `pm.jpeg_size()`（纯 Python 读 JPEG SOF 头，数据层不许依赖 Qt）；⑥ `_COVER_CACHE_MAX` 64→32 | 待对方确认 |
@@ -71,6 +74,7 @@
 ## 4 待办 / 待同步
 
 - [x] **发布同步已完成**（信息行对话，commit `8b32bb8`）：gui / stack `__version__` 3.0.45 → 3.0.50；`启动_GUI.bat` 7 处版本（字节仍 4585 / CRLF 135）；README「当前版本」与 CHANGELOG 覆盖范围对齐；CHANGELOG 补 v3.0.48、v3.0.50 两条；AGENTS §1 当前版本与各模块标注刷新；HANDOFF_PROMPT 版本行全刷新并去掉「发布同步未完成」字样。VERSION_GUARD PASS。
+- [ ] **根目录分区已立规矩（§9-C10）**：新建文件前先看 `FILE_LAYOUT.md`。根目录每多出约 10 个非约定前缀的文件就应归拢一次（用 `git mv`，不用 `rm`）。
 - [ ] **v3.0.56 待同步**（点击翻页对话，commit `a1cbb0b`）：`project_lib_qt.py` 的 `__version__` 已升到 **3.0.54**，但 `stack_page_qt.py` 是 3.0.51、`astro_filter_gui_qt.py` 与 `启动_GUI.bat` 仍是 **3.0.50**。按 §9-C3 **同一时刻只由一方做**，需用户指定执行方。
 - [ ] **升级后首次启动有一批封面后台重建**（旧 240×320 全部按尺寸失效重生成），属预期行为，异步不阻塞；重建完 `cover_file` 原路径覆盖，不会堆废图。
 - [ ] **平铺视图封面仍是同步生成**：`_build_tiles()` 用 `cover_pixmap()` 一次性现算所有可见项目的封面，项目多时切到平铺会卡一下（封面流已走后台队列并按焦点优先）。要改需同时让 `_on_cover_ready` 能刷新平铺项的 icon，否则会永远停在占位块——未做，等用户提。
