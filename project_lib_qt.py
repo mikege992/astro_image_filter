@@ -13,6 +13,15 @@
 
 修订记录
 --------
+v3.0.53 2026-10-03  封面加载顺序改为「从中间焦点往两边」：
+  1. 现象：启动后封面缓慢加载，且是**从两侧往中间**填，焦点项目最后才出来；
+  2. 根因：`_COVER_QUEUE` 是 FIFO，而入队顺序 = 绘制顺序 = 「远的先画」
+     （`_layout_rects()` 按 |d| 降序），于是两端的先入队、先生成；
+  3. 改法：新增 `_cover_pick()`——worker 每次取任务时按「与当前焦点的**环形**
+     距离」挑最近的（距离在取任务时现算，翻页后新焦点附近自动插队，
+     不必回头重排队列）；同距离按入队顺序（新增 `_COVER_SEQ`）；
+  4. 队列元素由 (key, proj) 改为 (seq, key, proj)；无可用视图时退回先到先得。
+
 v3.0.52 2026-10-03  库页焦点与选中修正（用户报两条）：
   1. 进入项目详情再返回，焦点跑掉——根因是返回时 `refresh()` 按**索引**恢复，
      而默认排序是 modified 降序，详情页里一保存项目就排到列表最前，索引指向的
@@ -578,7 +587,7 @@ import catalog as cat       # v3.0.50：天体分类自动判断（星表反查�
 # 注：catalog 也曾随「概览卡」一起下线（v3.0.30），v3.0.50 因信息行要自动判断
 # 天体分类重新引入——只用于 lookup_object 反查类型，不重建任何界面。
 
-__version__ = "3.0.52"
+__version__ = "3.0.53"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -873,10 +882,14 @@ def _cover_pixmap_uncached(proj, w, h):
 # 同名同义，因此可以直接喂 QImage，不必另写一份。
 
 _COVER_PLACEHOLDER = None
-_COVER_QUEUE = []                  # [(cache_key, proj)] 待生成
+# v3.0.53：队列元素为 (seq, cache_key, proj)。**不再按入队顺序消费**——
+# 入队顺序 = 绘制顺序 = 「先画远的」，FIFO 的结果就是封面从两侧往中间慢慢填，
+# 中间的焦点项目反而最后才出。改为 `_cover_pick()` 每次挑「离当前焦点最近」的。
+_COVER_QUEUE = []                  # [(seq, cache_key, proj)] 待生成
 _COVER_QUEUED = set()              # 已入队 / 已生成过的 key，防重复排队
 _COVER_WORKER = None
 _COVER_VIEWS = weakref.WeakSet()   # 需要重画的封面流（弱引用，视图销毁自摘）
+_COVER_SEQ = 0                     # 入队序号：同优先级时先到先得
 
 
 def cover_placeholder(w=COVER_W, h=COVER_H):
@@ -934,17 +947,76 @@ def _cover_image_uncached(proj, w, h):
     return QImage()
 
 
+def _cover_distance(proj, view):
+    """proj 距该视图当前焦点有多远（**环形**距离），算不出返回 None。
+
+    封面流是循环翻页的（`_offset` 可越界，`current_index()` 取模），所以距离
+    要按环算：正向 d 与绕回去的 n-d 取小的那个。
+    """
+    try:
+        items = view._items
+        n = len(items)
+        if not n:
+            return None
+        cur = view.current_index()
+        kp = proj.get("id") or proj.get("name")
+        idx = None
+        for i, q in enumerate(items):
+            if q is proj or (q.get("id") or q.get("name")) == kp:
+                idx = i
+                break
+        if idx is None:
+            return None
+        d = abs(idx - cur) % n
+        return min(d, n - d)
+    except Exception:
+        return None
+
+
+def _cover_pick():
+    """取下一个要生成的封面：**离当前焦点最近的先做**（v3.0.53）。
+
+    返回 (cache_key, proj)；队列空返回 None。
+
+    旧版 `_COVER_QUEUE.pop(0)` 是 FIFO，而入队顺序 = 绘制顺序（远的先画），
+    于是封面从两侧往中间填——用户看到的「焦点项目反而最后才出来」就是这个。
+    这里改成每次取任务时按环形距离挑最近的：
+      · 启动时焦点不动 → 中间那张先出，再一圈圈往两边扩散；
+      · 翻页后焦点变了 → 因为距离是**取任务时现算**的，新焦点附近会自动插队，
+        不需要回头重排队列。
+    没有可用视图（或项目已不在列表里）时退回先到先得。
+    """
+    if not _COVER_QUEUE:
+        return None
+    if len(_COVER_QUEUE) == 1:
+        return _COVER_QUEUE.pop(0)[1:]
+    views = list(_COVER_VIEWS)
+    fallback = len(_COVER_QUEUE)          # 算不出距离时的兜底优先级（等同队尾）
+    best_j, best_key = 0, None
+    for j, item in enumerate(_COVER_QUEUE):
+        rank = fallback
+        for v in views:
+            d = _cover_distance(item[2], v)
+            if d is not None:
+                rank = d
+                break
+        key = (rank, item[0])
+        if best_key is None or key < best_key:
+            best_j, best_key = j, key
+    return _COVER_QUEUE.pop(best_j)[1:]
+
+
 class _CoverWorker(QThread):
-    """顺序消费封面队列，跑空即退。"""
+    """按优先级消费封面队列（近焦点优先），跑空即退。"""
 
     done_one = Signal(object, object)      # (cache_key, QImage 或 None)
 
     def run(self):
         while True:
-            try:
-                key, proj = _COVER_QUEUE.pop(0)
-            except IndexError:
+            picked = _cover_pick()
+            if not picked:
                 return
+            key, proj = picked
             img = _cover_image_uncached(proj, COVER_W, COVER_H)
             self.done_one.emit(key, img)
 
@@ -990,12 +1062,18 @@ def cover_request(proj):
     """封面未就绪时调用：入队后台生成并**立即返回**，不阻塞绘制。
 
     返回 True 表示「已入队，调用方请先画占位」。
+
+    v3.0.53：入队顺序不再决定生成顺序——worker 每次取任务时按「离当前焦点的
+    环形距离」挑最近的（见 `_cover_pick`），所以绘制顺序（远的先画）不会再把
+    焦点项目排到最后。
     """
+    global _COVER_SEQ
     key = _cover_cache_key(proj, COVER_W, COVER_H)
     if key in _COVER_CACHE or key in _COVER_QUEUED:
         return False
     _COVER_QUEUED.add(key)
-    _COVER_QUEUE.append((key, proj))
+    _COVER_SEQ += 1
+    _COVER_QUEUE.append((_COVER_SEQ, key, proj))
     _start_cover_worker()
     return True
 
