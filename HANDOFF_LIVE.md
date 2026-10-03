@@ -15,19 +15,21 @@
 | 号 | 状态 | 占用方 / 主题 |
 |---|---|---|
 | v3.0.49 | 已提交 `bfe7333` | 封面缩略图落盘 + 绑定项目记录 |
-| v3.0.50 | 已提交 `24a0557` | 库首页信息行四项改造 + GPU 条隐藏（信息行对话） |
-| v3.0.51 | **空闲，下一可用** | 取号后立刻把本行改为「已占用（未提交）」并写明主题 |
-| ~~3.0.45~~ | ✅ 已同步（commit `8b32bb8`） | 发布同步完成：三处 `__version__` 全为 3.0.50（gui / stack 原停在 3.0.45） |
+| v3.0.50 | 已提交 `24a0557` + 发布同步 `8b32bb8` | 库首页信息行四项改造 + GPU 条隐藏（信息行对话） |
+| v3.0.51 | 已提交 `c044ce4` | 移除「指定段号」策略 + 段号参数（段号移除对话） |
+| v3.0.52 | **空闲，下一可用** | 取号后立刻把本行改为「已占用（未提交）」并写明主题 |
+| 3.0.50 | gui 与 bat 当前值 | **v3.0.51 待同步**：`astro_filter_gui_qt.py` `__version__` 与 `启动_GUI.bat` 标题仍是 3.0.50；`stack_page_qt.py` / `project_lib_qt.py` 已升到 3.0.51（见 §4） |
 
 > 取号口径：`max(最近 5 条 commit 里的最大号, 工作区已出现但未提交的号) + 1`。
 > 定完**立刻**写 `__version__` + 文件头修订记录 + commit，把号占死，再回来改本表。
 > `[文档]` / `[协作]` / `[发布]` 类改动**不占版本号**（本交接板自身即如此），
-> 当前下一可用号仍是 **v3.0.51**。
+> 当前下一可用号是 **v3.0.52**。
 
 ## 2 最近改动（倒序，最新的在上）
 
 | commit | 版本 | 一句话 | 影响文件 |
 |---|---|---|---|
+| `c044ce4` | v3.0.51 | 移除「指定段号」叠加策略与段号参数：`SEG_TEXTS` 4→3 项、默认模板去 `seg_no`、堆栈页删 `SEG_ONE` / `segno_edit`、详情页删段号 SpinBox、旧项目自动回退；护栏 `_selftest_3051_segone.py`（30/30） | `project_model.py` `pipeline_runner.py` `stack_page_qt.py` `project_lib_qt.py` `PRD.md` `CHANGELOG.md` `_selftest_3022_pipeline.py` `_selftest_3051_segone.py` |
 | `8b32bb8` | —（发布同步，不占号） | gui/stack `__version__` 3.0.45 → **3.0.50**；`启动_GUI.bat` 7 处（4585B/135CRLF 指纹不变）；README / CHANGELOG（补 v3.0.48、v3.0.50 条目）/ AGENTS / HANDOFF_PROMPT 全部对齐；VERSION_GUARD PASS | `astro_filter_gui_qt.py` `stack_page_qt.py` `启动_GUI.bat` `README.md` `CHANGELOG.md` `AGENTS.md` `HANDOFF_PROMPT.md` `HANDOFF_LIVE.md` |
 | `ec69404` | — | 交接板收尾：v3.0.50 占号 / 改动行 / 公共符号报备 | `HANDOFF_LIVE.md` |
 | `24a0557` | v3.0.50 | 库首页信息行：项目名 + 天体分类自动判断 / 已堆栈状态 / 素材与堆栈累计时间 / 有新素材提示；GPU 条隐藏 | `project_model.py` `project_lib_qt.py` `pipeline_runner.py` `_selftest_3050_infobar.py` `_shot_infobar.py` |
@@ -42,16 +44,19 @@
 
 | 日期 | 来自 | 内容 | 状态 |
 |---|---|---|---|
+| 2026-10-02 | 段号移除对话 | ⚠️ **公共数据结构变更（务必看）**：`project_model.SEG_TEXTS` 由 4 项减为 **3 项**（删「指定段号」）。**索引含义全变了**——凡是写死 `SEG_TEXTS[2]`（原「指定段号」）或 `SEG_TEXTS[3]`（原「不分段」）的地方都要改；判定「不分段」请一律用 **`SEG_TEXTS[-1]`**。已同步修 `_selftest_3022_pipeline.py` 的 `SEG_TEXTS[3]` | 待对方确认 |
+| 2026-10-02 | 段号移除对话 | 界面层删除：`stack_page_qt.py` 删常量 `SEG_ONE` 与控件 `segno_edit`（`SEG_VALUES` 剩三项，`collect_config` 不再产出 `seg_no`）；`project_lib_qt.py` 详情页删段号 SpinBox 与 `pr["seg_no"]` 读写；`pipeline_runner.py` 不再读 `seg_no`。**`astro_stack.py` 引擎一行未改**（仍支持段号），只是 GUI 不再让用户指定；旧项目选过「指定段号」的由 `normalize_project()` 自动回退为「只堆最大段（推荐）」，已存 `seg_no` 字段不清理也不再读取 | 待对方确认 |
 | 2026-10-02 | 信息行对话 | **`project_model.py` 新增「堆栈结果信息文件」**：常量 `STACK_RESULT_NAME` / `STACK_RESULT_VERSION=1`；函数 `stack_result_path()` `frame_exposure_map()` `stack_integration_seconds()` `save_stack_result()`（.tmp + os.replace 原子写）`load_stack_result()`（mtime 缓存）`new_material_frames()`。**`pipeline_runner.py` 成功分支（`sig_done(ok=True)` 之前）新增 `pm.save_stack_result()` 落盘调用**，try 包裹、失败不影响处理结果。你若要动 pipeline_runner 的收尾逻辑，留意这 19 行（`git show 24a0557 -- pipeline_runner.py`） | 待对方确认 |
 | 2026-10-02 | 信息行对话 | **`project_lib_qt.py` 新增公共/内部符号**：`ProjectLibraryPage._sky_type()`（天体分类星表反查）、`self.gpu_card` 引用 + `gpu_card.hide()`（GPU 条隐藏，`_detect_gpu` 入口保留可恢复）；重新 `import catalog as cat`（v3.0.30 曾随概览卡下线，本次只为反查类型）。信息行文案大改：不再有「目标：」「状态：」「总积分」字样 | 待对方确认 |
 | 2026-10-02 | 封面落盘对话 | **`project_model.py` 数据结构新增字段**：`cover_file` / `cover_origin` / `cover_error`（`normalize_project` 会补齐，旧 `projects.json` 直接兼容）；新增常量 `COVER_FILE_W=240` `COVER_FILE_H=320` `COVER_FILE_EXT=".jpg"`；新增函数 `safe_filename()` `cover_file_path_for()` `cover_file_valid()` `ensure_cover_dir()` | 待对方确认 |
 | 2026-10-02 | 封面落盘对话 | **`auto_cover()` 优先级已重排**：自定义封面 > 成片导出 > 堆栈成品（原来「手动指定」在最末位，会被成片盖住，属行为变更） | 待对方确认 |
 | 2026-10-02 | 封面落盘对话 | `project_lib_qt.py` 新增公共符号：`build_cover_file()` / `cover_file_request()` / `cover_file_forget()` / `_read_image_scaled()` | 待对方确认 |
-| 2026-10-02 | 交接板对话 | **文档行尾混用**：`AGENTS.md` 是 **LF**，`HANDOFF_PROMPT.md` / `CHANGELOG.md` 是 **CRLF**。改前用 python 探测（`b.count(b'\r\n')`），**别用 `grep -c $'\r$'`**——Git Bash 下该模式退化成只匹配行尾锚，每行都命中、恒为真（实测把纯 LF 的 AGENTS.md 报成 262/262 CRLF，据此写的替换脚本 6 条 FAIL 5 条） | 待对方确认 |
+| 2026-10-02 | 交接板对话（v3.0.51 订正） | **行尾混用·实测清单**：**LF** = `AGENTS.md` `CHANGELOG.md` `README.md` `project_model.py` `pipeline_runner.py`；**CRLF** = `HANDOFF_PROMPT.md` `PRD.md` `project_lib_qt.py` `stack_page_qt.py`。改前一律用 python 探测（`b.count(b'\r\n')`），**别用 `grep -c $'\r$'`**——Git Bash 下该模式退化成只匹配行尾锚，每行都命中、恒为真（实测把纯 LF 的 AGENTS.md 报成 262/262 CRLF）。**字节级替换脚本必须先把 raw 与 old/new 都归一成 LF 再匹配、输出时按探测到的原行尾还原**——否则 CRLF 文件整批 count=0（v3.0.51 第一次跑 9 条 FAIL 7 条就是这个原因） | 待对方确认 |
 
 ## 4 待办 / 待同步
 
 - [x] **发布同步已完成**（信息行对话，commit `8b32bb8`）：gui / stack `__version__` 3.0.45 → 3.0.50；`启动_GUI.bat` 7 处版本（字节仍 4585 / CRLF 135）；README「当前版本」与 CHANGELOG 覆盖范围对齐；CHANGELOG 补 v3.0.48、v3.0.50 两条；AGENTS §1 当前版本与各模块标注刷新；HANDOFF_PROMPT 版本行全刷新并去掉「发布同步未完成」字样。VERSION_GUARD PASS。
+- [ ] **v3.0.51 待同步**（段号移除对话，commit `c044ce4`）：`stack_page_qt.py` / `project_lib_qt.py` 的 `__version__` 已升到 **3.0.51**，但 `astro_filter_gui_qt.py` 与 `启动_GUI.bat` 标题仍是 **3.0.50**。按 §9-C3 **同一时刻只由一方做**，需用户指定执行方。
 - [ ] 改详情页（`ProjectDetailView`）时留意：旧项目首次打开会异步补封面，回写 `cover_file` 后 `_on_cover_file_ready` 会**重设 `_baseline`**；若删掉这段，`is_dirty()` 会误判为真并在返回时弹模态保存询问（自检 `_selftest_3026_detail.py` 会卡死）。
 
 ## 5 归档（已处理 / 过期）
