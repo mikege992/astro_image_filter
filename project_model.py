@@ -20,6 +20,14 @@ Windows `%APPDATA%\\AstroImageFilter\\projects.json`，
 
 修订记录
 --------
+v3.0.51 2026-10-02  移除「指定段号」策略与 `seg_no` 参数（用户点名删除）：
+  1. `SEG_TEXTS` 由 4 项减为 3 项（删「指定段号」）——索引含义已变，调用方
+     一律改用末项 `SEG_TEXTS[-1]` 判定「不分段」，不再依赖硬编码索引 3；
+  2. `default_project()` 的 process 模板删掉 `seg_no`（不再产出该字段）；
+  3. 旧项目兼容：`normalize_project()` 里 `seg not in SEG_TEXTS` 的回退不变，
+     原选「指定段号」的项目自动回退为「只堆最大段（推荐）」；已存的 `seg_no`
+     字段**不清理、也不再读取**（只增不改，不动用户数据）。
+
 v3.0.50 2026-10-02  **堆栈结果信息文件**（配套界面层库首页信息行改造）：
   1. 新增 `{输出目录}/stack_result.json`：一键自动处理成功时落盘，记
      version / project_id / finished / frame_count / stack_seconds / frames /
@@ -231,7 +239,9 @@ ALIGN_STRGY_VALUES = {"chain": "链式（默认）", "parallel": "并行"}
 ALIGN_VALUES = {"similarity": "相似变换", "translation": "纯平移"}
 # 以下三项在堆栈页里以「下拉框当前文本」形式存取（见 stack_page_qt.SEG_VALUES /
 # SRC_VALUES），必须逐字相同，否则 apply_config() 认不出来
-SEG_TEXTS = ["只堆最大段（推荐）", "逐段全部输出", "指定段号", "不分段：全部帧一起叠加"]
+SEG_TEXTS = ["只堆最大段（推荐）", "逐段全部输出", "不分段：全部帧一起叠加"]
+# v3.0.51：移除「指定段号」策略（原索引 2）。索引含义已变——调用方一律用
+# **末项** `SEG_TEXTS[-1]` 判定「不分段」，不要再写死 3。
 SRC_TEXTS = ["识别结果 OK 帧", "输入目录全部帧", "指定目录"]
 
 # 深空拍摄常用分类（界面下拉用，用户可自由填写，不强制）
@@ -682,7 +692,6 @@ def default_project(name="新建项目"):
             "kappa": "3",
             "kappa_iters": "3",
             "seg": SEG_TEXTS[0],
-            "seg_no": 1,
             "seg_min_frac": "0.80",
             "canvas": CANVAS_VALUES["max"],   # v3.0.15：画幅默认最大化
             "min_cover": "1",                  # v3.0.15：最小覆盖帧数（整数；引擎语义，非百分比）

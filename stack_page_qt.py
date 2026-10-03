@@ -47,6 +47,17 @@ v3.0.1 (2026-09-27)
   3. 页面切换导航由「左侧导航栏」改为「窗口顶部横向导航栏」（改动在主文件
      astro_filter_gui_qt.py），本页自身功能与布局不变。
 
+v3.0.51 (2026-10-02)  移除「指定段号」叠加策略与「段号」参数（用户：「分段策略
+  里面有个指定段号策略，删除不要了，相应的段号参数也不要了」）：
+  1. 删掉 `SEG_ONE` 常量并从 `SEG_VALUES` 移除，下拉只剩 只堆最大段（推荐）/
+     逐段全部输出 / 不分段：全部帧一起叠加；
+  2. 左栏「段号」输入框 `segno_edit` 整行删除，`_sync_seg_state()` 里对应的
+     enable 联动一并去掉（只留「交集门限」的联动）；
+  3. `_build_params()` 删掉 `elif seg == SEG_ONE` 分支——非「不分段」时
+     `seg_index` 一律 0，段由引擎自行决定；
+  4. `collect_config()` 不再产出 `seg_no` 键、`apply_config()` 不再回填它
+     （旧 config.json 里残留的 `seg_no` 无害，只是不再被读取）。
+
 v3.0.45 (2026-10-02)  同步版本标识（本页无逻辑改动）：自动处理消息卡三处修饰
   （删「项目：」重复行 / 停止按钮紧凑化 / 图标提示框改 ToolTipFilter），见
   astro_filter_gui_qt.py 的 v3.0.45 条目。
@@ -306,7 +317,7 @@ try:
 except Exception:
     af = None
 
-__version__ = "3.0.50"
+__version__ = "3.0.51"
 
 EXTS = tuple(getattr(af, "SUPPORTED_EXTS", (
     ".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng", ".orf",
@@ -320,9 +331,10 @@ SRC_VALUES = [SRC_OK, SRC_ALL, SRC_DIR]
 
 SEG_LARGEST = "只堆最大段（推荐）"
 SEG_ALL = "逐段全部输出"
-SEG_ONE = "指定段号"
 SEG_OFF = "不分段：全部帧一起叠加"
-SEG_VALUES = [SEG_LARGEST, SEG_ALL, SEG_ONE, SEG_OFF]
+# v3.0.51：移除「指定段号」策略（SEG_ONE）与段号参数 seg_no——下拉只剩三项，
+# 段由引擎自动选（只堆最大段）或逐段全出，不再让用户按段号指定。
+SEG_VALUES = [SEG_LARGEST, SEG_ALL, SEG_OFF]
 
 CANVAS_ITEM = {"最小化：全体帧公共交集（推荐）": "min",
                "重心：对准数据重心并避开未覆盖角（画幅更大）": "cog",
@@ -1155,8 +1167,7 @@ class StackPageQt(QWidget):
         row.addStretch(1)
         v.addLayout(row)
 
-        self.segno_edit = Edit("1")
-        _row("段号", self.segno_edit, chars=6, ratio=0.5)
+        # v3.0.51：左栏「段号」输入框随「指定段号」策略一并移除
 
         # v3.0.5：原「段号 + 段内交集门限 + ×原图」一行控件总宽超出左栏，拆为两行
         self.segminf_box = EditableComboBox()
@@ -1448,9 +1459,8 @@ class StackPageQt(QWidget):
         self.btn_src_dir.setEnabled(need)
 
     def _sync_seg_state(self):
+        # v3.0.51：段号输入框已移除，只剩「交集门限」的启用联动
         val = self.seg_box.currentText()
-        one = (val == SEG_ONE)
-        self.segno_edit.setEnabled(one)
         self.segminf_box.setEnabled(val != SEG_OFF)
 
     def _sync_ref_state(self):
@@ -1838,13 +1848,8 @@ class StackPageQt(QWidget):
         if seg == SEG_OFF:
             p["segment_mode"] = "off"
             p["seg_index"] = 0
-        elif seg == SEG_ONE:
-            try:
-                p["seg_index"] = int(float(self.segno_edit.text()))
-            except ValueError:
-                p["seg_index"] = 1
-            p["segment_mode"] = "largest"
         else:
+            # v3.0.51：只剩「只堆最大段 / 逐段全部输出」，段号一律由引擎自行决定
             p["seg_index"] = 0
             p["segment_mode"] = "largest"
 
@@ -2294,10 +2299,6 @@ class StackPageQt(QWidget):
     # 配置读写（键名与 Tk 版 v2.12.0 逐项一致）
     # ------------------------------------------------------------------ #
     def collect_config(self):
-        try:
-            seg_no = int(float(self.segno_edit.text()))
-        except Exception:
-            seg_no = 1
         return {
             "src_mode": self.src_box.currentText(),
             "src_dir": self.src_dir_edit.text().strip(),
@@ -2309,7 +2310,6 @@ class StackPageQt(QWidget):
             "kappa": self.kappa_edit.text().strip(),
             "kappa_iters": self.kiter_edit.text().strip(),
             "seg": self.seg_box.currentText(),
-            "seg_no": max(1, min(999, seg_no)),
             "seg_min_frac": self.segminf_box.currentText().strip(),
             "canvas": self.canvas_box.currentText(),
             "min_cover": self.mincover_edit.text().strip(),
@@ -2367,9 +2367,6 @@ class StackPageQt(QWidget):
             v = d.get("seg")
             if v in SEG_VALUES:
                 self.seg_box.setCurrentText(v)
-            v = d.get("seg_no")
-            if isinstance(v, int) and v > 0:
-                self.segno_edit.setText(str(v))
             v = d.get("seg_min_frac")
             if isinstance(v, str) and v.strip():
                 try:

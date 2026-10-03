@@ -15,6 +15,9 @@
     queue.sig_log(pid, line)
     queue.sig_project_done(pid, ok, msg)
 
+v3.0.51：「指定段号」策略移除（`SEG_TEXTS` 少一项），「不分段」改用
+`SEG_TEXTS[-1]` 判定，不再依赖硬编码索引 3；`seg_index` 在非不分段时一律 0。
+
 v3.0.50：堆栈成功后额外把结果落盘（`pm.save_stack_result`，写进输出目录的
 stack_result.json）——库首页信息行的「已堆栈 / 堆栈累计时间 / 有新素材」全靠它。
 落盘失败不影响本次处理结果（包在 try 里）。
@@ -59,16 +62,11 @@ def stack_params_for_project(proj):
     p["ref_frame"] = (pr.get("ref_frame") or "").strip()
 
     seg = pr.get("seg") or pm.SEG_TEXTS[0]
-    if seg == pm.SEG_TEXTS[3]:                    # 不分段：全部帧一起叠加
+    if seg == pm.SEG_TEXTS[-1]:                   # 不分段：全部帧一起叠加（列表末项）
         p["segment_mode"] = "off"
         p["seg_index"] = 0
-    elif seg == pm.SEG_TEXTS[2]:                  # 指定段号
-        p["segment_mode"] = "largest"
-        try:
-            p["seg_index"] = max(1, int(pr.get("seg_no") or 1))
-        except (TypeError, ValueError):
-            p["seg_index"] = 1
     else:                                         # 只堆最大段 / 逐段全部输出
+        # v3.0.51：「指定段号」策略已移除，段号一律交给引擎自行决定
         p["segment_mode"] = "largest"
         p["seg_index"] = 0
 

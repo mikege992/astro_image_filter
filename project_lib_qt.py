@@ -13,6 +13,13 @@
 
 修订记录
 --------
+v3.0.51 2026-10-02  移除「指定段号」策略与「段号」参数（用户点名删除）：
+  1. 处理卡「堆栈参数」段：删掉「段号」SpinBox，该行只留「分段策略」——
+     FormGrid 的末字段会自动横跨整卡宽度，无需补位；
+  2. 载入项目时不再回填 `seg_no`，保存时不再写 `pr["seg_no"]`；
+  3. 下拉选项随 `pm.SEG_TEXTS` 自动变为三项；旧项目选过「指定段号」的，
+     由数据层 `normalize_project()` 自动回退为「只堆最大段（推荐）」。
+
 v3.0.49 2026-10-02  封面缩略图**落盘 + 绑定项目**（用户六条需求，AskUserQuestion 定案：
   配置目录 project_covers / 文件名=项目名(清洗非法字符,重名加序号) / JPG 240×320 q85 /
   新建+换封面+旧项目补齐）：
@@ -561,7 +568,7 @@ import catalog as cat       # v3.0.50：天体分类自动判断（星表反查�
 # 注：catalog 也曾随「概览卡」一起下线（v3.0.30），v3.0.50 因信息行要自动判断
 # 天体分类重新引入——只用于 lookup_object 反查类型，不重建任何界面。
 
-__version__ = "3.0.50"
+__version__ = "3.0.51"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -3363,8 +3370,9 @@ class ProjectDetailView(QWidget):
                 ("手动参考帧", self._edit("ref_frame", placeholder="序号或文件名"), 1)])
         fg.row([("Kappa 倍数", kap, 1),
                 ("Kappa 迭代", self._edit("kappa_iters", "3"), 1)])
-        fg.row([("分段策略", self._combo("seg", pm.SEG_TEXTS, pm.SEG_TEXTS[0]), 1),
-                ("段号", self._spin("seg_no", 1, 1, 999), 1)])
+        # v3.0.51：「指定段号」策略与「段号」参数一并移除；单字段行由 FormGrid
+        # 末字段自动横跨整卡宽度，无需补位。
+        fg.row([("分段策略", self._combo("seg", pm.SEG_TEXTS, pm.SEG_TEXTS[0]), 1)])
         fg.row([("交集门限", self._combo("seg_min_frac",
                                          ["0.60", "0.70", "0.80", "0.90", "0.95"],
                                          "0.80"), 1),
@@ -3910,7 +3918,6 @@ class ProjectDetailView(QWidget):
         w["kappa"].setText(pm.norm_kappa(pr.get("kappa")))          # v3.0.23
         w["kappa_iters"].setText(pm.norm_kappa(pr.get("kappa_iters")))
         w["seg"].setCurrentText(pr.get("seg") or pm.SEG_TEXTS[0])
-        w["seg_no"].setValue(int(pr.get("seg_no") or 1))
         w["seg_min_frac"].setCurrentText(str(pr.get("seg_min_frac") or "0.80"))
         cv = pr.get("canvas")
         w["canvas"].setCurrentText(cv if cv in pm.CANVAS_VALUES.values()
@@ -3979,7 +3986,6 @@ class ProjectDetailView(QWidget):
         pr["kappa"] = pm.norm_kappa(w["kappa"].text())              # v3.0.23
         pr["kappa_iters"] = pm.norm_kappa(w["kappa_iters"].text())
         pr["seg"] = w["seg"].currentText()
-        pr["seg_no"] = int(w["seg_no"].value())
         pr["seg_min_frac"] = w["seg_min_frac"].currentText()
         cv = w["canvas"].currentText()
         pr["canvas"] = cv if cv in pm.CANVAS_VALUES.values() else pm.CANVAS_VALUES["min"]

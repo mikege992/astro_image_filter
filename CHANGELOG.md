@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.0.50**（堆栈引擎 `astro_stack.py` 至 v1.19.2） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.0.51**（堆栈引擎 `astro_stack.py` 至 v1.19.2） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -37,6 +37,26 @@ AIGC:
 ## 1. v3.x —— Qt（WinUI-Fluent）界面期
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
+
+### v3.0.51 — 2026-10-02 「移除『指定段号』叠加策略与『段号』参数」
+
+用户：「分段策略 里面有个 指定段号策略 ，删除不要了，相应的 段号 参数 也不要了」。
+
+| # | 改动 | 落地 |
+|---|---|---|
+| 1 | 数据层减项 | `SEG_TEXTS` 由 4 项减为 3 项（删「指定段号」）。**索引含义已变**——调用方一律改用末项 `SEG_TEXTS[-1]` 判定「不分段」，不再写死 3 |
+| 2 | 默认模板 | `default_project()` 的 process 不再产出 `seg_no` |
+| 3 | 堆栈页 | 删 `SEG_ONE` 常量、删左栏「段号」输入框 `segno_edit` 整行；`_build_params()` 去掉 `elif seg == SEG_ONE` 分支（非「不分段」时 `seg_index` 一律 0）；`collect_config()` 不再产出 `seg_no`、`apply_config()` 不再回填 |
+| 4 | 项目详情页 | 处理卡去掉「段号」SpinBox——该行只留「分段策略」，由 `FormGrid` 末字段自动横跨整卡宽度；保存不再写 `pr["seg_no"]` |
+| 5 | 旧项目兼容 | 选过「指定段号」的项目由 `normalize_project()` 自动回退为「只堆最大段（推荐）」；已存的 `seg_no` 字段**不清理、也不再读取**（只增不改，不动用户数据） |
+| 6 | 引擎 | `astro_stack.py` 一行未改（仍支持段号），只是 GUI 不再让用户指定 |
+
+护栏：`_selftest_3051_segone.py`（30/30）。回归：`_selftest_3022_pipeline.py` 44/44、
+`_selftest_3047_outdir.py` 18/18、`_selftest_3049_coverfile.py` 44/44、
+`_selftest_3026_detail.py` 30/30。
+
+> 注：本期只 bump 实际改动的文件（`project_lib_qt.py` / `stack_page_qt.py`），
+> 全量发布同步（gui / `启动_GUI.bat` / README / AGENTS）按 §9-C3 交由另一对话执行。
 
 ### v3.0.50 — 2026-10-02 「库首页信息行：项目名 + 天体分类自动判断 / 已堆栈状态 / 双累计时间 / 有新素材；GPU 条隐藏」
 
