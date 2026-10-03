@@ -22,8 +22,9 @@
 | v3.0.54 | 已提交 `d0fd8b3` | 封面清晰度：落盘/图源 240×320 → 480×640 + q92 + 旧封面按尺寸重建（清晰度对话） |
 | v3.0.55 | 已提交 `ac58674` | 淡蓝框只在鼠标悬停时显形（去掉「翻页动画中中卡显形」，新增 `_refresh_hover`） |
 | v3.0.56 | 已提交 `a1cbb0b` | 点击侧卡按环形距离翻到中间（紧邻 0.15s / 远处 0.34s）；单击只翻页、双击才打开详情 |
-| v3.0.57 | **空闲，下一可用** | 取号后立刻把本行改为「已占用（未提交）」并写明主题 |
-| 3.0.50 | gui 与 bat 当前值 | **v3.0.56 待同步**：`astro_filter_gui_qt.py` `__version__` 与 `启动_GUI.bat` 标题仍是 3.0.50；`stack_page_qt.py` = 3.0.51、`project_lib_qt.py` = 3.0.56（见 §4） |
+| v3.0.57 | 已提交 `8f5a0a3` | 新建项目默认不分段 + 使用暗平按帧组自动判断 + 校准段默认折叠（新建项目对话） |
+| v3.0.58 | **空闲，下一可用** | 取号后立刻把本行改为「已占用（未提交）」并写明主题 |
+| 3.0.50 | gui 与 bat 当前值 | **v3.0.57 待同步**：`astro_filter_gui_qt.py` `__version__` 与 `启动_GUI.bat` 标题仍是 3.0.50；`project_lib_qt.py` = `stack_page_qt.py` = **3.0.57**（见 §4） |
 
 > 取号口径：`max(最近 5 条 commit 里的最大号, 工作区已出现但未提交的号) + 1`。
 > 定完**立刻**写 `__version__` + 文件头修订记录 + commit，把号占死，再回来改本表。
@@ -34,6 +35,7 @@
 
 | commit | 版本 | 一句话 | 影响文件 |
 |---|---|---|---|
+| `8f5a0a3` | v3.0.57 | 新建项目默认不分段（`seg` 默认改 `SEG_TEXTS[-1]`，四处同步）；新增 `pm.auto_use_flat_dark()` 按帧组自动定「使用暗平」（只在新建项目首次扫描后跑一次，默认由 True 改 False）；新增 `_FoldBox` / `_FoldHeader`，校准段默认折叠 | `project_model.py` `project_lib_qt.py` `stack_page_qt.py` `pipeline_runner.py` `CHANGELOG.md` 5 个 `_selftest_*` |
 | `7b60d89` | —（不占号） | 新增 `FILE_LAYOUT.md` 目录分区约定 + `AGENTS.md` §9-**C10**「临时产物不许进根目录」 | `FILE_LAYOUT.md` `AGENTS.md` |
 | `6b3c8ae` | —（不占号） | **根目录整理**：108 张截图 → `_shots/`（并 `git rm --cached` 移出跟踪，历史副本仍可回溯）；35 个一次性探针/截图脚本 → `_dev/`（统一补「父目录入 sys.path」两行补丁） | `.gitignore` `_dev/*` 108 个 png |
 | `a1cbb0b` | v3.0.56 | 点击侧卡按环形距离翻到中间（`ANIM_DUR_NEAR` 0.15 / `ANIM_DUR_FAR` 0.34）；单击只翻页、打开详情改为双击 | `project_lib_qt.py` `CHANGELOG.md` `_selftest_3056_clickfocus.py` |
@@ -56,6 +58,8 @@
 
 | 日期 | 来自 | 内容 | 状态 |
 |---|---|---|---|
+| 2026-10-03 | 新建项目对话 | ⚠️ **新建项目的两个默认值变了 + 校准段是隐藏件（务必看）**：① `process.seg` 默认由「只堆最大段（推荐）」改为 **`SEG_TEXTS[-1]`「不分段：全部帧一起叠加」**（数据层默认模板 / 详情页下拉 / 回填兜底 / 执行层兜底 / 堆栈页 `seg_box` 五处同步）；旧项目已有取值**不动**，只有读到非法值才回退（仍回退 `SEG_TEXTS[0]`，是有意保留）。你若新增读 `seg` 的地方，判定「不分段」一律用 `SEG_TEXTS[-1]`，别写死下标。② `calib.use_flat_dark` 默认由 True → **False**，真值由新建项目首次扫描后调 `pm.auto_use_flat_dark()` 决定（有 dark / flatdark 帧组才开）；**已建项目一律不动**（`_auto_calib` 一次性开关只在 `load_project(auto_scan=True)` 时置位）。③ 详情页**校准段默认折叠**（`ProjectDetailView.calib_fold`，`_FoldBox`）——**收起时里面全是隐藏件，Qt 布局不给隐藏件分配几何**：`x()/y()` 恒为 0、`width()` 是没被布局碰过的默认值（实测 100，会**假绿**）。你要量校准段任何控件的几何，**先 `page.calib_fold.set_collapsed(False)` + `app.processEvents()`**；且跨父级比坐标必须 `mapTo(card, ...)` 统一到卡片坐标系（body 相对卡片有 12px 内边距偏移）。3027 / 3030 / 3032 三个自检已按此改好 | 待对方确认 |
+| 2026-10-03 | 新建项目对话 | **新增公共符号**（`project_model.py`）：`AUTO_FLATDARK_KINDS=("dark","flatdark")` 与 `auto_use_flat_dark(proj)`（纯数据无 Qt 依赖，与 `auto_cover` 同层）；（`project_lib_qt.py`）：`_FoldHeader` / `_FoldBox` 类、`ProjectDetailView.calib_fold`、`ProjectDetailView._apply_auto_flat_dark()`、`ProjectDetailView._auto_calib` | 待对方确认 |
 | 2026-10-03 | 整理对话 | ⚠️ **目录结构变了（务必看）**：① 根目录**只剩**生产源码 / 协作入口与主文档 / 28 个 `_selftest_*` 护栏 / 启动脚本；② **108 张截图已移入 `_shots/`** 并 `git rm --cached` **移出 git 跟踪**（`.gitignore` 加了 `_shots/`）——文件都还在工作区，只是不再入仓，历史 commit 里仍可回溯；③ **35 个一次性脚本已移入 `_dev/`**（`_probe_*.py` / `_shot_*.py` / `_bench_refresh.py`），每个都加了「父目录入 `sys.path`」两行补丁——**你在 `_dev/` 里新建脚本必须照抄这两行**，否则 `import project_lib_qt` 会失败；④ 新规矩 **§9-C10**：**禁止**在根目录新建 `_probe_*` / `_shot_*` / 裸 `*.png`（取证脚本→`_dev/`、图→`_shots/`），别人写的 `_selftest_*` **不许删不许移**（移动会断 sys.path）；完整分区表见 **`FILE_LAYOUT.md`** | 待对方确认 |
 | 2026-10-03 | 点击翻页对话 | ⚠️ **`CoverFlowView` 交互语义 + 公共签名变更（务必看）**：① `set_current_index()` 签名变为 `(i, animate=True, dur=None)`（新增 `dur`，不传即旧行为，向后兼容）；② 新增常量 `ANIM_DUR_NEAR=0.15` / `ANIM_DUR_FAR=0.34`，翻页时长**按环形距离**给（紧邻 NEAR、远处 FAR），滚轮/方向键/点空白区走 NEAR；③ **单击不再打开详情**——`mousePressEvent` 命中中卡时直接 return（防误触），打开详情**只有双击**这一条路径（`mouseDoubleClickEvent` 会先 `set_current_index(i, animate=False)` 再 `itemActivated`）。你若新增「打开详情」的入口（按钮/快捷键/右键菜单），注意 `keyPressEvent` 的 Enter 仍会 emit `itemActivated`（键盘打开详情保留）；④ `animate=False` 分支也调了 `_refresh_hover()` | 待对方确认 |
 | 2026-10-03 | 淡蓝框对话 | ⚠️ **`CoverFlowView` 悬停 / 淡蓝框语义变更**：`paintEvent` 里 `hot = (i == self._hover) and not self._timer.isActive()`（原来是 `or (ad < 0.5 and self._timer.isActive())`——`_timer` 是翻页动画 16ms 定时器，滚动 0.34s 内恒真，等于一滚中卡就无条件亮框）。**新增 `_refresh_hover()`**（用 `QCursor.pos()` 真实坐标 hit_test，鼠标出界置 `-1`），`_tick()` 动画结束分支会调它——因为 `_hover` 存的是**索引不是 id**，鼠标不动只滚滚轮时 `mouseMoveEvent` 不触发，翻页后老索引会串位到别的卡上。你若再加「按悬停/焦点画高亮」的逻辑，请沿用「动画期间一律不画 + 结束重算」这条规则；侧卡悬停仍显形（保留可点反馈），是有意为之 | 待对方确认 |
@@ -75,7 +79,7 @@
 
 - [x] **发布同步已完成**（信息行对话，commit `8b32bb8`）：gui / stack `__version__` 3.0.45 → 3.0.50；`启动_GUI.bat` 7 处版本（字节仍 4585 / CRLF 135）；README「当前版本」与 CHANGELOG 覆盖范围对齐；CHANGELOG 补 v3.0.48、v3.0.50 两条；AGENTS §1 当前版本与各模块标注刷新；HANDOFF_PROMPT 版本行全刷新并去掉「发布同步未完成」字样。VERSION_GUARD PASS。
 - [ ] **根目录分区已立规矩（§9-C10）**：新建文件前先看 `FILE_LAYOUT.md`。根目录每多出约 10 个非约定前缀的文件就应归拢一次（用 `git mv`，不用 `rm`）。
-- [ ] **v3.0.56 待同步**（点击翻页对话，commit `a1cbb0b`）：`project_lib_qt.py` 的 `__version__` 已升到 **3.0.54**，但 `stack_page_qt.py` 是 3.0.51、`astro_filter_gui_qt.py` 与 `启动_GUI.bat` 仍是 **3.0.50**。按 §9-C3 **同一时刻只由一方做**，需用户指定执行方。
+- [ ] **v3.0.57 待同步**（新建项目对话，commit `8f5a0a3`）：`project_lib_qt.py` 与 `stack_page_qt.py` 都已升到 **3.0.57**，但 `astro_filter_gui_qt.py` 与 `启动_GUI.bat` 仍是 **3.0.50**（`_selftest_version.py` 的 VERSION_GUARD 因此仍是 FAIL）。按 §9-C3 **同一时刻只由一方做**，需用户指定执行方。
 - [ ] **升级后首次启动有一批封面后台重建**（旧 240×320 全部按尺寸失效重生成），属预期行为，异步不阻塞；重建完 `cover_file` 原路径覆盖，不会堆废图。
 - [ ] **平铺视图封面仍是同步生成**：`_build_tiles()` 用 `cover_pixmap()` 一次性现算所有可见项目的封面，项目多时切到平铺会卡一下（封面流已走后台队列并按焦点优先）。要改需同时让 `_on_cover_ready` 能刷新平铺项的 icon，否则会永远停在占位块——未做，等用户提。
 - [ ] 改详情页（`ProjectDetailView`）时留意：旧项目首次打开会异步补封面，回写 `cover_file` 后 `_on_cover_file_ready` 会**重设 `_baseline`**；若删掉这段，`is_dirty()` 会误判为真并在返回时弹模态保存询问（自检 `_selftest_3026_detail.py` 会卡死）。
