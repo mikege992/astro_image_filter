@@ -13,6 +13,16 @@
 
 修订记录
 --------
+v3.0.52 2026-10-03  库页焦点与选中修正（用户报两条）：
+  1. 进入项目详情再返回，焦点跑掉——根因是返回时 `refresh()` 按**索引**恢复，
+     而默认排序是 modified 降序，详情页里一保存项目就排到列表最前，索引指向的
+     已经不是刚进去那个。改为 `open_detail` 记项目 id、`_leave_detail` 按 id 定位；
+  2. 平铺模式下点「删除」删错项目——根因是平铺选中从不同步给封面流，
+     而 `delete_project` 读的是 `flow.current_project()`。改为新增统一出口
+     `_selected_index()` / `_selected_project()`，平铺选中即同步（双向），
+     删除 / 复制 / 在筛选页打开 / 在堆栈页打开 / 信息条全部改走该出口；
+  3. 附带：`_build_tiles()` 重建后恢复选中行（旧版 clear() 后焦点掉回第一个）。
+
 v3.0.51 2026-10-02  移除「指定段号」策略与「段号」参数（用户点名删除）：
   1. 处理卡「堆栈参数」段：删掉「段号」SpinBox，该行只留「分段策略」——
      FormGrid 的末字段会自动横跨整卡宽度，无需补位；
@@ -568,7 +578,7 @@ import catalog as cat       # v3.0.50：天体分类自动判断（星表反查�
 # 注：catalog 也曾随「概览卡」一起下线（v3.0.30），v3.0.50 因信息行要自动判断
 # 天体分类重新引入——只用于 lookup_object 反查类型，不重建任何界面。
 
-__version__ = "3.0.51"
+__version__ = "3.0.52"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -1628,6 +1638,8 @@ class ProjectLibraryPage(QWidget):
         self._sort_key = "modified"
         self._filter_text = ""
         self._detail_index = -1
+        self._detail_pid = ""          # v3.0.52：进详情页时记项目 id，返回按 id 恢复焦点
+        self._tiles_syncing = False    # v3.0.52：平铺 ↔ 封面流互相同步时的回环守卫
         self._build_ui()
         self.refresh()
 
@@ -1706,6 +1718,9 @@ class ProjectLibraryPage(QWidget):
         self.tiles.setMovement(QListWidget.Static)
         self.tiles.setIconSize(QSize(150, 200))
         self.tiles.itemActivated.connect(self._on_tile_activated)
+        # v3.0.52：平铺选中 → 同步给封面流。旧版只有双击（itemActivated）才带索引，
+        # 单击选中根本没同步，于是「删除」删的是封面流当前项，不是点中的那个。
+        self.tiles.currentItemChanged.connect(self._on_tile_current_changed)
         self.view_stack.addWidget(self.tiles)
         self._apply_tiles_theme()   # v3.0.15：平铺底色与 GUI 主题统一（去掉白底）
         bl2.addWidget(self.view_stack, 1)
@@ -1763,6 +1778,27 @@ class ProjectLibraryPage(QWidget):
     def _cur_index(self):
         return self.flow.current_index()
 
+    def _selected_index(self):
+        """当前视图里用户**真正选中**的项目索引（v3.0.52 统一出口）。
+
+        平铺视图以 tiles 当前行为准，封面流以 flow 当前项为准——两边由
+        `_on_tile_current_changed` / `_build_tiles` 双向同步，所以任意时刻都一致。
+        旧版所有入口一律读 `flow.current_project()`，平铺模式下点选项目不会同步
+        过去，于是「删除 / 复制 / 在筛选页打开 / 在堆栈页打开」全都作用在封面流
+        当前项上（多半是第一个项目），跟用户点中的那个不是同一个。
+        """
+        if self.view_stack.currentIndex() == 1:      # 1 = 平铺视图
+            row = self.tiles.currentRow()
+            if row >= 0:
+                return row
+        return self.flow.current_index()
+
+    def _selected_project(self):
+        """当前选中的项目；库页所有「对当前项目」的操作都走这里。"""
+        items = self.flow.projects()
+        i = self._selected_index()
+        return items[i] if 0 <= i < len(items) else None
+
     def _visible_projects(self):
         q = (self._filter_text or "").strip().lower()
         items = self.projects
@@ -1776,23 +1812,33 @@ class ProjectLibraryPage(QWidget):
             items = [p for p in items if hit(p)]
         return pm.sort_projects(items, self._sort_key)
 
-    def refresh(self, keep_index=True):
+    def refresh(self, keep_index=True, focus_pid=None):
         # v3.0.12：重新读盘。原实现只重排内存 self.projects，磁盘上有变化
         #（手工编辑 projects.json / 多入口写入）时界面永远不刷新。
         # 库页所有操作都即时 _save()，内存无未落盘状态，重读安全。
+        #
+        # v3.0.52：focus_pid 指定「焦点必须落在这个 id 的项目上」。默认排序是
+        # modified 降序，详情页里一保存项目就排到列表最前，只按索引恢复必然错位。
         self.projects = pm.load_library()
+        items = self._visible_projects()
         idx = self._cur_index() if keep_index else 0
+        if focus_pid:
+            for _i, _p in enumerate(items):
+                if _p.get("id") == focus_pid:
+                    idx = _i
+                    break
         for p in self.projects:
             pm.project_stats(p)
-        self.flow.set_projects(self._visible_projects())
+        self.flow.set_projects(items)
         n = len(self.flow.projects())
         if n:
-            self.flow.set_current_index(min(idx, n - 1), animate=False)
+            idx = min(idx, n - 1)
+            self.flow.set_current_index(idx, animate=False)
         self._update_info()
         # v3.0.31：平铺视图不可见时不重建（切到平铺时 _set_view 会补建）。
         # 旧版无论当前在看哪种视图都建一遍全量瓷砖，等于白做一份封面。
         if self.view_stack.currentIndex() == 1:
-            self._build_tiles()
+            self._build_tiles(focus_index=idx)
         self._set_view("flow" if self.view_stack.currentIndex() == 0 else "tiles",
                        silent=True)
         self.btn_to_filter.setEnabled(n > 0)
@@ -1823,7 +1869,7 @@ class ProjectLibraryPage(QWidget):
         return (tg.get("type") or "").strip() or "未分类"
 
     def _update_info(self):
-        p = self.flow.current_project()
+        p = self._selected_project()
         if p is None:
             self.info_lb.setText("共 %d 个项目" % len(self.projects))
             return
@@ -1865,8 +1911,15 @@ class ProjectLibraryPage(QWidget):
         if not silent:
             self._build_tiles()
 
-    def _build_tiles(self):
-        """用可见项目列表重建平铺网格（封面缩略 + 名称 + 目标 + 帧数）。"""
+    def _build_tiles(self, focus_index=None):
+        """用可见项目列表重建平铺网格（封面缩略 + 名称 + 目标 + 帧数）。
+
+        v3.0.52：重建后**恢复选中行**（缺省取当前选中索引）。旧版 clear() 之后
+        不恢复，返回详情页 / 删除项目后平铺视图的焦点一律掉回第一个。
+        """
+        if focus_index is None:
+            focus_index = self.flow.current_index()
+        _was_sync = getattr(self, "_tiles_syncing", False)
         self.tiles.clear()
         items = self._visible_projects()
         for idx, p in enumerate(items):
@@ -1884,6 +1937,30 @@ class ProjectLibraryPage(QWidget):
             it = QListWidgetItem(QIcon(pix), "%s\n%s\n%s" % (name, sub, meta))
             it.setData(Qt.UserRole, idx)
             self.tiles.addItem(it)
+        # v3.0.52：clear() 会把选中清空，这里按 focus_index 补回去
+        if self.tiles.count():
+            self._tiles_syncing = True
+            try:
+                self.tiles.setCurrentRow(min(max(0, focus_index), self.tiles.count() - 1))
+            finally:
+                self._tiles_syncing = _was_sync
+
+    def _on_tile_current_changed(self, cur, _prev):
+        """平铺选中变化 → 同步给封面流（v3.0.52）。
+
+        同步后两个视图共享同一个「当前项目」，`_selected_project()` 在任意视图
+        下都返回用户点中的那个；封面流当前项变化又会带动信息条刷新。
+        """
+        if getattr(self, "_tiles_syncing", False) or cur is None:
+            return
+        idx = cur.data(Qt.UserRole)
+        if not isinstance(idx, int):
+            return
+        self._tiles_syncing = True
+        try:
+            self.flow.set_current_index(idx, animate=False)
+        finally:
+            self._tiles_syncing = False
 
     def _on_tile_activated(self, item):
         idx = item.data(Qt.UserRole)
@@ -1988,7 +2065,7 @@ class ProjectLibraryPage(QWidget):
         self.open_detail(k, auto_scan=True)
 
     def duplicate_project(self):
-        src = self.flow.current_project()
+        src = self._selected_project()
         if src is None:
             return
         import copy
@@ -2003,7 +2080,9 @@ class ProjectLibraryPage(QWidget):
         self.refresh(keep_index=False)
 
     def delete_project(self):
-        p = self.flow.current_project()
+        # v3.0.52：改取「当前视图里选中的项目」。旧版读 flow.current_project()，
+        # 平铺模式下点选项目不会同步给封面流，删掉的永远是封面流当前项。
+        p = self._selected_project()
         if p is None:
             return
         box = MessageBox("删除项目", "确定删除「%s」？\n（只删除库内记录，磁盘上的照片不受影响）"
@@ -2031,6 +2110,8 @@ class ProjectLibraryPage(QWidget):
             return
         proj = items[index]
         self._detail_index = self._find_index(proj)
+        # v3.0.52：记住进的是哪个项目（按 id），返回时用它把焦点定位回去
+        self._detail_pid = proj.get("id") or ""
         self.detail.load_project(proj, auto_scan=auto_scan)
         # v3.0.49：旧项目（还没有或丢了封面文件）进详情页时后台补一张
         if not pm.cover_file_valid(proj):
@@ -2047,14 +2128,19 @@ class ProjectLibraryPage(QWidget):
             pass
 
     def _leave_detail(self):
-        """回浏览页：恢复工具条并刷新列表。"""
+        """回浏览页：恢复工具条并刷新列表。
+
+        v3.0.52：把焦点恢复到**进详情页时那个项目**（按 id 定位）。旧版按索引
+        恢复，而默认排序是 modified 降序——详情页里只要保存过，项目就排到列表
+        最前，索引指向的已经不是刚进去的那个项目了。
+        """
         self.stack.setCurrentIndex(0)
         try:
             self.bar.show()
         except Exception:
             pass
         try:
-            self.refresh()
+            self.refresh(focus_pid=getattr(self, "_detail_pid", "") or None)
         except Exception:
             pass
 
@@ -2190,7 +2276,7 @@ class ProjectLibraryPage(QWidget):
         return ""
 
     def open_in_filter_page(self):
-        proj = self.flow.current_project()
+        proj = self._selected_project()
         app = self.app
         if proj is None or app is None:
             return
@@ -2205,7 +2291,7 @@ class ProjectLibraryPage(QWidget):
             traceback.print_exc()
 
     def open_in_stack_page(self):
-        proj = self.flow.current_project()
+        proj = self._selected_project()
         app = self.app
         if proj is None or app is None:
             return

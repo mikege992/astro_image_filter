@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.0.51**（堆栈引擎 `astro_stack.py` 至 v1.19.2） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.0.52**（堆栈引擎 `astro_stack.py` 至 v1.19.2） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -37,6 +37,20 @@ AIGC:
 ## 1. v3.x —— Qt（WinUI-Fluent）界面期
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
+
+### v3.0.52 — 2026-10-03 「库页焦点恢复 + 平铺模式删除命中选中项」
+
+用户报两条：① 进项目详情再返回，焦点跑掉、不是刚进去的项目；② 平铺模式下点「删除」，
+删掉的不是选中的项目。两条同根因：**平铺选中与封面流互不同步**，且**返回按索引而非 id 定位**。
+
+| # | 改动 | 落地 |
+|---|---|---|
+| 1 | 统一「当前选中」出口 | 新增 `_selected_index()` / `_selected_project()`：平铺视图以 `tiles` 当前行为准、封面流以 `flow` 当前项为准；删除 / 复制 / 在筛选页打开 / 在堆栈页打开 / 信息条五处入口全部改走它（旧版一律读 `flow.current_project()`） |
+| 2 | 平铺 ↔ 封面流双向同步 | `tiles.currentItemChanged` → `_on_tile_current_changed()` 回写 `flow.set_current_index()`；`_build_tiles(focus_index)` 重建后 `setCurrentRow` 补回选中；用 `_tiles_syncing` 守卫防信号回环 |
+| 3 | 返回按 id 恢复焦点 | `open_detail()` 记 `_detail_pid`，`_leave_detail()` 调 `refresh(focus_pid=...)`；`refresh()` 新增 `focus_pid` 参数按 id 在可见列表里定位。旧版按索引恢复，而默认排序是 modified 降序——详情页里一保存项目就排到最前，必然错位 |
+| 4 | 附带修正 | `_build_tiles()` 重建后恢复选中行（旧版 `clear()` 之后不恢复，返回 / 删除后平铺焦点一律掉回第一个） |
+
+护栏：`_selftest_3052_focus.py`（35/35），含反向断言（四个入口不再直接读 `flow.current_project()`）。
 
 ### v3.0.51 — 2026-10-02 「移除『指定段号』叠加策略与『段号』参数」
 

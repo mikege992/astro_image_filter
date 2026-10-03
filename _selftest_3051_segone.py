@@ -117,9 +117,21 @@ chk("27 执行层不分段改用末项判定（不再写死索引 3）",
     "pm.SEG_TEXTS[-1]" in s_run and "pm.SEG_TEXTS[3]" not in s_run)
 chk("28 3022 自检的索引已同步修复",
     "pm.SEG_TEXTS[3]" not in src("_selftest_3022_pipeline.py"))
-chk("29 project_lib_qt 版本号已升到 3.0.51",
-    '__version__ = "3.0.51"' in s_lib)
-chk("30 stack_page_qt 版本号已升到 3.0.51",
+# v3.0.52 起改为「不低于」式：后续版本继续升号不应把本护栏判红
+#（写死 3.0.51 时，v3.0.52 一提交这里就误报）
+def _lib_ver_ge(v):
+    for ln in s_lib.splitlines():
+        if ln.startswith("__version__"):
+            try:
+                cur = tuple(int(x) for x in ln.split('"')[1].split("."))
+            except Exception:
+                return False
+            return cur >= tuple(int(x) for x in v.split("."))
+    return False
+
+
+chk("29 project_lib_qt 版本号 ≥ 3.0.51", _lib_ver_ge("3.0.51"))
+chk("30 stack_page_qt 版本号 ≥ 3.0.51",
     '__version__ = "3.0.51"' in s_stack)
 
 print("")
