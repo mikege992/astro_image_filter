@@ -258,3 +258,17 @@
 - **CRLF**：HANDOFF_PROMPT.md / PRD.md / project_lib_qt.py / stack_page_qt.py
 - 字节级替换脚本：**raw 与 old/new 都归一成 LF 再匹配，输出时按探测到的原行尾还原**——
   否则 CRLF 文件整批 count=0（v3.0.51 第一次跑 9 条 FAIL 7 条）。
+
+### v3.0.52 库页焦点 + 平铺选中（2026-10-03）
+- 两条 bug **同根因**：① 平铺选中（QListWidget IconMode）**从不**同步给封面流；
+  ② 返回库页按**索引**恢复焦点，而默认排序 `_sort_key="modified"` 降序，
+  详情页里一保存项目就排到列表最前，索引必然错位。
+- 修法：新增统一出口 `_selected_index()` / `_selected_project()`（平铺取 tiles 当前行、
+  封面流取 flow 当前项）；`tiles.currentItemChanged` → `_on_tile_current_changed` 回写 flow，
+  `_build_tiles(focus_index)` 重建后 `setCurrentRow` 补回；`_tiles_syncing` 守卫防信号回环；
+  `open_detail` 记 `_detail_pid`，`_leave_detail` 调 `refresh(focus_pid=...)` 按 id 定位。
+- **新增「对当前项目」的操作时，务必用 `_selected_project()`，别再写 `flow.current_project()`**——
+  平铺模式下后者会指向用户没点的项目（删除/复制/打开类 bug 会重现）。
+- 护栏 `_selftest_3052_focus.py`（35/35）；回归 3026 30/30、3049 44/44、3047 18/18、3051 30/30、3022 44/44。
+- 版本断言教训：写死 `__version__ == "3.0.51"` 的护栏在下一版提交后必红，
+  一律改「不低于」式（本次改了 `_selftest_3051_segone.py` 第 29 条）。
