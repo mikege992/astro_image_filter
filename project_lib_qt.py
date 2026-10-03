@@ -13,6 +13,19 @@
 
 修订记录
 --------
+v3.0.56 2026-10-03  点击侧卡按距离翻到中间 + 单击不再打开详情：
+  1. 动画时长**按距离给**：新增 `ANIM_DUR_NEAR`(0.15) / `ANIM_DUR_FAR`(0.34)。
+     点击紧邻卡（环形距离 |d|<=1）用 0.15s——0.34s 太拖、不跟手；远处卡
+     （|d|>=2）仍用 0.34s，翻快了等于瞬移、看不清过程。滚轮 / 方向键 /
+     点空白区翻的是相邻一页，同样走 NEAR；
+  2. `set_current_index()` 新增可选参数 `dur`（None = 用 ANIM_DUR_FAR），
+     向后兼容，旧调用点无需改；
+  3. 单击**只负责翻页**：命中中卡时不再 `itemActivated`（已在中间，什么都不做），
+     打开详情改为**双击**（`mouseDoubleClickEvent` 成为唯一入口）——翻页时鼠标
+     常正好落在中卡上，单击进详情太容易误触；
+  4. 无动画切换分支（`animate=False`）补上 `_refresh_hover()`：双击会瞬时换人，
+     不重算 hover 会让淡蓝框串位（v3.0.55 引入的连带点）。
+
 v3.0.55 2026-10-03  淡蓝框只在鼠标悬停时显形（用户「滚动时中间项目四周会冒出淡蓝框」）：
   1. 根因就是 paintEvent 里的一行：`hot = (i == self._hover) or (ad < 0.5 and
      self._timer.isActive())` —— 第二项的 `_timer` 是翻页动画的 16ms 定时器，
@@ -613,7 +626,7 @@ import catalog as cat       # v3.0.50：天体分类自动判断（星表反查�
 # 注：catalog 也曾随「概览卡」一起下线（v3.0.30），v3.0.50 因信息行要自动判断
 # 天体分类重新引入——只用于 lookup_object 反查类型，不重建任何界面。
 
-__version__ = "3.0.55"
+__version__ = "3.0.56"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -682,6 +695,11 @@ COVER_H = 320          # 中间封面高
 COVER_SRC_W = pm.COVER_FILE_W     # 480
 COVER_SRC_H = pm.COVER_FILE_H     # 640
 COVER_FILE_QUALITY = 92   # v3.0.54：85 → 92（星空图暗部噪点 + 细星点，q85 块效应明显）
+# v3.0.56：翻页动画时长——**按距离给**。点击紧邻卡要「跟手」，0.34s 太拖；
+#   远处卡（|d|>=2）距离大，翻快了会瞬移、看不清过程，仍用原时长。
+#   滚轮 / 方向键 / 点空白区翻的是相邻一页，也走 ANIM_DUR_NEAR。
+ANIM_DUR_NEAR = 0.15
+ANIM_DUR_FAR = 0.34
 REFLECT_H = 90         # 倒影高度（v3.0.40 起只用于既有 minHeight 约定）
 # v3.0.40 经典 Cover Flow 版式：倒影更克制（60px），标题统一在一条基线上
 REFLECT_DRAW = 60      # 实际绘制的倒影高度（旧版 90 太张扬且连成暗片）
@@ -1306,7 +1324,12 @@ class CoverFlowView(QWidget):
         k = round((self._offset - i) / n)
         return float(i + k * n)
 
-    def set_current_index(self, i, animate=True):
+    def set_current_index(self, i, animate=True, dur=None):
+        """v3.0.56：`dur` 可指定本次动画时长（秒），None 即用默认 `ANIM_DUR_FAR`。
+
+        点击侧卡时按距离传 `ANIM_DUR_NEAR`(0.15) / `ANIM_DUR_FAR`(0.34)，
+        紧邻跟手、远处仍看得清过程。
+        """
         n = len(self._items)
         if n == 0:
             return
@@ -1315,12 +1338,14 @@ class CoverFlowView(QWidget):
             self._target = self._nearest(i)
             self._anim_from = self._offset
             self._anim_t0 = time.perf_counter()
-            self._anim_dur = 0.34
+            self._anim_dur = float(dur) if dur else ANIM_DUR_FAR
             if not self._timer.isActive():
                 self._timer.start()
         else:
             self._offset = i % n
             self._target = self._offset
+            # v3.0.56：无动画切换同样要按鼠标真实位置重算 hover（索引已换人）
+            self._refresh_hover()
             self.update()
             self.currentChanged.emit(self.current_index())
 
@@ -1688,13 +1713,17 @@ class CoverFlowView(QWidget):
         if dy == 0:
             return
         step = 1 if dy < 0 else -1
-        self.set_current_index(int(round(self._target)) + step)
+        # v3.0.56：一次只翻相邻一页 → 用短时长（跟手）
+        self.set_current_index(int(round(self._target)) + step,
+                               dur=ANIM_DUR_NEAR)
 
     def keyPressEvent(self, ev):
         if ev.key() == Qt.Key_Left:
-            self.set_current_index(int(round(self._target)) - 1)
+            self.set_current_index(int(round(self._target)) - 1,
+                                   dur=ANIM_DUR_NEAR)
         elif ev.key() == Qt.Key_Right:
-            self.set_current_index(int(round(self._target)) + 1)
+            self.set_current_index(int(round(self._target)) + 1,
+                                   dur=ANIM_DUR_NEAR)
         elif ev.key() in (Qt.Key_Return, Qt.Key_Enter):
             self.itemActivated.emit(self.current_index())
         else:
@@ -1703,10 +1732,19 @@ class CoverFlowView(QWidget):
     def mousePressEvent(self, ev):
         i = self._hit_test(ev.pos())
         if i >= 0:
-            if i == self.current_index():
-                self.itemActivated.emit(i)
-            else:
-                self.set_current_index(i)
+            # v3.0.56：单击**只负责翻页**（含中卡：已在中间就什么都不做），
+            #   打开详情改为**双击**（`mouseDoubleClickEvent`）——单击中卡直接进
+            #   详情页太容易误触（翻页时手指/鼠标常常正好落在中卡上）。
+            cur = self.current_index()
+            if i == cur:
+                return
+            # v3.0.56：动画时长按**环形距离**给——紧邻 0.15s（跟手），
+            #   远处 0.34s（距离大，翻快了等于瞬移、看不清过程）。
+            n = len(self._items)
+            d = abs(i - cur) if n else 0
+            d = min(d, n - d) if n else 0
+            self.set_current_index(
+                i, dur=(ANIM_DUR_NEAR if d <= 1 else ANIM_DUR_FAR))
             return
         # v3.0.15：点击封面流左 / 右空白区域 → 循环翻页（v3.0.17 起带动画）
         n = len(self._items)
@@ -1730,6 +1768,9 @@ class CoverFlowView(QWidget):
         self.set_current_index(self._offset + d, animate=True)
 
     def mouseDoubleClickEvent(self, ev):
+        # v3.0.56：双击是**唯一**的「打开详情」入口（单击已改为只翻页）。
+        #   先无动画把该卡切到中间（避免详情页打开的项目和眼前看到的不一致），
+        #   再发 itemActivated。
         i = self._hit_test(ev.pos())
         if i >= 0:
             self.set_current_index(i, animate=False)
