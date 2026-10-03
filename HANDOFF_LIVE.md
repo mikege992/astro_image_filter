@@ -17,18 +17,20 @@
 | v3.0.49 | 已提交 `bfe7333` | 封面缩略图落盘 + 绑定项目记录 |
 | v3.0.50 | 已提交 `24a0557` + 发布同步 `8b32bb8` | 库首页信息行四项改造 + GPU 条隐藏（信息行对话） |
 | v3.0.51 | 已提交 `c044ce4` | 移除「指定段号」策略 + 段号参数（段号移除对话） |
-| v3.0.52 | **空闲，下一可用** | 取号后立刻把本行改为「已占用（未提交）」并写明主题 |
-| 3.0.50 | gui 与 bat 当前值 | **v3.0.51 待同步**：`astro_filter_gui_qt.py` `__version__` 与 `启动_GUI.bat` 标题仍是 3.0.50；`stack_page_qt.py` / `project_lib_qt.py` 已升到 3.0.51（见 §4） |
+| v3.0.52 | 已提交 `72a2514` | 库页焦点恢复（返回按 id）+ 平铺删除命中选中项（焦点对话） |
+| v3.0.53 | **空闲，下一可用** | 取号后立刻把本行改为「已占用（未提交）」并写明主题 |
+| 3.0.50 | gui 与 bat 当前值 | **v3.0.52 待同步**：`astro_filter_gui_qt.py` `__version__` 与 `启动_GUI.bat` 标题仍是 3.0.50；`stack_page_qt.py` = 3.0.51、`project_lib_qt.py` = 3.0.52（见 §4） |
 
 > 取号口径：`max(最近 5 条 commit 里的最大号, 工作区已出现但未提交的号) + 1`。
 > 定完**立刻**写 `__version__` + 文件头修订记录 + commit，把号占死，再回来改本表。
 > `[文档]` / `[协作]` / `[发布]` 类改动**不占版本号**（本交接板自身即如此），
-> 当前下一可用号是 **v3.0.52**。
+> 当前下一可用号是 **v3.0.53**。
 
 ## 2 最近改动（倒序，最新的在上）
 
 | commit | 版本 | 一句话 | 影响文件 |
 |---|---|---|---|
+| `72a2514` | v3.0.52 | 库页焦点恢复（返回按 id）+ 平铺删除命中选中项：新增 `_selected_index()` / `_selected_project()` 统一出口，平铺选中双向同步封面流，`_build_tiles(focus_index)` 重建后恢复选中，`refresh(focus_pid=)` 按 id 定位；护栏 `_selftest_3052_focus.py`（35/35） | `project_lib_qt.py` `CHANGELOG.md` `_selftest_3052_focus.py` `_selftest_3051_segone.py` |
 | `c044ce4` | v3.0.51 | 移除「指定段号」叠加策略与段号参数：`SEG_TEXTS` 4→3 项、默认模板去 `seg_no`、堆栈页删 `SEG_ONE` / `segno_edit`、详情页删段号 SpinBox、旧项目自动回退；护栏 `_selftest_3051_segone.py`（30/30） | `project_model.py` `pipeline_runner.py` `stack_page_qt.py` `project_lib_qt.py` `PRD.md` `CHANGELOG.md` `_selftest_3022_pipeline.py` `_selftest_3051_segone.py` |
 | `8b32bb8` | —（发布同步，不占号） | gui/stack `__version__` 3.0.45 → **3.0.50**；`启动_GUI.bat` 7 处（4585B/135CRLF 指纹不变）；README / CHANGELOG（补 v3.0.48、v3.0.50 条目）/ AGENTS / HANDOFF_PROMPT 全部对齐；VERSION_GUARD PASS | `astro_filter_gui_qt.py` `stack_page_qt.py` `启动_GUI.bat` `README.md` `CHANGELOG.md` `AGENTS.md` `HANDOFF_PROMPT.md` `HANDOFF_LIVE.md` |
 | `ec69404` | — | 交接板收尾：v3.0.50 占号 / 改动行 / 公共符号报备 | `HANDOFF_LIVE.md` |
@@ -44,6 +46,7 @@
 
 | 日期 | 来自 | 内容 | 状态 |
 |---|---|---|---|
+| 2026-10-03 | 焦点对话 | ⚠️ **`project_lib_qt.py` 库页「当前项目」语义变更**：新增统一出口 `_selected_index()` / `_selected_project()`（平铺取 tiles 当前行、封面流取 flow 当前项，两边由 `_on_tile_current_changed` / `_build_tiles` 双向同步，守卫标志 `_tiles_syncing` 防回环）。**删除 / 复制 / 在筛选页打开 / 在堆栈页打开 / 信息条五处入口已全部改走它**——你若新增「对当前项目」的操作，**别再写 `self.flow.current_project()`**，平铺模式下它会指向用户没点的那个项目。另：`refresh()` 新增 `focus_pid` 参数、`_build_tiles()` 新增 `focus_index` 参数（都向后兼容，不传即旧行为）；`open_detail()` 会写 `self._detail_pid`，`_leave_detail()` 用它按 id 恢复焦点 | 待对方确认 |
 | 2026-10-02 | 段号移除对话 | ⚠️ **公共数据结构变更（务必看）**：`project_model.SEG_TEXTS` 由 4 项减为 **3 项**（删「指定段号」）。**索引含义全变了**——凡是写死 `SEG_TEXTS[2]`（原「指定段号」）或 `SEG_TEXTS[3]`（原「不分段」）的地方都要改；判定「不分段」请一律用 **`SEG_TEXTS[-1]`**。已同步修 `_selftest_3022_pipeline.py` 的 `SEG_TEXTS[3]` | 待对方确认 |
 | 2026-10-02 | 段号移除对话 | 界面层删除：`stack_page_qt.py` 删常量 `SEG_ONE` 与控件 `segno_edit`（`SEG_VALUES` 剩三项，`collect_config` 不再产出 `seg_no`）；`project_lib_qt.py` 详情页删段号 SpinBox 与 `pr["seg_no"]` 读写；`pipeline_runner.py` 不再读 `seg_no`。**`astro_stack.py` 引擎一行未改**（仍支持段号），只是 GUI 不再让用户指定；旧项目选过「指定段号」的由 `normalize_project()` 自动回退为「只堆最大段（推荐）」，已存 `seg_no` 字段不清理也不再读取 | 待对方确认 |
 | 2026-10-02 | 信息行对话 | **`project_model.py` 新增「堆栈结果信息文件」**：常量 `STACK_RESULT_NAME` / `STACK_RESULT_VERSION=1`；函数 `stack_result_path()` `frame_exposure_map()` `stack_integration_seconds()` `save_stack_result()`（.tmp + os.replace 原子写）`load_stack_result()`（mtime 缓存）`new_material_frames()`。**`pipeline_runner.py` 成功分支（`sig_done(ok=True)` 之前）新增 `pm.save_stack_result()` 落盘调用**，try 包裹、失败不影响处理结果。你若要动 pipeline_runner 的收尾逻辑，留意这 19 行（`git show 24a0557 -- pipeline_runner.py`） | 待对方确认 |
@@ -56,7 +59,7 @@
 ## 4 待办 / 待同步
 
 - [x] **发布同步已完成**（信息行对话，commit `8b32bb8`）：gui / stack `__version__` 3.0.45 → 3.0.50；`启动_GUI.bat` 7 处版本（字节仍 4585 / CRLF 135）；README「当前版本」与 CHANGELOG 覆盖范围对齐；CHANGELOG 补 v3.0.48、v3.0.50 两条；AGENTS §1 当前版本与各模块标注刷新；HANDOFF_PROMPT 版本行全刷新并去掉「发布同步未完成」字样。VERSION_GUARD PASS。
-- [ ] **v3.0.51 待同步**（段号移除对话，commit `c044ce4`）：`stack_page_qt.py` / `project_lib_qt.py` 的 `__version__` 已升到 **3.0.51**，但 `astro_filter_gui_qt.py` 与 `启动_GUI.bat` 标题仍是 **3.0.50**。按 §9-C3 **同一时刻只由一方做**，需用户指定执行方。
+- [ ] **v3.0.52 待同步**（焦点对话，commit `72a2514`）：`project_lib_qt.py` 的 `__version__` 已升到 **3.0.52**，但 `stack_page_qt.py` 是 3.0.51、`astro_filter_gui_qt.py` 与 `启动_GUI.bat` 仍是 **3.0.50**。按 §9-C3 **同一时刻只由一方做**，需用户指定执行方。
 - [ ] 改详情页（`ProjectDetailView`）时留意：旧项目首次打开会异步补封面，回写 `cover_file` 后 `_on_cover_file_ready` 会**重设 `_baseline`**；若删掉这段，`is_dirty()` 会误判为真并在返回时弹模态保存询问（自检 `_selftest_3026_detail.py` 会卡死）。
 
 ## 5 归档（已处理 / 过期）
