@@ -223,6 +223,7 @@ Get-ChildItem PRD.md,AGENTS.md,ARCHITECTURE.md,DEV_GUIDE.md,CHANGELOG.md,GOTCHAS
 | v2.x → v3.0.49 每个版本改了什么 | `CHANGELOG.md` |
 | 别的对话刚改了什么、版本号被谁占了、有哪些待同步项 | **`HANDOFF_LIVE.md`（开工第一份读，收尾必写，见 §9-C9）** |
 | 踩过的坑（现象 / 原因 / 解法） | `GOTCHAS.md` |
+| 新建文件该放哪、目录分区规则 | **`FILE_LAYOUT.md`**（v3.0.56 起，见 §9-C10） |
 | 面向用户的功能说明与 CLI 用法 | `README.md` |
 
 ---
@@ -236,7 +237,7 @@ Get-ChildItem PRD.md,AGENTS.md,ARCHITECTURE.md,DEV_GUIDE.md,CHANGELOG.md,GOTCHAS
 > **交接板 `HANDOFF_LIVE.md`（项目根目录）** 是本约定的落地载体：开工先读、收尾必写（C9），
 > 需要对方知道的共享模块变动写进它的 §3 报备区。**用它取代人工转述**。
 
-### 9.1 冲突规避铁律（C1~C9）
+### 9.1 冲突规避铁律（C1~C10）
 
 | 编号 | 规矩 | 具体做法 |
 |---|---|---|
@@ -248,6 +249,7 @@ Get-ChildItem PRD.md,AGENTS.md,ARCHITECTURE.md,DEV_GUIDE.md,CHANGELOG.md,GOTCHAS
 | **C6** | **新文件命名分区、不删别人的护栏** | 自检 `_selftest_<版本>_<主题>.py`、探针 `_probe_<主题>.py`、截图 `_shot_<主题>.png`；只增不改别人写的自检 |
 | **C7** | **共享模块改动先报备** | 改 `project_lib_qt.py` / `project_model.py` / `ui_metrics.py` 的**公共签名或数据结构**时，先告诉用户，由用户转述给另一对话 |
 | **C8** | **取版本号前双查**（2026-10-02 补） | 定版本号前必须 **`git log --oneline -5` 和 `git status` 各看一次**：对方**未提交的改动也占号**——v3.0.47 就是这么撞过来的（两个对话同时取 3.0.47）。取号下限 = 「最近 5 条 commit 里的最大号」与「工作区已出现但未提交的版本号」取大者，再 +1；定完立刻把 `__version__` 与修订记录写进去并 commit，把号占住 |
+| **C10** | **文件分区：临时产物不许进根目录**（2026-10-03 补） | ① **根目录只放**生产源码 `*.py`、协作入口与主文档 `*.md`、护栏自检 `_selftest_<版本>_<主题>.py`、启动脚本与 `requirements.txt`；② **截图一律进 `_shots/`**（一次性取证图，**不入仓**，`.gitignore` 已忽略，历史副本仍在旧 commit 里可回溯）；③ **一次性探针 / 截图脚本一律进 `_dev/`**（`_probe_*.py` / `_shot_*.py` / `_bench_*.py`）——目录内脚本已统一加「父目录入 `sys.path`」两行补丁，**在里面新建脚本必须照抄**，否则 `import project_lib_qt` 会失败；④ **禁止**在根目录新建 `_probe_*` / `_shot_*` / 裸 `*.png`；⑤ 别人写的 `_selftest_*` 护栏**不许删、不许移**（移动会断 `sys.path`，且并行对话可能正在跑它）；⑥ 完整分区表与决策流程见 **`FILE_LAYOUT.md`** |
 | **C9** | **交接板必读必写**（2026-10-02 补） | 开工**第一件事**读根目录 `HANDOFF_LIVE.md`（§1 版本号占用 / §2 最近改动 / §3 报备区 / §4 待办），**每轮收尾必回写**：补改动行、更新版本占用；改了 `project_lib_qt.py` / `project_model.py` / `ui_metrics.py` 的公共签名或数据结构就写 §3（C7 的落地方式）。**只追加、不删他人条目**，失效条目移到 §5 归档 |
 
 ### 9.2 git 速查（首个 commit：`3f714c2` 初始快照 v3.0.39）
@@ -259,6 +261,7 @@ git diff                        # 看具体差异
 git log --oneline -10           # 看双方改动历史（消息带 [UI]/[逻辑] 前缀）
 git log --oneline -5; git status  # 取版本号前双查（C8）：对方未提交的改动也占号
 cat HANDOFF_LIVE.md          # 开工第一份读（C9）：版本占用 + 最近改动 + 报备 + 待办
+cat FILE_LAYOUT.md           # 新建文件放哪（C10）：根目录 / _shots / _dev 分区规则
 git add -A; git commit -m "[UI] v3.0.xx 简述"
 git restore <file>              # 丢弃该文件未提交改动（谨慎，会连对方的改动一起丢）
 ```
