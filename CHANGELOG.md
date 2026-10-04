@@ -38,6 +38,63 @@ AIGC:
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
 
+### 画布模块 v0.8.0 — 2026-10-04 「阶段八 节点实现（一）：文件输入输出 / 裁剪 / 背景」
+
+（无限画布模块 `canvas_module/` 独立演进，版本号与主程序解耦；本次仍未接入主程序。）
+
+本阶段把「说明书」变成了「会干活的类」：每个节点一个文件、继承 `BaseNode`、
+实现 `to_siril_command()`、注册进 `NodeRegistry`。共落 **11 个节点类**
+（8 个可用 + 3 个占位），命令**全部按 siril-cli 1.4.4 实机实测语法**编写。
+
+**先说三处任务包原文与实机不符**（这是本阶段最重要的发现，实测逐条验证）：
+
+| 原文 | 实机 1.4.4 | 处理 |
+|---|---|---|
+| `subsky -polynomial=阶数` | ❌ `Unknown parameter`；正确写法是 **`subsky 阶数`**（阶数是位置参数） | 按 `subsky N` 实现 |
+| `crop x y w h` | ❌ 顺序错；正确写法是 **`crop 宽 高 x y`** | 按 `crop w h x y` 实现 |
+| `bg_neutralize` / `bgneutralize` | ❌ **命令不存在** | 改用 `subsky 1` 近似，并在名称与说明里**如实标注是近似** |
+| `subsky -rbf -smooth=...` | ❌ `-rbf` 实测报 `Unknown parameter`（命令行版未暴露 RBF） | RBF 节点标**占位不可拖** |
+
+| # | 改动 | 落地 |
+|---|---|---|
+| 1 | 节点父类 | 新增 `nodes/base.py` 的 `BaseNode`：类属性声明「叫什么 / 端口 / 参数」，方法 `spec()` 产出说明书、`to_siril_command(ctx)` 生成命令、`prepare(ctx)` 做本地准备、`process(ctx)` 做纯本地处理、`validate()` / `validate_params()` 参数自检。**说明书（`NodeSpec`）与实现（`BaseNode`）分离**：工具箱只读说明书不必实例化，引擎只调命令方法 |
+| 2 | 注册表收类 | `node_registry.py` 改为收**节点类**（原来是收规格）：`NODE_CLASSES` 一张表，自动产出全部规格。新增 `class_for()` / `instantiate()` / `node_classes()`。加节点 = 加一个文件 + 加一行，界面代码一行不改 |
+| 3 | 加载 FITS | `nodes/io/load_fits.py`：`load "路径"`；**把输入另存一份副本**作为本节点产物（绝不覆盖用户原图）；无路径时不生成命令，交给本地分支生成占位图，保证空画布也能跑通流程 |
+| 4 | 保存图像 | `nodes/io/save_image.py`：四种格式 `save` / `savetif` / `savejpg` / `savepng`。实测两处坑：**`savejpg` 的品质是 0~100 百分数**（给 0.9 报错）；`savetif`/`savejpg`/`savepng` **必须有文件名参数**。`save` 不能自带扩展名（否则 `out.fit.fit`） |
+| 5 | 基础裁剪 | `nodes/crop/basic_crop.py`：`crop 宽 高 x y`（**顺序与原文相反**，已在文件头写清当路标） |
+| 6 | 自动边缘裁剪 | `nodes/crop/auto_crop.py`：1.4.4 **没有 `autocrop`**，改用「本地逐行逐列统计亮度 → 找两端连续黑边 → 生成 `crop`」。只掐**两端**、中间偶然的暗行不算（从中间挖洞不是裁剪）；整条全黑则**不裁**；`保留边缘` 往回收几像素避免切到星光晕 |
+| 7 | 尺寸调整与对齐 | `nodes/crop/resize_align.py`：`resample` 实测**只吃"比例"一个参数**（`resample 200 200` 报错），所以「缩到指定像素」必须自己读尺寸换算成比例；「对齐到画幅」用**居中 `crop`** 而不是拉伸（插值假像在天文图上尤其明显） |
+| 8 | 多项式背景 | `nodes/background/polynomial_be.py`：`subsky 阶数`（阶数夹在 1~4——阶数太高会把星云当梯度一起扣掉）；`-dither` 实测**必须放在阶数之后**（`subsky -dither 2` 报错） |
+| 9 | RBF 背景 | `nodes/background/rbf_be.py`：**占位不可拖**。三选一里选了"不骗人"的那条——不生成必然报错的命令，也不偷偷降级成多项式却不说 |
+| 10 | SetiAstro 自动 DBE | `nodes/background/setiastro_dbe.py`：**占位不可拖**。`pyscript` 命令本身可用，但脚本分发、参数名约定、许可三件事未定，**参数名猜错会得到看不懂的报错**，所以整条路先不通 |
+| 11 | 手动采样点 DBE | `nodes/background/manual_dbe.py`：文本采点（`120,80` 一行一个，宽松解析、允许注释），至少 3 点才能拟合；把点表写进脚本注释便于复盘；采样点在本地校验、命令仍走 `subsky`（1.4.4 的 `subsky` 不收外部点表） |
+| 12 | MGC 多尺度梯度校正 | `nodes/background/mgc.py`：**占位不可拖**。1.4.4 无对应命令，第三方实现与调用方式未定 |
+| 13 | 背景中和 | `nodes/background/background_neutralize.py`：**方案 A**（用户确认）——用 `subsky 1` 近似，节点名与说明里**如实写清是近似**、不是 siril 原生 neutralization |
+| 14 | 引擎接口补齐 | `engine/workflow_engine.py` 新增三处（**这是本阶段发现的三个真 bug，不修则节点全部跑不通**）：① `_commands_for()` 按 `node_type` 从注册表**找回节点实现**（画布上的 `NodeItem` 只是个框、不带业务）；② `_prepare()` 在生成命令**之前**执行本地准备，两段式节点（自动裁剪）靠它才能算出裁剪框；③ `_with_load()` 统一补 `load` |
+| 15 | 每份脚本自己 load | **本阶段最关键的一条**：进程之间不共享内存，上一个节点 `load` 进来的图像在下一个进程里不存在。实测报 `command is only for a loaded single image`。修法是由引擎统一在每份脚本前补 `load "上游产物"`（节点已自己 load 过的不重复插） |
+| 16 | 产物路径报备 | `ctx.extra["output_path"]`：保存图像选 PNG 时写的是 `.png`，而引擎默认算的是 `.fit`；只看默认路径会把**一次成功的保存判成失败**，且下游拿到不存在的路径。现在引擎以节点报备为准，并把它作为下游的输入 |
+
+**验证**：新增 `_dev/_canvas_p8_check.py` **126/126**（注册表 44 + 命令生成 55 +
+参数自检 8 + 真机 siril 19）。
+真机部分在 siril **1.4.4** 上真跑：11 个节点各生成命令跑一遍全部通过、产物全部落盘；
+整条流程（加载 → 自动裁剪 → 多项式背景 → 保存）四种输出格式（FITS/PNG/JPG/TIFF）
+各跑一遍 **4/4 完成**且最终产物扩展名正确；越界裁剪能正确报失败（不假装成功）。
+回归：阶段一 27/27、二 37/37、三 65/65（含 7 项按新节点数更新）、四 49/49、
+五/六 64/64、七 103/103、`_selftest_3029_grid.py` 46/46。
+截图 `_shots/p8_nodes.png`（7 个新节点串联 + 参数控件）。
+
+**本阶段踩到的坑**
+- 每份 `.ssf` 跑在**独立的 siril 进程**里，图像不会跨进程保留。漏了 `load` 的
+  节点会报 `command is only for a loaded single image`，而且报错位置指向
+  `crop` / `subsky` 这些**真正无辜的命令**，最容易查错方向。
+- 「本地算 + 交给 siril 做」的节点如果写成 `process()`，引擎会以为它**不需要**
+  外部软件，于是**静默生成一条只有 `load` 的空脚本**——脚本跑"成功"、一个产物
+  都没有，属于最难查的一类 bug。正确钩子是 `prepare()`。这也回答了"为什么
+  要把算和做分成两个方法"。
+- `ParamSpec.clamp()` 会先把值夹进 `[minimum, maximum]`，所以 `int` 型参数设了
+  `minimum=1` 之后，`validate_params()` 永远看不到 0 —— 自检断言要挑**能真正
+  到达那条分支**的输入（例如 0.4 四舍五入到 0），否则写了一个永远为真的测试。
+
 ### 画布模块 v0.7.0 — 2026-10-04 「阶段七 执行引擎（框架）」
 
 （无限画布模块 `canvas_module/` 独立演进，版本号与主程序解耦；本次仍未接入主程序。

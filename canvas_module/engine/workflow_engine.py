@@ -28,6 +28,11 @@
 代价是多次进程启动；好处是单节点可重跑、日志按节点切分、出错点一目了然。
 对天文后期"一张图几秒到几分钟"的场景，启动开销可忽略。
 
+**由此推出的铁律：每份脚本必须自己 `load` 一次输入。**
+进程之间不共享内存，上一个节点 `load` 进来的图像在下一个进程里不存在
+（实测报 `command is only for a loaded single image`）。这件事由引擎在
+`_with_load()` 里统一补，节点作者不必每处都记着写 `load`。
+
 为什么引擎跑在**独立线程**
 --------------------------
 `siril` 处理一张图要几分钟，跑在主线程里整个界面会冻住。所以本引擎
@@ -53,6 +58,14 @@
 本阶段把第 3 条（本地处理）做成"打桩"——纯 numpy 生成/复制一张图，
 让整条流水线在**没有 siril** 的情况下也能跑通、状态也能变，
 从而验证拓扑排序与状态流转是对的。接真 siril 时只需给节点补上命令。
+
+阶段的推进（谁负责什么）
+------------------------
+    阶段七：本文件（框架）—— 拓扑排序、状态流转、命令从哪来；
+    阶段八：`nodes/` 下每个节点自己的 `to_siril_command()` ——
+            具体生成什么命令（`subsky 2`、`crop 200 120 30 40` …），
+            命令**全部按 siril 1.4.4 实机实测的语法**写。
+    阶段八之后本文件不再需要改动：加节点 = 往 `nodes/` 加一个类。
 
 与其它文件的关系
 ----------------
@@ -517,10 +530,17 @@ class WorkflowEngine(QObject):
     def _commands_for(self, ctx):
         """问节点要命令列表；返回空表示"不需要外部软件"。
 
-        三条来源，按优先级（见模块文档）：
-            1. 节点的 `build_commands(ctx)`；
-            2. 节点规格（`NodeSpec`）上的 `commands` 静态模板；
-            3. 都没有 → 返回 []（走本地处理）。
+        四条来源，按优先级：
+            1. 画布节点对象自己带的 `build_commands(ctx)`（最灵活）；
+            2. **注册表里这个 `node_type` 对应的节点类**（阶段八的主路径：
+               节点实现放在 `nodes/<分类>/xxx.py`，按 `node_type` 查表）；
+            3. 节点规格（`NodeSpec`）上的 `commands` 静态模板；
+            4. 都没有 → 返回 []（走本地处理）。
+
+        为什么第 2 条要新加：画布上的节点（`NodeItem`）只是**一个框**，
+        它不携带任何业务实现；真正的实现是 `nodes/` 下的 `BaseNode` 子类。
+        两边靠 `node_type` 这个字符串认亲——存盘里也只存这个字符串，
+        所以"重开工作流"和"运行时找命令"走的是同一条查表逻辑。
         """
         node = ctx.node
 
@@ -532,11 +552,85 @@ class WorkflowEngine(QObject):
                 cmds = fn()                 # 兼容不收参数的实现
             return list(cmds or [])
 
+        # ---- 按 node_type 从注册表找回节点实现 ----
+        impl = self._node_impl(ctx)
+        if impl is not None:
+            # **先跑本地准备、再问命令**（顺序不能反）
+            #
+            # 有些节点是"两段式"：先在本地算出一个中间结果，再把这个结果
+            # 交给 siril 执行。最典型的是「自动边缘裁剪」——要扫一遍像素
+            # 才能算出裁剪框，而扫描这件事 siril 脚本做不到（`findstar`
+            # 找的是星点不是黑边）。
+            #
+            # 引擎的责任就是把这两段按正确顺序串起来：`prepare()` 填进
+            # `ctx.extra`，`to_siril_command()` 再读它。反过来的话命令里
+            # 读不到任何东西，节点会**静默生成一条只有 load 的空脚本**
+            # （实测踩到：脚本跑"成功"但一个产物都没有，最难查的一类 bug）。
+            self._prepare(ctx, impl)
+
+            cmds = []
+            try:
+                cmds = impl.to_siril_command(ctx)
+            except TypeError:
+                cmds = impl.to_siril_command()      # 兼容不收参数的实现
+            except Exception as e:                  # noqa: BLE001
+                # 节点自己算命令时炸了 → 明确报出来，别静默当"不需要外部软件"
+                raise NodeFailed(key, "节点生成命令失败", repr(e))
+            if cmds:
+                return _with_load(list(cmds), ctx)
+            # 命令为空**不直接返回**：可能这个节点本来就是纯本地处理
+            # （比如占位节点），让它继续往下走到本地分支更合适。
+            ctx.extra["impl"] = impl
+
         spec = getattr(node, "spec", None) or getattr(node, "node_spec", None)
         tpl = getattr(spec, "commands", None) if spec is not None else None
         if not tpl:
             return []
-        return [_fill(t, ctx) for t in tpl]
+        return _with_load([_fill(t, ctx) for t in tpl], ctx)
+
+    @staticmethod
+    def _prepare(ctx, impl):
+        """执行节点的**本地准备**步骤（`prepare(ctx)`），填好 `ctx.extra`。
+
+        与 `process(ctx)` 的分工：
+            prepare   只算中间结果（裁剪框、缩放比、采样点表…），
+                      **不写产物文件**，结果放进 `ctx.extra` 给命令用。
+            process   真正产出一个文件（本地处理分支用）。
+
+        一个节点可以只有其中一个，也可以两个都要（例如「自动边缘裁剪」
+        只有 prepare，「保存图像」只有 process）。
+
+        准备步骤失败**不让整个节点失败**：算不出裁剪框时"原样传下去"
+        比"报错停下"对用户更友好（流程断了要重跑前面全部节点）。
+        错误信息挂在节点日志上，看得见、不致命。
+        """
+        fn = getattr(impl, "prepare", None)
+        if not callable(fn):
+            return
+        try:
+            fn(ctx)
+        except Exception as e:                      # noqa: BLE001
+            # 只记一行日志，不抛——见 docstring
+            try:
+                ctx.extra["_prepare_error"] = repr(e)
+            except Exception:                       # noqa: BLE001
+                pass
+
+    @staticmethod
+    def _node_impl(ctx):
+        """按画布节点的 `node_type` 找回节点实现实例（找不到返回 None）。
+
+        延迟 import：`nodes/` 会 import `engine.workflow_engine` 里的
+        `NodeContext`（`base.py` 的 `commands_preview` 用到），顶层 import
+        会形成循环。这里在调用时再导，代价可忽略（模块已被缓存）。
+        """
+        node = ctx.node
+        ntype = getattr(node, "node_type", "")
+        if not ntype:
+            return None
+        from ..nodes import node_registry as reg
+        impl = reg.instantiate(ntype)
+        return impl
 
     # ---------------- 外部软件分支 ---------------- #
     def _run_external(self, key, ctx, commands):
@@ -591,25 +685,55 @@ class WorkflowEngine(QObject):
 
         # 产物校验：脚本跑成功但文件没出现，说明脚本内容有问题，
         # 让它在这里失败，而不是等下游节点读不到文件时报一个莫名其妙的错。
-        if ctx.output and not os.path.exists(ctx.output):
+        #
+        # 找哪个文件：**先看节点报的路径**（`ctx.extra["output_path"]`），
+        # 再看引擎默认算出的 `ctx.output`。为什么不能只看后者——
+        # 「保存图像」选 PNG 时写的是 `n04_保存图像.png`，而引擎默认给的是
+        # `.fit`；只看默认路径会把一次成功的保存判成失败（实测踩到）。
+        want = ctx.extra.get("output_path") or ctx.output
+        if want and not os.path.exists(want):
             raise NodeFailed(key, "siril 报告成功，但输出文件没生成",
-                             "期望：%s\n脚本：%s" % (ctx.output, ctx.script))
+                             "期望：%s\n脚本：%s" % (want, ctx.script))
+        if want:
+            ctx.output = want            # 交给下游节点的是**真实存在**的路径
         return "siril 完成（%d 行输出）" % len(lines)
 
-    # ---------------- 本地分支（打桩） ---------------- #
+    # ---------------- 本地分支 ---------------- #
     def _run_local(self, key, ctx):
-        """不需要外部软件的节点。
+        """不需要外部软件的节点（或不调 siril 的那一步）。
 
-        **本阶段是打桩**：不写死任何图像算法，只把"有输入就复制、没输入就
-        造一张占位图"这一步做掉，目的是让整条流水线在**没装 siril** 的
-        机器上也能跑通、状态也能变，从而验证拓扑排序与状态流转是对的。
+        优先级：
+            1. **节点实现自己的 `process(ctx)`**（阶段八起的主路径）——
+               例如「自动边缘裁剪」要在本地扫一遍像素才能算出裁剪框，
+               「保存图像」在只有复制需求时不必起 siril；
+            2. 画布节点对象上的 `process(ctx)`（自定义节点的口子）；
+            3. 都没有 → 打桩：有输入就复制、没输入就造占位图。
 
-        接真实节点实现时，把这里换成"调用节点自己的 `process(ctx)` 方法"；
-        逻辑框架（异常处理、产物校验、状态通知）完全不用改。
+        第 3 条保留的意义：让**还没实现的节点**（以及占位节点）在流程里
+        原样把图传下去，而不是让整条链断掉。用户能看到"这个节点没做事，
+        但流程走通了"，而不是一片红。
         """
+        # 1) 注册表里的节点实现
+        impl = ctx.extra.get("impl") or self._node_impl(ctx)
+        fn = getattr(impl, "process", None) if impl is not None else None
+        if callable(fn):
+            try:
+                out = fn(ctx)
+            except NodeFailed:
+                raise
+            except Exception as e:                  # noqa: BLE001
+                raise NodeFailed(key, "节点本地处理失败", repr(e))
+            if isinstance(out, str) and out:
+                ctx.output = out
+            # 节点把产物写到了别的路径（例如「保存图像」按格式换扩展名）
+            produced = ctx.extra.get("output_path")
+            if isinstance(produced, str) and produced:
+                ctx.output = produced
+            return "本地处理完成"
+
+        # 2) 画布节点对象自己的实现（自定义节点用）
         fn = getattr(ctx.node, "process", None)
         if callable(fn):
-            # 节点自己有实现 → 交给它（将来的正常路径）
             out = fn(ctx)
             if isinstance(out, str) and out:
                 ctx.output = out
@@ -660,6 +784,46 @@ def _cmd_text(c):
         return ssf.make_command(c[0], *c[1:])
     except Exception:                               # noqa: BLE001
         return str(c)
+
+
+def _loads_image(commands):
+    """这串命令里有没有"把图像读进内存"的动作。
+
+    判断依据：出现 `load` 或 `pyscript`（脚本通常自己读图）。
+    用于避免重复插入 `load` —— 插两次不报错，但会白读一遍盘（大图上是秒级）。
+    """
+    for c in commands:
+        name = c[0] if not isinstance(c, str) else c.strip().split(" ")[0]
+        if str(name).strip().lower() in ("load", "pyscript", "convert", "link"):
+            return True
+    return False
+
+
+def _with_load(commands, ctx):
+    """在命令列表前面补一条 `load "上游产物"`。
+
+    **这一步为什么必须由引擎统一做**
+    --------------------------------
+    用户口径是"每个要调 siril 的节点单独生成一份脚本、单独执行一次"。
+    每份脚本跑在**各自独立的 siril 进程**里，上一次 `load` 进来的图像
+    在下一个进程里根本不存在——实测直接报：
+
+        Error in line 9 ('crop'): command is only for a loaded single image.
+
+    所以每个节点的脚本都必须自己先把输入读进来。把这件事放在引擎里
+    统一处理，而不是让 11 个节点各写一遍：
+    1. 节点作者不用记得"要加 load"（忘了就是必然失败，而且报错很难懂）；
+    2. 上游产物路径只有引擎知道（节点只给"我要做什么"）；
+    3. 顺序可以统一保证——`load` 永远在第一行、`cd` 之后。
+
+    节点自己已经 `load` 过（比如「加载 FITS」）就不重复插。
+    """
+    src = ctx.first_input()
+    if not src:
+        return commands
+    if _loads_image(commands):
+        return commands
+    return [("load", src)] + list(commands)
 
 
 def _fill(tpl, ctx):

@@ -3,18 +3,35 @@
 
 职责（只做一件事）
 ------------------
-登记全部 `NodeSpec`，并提供「按分类取 / 按名字搜 / 按类型查」三个出口。
+收集全部**节点类**（`BaseNode` 子类），把它们的 `spec()` 汇成一张表，
+并提供「按分类取 / 按名字搜 / 按类型查」三个出口。
 工具箱面板和画布场景都从这里取规格，**任何地方都不许硬编码节点清单**。
 
 为什么要有它
 ------------
 节点会越来越多（README 的目录结构里规划了 9 个分类）。如果工具箱、场景、
 存盘、执行各写一份节点表，加一个节点就要改四处、且必然漏掉一处。
-集中成一张表之后，加节点 = 在 `_build()` 里加一行。
+集中成一张表之后，加节点 = 在 `NODE_CLASSES` 里加一行。
 
-本阶段（阶段三）只登记 2 个真节点（加载 FITS / 保存图像），其余分类
-以 `placeholder=True` 占位——树的外形完整，但拖不动，避免用户拖出一个
-空壳节点后一脸困惑。后续阶段把 placeholder 逐条换成真规格即可。
+为什么收**类**而不是收**规格**
+-------------------------------
+规格（`NodeSpec`）是只读的说明书，而执行时需要节点自己生成命令
+（`to_siril_command()`）。收类的话两件事一次办完：
+
+    spec = SomeNode.spec()                 # 说明书（工具箱用）
+    cmds = SomeNode().to_siril_command(ctx) # 命令（引擎用）
+
+类在模块导入时就被解析（不需要实例化），所以工具箱依然**不用造对象**
+就能列出全部节点。
+
+加节点三步
+----------
+    1. 在 `nodes/<分类>/` 下新建一个 `.py`，写一个 `BaseNode` 子类；
+    2. 在下面 `NODE_CLASSES` 里 import 它并加进列表；
+    3. 完事——工具箱、画布、执行引擎都会自动认得它。
+
+占位节点（`placeholder = True`）照样登记：工具箱里标灰、拖不动，
+但能显示"这个功能在规划中"，比直接不存在更清楚。
 
 零 Qt 依赖：本模块可在无 QApplication 环境下导入（验证脚本依赖这点）。
 """
@@ -22,16 +39,54 @@
 from .base_node import (CAT_BG, CAT_CHANNEL, CAT_CROP, CAT_ENHANCE,
                         CAT_GRAXPERT, CAT_IO, CAT_STAR, CAT_STRETCH,
                         CATEGORIES, NodeSpec)
-from .specs_io import SPECS_IO
 
 # --------------------------------------------------------------------------- #
-# 占位分类：树里要显示，但不给真节点
+# 真节点（每个节点一个文件，见 nodes/<分类>/）
 # --------------------------------------------------------------------------- #
-# 每条写 (分类, 该类下预计的节点名列表)。名字只是"预告"，让用户知道这个
-# 分类将来干什么的；因为 placeholder=True，工具箱里会标灰且不可拖。
+# 文件输入输出
+from .io.load_fits import LoadFitsNode
+from .io.save_image import SaveImageNode
+# 裁剪与尺寸调整
+from .crop.basic_crop import BasicCropNode
+from .crop.auto_crop import AutoCropNode
+from .crop.resize_align import ResizeAlignNode
+# 背景与校准
+from .background.polynomial_be import PolynomialBENode
+from .background.rbf_be import RbfBENode
+from .background.setiastro_dbe import SetiAstroDBENode
+from .background.manual_dbe import ManualDBENode
+from .background.mgc import MGCNode
+from .background.background_neutralize import BackgroundNeutralizeNode
+
+# 全部节点类，**按工具箱里希望出现的顺序**排（同一分类内就是拖动顺序）
+NODE_CLASSES = [
+    # 文件输入输出（最常用，放最前）
+    LoadFitsNode,
+    SaveImageNode,
+    # 裁剪与尺寸调整
+    BasicCropNode,
+    AutoCropNode,
+    ResizeAlignNode,
+    # 背景与校准
+    PolynomialBENode,
+    RbfBENode,
+    SetiAstroDBENode,
+    ManualDBENode,
+    MGCNode,
+    BackgroundNeutralizeNode,
+]
+
+# 建类索引：node_type → 类（存盘后重开工作流时靠它找回实现）
+_BY_TYPE_CLS = {}
+for _cls in NODE_CLASSES:
+    _BY_TYPE_CLS[_cls.node_type] = _cls
+
+# --------------------------------------------------------------------------- #
+# 占位分类：分类下暂时还没有任何真节点时，给个占位撑住树的外形
+# --------------------------------------------------------------------------- #
+# 已经落了真节点的分类（裁剪 / 背景 / 文件输入输出）**不再需要**占位；
+# 剩下的分类（通道、拉伸、星点、增强、GraXpert）留给后续阶段。
 _PLACEHOLDER_PLAN = [
-    (CAT_CROP, ["裁剪画布", "缩放到指定尺寸", "旋转 / 翻转"]),
-    (CAT_BG, ["背景提取", "背景扣除", "平场校正"]),
     (CAT_CHANNEL, ["分离通道", "通道合成", "抽亮度"]),
     (CAT_STRETCH, ["自动拉伸", "直方图拉伸", "曲线调整"]),
     (CAT_STAR, ["星点检测", "星点去除", "星点回贴"]),
@@ -42,7 +97,7 @@ _PLACEHOLDER_PLAN = [
 
 def _build():
     """组装全部规格（真节点 + 占位）。返回 (全部规格列表, 真节点数)。"""
-    specs = list(SPECS_IO)
+    specs = [cls.spec() for cls in NODE_CLASSES]
     for cat, names in _PLACEHOLDER_PLAN:
         for nm in names:
             specs.append(NodeSpec(
@@ -91,6 +146,25 @@ def real_specs():
 def spec_for(node_type):
     """按 node_type 取规格；不存在返回 None（不抛异常）。"""
     return _BY_TYPE.get(node_type)
+
+
+def class_for(node_type):
+    """按 node_type 取**节点类**（执行时要用它的 `to_siril_command`）。
+
+    找不到返回 None（存盘里可能有已删除节点的记录，不能因此崩掉）。
+    """
+    return _BY_TYPE_CLS.get(node_type)
+
+
+def node_classes():
+    """全部真节点类（按登记顺序），供引擎 / 验证脚本遍历。"""
+    return list(NODE_CLASSES)
+
+
+def instantiate(node_type):
+    """按 node_type 造一个节点实例；找不到返回 None。"""
+    cls = _BY_TYPE_CLS.get(node_type)
+    return cls() if cls is not None else None
 
 
 def categories(include_placeholder=True):
