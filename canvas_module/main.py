@@ -44,13 +44,15 @@ if _ROOT not in sys.path:
 import argparse                                                          # noqa: E402
 
 from PySide6.QtCore import Qt                                           # noqa: E402
-from PySide6.QtWidgets import QHBoxLayout, QWidget                        # noqa: E402
+from PySide6.QtWidgets import (QHBoxLayout, QVBoxLayout,                  # noqa: E402
+                               QWidget)
 
 from canvas_module.ui.canvas_view import CanvasView                      # noqa: E402
+from canvas_module.ui.run_bar import RunBar                              # noqa: E402
 from canvas_module.ui.toolbox_panel import ToolboxPanel                  # noqa: E402
 
 # 模块版本（与主程序版本号解耦：本模块独立演进，接入主程序时再统一）
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 
 
 class CanvasPage(QWidget):
@@ -62,25 +64,47 @@ class CanvasPage(QWidget):
     独立运行时由 `CanvasMainWindow` 包一层窗口。
     """
 
-    def __init__(self, parent=None, isolated_config=False):
+    def __init__(self, parent=None, isolated_config=False, siril_path=None):
         super().__init__(parent)
         self.setObjectName("canvasPage")
 
-        lay = QHBoxLayout(self)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(0)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        # 上半：工具箱（左）+ 画布（右）
+        top = QHBoxLayout()
+        top.setContentsMargins(0, 0, 0, 0)
+        top.setSpacing(0)
 
         # 左：工具箱（固定宽 240，不参与拉伸）
         self.toolbox = ToolboxPanel(self)
-        lay.addWidget(self.toolbox, 0)
+        top.addWidget(self.toolbox, 0)
 
         # 中：画布（吃掉剩余宽度）
         self.view = CanvasView(self)
-        lay.addWidget(self.view, 1)
+        top.addWidget(self.view, 1)
+        outer.addLayout(top, 1)
+
+        # 底座：执行控制条（运行 / 停止 / 进度 / 日志）
+        self.run_bar = RunBar(self)
+        outer.addWidget(self.run_bar, 0)
 
         # 工具箱 → 画布：拖拽出货的唯一连线。
         # 用信号而不是让工具箱直接持有画布，是为了两边可以各自单独测。
         self.toolbox.spec_dropped.connect(self.view.handle_spec_drop)
+
+        # 执行引擎（阶段七）：把画布上的节点排成 DAG 跑起来。
+        # 延迟导入 + 容错：引擎依赖未就绪时不该让整个页面打不开。
+        self.controller = None
+        try:
+            from canvas_module.engine import WorkflowController
+            self.controller = WorkflowController(
+                self.view.scene(), self, siril_path=siril_path)
+            self._wire_engine()
+        except Exception as e:                  # noqa: BLE001
+            self.run_bar.set_summary("执行引擎未就绪：%s" % e, "err")
+            self.run_bar.btn_run.setEnabled(False)
 
         # 记住隔离配置开关，后续阶段（TempManager / 配置读写）会用到；
         # 本阶段暂无落盘行为，只作为状态保留。
@@ -89,6 +113,65 @@ class CanvasPage(QWidget):
         # 阶段三起画布默认是空的——节点由用户从工具箱拖进来。
         # 这里只把视角对准原点，保证第一个拖进来的节点落在视野中央附近。
         self.view.center_on_origin()
+
+    # ---------------- 执行引擎接线 ---------------- #
+    def _wire_engine(self):
+        """把控制条与引擎的状态信号接起来。"""
+        ctl = self.controller
+        bar = self.run_bar
+        bar.run_requested.connect(self.run_workflow)
+        bar.stop_requested.connect(self.stop_workflow)
+        bar.set_summary("就绪（拖入节点后点「运行全流程」）")
+
+        # 引擎 → 控制条
+        ctl.engine.node_log.connect(bar.append_log)
+        ctl.engine.node_started.connect(
+            lambda key, name: bar.append_log("▶ %s" % name))
+        ctl.engine.progress.connect(bar.set_progress)
+        ctl.engine.finished.connect(self._on_engine_finished)
+        # 状态变化 → 刷节点颜色（颜色唯一出处是 node_item.STATUS_COLORS）
+        ctl.status.node_changed.connect(self._on_node_status)
+
+    def _on_node_status(self, key, state, message):
+        """引擎报状态 → 找到对应节点改颜色。"""
+        if self.controller is None:
+            return
+        node = self.controller.node_of(key)
+        if node is not None and hasattr(node, "set_status"):
+            node.set_status(state)
+
+    def _on_engine_finished(self, ok, summary):
+        """整轮结束：恢复按钮、给一句总结、自动展开日志（失败时）。"""
+        bar = self.run_bar
+        bar.set_running(False)
+        bar.set_summary(summary, "ok" if ok else "err")
+        if not ok and not bar.btn_log.isChecked():
+            bar.btn_log.setChecked(True)        # 失败时自动把日志摊开
+
+    # ---------------- 供主程序 / 界面调用 ---------------- #
+    def run_workflow(self):
+        """开始执行（控制条「运行全流程」）。"""
+        if self.controller is None:
+            self.run_bar.set_summary("执行引擎未就绪", "err")
+            return False
+        if self.controller.is_running():
+            return False
+        self.run_bar.clear_log()
+        self.run_bar.set_summary("执行中…")
+        self.run_bar.set_progress(0, 1)
+        self.controller.reset_nodes()           # 先把节点刷回灰
+        self.run_bar.set_running(True)
+        started = self.controller.run()
+        if not started:
+            self.run_bar.set_running(False)
+            self.run_bar.set_summary("上一轮还没结束", "err")
+        return started
+
+    def stop_workflow(self):
+        """请求停止（控制条「停止」）。"""
+        if self.controller is not None:
+            self.controller.cancel()
+            self.run_bar.set_summary("正在停止…")
 
     # ---------------- 供主程序调用 ---------------- #
     def on_page_enter(self):

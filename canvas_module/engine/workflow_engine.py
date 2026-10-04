@@ -1,0 +1,825 @@
+# -*- coding: utf-8 -*-
+"""执行引擎 —— 画布 → DAG → 拓扑排序 → 逐节点执行。
+
+职责（按用户给的五步）
+----------------------
+    1. 遍历节点和连线，生成 DAG；
+    2. 拓扑排序；
+    3. **每个调外部软件的节点单独生成一份 .ssf**（用户口径）；
+    4. `subprocess.Popen` 调 siril-cli；
+    5. 读 stdout 更新节点状态；失败就停止并把节点标红。
+
+**它不做**：不画界面、不生成缩略图、不定义每个节点的具体命令
+（命令由节点自己提供，见下）。
+
+执行粒度：为什么"每节点单独一个脚本"
+------------------------------------
+用户口径：**单个节点要调 siril 就单独生成一份脚本、单独执行一次**；
+"全流程打包"只负责把节点**串联**起来（决定先后顺序、把上一个的输出
+喂给下一个）。所以本引擎的主循环是：
+
+    for 节点 in 拓扑序:
+        解析输入（上一个节点的产物路径）
+        计算这一轮的参数
+        若该节点需要外部软件 → 生成 .ssf → 起进程 → 等它跑完
+        否则 → 纯本地处理（本阶段打桩）
+        产物落盘 → 记进"路径表"，供下游节点取用
+
+代价是多次进程启动；好处是单节点可重跑、日志按节点切分、出错点一目了然。
+对天文后期"一张图几秒到几分钟"的场景，启动开销可忽略。
+
+为什么引擎跑在**独立线程**
+--------------------------
+`siril` 处理一张图要几分钟，跑在主线程里整个界面会冻住。所以本引擎
+提供 `Thread` 包装（`run_async`）：引擎自己在工作线程里跑，
+节点状态变更通过 Qt 信号（`status_monitor`）回到主线程刷界面。
+
+节点的命令从哪来
+----------------
+本阶段（阶段七·框架）**不写死任何 siril 命令**。引擎按下面的顺序找命令：
+
+    1. 节点对象上的 `build_commands(ctx)` 方法（最灵活，将来节点实现走这条）；
+    2. 节点规格 `NodeSpec.commands` 属性（静态命令模板，支持占位符）；
+    3. 都没有 → 该节点**不需要外部软件**，走本地处理分支。
+
+占位符（第 2 条用）：
+    {in}      第一个输入路径
+    {in0} {in1} ...   按序号的输入路径
+    {out}     本节点的输出路径
+    {work}    过程目录
+    {node}    节点标题
+参数值用 `{p:参数名}` 取，例如 `{p:拉伸强度}`。
+
+本阶段把第 3 条（本地处理）做成"打桩"——纯 numpy 生成/复制一张图，
+让整条流水线在**没有 siril** 的情况下也能跑通、状态也能变，
+从而验证拓扑排序与状态流转是对的。接真 siril 时只需给节点补上命令。
+
+与其它文件的关系
+----------------
+- `engine/ssf_generator.py`  拼脚本；
+- `engine/siril_runner.py`   起进程、读输出、判定成败；
+- `engine/status_monitor.py` 记状态、发信号给界面；
+- `data/temp_manager.py`     分配过程文件路径；
+- `ui/canvas_scene.py`       提供节点与连线（本引擎的输入）。
+"""
+
+import os
+import threading
+import time
+
+from PySide6.QtCore import QObject, Signal
+
+from ..data import temp_manager as tm
+from . import siril_runner as sr
+from . import ssf_generator as ssf
+from .status_monitor import StatusMonitor
+
+
+# --------------------------------------------------------------------------- #
+# 异常
+# --------------------------------------------------------------------------- #
+class WorkflowError(Exception):
+    """流程无法开始（不是单个节点失败）。"""
+
+
+class CycleError(WorkflowError):
+    """图里有环，排不出执行顺序。"""
+
+
+class NodeFailed(Exception):
+    """某个节点执行失败（引擎会捕获它，标红、停止、跳过剩余）。"""
+
+    def __init__(self, key, message, detail=""):
+        super().__init__(message)
+        self.key = key
+        self.message = message
+        self.detail = detail
+
+
+# --------------------------------------------------------------------------- #
+# DAG
+# --------------------------------------------------------------------------- #
+class Graph(object):
+    """由画布上的节点与连线构建出的有向无环图。
+
+    为什么自己建一个类而不是直接在场景上算：
+    1. 引擎不该依赖 Qt 场景（将来命令行工具也要能跑）；
+    2. 建图时顺手把"连线是否合法、有没有环"检查完，
+       执行阶段就可以假设图是干净的。
+    """
+
+    def __init__(self):
+        self.nodes = []            # 节点顺序 = 拓扑序（build 后填充）
+        self.edges = {}            # key → [上游 key, ...]
+        self.node_of = {}          # key → 节点对象
+        self.index_of = {}         # key → 执行序号（从 1 开始）
+
+    # ---------------- 构建 ---------------- #
+    @classmethod
+    def from_scene(cls, scene, key_fn=None):
+        """从画布场景建图。
+
+        Args:
+            scene: `canvas_module.ui.canvas_scene.CanvasScene`。
+            key_fn: 可选，把节点对象映射成唯一 key；默认用
+                `node_type + "@" + 序号`（同类型多节点也不会撞）。
+
+        Returns:
+            `Graph`（已排好拓扑序，`nodes` 就是执行顺序）。
+
+        Raises:
+            WorkflowError: 画布上一个节点都没有。
+            CycleError: 存在环。
+        """
+        from ..graphics.connection_item import ConnectionItem
+        from ..graphics.node_item import NodeItem
+
+        node_items = [it for it in scene.items() if isinstance(it, NodeItem)]
+        if not node_items:
+            raise WorkflowError("画布上还没有节点，先拖几个进来再运行。")
+
+        # 按场景里的稳定顺序排一下，避免每次运行 key 都变
+        # （items() 的顺序与 z 值有关，节点一多就会飘）
+        node_items.sort(key=lambda n: (round(n.pos().y(), 1),
+                                       round(n.pos().x(), 1)))
+
+        g = cls()
+        for i, nd in enumerate(node_items):
+            k = key_fn(nd) if key_fn else "%s@%d" % (nd.node_type, i)
+            g.node_of[k] = nd
+            g.edges[k] = []
+
+        # 连线 → 边。只取"输出端口 → 输入端口"的连线；
+        # 分不清方向的连线一律忽略（`rule_check` 本来就拦了，这里是双保险）。
+        for it in scene.items():
+            if not isinstance(it, ConnectionItem):
+                continue
+            src = getattr(it, "src_port", None)
+            dst = getattr(it, "dst_port", None)
+            if src is None or dst is None:
+                continue
+            up_item = src.parentItem()
+            dn_item = dst.parentItem()
+            if up_item is dn_item:
+                continue
+            up = _key_of(g, up_item)
+            dn = _key_of(g, dn_item)
+            if up is None or dn is None:
+                continue
+            if up not in g.edges[dn]:
+                g.edges[dn].append(up)
+
+        g.nodes = g.topo_sort()
+        for i, k in enumerate(g.nodes):
+            g.index_of[k] = i + 1
+        return g
+
+    # ---------------- 拓扑排序 ---------------- #
+    def topo_sort(self):
+        """Kahn 算法排拓扑序。
+
+        为什么不用递归 DFS：节点一多（几百个）递归会爆栈，而画布上
+        节点数没有上限。Kahn 用一层循环就够，且天然能检出环。
+
+        Returns:
+            节点 key 列表（执行顺序）。
+
+        Raises:
+            CycleError: 有环（两者互相依赖）。
+        """
+        keys = list(self.edges.keys())
+        indeg = {k: len(self.edges[k]) for k in keys}
+        # 下游表：上游 → [下游...]
+        down = {k: [] for k in keys}
+        for k in keys:
+            for up in self.edges[k]:
+                if up in down:
+                    down[up].append(k)
+
+        # 入度为 0 的先来。同层按原顺序稳定输出（保证执行顺序可复现）
+        ready = [k for k in keys if indeg[k] == 0]
+        ready.sort(key=lambda k: self._ord(k))
+        out = []
+        while ready:
+            k = ready.pop(0)
+            out.append(k)
+            for d in down[k]:
+                indeg[d] -= 1
+                if indeg[d] == 0:
+                    ready.append(d)
+            ready.sort(key=lambda k: self._ord(k))
+
+        if len(out) != len(keys):
+            left = [k for k in keys if k not in set(out)]
+            names = "、".join(_name_of(self.node_of.get(k)) for k in left[:5])
+            raise CycleError("连线构成了环，无法确定执行顺序：%s" % names)
+        return out
+
+    def _ord(self, key):
+        """给 key 一个稳定的排序依据（建图时插入的先后）。"""
+        try:
+            return list(self.edges.keys()).index(key)
+        except ValueError:
+            return 0
+
+    # ---------------- 查询 ---------------- #
+    def upstreams(self, key):
+        """某个节点的直接上游。"""
+        return list(self.edges.get(key, ()))
+
+    def downstreams(self, key):
+        """某个节点的直接下游。"""
+        return [k for k, ups in self.edges.items() if key in ups]
+
+    def entries(self):
+        """`(key, 显示名)` 列表（按执行顺序），交给 StatusMonitor 初始化。"""
+        return [(k, _name_of(self.node_of.get(k))) for k in self.nodes]
+
+    def __len__(self):
+        return len(self.nodes)
+
+
+def _key_of(graph, item):
+    """反查一个 item 对应的 key（不在图里返回 None）。"""
+    for k, nd in graph.node_of.items():
+        if nd is item:
+            return k
+    return None
+
+
+def _name_of(node):
+    """取节点的显示名（拿不到就返回空串，绝不抛异常）。"""
+    if node is None:
+        return ""
+    return getattr(node, "node_name", "") or getattr(node, "title", "") or ""
+
+
+# --------------------------------------------------------------------------- #
+# 执行上下文
+# --------------------------------------------------------------------------- #
+class NodeContext(object):
+    """交给节点自己用的上下文（算命令、定位产物都靠它）。
+
+    Attributes:
+        index: 执行序号（1 开始）。
+        node: 画布节点对象。
+        name: 节点显示名。
+        params: 参数字典（节点对象里的当前值）。
+        inputs: 上游产物路径列表（按上游顺序）。
+        output: 本节点应该写出的路径。
+        work_dir: 过程文件目录。
+        script: 本节点的 .ssf 路径（需要外部软件时才有意义）。
+        extra: 自由槽位，节点可往里塞东西传给下游。
+    """
+
+    __slots__ = ("index", "node", "name", "params", "inputs", "output",
+                 "work_dir", "script", "extra", "engine")
+
+    def __init__(self, index, node, name, params, inputs, output, work_dir,
+                 script="", engine=None):
+        self.index = index
+        self.node = node
+        self.name = name
+        self.params = dict(params or {})
+        self.inputs = list(inputs or [])
+        self.output = output
+        self.work_dir = work_dir
+        self.script = script
+        self.extra = {}
+        self.engine = engine
+
+    def first_input(self):
+        """第一个输入路径（没有就返回空串）。"""
+        return self.inputs[0] if self.inputs else ""
+
+    def p(self, name, default=None):
+        """便捷取参数值。"""
+        return self.params.get(name, default)
+
+    def __repr__(self):
+        return "NodeContext(#%d %s, in=%d)" % (self.index, self.name,
+                                               len(self.inputs))
+
+
+# --------------------------------------------------------------------------- #
+# 引擎
+# --------------------------------------------------------------------------- #
+class WorkflowEngine(QObject):
+    """把画布上的流程图跑起来。
+
+    对外信号（都在主线程被接收，因为引擎跑在工作线程里发信号）：
+        started(int)                  流程开始（参数 = 节点总数）
+        node_started(str, str)        (key, 节点名)
+        node_log(str, str)            (key, 一行日志)
+        node_finished(str, bool, str) (key, 是否成功, 说明)
+        progress(int, int)            (已结束, 总数)
+        finished(bool, str)           (整体是否成功, 一句话总结)
+    """
+
+    started = Signal(int)
+    node_started = Signal(str, str)
+    node_log = Signal(str, str)
+    node_finished = Signal(str, bool, str)
+    progress = Signal(int, int)
+    finished = Signal(bool, str)
+
+    def __init__(self, parent=None, siril_path=None, process_dir=None):
+        """
+        Args:
+            siril_path: siril-cli 路径；None 表示走 `siril_runner.find_siril_cli()`
+                自动查找（含环境变量 / PATH / 常见安装位置）。
+            process_dir: 过程文件目录覆盖；None 表示按 `temp_manager` 的
+                口径（源图旁的 process_files/）。
+        """
+        super().__init__(parent)
+        self.siril_path = siril_path
+        self.process_dir_override = process_dir
+        self.status = StatusMonitor(self)
+        self._cancel = threading.Event()
+        self._thread = None
+        self._proc = None               # 当前子进程（取消时要杀它）
+        self._lock = threading.Lock()
+
+        # 状态变化 → 再广播一层（界面只连一个地方，不用连两个）
+        self.status.node_changed.connect(self._on_status_changed)
+        self.status.progress_changed.connect(self.progress)
+
+    # ---------------- 对外 ---------------- #
+    def is_running(self):
+        return self._thread is not None and self._thread.is_alive()
+
+    def cancel(self):
+        """请求取消：设标志 + 杀掉正在跑的 siril。"""
+        self._cancel.set()
+        with self._lock:
+            proc = self._proc
+        if proc is not None:
+            sr.terminate(proc)
+
+    def run_async(self, scene):
+        """在工作线程里跑整条流程（界面调这个，不会卡）。
+
+        Returns:
+            True 表示已启动；False 表示上一轮还没跑完。
+        """
+        if self.is_running():
+            return False
+        self._cancel.clear()
+        t = threading.Thread(target=self._thread_main, args=(scene,),
+                             name="workflow-engine", daemon=True)
+        self._thread = t
+        t.start()
+        return True
+
+    def run(self, scene):
+        """**同步**跑完整条流程（自检脚本 / 命令行工具用）。
+
+        Returns:
+            `(是否成功, 一句话总结)`
+        """
+        return self._thread_main(scene)
+
+    # ---------------- 主流程（工作线程） ---------------- #
+    def _thread_main(self, scene):
+        t0 = time.time()
+        try:
+            graph = Graph.from_scene(scene)
+        except WorkflowError as e:
+            self.finished.emit(False, str(e))
+            return False, str(e)
+
+        total = len(graph)
+        self.status.reset(graph.entries())
+        self.status.begin()
+        self.started.emit(total)
+
+        # 产物路径表：key → 这个节点写出的文件路径（下游据它取输入）
+        produced = {}
+        # 本阶段"源路径"从哪来：图里最上游、且自己有文件属性的节点。
+        # 目前两个真节点都没有文件选择控件，所以为 None，
+        # temp_manager 会兜底到配置目录下的 process_files/。
+        src_hint = self._guess_source(scene)
+
+        ok = True
+        msg = ""
+        failed_key = None
+        try:
+            for key in graph.nodes:
+                if self._cancel.is_set():
+                    ok = False
+                    msg = "已取消"
+                    failed_key = key
+                    break
+                ctx = self._make_context(graph, key, produced, src_hint)
+                node_ok, why = self._run_node(key, ctx, src_hint)
+                if not node_ok:
+                    ok = False
+                    msg = why
+                    failed_key = key
+                    break
+                if ctx.output:
+                    produced[key] = ctx.output
+        except Exception as e:                      # noqa: BLE001
+            # 引擎自身的意外错误也必须让界面看到，不能静默死在后台线程
+            ok = False
+            msg = "引擎内部错误：%s" % e
+        finally:
+            if not ok and failed_key is not None:
+                self.status.skip_remaining(failed_key)
+            self.status.end(ok)
+
+        elapsed = time.time() - t0
+        summary = "%s（用时 %.1f 秒）" % (msg or self.status.summary_text(),
+                                        elapsed)
+        self.finished.emit(ok, summary)
+        return ok, summary
+
+    def _guess_source(self, scene):
+        """猜源图路径（用于定位 process_files/ 该建在哪）。
+
+        当前阶段两个真节点都还没有"选文件"控件，所以这里返回 None，
+        `temp_manager` 会兜底到配置目录。将来节点支持选文件后，
+        从节点参数里读即可（例如 `params()["文件"]`）。
+        """
+        try:
+            for it in scene.items():
+                p = getattr(it, "params", None)
+                if callable(p):
+                    for v in (p() or {}).values():
+                        if isinstance(v, str) and os.path.exists(v):
+                            return v
+        except Exception:                           # noqa: BLE001
+            pass
+        return None
+
+    def _make_context(self, graph, key, produced, src_hint):
+        """给一个节点装配执行上下文。"""
+        node = graph.node_of.get(key)
+        idx = graph.index_of.get(key, 0)
+        name = _name_of(node)
+        ups = graph.upstreams(key)
+        inputs = [produced.get(u, "") for u in ups]
+        inputs = [p for p in inputs if p]
+
+        work = tm.process_dir(src_hint, override=self.process_dir_override)
+        out = tm.node_output_path(src_hint, idx, name, ext=".fit",
+                                  override=self.process_dir_override)
+        script = tm.script_path(src_hint, idx, name,
+                                override=self.process_dir_override)
+        params = {}
+        try:
+            pf = getattr(node, "params", None)
+            if callable(pf):
+                params = pf() or {}
+        except Exception:                           # noqa: BLE001
+            params = {}
+        return NodeContext(idx, node, name, params, inputs, out, work,
+                           script=script, engine=self)
+
+    def _run_node(self, key, ctx, src_hint):
+        """跑一个节点。返回 `(是否成功, 说明)`；内部负责状态与日志广播。"""
+        t0 = time.time()
+        self.status.mark_running(key, "执行中")
+        self.node_started.emit(key, ctx.name)
+        self.node_log.emit(key, "── #%d %s ──" % (ctx.index, ctx.name))
+        if ctx.inputs:
+            for p in ctx.inputs:
+                self.node_log.emit(key, "  输入：%s" % p)
+        else:
+            self.node_log.emit(key, "  输入：（上游无产物，按源图处理）")
+
+        try:
+            commands = self._commands_for(ctx)
+            if commands:
+                detail = self._run_external(key, ctx, commands)
+            else:
+                detail = self._run_local(key, ctx)
+        except NodeFailed as e:
+            el = time.time() - t0
+            self.status.mark_error(key, e.message, error=e.detail, elapsed=el)
+            self.node_finished.emit(key, False, e.message)
+            return False, e.message
+        except Exception as e:                      # noqa: BLE001
+            el = time.time() - t0
+            msg = "节点执行异常：%s" % e
+            self.status.mark_error(key, msg, error=repr(e), elapsed=el)
+            self.node_finished.emit(key, False, msg)
+            return False, msg
+
+        el = time.time() - t0
+        note = detail or ("已写出 %s" % os.path.basename(ctx.output))
+        self.status.mark_done(key, note, elapsed=el)
+        self.node_finished.emit(key, True, note)
+        self.node_log.emit(key, "  完成（%.1f 秒）%s" % (el, note))
+        return True, note
+
+    # ---------------- 命令来源 ---------------- #
+    def _commands_for(self, ctx):
+        """问节点要命令列表；返回空表示"不需要外部软件"。
+
+        三条来源，按优先级（见模块文档）：
+            1. 节点的 `build_commands(ctx)`；
+            2. 节点规格（`NodeSpec`）上的 `commands` 静态模板；
+            3. 都没有 → 返回 []（走本地处理）。
+        """
+        node = ctx.node
+
+        fn = getattr(node, "build_commands", None)
+        if callable(fn):
+            try:
+                cmds = fn(ctx)
+            except TypeError:
+                cmds = fn()                 # 兼容不收参数的实现
+            return list(cmds or [])
+
+        spec = getattr(node, "spec", None) or getattr(node, "node_spec", None)
+        tpl = getattr(spec, "commands", None) if spec is not None else None
+        if not tpl:
+            return []
+        return [_fill(t, ctx) for t in tpl]
+
+    # ---------------- 外部软件分支 ---------------- #
+    def _run_external(self, key, ctx, commands):
+        """生成 .ssf → 起 siril → 读输出 → 判定成败。"""
+        # 1) 拼脚本
+        header = ["节点 #%d %s" % (ctx.index, ctx.name),
+                  "输出：%s" % ctx.output]
+        try:
+            ssf.write(ctx.script, commands, work_dir=ctx.work_dir,
+                      header=header)
+        except ssf.SsfError as e:
+            raise NodeFailed(key, "生成脚本失败", str(e))
+
+        self.node_log.emit(key, "  脚本：%s" % ctx.script)
+        for c in commands:
+            self.node_log.emit(key, "    | " + _cmd_text(c))
+
+        # 2) 找 siril（没配置就明确失败，绝不假装成功）
+        try:
+            exe = sr.require_siril_cli(self.siril_path)
+        except sr.SirilNotFound as e:
+            raise NodeFailed(key, "找不到 siril-cli",
+                             str(e) + "\n脚本已生成，可手工执行："+ctx.script)
+
+        # 3) 起进程 + 逐行读输出
+        try:
+            proc = sr.popen(exe, ctx.script, cwd=ctx.work_dir)
+        except OSError as e:
+            raise NodeFailed(key, "启动 siril 失败", str(e))
+
+        with self._lock:
+            self._proc = proc
+        lines = []
+        try:
+            for line in sr.iter_lines(proc, cancel_event=self._cancel):
+                lines.append(line)
+                self.node_log.emit(key, "  " + line)
+                if self._cancel.is_set():
+                    sr.terminate(proc)
+                    raise NodeFailed(key, "已取消", "用户中止")
+            rc = proc.poll()
+            if rc is None:
+                rc = sr.terminate(proc)
+        finally:
+            with self._lock:
+                self._proc = None
+
+        result = sr.judge(rc, lines, script=ctx.script)
+        if not result.ok:
+            detail = "\n".join(result.error_lines() or result.tail(10))
+            raise NodeFailed(key, result.message, detail)
+
+        # 产物校验：脚本跑成功但文件没出现，说明脚本内容有问题，
+        # 让它在这里失败，而不是等下游节点读不到文件时报一个莫名其妙的错。
+        if ctx.output and not os.path.exists(ctx.output):
+            raise NodeFailed(key, "siril 报告成功，但输出文件没生成",
+                             "期望：%s\n脚本：%s" % (ctx.output, ctx.script))
+        return "siril 完成（%d 行输出）" % len(lines)
+
+    # ---------------- 本地分支（打桩） ---------------- #
+    def _run_local(self, key, ctx):
+        """不需要外部软件的节点。
+
+        **本阶段是打桩**：不写死任何图像算法，只把"有输入就复制、没输入就
+        造一张占位图"这一步做掉，目的是让整条流水线在**没装 siril** 的
+        机器上也能跑通、状态也能变，从而验证拓扑排序与状态流转是对的。
+
+        接真实节点实现时，把这里换成"调用节点自己的 `process(ctx)` 方法"；
+        逻辑框架（异常处理、产物校验、状态通知）完全不用改。
+        """
+        fn = getattr(ctx.node, "process", None)
+        if callable(fn):
+            # 节点自己有实现 → 交给它（将来的正常路径）
+            out = fn(ctx)
+            if isinstance(out, str) and out:
+                ctx.output = out
+            return "本地处理完成"
+
+        # ---- 打桩：复制输入 / 造占位图 ----
+        src = ctx.first_input()
+        if src and os.path.exists(src):
+            try:
+                import shutil
+                shutil.copyfile(src, ctx.output)
+                return "已复制上游产物"
+            except OSError as e:
+                raise NodeFailed(key, "写产物失败", str(e))
+
+        # 完全没输入（比如最上游的"加载 FITS"）→ 造一张占位 FITS
+        try:
+            _write_placeholder_fits(ctx.output)
+        except Exception as e:                      # noqa: BLE001
+            raise NodeFailed(key, "生成占位产物失败", repr(e))
+        return "已生成占位产物"
+
+    # ---------------- 状态转发 ---------------- #
+    def _on_status_changed(self, key, state, message):
+        """状态表变化 → 这里不额外做事，只留给子类/界面挂钩。
+
+        故意做成一层的意义：将来要在"状态变化时"加副作用（写执行报告、
+        播声音、发系统通知），改这一处就够，不用碰状态表。
+        """
+        # 预留给后续阶段：执行报告 / 通知。
+        return
+
+
+# --------------------------------------------------------------------------- #
+# 小工具
+# --------------------------------------------------------------------------- #
+def _name_of(node):
+    if node is None:
+        return ""
+    return getattr(node, "node_name", "") or ""
+
+
+def _cmd_text(c):
+    """把一条命令（字符串或元组）转成显示文本。"""
+    if isinstance(c, str):
+        return c
+    try:
+        return ssf.make_command(c[0], *c[1:])
+    except Exception:                               # noqa: BLE001
+        return str(c)
+
+
+def _fill(tpl, ctx):
+    """把命令模板里的占位符换成实际值。"""
+    s = str(tpl)
+    reps = {
+        "{work}": ctx.work_dir or "",
+        "{out}": ctx.output or "",
+        "{node}": ctx.name or "",
+        "{script}": ctx.script or "",
+    }
+    for i, p in enumerate(ctx.inputs):
+        reps["{in%d}" % i] = p
+    reps["{in}"] = ctx.first_input()
+    for k, v in reps.items():
+        s = s.replace(k, str(v))
+    # 参数占位 {p:名字}
+    for nm, val in (ctx.params or {}).items():
+        s = s.replace("{p:%s}" % nm, str(val))
+    return s
+
+
+def _write_placeholder_fits(path, width=64, height=64):
+    """写一张最小的占位 FITS（纯标准库，不依赖 astropy / numpy）。
+
+    为什么要有它：本阶段两个真节点都还没有真正的图像实现，但流程
+    必须能跑通、必须真的产生一个文件，否则"产物校验"这一步就永远
+    走不到，整条链路也就没被真正验证过。
+
+    FITS 的最小结构：2880 字节一张卡片的整数倍
+    --------
+        第 1 张卡：SIMPLE  = T
+        第 2 张卡：BITPIX  = 16 / 8 / -32
+        第 3 张卡：NAXIS   = 2
+        第 4 张卡：NAXIS1  = 宽
+        第 5 张卡：NAXIS2  = 高
+        … 其余卡片补空格，最后写 END 并对齐到 2880 的整数倍，再跟数据段。
+    """
+    w = int(width)
+    h = int(height)
+    cards = []
+
+    def card(key, value=None, comment=""):
+        """规范 FITS 卡片：8 字节关键字 + "= " + 值，共 80 字节。"""
+        if value is None:
+            s = "%-8s" % key
+        else:
+            s = "%-8s= %20s" % (key, value)
+        if comment:
+            s = s.ljust(30) + "/ " + comment
+        cards.append(s.ljust(80)[:80])
+
+    card("SIMPLE", "T", "conforms to FITS standard")
+    card("BITPIX", "16", "16-bit integers")
+    card("NAXIS", "2", "number of axes")
+    card("NAXIS1", str(w), "width")
+    card("NAXIS2", str(h), "height")
+    card("BZERO", "32768", "offset for unsigned 16-bit")
+    card("BSCALE", "1", "linear scale")
+    # 无值卡片（ORIGIN / COMMENT）：FITS 里关键字后直接跟文本，没有 "= 值"。
+    # 注意括号：`"..." % (元组) .ljust()` 会被解析成 `% ((元组).ljust())`，
+    # 必须先把格式化结果括起来再调 ljust。
+    cards.append(("%-8s  %s" % ("ORIGIN",
+                                "AstroImageFilter canvas placeholder")
+                  ).ljust(80)[:80])
+    cards.append(("%-8s  %s" % ("COMMENT",
+                                "generated by canvas workflow engine")
+                  ).ljust(80)[:80])
+    cards.append("END".ljust(80))
+
+    header = "".join(cards)
+    # 头部补到 2880 的整数倍
+    pad = (-len(header)) % 2880
+    header += " " * pad
+
+    # 数据段：中间亮、边缘暗的一个柔和渐变（用 16 位无符号存）
+    data = bytearray()
+    import struct
+    for y in range(h):
+        for x in range(w):
+            v = int(32768 + 8000 * ((x / max(1, w - 1)) - 0.5))
+            v = max(0, min(65535, v))
+            data += struct.pack("<H", v)
+    pad = (-len(data)) % 2880
+    data += b"\x00" * pad
+
+    d = os.path.dirname(os.path.abspath(path))
+    if d:
+        try:
+            os.makedirs(d, exist_ok=True)
+        except OSError:
+            pass
+    with open(path, "wb") as f:
+        f.write(header.encode("ascii"))
+        f.write(bytes(data))
+    return path
+
+
+# --------------------------------------------------------------------------- #
+# 便捷入口
+# --------------------------------------------------------------------------- #
+def run_scene(scene, siril_path=None, process_dir=None, on_log=None):
+    """同步跑一次（自检脚本用）。返回 `(是否成功, 总结)`。
+
+    Args:
+        on_log: `fn(key, line)` 可选回调（自检时打印日志）。
+    """
+    eng = WorkflowEngine(siril_path=siril_path, process_dir=process_dir)
+    if on_log is not None:
+        eng.node_log.connect(on_log)
+    return eng.run(scene)
+
+
+class WorkflowController(QObject):
+    """把「引擎 + 画布」粘起来的小控制器。
+
+    界面只需要：
+        ctl = WorkflowController(scene)
+        ctl.run()          # 开始
+        ctl.cancel()       # 停止
+    状态会通过 `status.node_changed` 发出来，界面自己连上去刷颜色。
+    """
+
+    def __init__(self, scene, parent=None, siril_path=None, process_dir=None):
+        super().__init__(parent)
+        self.scene = scene
+        self.engine = WorkflowEngine(self, siril_path=siril_path,
+                                     process_dir=process_dir)
+
+    @property
+    def status(self):
+        return self.engine.status
+
+    def run(self):
+        """开始执行。返回 False 表示已经在跑了。"""
+        return self.engine.run_async(self.scene)
+
+    def cancel(self):
+        self.engine.cancel()
+
+    def is_running(self):
+        return self.engine.is_running()
+
+    def reset_nodes(self):
+        """把所有节点状态刷回灰（开始新一轮前调用）。"""
+        graph = None
+        try:
+            graph = Graph.from_scene(self.scene)
+        except WorkflowError:
+            graph = None
+        if graph is None:
+            return
+        for nd in graph.node_of.values():
+            if hasattr(nd, "set_status"):
+                nd.set_status("idle")
+
+    def node_of(self, key):
+        """按 key 找回画布节点（key 里带序号，能唯一定位）。"""
+        try:
+            graph = Graph.from_scene(self.scene)
+        except WorkflowError:
+            return None
+        return graph.node_of.get(key)

@@ -17,6 +17,7 @@
    **用户的原始素材绝不能在这里被删**。
 """
 
+from . import temp_manager
 from . import thumbnail_cache
 
-__all__ = ["thumbnail_cache"]
+__all__ = ["thumbnail_cache", "temp_manager"]
