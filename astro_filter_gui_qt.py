@@ -19,6 +19,14 @@ AstroImageFilter GUI（Qt / WinUI-Fluent 版）—— 天文摄影照片识别�
 
 界面修订记录
 ------------
+v3.0.62 2026-10-04  同步版本标识（本页无逻辑改动）：「一键执行按帧组分别处理」
+                    落在 pipeline_runner.py（挑组 + 逐组堆栈 + 成品名带 _gN）与
+                    project_model.py（merge_stack_result 并入堆栈结果）。
+                    标题栏版本号取自本文件 __version__，已随发布同步为 3.0.62。
+v3.0.61 2026-10-04  同步版本标识（本页无逻辑改动）：帧组里混了多个拍摄指向时的
+                    「扫描进度条 + 扫完提醒 + 按坐标拆分」全部落在
+                    project_lib_qt.py（界面）与 project_model.py（数据层）。
+                    标题栏版本号取自本文件 __version__，已随发布同步为 3.0.61。
 v3.0.45 2026-10-02  自动处理消息卡三处修饰（用户截图反馈）：
   1. 删除「项目：×××」行——与摘要行「正在处理：×××」完全重复
      （用户：「第二行 项目：*** 多余了」），运行/空闲状态由摘要行承担；
@@ -423,7 +431,7 @@ from PySide6.QtWidgets import (
     QFrame, QSizePolicy, QAbstractSlider, QAbstractSpinBox, QComboBox, QLineEdit,
     QPlainTextEdit, QTextEdit, QTableWidgetItem, QHeaderView, QAbstractItemView,
     QScrollArea, QLabel, QMenu, QApplication, QStyledItemDelegate,
-    QGraphicsDropShadowEffect,
+    QGraphicsDropShadowEffect, QToolTip,
 )
 from qfluentwidgets import (
     FluentWindow, NavigationItemPosition, FluentIcon, Theme, setTheme,
@@ -436,7 +444,7 @@ from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
                        apply_splitter_style, make_scroll_theme_aware)
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
 
-__version__ = "3.0.57"
+__version__ = "3.0.63"
 
 # ---------------------------------------------------------------- #
 # 配置持久化（与 Tkinter 版同名同位置同结构，直接复用已有 config.json）
@@ -2984,6 +2992,30 @@ class MainWindow(FluentWindow):
         if app is not None:
             app.setPalette(pal)
         self.setPalette(pal)
+        # v3.0.58：原生悬停提示气泡统一深色。
+        # 此前各处零散用 setToolTip（裸 Qt 原生提示），在 Windows 上 QToolTip 的
+        # 底色由**系统主题**决定（实测 #ffffe1 淡黄），QApplication.setPalette 里
+        # 设的 ToolTipBase 并不会被它采纳——于是深色界面里到处弹淡黄/白色的框
+        # （v3.0.45 只把三处改成了 ToolTipFilter，治标不治本）。
+        # 这里用应用级 QToolTip 样式表一次性根治：所有 setToolTip 的控件都跟主题。
+        # 只设 QToolTip 这一个选择器，不碰任何 Fluent 控件，安全。
+        if app is not None:
+            try:
+                tip_bg = "#2b2b2b" if dark else "#fbfbfb"
+                tip_fg = "#e6e6e6" if dark else "#1a1a1a"
+                tip_bd = "#4e4e4e" if dark else "#c8c8c8"
+                rule = ("QToolTip{background-color:%s;color:%s;"
+                        "border:1px solid %s;border-radius:4px;"
+                        "padding:5px 8px;}" % (tip_bg, tip_fg, tip_bd))
+                # 幂等：apply_theme 可能被多次调用，先摘掉旧规则再挂新的，
+                # 否则样式表里会逐次堆积同样的 QToolTip 段（实测重复 3 次）。
+                old = app.styleSheet() or ""
+                keep = "".join(
+                    seg + "}" for seg in old.split("}")
+                    if seg.strip() and "QToolTip{" not in seg)
+                app.setStyleSheet(keep + rule)
+            except Exception:
+                traceback.print_exc()
         # v3.0.41：顶层窗口开启「自动填充背景」。
         # Qt 的顶层窗口默认**不**用 QPalette.Window 绘制自身（调色板只被子控件
         # 继承），于是 showMaximized() 之后、子控件完成 polish / 布局之前，露出

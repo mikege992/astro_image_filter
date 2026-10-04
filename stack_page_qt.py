@@ -5,6 +5,10 @@
 
 修订记录
 --------
+v3.0.62 (2026-10-04)  同步版本标识（本页无逻辑改动）：「一键执行按帧组分别处理」
+  落在 pipeline_runner.py 与 project_model.py。
+v3.0.61 (2026-10-04)  同步版本标识（本页无逻辑改动）：帧组多指向的扫描进度 /
+  提醒 / 按坐标拆分落在 project_lib_qt.py 与 project_model.py。
 v3.0.0 (2026-09-26)
   1. 由 Tkinter 版 stack_page.py v2.12.0 迁移为 PySide6 + qfluentwidgets 实现，
      界面按 WinUI(Fluent) 风格重置（卡片式分组、圆角控件、跟随主题的浅色/暗色）。
@@ -54,17 +58,17 @@ v3.0.57 (2026-10-03)  新建项目默认分段策略同步为「不分段：全�
   2. 只改**默认值**——用户手选过的仍由 config.json 的 stack 节回填，
      旧配置不受影响。
 
-v3.0.51 (2026-10-02)  移除「指定段号」叠加策略与「段号」参数（用户：「分段策略
-  里面有个指定段号策略，删除不要了，相应的段号参数也不要了」）：
-  1. 删掉 `SEG_ONE` 常量并从 `SEG_VALUES` 移除，下拉只剩 只堆最大段（推荐）/
-     逐段全部输出 / 不分段：全部帧一起叠加；
-  2. 左栏「段号」输入框 `segno_edit` 整行删除，`_sync_seg_state()` 里对应的
-     enable 联动一并去掉（只留「交集门限」的联动）；
-  3. `_build_params()` 删掉 `elif seg == SEG_ONE` 分支——非「不分段」时
-     `seg_index` 一律 0，段由引擎自行决定；
-  4. `collect_config()` 不再产出 `seg_no` 键、`apply_config()` 不再回填它
-     （旧 config.json 里残留的 `seg_no` 无害，只是不再被读取）。
-
+v3.0.51 (2026-10-02)  移除「指定段号」叠加策略与「段号」参数（用户：「分段策略
+  里面有个指定段号策略，删除不要了，相应的段号参数也不要了」）：
+  1. 删掉 `SEG_ONE` 常量并从 `SEG_VALUES` 移除，下拉只剩 只堆最大段（推荐）/
+     逐段全部输出 / 不分段：全部帧一起叠加；
+  2. 左栏「段号」输入框 `segno_edit` 整行删除，`_sync_seg_state()` 里对应的
+     enable 联动一并去掉（只留「交集门限」的联动）；
+  3. `_build_params()` 删掉 `elif seg == SEG_ONE` 分支——非「不分段」时
+     `seg_index` 一律 0，段由引擎自行决定；
+  4. `collect_config()` 不再产出 `seg_no` 键、`apply_config()` 不再回填它
+     （旧 config.json 里残留的 `seg_no` 无害，只是不再被读取）。
+
 v3.0.45 (2026-10-02)  同步版本标识（本页无逻辑改动）：自动处理消息卡三处修饰
   （删「项目：」重复行 / 停止按钮紧凑化 / 图标提示框改 ToolTipFilter），见
   astro_filter_gui_qt.py 的 v3.0.45 条目。
@@ -324,7 +328,7 @@ try:
 except Exception:
     af = None
 
-__version__ = "3.0.57"
+__version__ = "3.0.63"
 
 EXTS = tuple(getattr(af, "SUPPORTED_EXTS", (
     ".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng", ".orf",

@@ -13,6 +13,44 @@
 
 修订记录
 --------
+v3.0.63 2026-10-04  修「按天区重组」按钮点了没反应：
+  1. 用户实测 IC 4996：扫完弹窗提示有 2 片天区，点「按天区重组」毫无反应。
+     根因是 `_check_pointing_split` 里多写了一句 `box.yesButton.clicked.disconnect()`
+     —— qfluentwidgets 的 MessageBox 靠 yesButton 的 clicked 连到 accept()，断开后
+     点按钮**不关窗、exec() 不返回**（看着像没反应）；而点「暂不处理」/× 关闭时
+     exec() 返回 0，`if ok` 为假，于是两条路都不触发重组。
+     改为与「删除项目」一致的 `if box.exec(): self._split_in_project()`（不再断信号）。
+  2. 顺手修 `_split_on_disk` 里重复的 `if not box.exec(): return`（连写两遍，
+     多弹一次窗）。
+
+v3.0.62 2026-10-04  按天区重组成 N 大组 + 一键执行按帧组分别处理（拆分后两片各出
+  一张成品）：
+  1. 用户追问「拆分后一键自动怎么走」+「为什么是 29 组不是 2 大组」—— 两处都补：
+     a) `pipeline_runner.stackable_groups` + `run()` 多组分支：一键执行改为**逐组
+        筛/对齐/堆栈各出一张成品**，成品名带 `_g<N>`；单组 / 未扫描仍走整目录；
+     b) `pm.split_sessions_by_pointing` 由「逐组内部分裂」改为**跨组全量重组** ——
+        同一片天区的帧合成一个大组（IC 4996：15 组 849 帧 → 2 组 464+385）；
+  2. 弹窗按钮「在项目里拆分」→「**按天区重组**」，提示语改「N 组 → M 片天区」；
+     `_split_in_project` 的 InfoBar 同步改文案，并去掉已失效的「拆出 N 个新分组」算法；
+  3. 跨文件夹的组：`dir` 显示「xx 等 N 个文件夹」（不做相对化），右键「打开文件夹」
+     改用新字段 `open_dir`（第一个真实文件夹）。
+  4. 本页其余无逻辑改动（主要落在 pipeline_runner.py / project_model.py）。
+
+v3.0.61 2026-10-04  帧组混了多个拍摄指向：扫描时显进度 + 扫完提醒 + 按坐标拆分：
+  1. 用户报「同一帧组里其实是两片天区（同名字、同 OBJECT、只坐标差 2°），分不开」。
+     数据层加指向检测（见 project_model v3.0.61 注释），界面本轮接上：
+  2. **扫描不再静默**：`scan_frames` 加 `on_progress(n,name)` 回调、`_ScanWorker`
+     加 `progress` 信号；「扫描」按钮右边加进度条 `scan_bar` + `scan_hint`
+     （「扫描中…」→「已读 N 帧」），`_scan_begin` / `_scan_end` 控制显隐；
+  3. **扫完提醒**：`_on_scan_done` 尾部 `QTimer.singleShot(300, _check_pointing_split)`
+     —— 遍历帧组，凡 `detect_pointing_split` 报多片天区就弹 MessageBox，
+     逐组列「帧数 → 几片 / 每片帧数 / 最大位移占视场百分比 / 视场按帧头还是默认」；
+  4. **两个拆分方案**：弹窗「在项目里拆分」→ `_split_in_project()`（不动硬盘）；
+     帧组树右键「按坐标拆分到文件夹（N 片天区）」→ `_split_on_disk()`
+     （**仅**多指向组才出现该菜单，移动前二次确认）。拆分后重刷统计与继承摘要；
+  5. 进度条按 v3.0.30 铁律写死深色（槽 #3a3a3a / 进度 #60cdff），不走
+     isDarkTheme 分支，也不覆盖 qfluentwidgets 的其它控件样式。
+
 v3.0.57 2026-10-03  新建项目默认「不分段」+ 暗平自动判断 + 校准段折叠：
   1. **默认分段策略改「不分段：全部帧一起叠加」**：详情页下拉默认值与回填兜底
      都由 SEG_TEXTS[0] 改 SEG_TEXTS[-1]（数据层默认值同步改，见 project_model）；
@@ -86,13 +124,13 @@ v3.0.52 2026-10-03  库页焦点与选中修正（用户报两条）：
      删除 / 复制 / 在筛选页打开 / 在堆栈页打开 / 信息条全部改走该出口；
   3. 附带：`_build_tiles()` 重建后恢复选中行（旧版 clear() 后焦点掉回第一个）。
 
-v3.0.51 2026-10-02  移除「指定段号」策略与「段号」参数（用户点名删除）：
-  1. 处理卡「堆栈参数」段：删掉「段号」SpinBox，该行只留「分段策略」——
-     FormGrid 的末字段会自动横跨整卡宽度，无需补位；
-  2. 载入项目时不再回填 `seg_no`，保存时不再写 `pr["seg_no"]`；
-  3. 下拉选项随 `pm.SEG_TEXTS` 自动变为三项；旧项目选过「指定段号」的，
-     由数据层 `normalize_project()` 自动回退为「只堆最大段（推荐）」。
-
+v3.0.51 2026-10-02  移除「指定段号」策略与「段号」参数（用户点名删除）：
+  1. 处理卡「堆栈参数」段：删掉「段号」SpinBox，该行只留「分段策略」——
+     FormGrid 的末字段会自动横跨整卡宽度，无需补位；
+  2. 载入项目时不再回填 `seg_no`，保存时不再写 `pr["seg_no"]`；
+  3. 下拉选项随 `pm.SEG_TEXTS` 自动变为三项；旧项目选过「指定段号」的，
+     由数据层 `normalize_project()` 自动回退为「只堆最大段（推荐）」。
+
 v3.0.49 2026-10-02  封面缩略图**落盘 + 绑定项目**（用户六条需求，AskUserQuestion 定案：
   配置目录 project_covers / 文件名=项目名(清洗非法字符,重名加序号) / JPG 240×320 q85 /
   新建+换封面+旧项目补齐）：
@@ -607,6 +645,8 @@ import hashlib
 import json
 import math
 import os
+import subprocess
+import sys
 import time
 import traceback
 import weakref
@@ -623,7 +663,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
                                QLabel, QStackedWidget, QAbstractItemView,
                                QHeaderView, QTableWidgetItem, QSplitter,
                                QTreeWidget, QTreeWidgetItem, QListWidget,
-                               QListWidgetItem, QDialog)
+                               QListWidgetItem, QDialog, QProgressBar)
 from qfluentwidgets import (CardWidget, StrongBodyLabel, BodyLabel, CaptionLabel,
                             ComboBox, LineEdit, SpinBox, DoubleSpinBox,
                             SwitchButton, PushButton, PrimaryPushButton,
@@ -641,7 +681,7 @@ import catalog as cat       # v3.0.50：天体分类自动判断（星表反查�
 # 注：catalog 也曾随「概览卡」一起下线（v3.0.30），v3.0.50 因信息行要自动判断
 # 天体分类重新引入——只用于 lookup_object 反查类型，不重建任何界面。
 
-__version__ = "3.0.57"
+__version__ = "3.0.63"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -649,17 +689,27 @@ FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
 
 
 class _ScanWorker(QThread):
-    """帧组扫描后台线程：包一层 pm.scan_frames，避免大目录卡界面（v3.0.14）。"""
+    """帧组扫描后台线程：包一层 pm.scan_frames，避免大目录卡界面（v3.0.14）。
+
+    v3.0.61：加进度信号——扫描时界面显示进度条，不再「静默扫描」。
+    `progress(已看帧数, 当前文件)` 由 pm.scan_frames 的 on_progress 回调转发。
+    """
 
     finished = Signal(list)
+    progress = Signal(int, str)      # (已扫描文件数, 当前文件名) —— v3.0.61
 
     def __init__(self, root):
         super().__init__()
         self.root = root
 
     def run(self):
+        def _on_prog(n, name):
+            try:
+                self.progress.emit(int(n), str(name))
+            except Exception:
+                pass
         try:
-            res = pm.scan_frames(self.root)
+            res = pm.scan_frames(self.root, on_progress=_on_prog)
         except Exception:
             res = []
         self.finished.emit(res)
@@ -689,7 +739,7 @@ FORM_CELL_MIN_W = 96     # 数值参数格最小宽（保证 200.0 / 21.375 不�
 FORM_CELL_LABEL_W = 44   # 数值参数行小标签宽（v3.0.32 起 param 改用 FORM_LABEL_W，仅存档）
 FORM_BTN_W_ADD = 76      # 「添加」（滤镜）
 FORM_BTN_W_SCAN = 84     # 「扫描」
-FORM_BTN_W_DEL = 104     # 「删除选中」
+FORM_BTN_W_DEL = 104     # 「移除分组」（v3.0.58 前叫「删除选中」）
 FORM_SECTION_H = M.CTRL_H    # 28  处理卡内「区块分割线」行高；+ 行距 4 = 32，
                              #     与普通行同一节距，纵向节奏不被分割线打断
 
@@ -3877,6 +3927,20 @@ class ProjectDetailView(QWidget):
         except Exception:
             pass
 
+    # 帧组树：行高 28（与 QSS 里 ::item height 一致）、表头 32、上下描边约 4
+    TREE_ROW_H = 28
+    TREE_HEAD_H = 32
+    TREE_PAD_H = 4
+
+    def _tree_height_for(self, rows):
+        """按「可见分组行数」折算帧组树高度（v3.0.58）。
+
+        分组少时只占 3 行（保持紧凑，不白占纵向空间）；分组多时逐行长高，
+        最多 8 行——再多由树自身滚动，整页不被撑高。
+        """
+        rows = max(3, min(int(rows), 8))
+        return self.TREE_HEAD_H + self.TREE_ROW_H * rows + self.TREE_PAD_H
+
     def _page_sessions(self):
         box = QWidget(self)
         lay = QVBoxLayout(box)
@@ -3903,13 +3967,33 @@ class ProjectDetailView(QWidget):
                            tip="递归读 FITS 头并按拍摄信息分组")
         b_scan.clicked.connect(self._scan_clicked)
         dl.addWidget(b_scan)
+        # v3.0.61：扫描进度条——「扫描」按钮右边就地显示进度，扫完自动隐藏。
+        # 用户口径：此前是静默扫描，看不到动静；现在扫描时进度条出现并走字。
+        self.scan_bar = QProgressBar(self)
+        self.scan_bar.setObjectName("scanBar")
+        self.scan_bar.setFixedHeight(6)             # 6 = 4+2，贴近控件高但不抢视觉
+        self.scan_bar.setTextVisible(False)
+        self.scan_bar.setRange(0, 0)                # 未知总数 → 循环滚动条
+        self.scan_bar.setMinimumWidth(180)
+        self.scan_bar.setMaximumWidth(280)
+        self.scan_bar.setStyleSheet(                # 深色槽 + 品牌蓝进度（写死，见 v3.0.30 铁律）
+            "QProgressBar#scanBar{background-color:#3a3a3a;border:none;"
+            "border-radius:3px;}"
+            "QProgressBar#scanBar::chunk{background-color:#60cdff;"
+            "border-radius:3px;}")
+        self.scan_bar.hide()
+        dl.addWidget(self.scan_bar)
+        self.scan_hint = Lbl(CaptionLabel, "", self)   # 「已读 N 帧」
+        self.scan_hint.setObjectName("scanHint")
+        self.scan_hint.hide()
+        dl.addWidget(self.scan_hint)
         dl.addStretch(1)                           # 中间留白：删除动作推到行尾
-        b_del = self._btn("删除选中", "DELETE", FORM_BTN_W_DEL,
-                          tip="删除树中选中的帧组 / 单帧（含磁盘文件）")
+        b_del = self._btn("移除分组", "DELETE", FORM_BTN_W_DEL,
+                          tip="从项目清单移除选中分组（不删除硬盘上的原始文件）")
         b_del.clicked.connect(self._delete_selected)
         dl.addWidget(b_del)
         lay.addWidget(dir_box)
-        # ② 分组树：顶层=分组（可展开看逐帧），子层=单帧
+        # ② 分组树：一行 = 一个分组（v3.0.58 起不再展开逐帧明细）
         cols = ["类型", "滤镜", "曝光 s", "帧数", "增益", "温度 ℃",
                 "拍摄日期", "目录 / 文件", "备注"]
         self.tree = QTreeWidget(self)
@@ -3918,12 +4002,24 @@ class ProjectDetailView(QWidget):
         self.tree.setHeaderLabels(cols)
         self.tree.setAlternatingRowColors(False)
         self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        # v3.0.59：右键某一行 → 「打开文件夹」（资源管理器定位到该分组所在目录）
+        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._tree_menu)
+        # v3.0.58：树只列「分组」，不再展开逐帧明细——去掉展开小三角，去掉
+        # 缩进，行高不再有子层错位（用户：「分组里的详细明细不需要再显示了」）。
+        self.tree.setRootIsDecorated(False)
+        self.tree.setIndentation(0)
+        self.tree.setItemsExpandable(False)
+        self.tree.setExpandsOnDoubleClick(False)
         # v3.0.24：单页紧凑布局——树限高内嵌，自身滚动，不撑高整页
         # v3.0.27：帧组卡独占整行，树约 4 行分组，超出自身滚动
         # v3.0.29：行高 26→28（半格）后树一并下调 8px，把 8pt 化新增的页内留白
         #          从帧组卡这里换回来，整页纵向溢出不额外恶化
-        self.tree.setMinimumHeight(120)
-        self.tree.setMaximumHeight(132)
+        # v3.0.58：高度改为**随分组数自适应**——分组少（<=3）仍保持 3 行的紧凑
+        #          高度；分组多则逐行长高，最多 8 行，再多由树自身滚动（不撑高
+        #          整页）。此前是死高 120~132（只能露 3 行），多分组时看不全。
+        self.tree.setMinimumHeight(self._tree_height_for(0))
+        self.tree.setMaximumHeight(self._tree_height_for(8))
         self._apply_tree_theme()   # v3.0.21：帧组列表强制深色（去掉刺眼白底）
         # 兜底：qfluentwidgets 换主题时会重涂全局 QSS，连上回调确保树配色不被清掉
         try:
@@ -3964,11 +4060,40 @@ class ProjectDetailView(QWidget):
             except Exception:
                 pass
             return
+        # v3.0.61：扫描期间显示进度条 + 「已读 N 帧」，扫完在 _on_scan_done 收起
+        self._scan_begin()
         self._scan_worker = _ScanWorker(root)
+        self._scan_worker.progress.connect(self._on_scan_progress)
         self._scan_worker.finished.connect(self._on_scan_done)
         self._scan_worker.start()
 
+    def _scan_begin(self):
+        """扫描开始：进度条 + 帧数提示就位（v3.0.61）。"""
+        try:
+            self.scan_bar.setRange(0, 0)           # 循环态（总数未知）
+            self.scan_bar.show()
+            self.scan_hint.setText("扫描中…")
+            self.scan_hint.show()
+        except Exception:
+            pass
+
+    def _scan_end(self):
+        """扫描结束（成功或失败都要收）：隐藏进度条（v3.0.61）。"""
+        try:
+            self.scan_bar.hide()
+            self.scan_hint.hide()
+        except Exception:
+            pass
+
+    def _on_scan_progress(self, n, name):
+        """扫描进度回调（v3.0.61）：只更新帧数提示，进度条走循环态。"""
+        try:
+            self.scan_hint.setText("已读 %d 帧" % int(n))
+        except Exception:
+            pass
+
     def _on_scan_done(self, sessions):
+        self._scan_end()
         self._fill_sessions(sessions)
         total = sum(s.get("count", 0) for s in sessions)
         try:
@@ -3986,6 +4111,162 @@ class ProjectDetailView(QWidget):
                 self._apply_auto_flat_dark()
             self._refresh_stat()
             self._refresh_inherit_hint()
+        # v3.0.61：扫完检查「帧组里混了多个指向」——有就弹窗问用户是否拆分
+        QTimer.singleShot(300, self._check_pointing_split)
+
+    # ------------------------------------------------------------------ #
+    # 指向分裂检测与拆分（v3.0.61）
+    # ------------------------------------------------------------------ #
+    def _split_report(self, sessions):
+        """遍历帧组，收集「检测出多片天区」的组 → [(session, report), ...]。
+
+        视场由每帧头里的 FOCALLEN / XPIXSZ 现算（用户明确：不许写死视场），
+        读不到光学参数时才退回默认 1° 半视场（detect_pointing_split 内部处理）。
+        """
+        hits = []
+        for s in (sessions or []):
+            if not isinstance(s, dict):
+                continue
+            if len(s.get("frames") or []) < 2:
+                continue
+            try:
+                rep = pm.detect_pointing_split(s.get("frames") or [])
+            except Exception:
+                continue
+            if rep.get("has_split"):
+                hits.append((s, rep))
+        return hits
+
+    def _check_pointing_split(self):
+        """扫描结束后检查是否有帧组混了多个指向 —— 有则弹窗提醒（v3.0.61）。
+
+        用户口径：
+          · 判据 = 位移超过「半个视场」（X 或 Y 任一方向），视场由帧头现算；
+          · 扫描完只提醒，拆分要用户手动点；
+          · 拆分给两个方案：① 不动原素材（项目内区分）② 硬盘上建子文件夹分开。
+        """
+        if self.proj is None:
+            return
+        sessions = self.proj.get("sessions") or []
+        hits = self._split_report(sessions)
+        if not hits:
+            return
+        lines = []
+        for s, rep in hits[:8]:
+            src = "帧头" if rep.get("fov_source") == "header" else "默认"
+            cl = rep.get("clusters") or []
+            detail = "、".join("第%d片 %d 帧" % (i, c.get("count", 0))
+                              for i, c in enumerate(cl, 1))
+            lines.append(
+                "· %s  %s/%ss  共 %d 帧 → %d 片天区\n    %s（最大位移约视场 %d%%，视场按%s算）"
+                % (s.get("kind") or "light", s.get("filter") or "无滤镜",
+                   s.get("exposure") or 0, rep.get("n_total", 0),
+                   rep.get("n_clusters", 0), detail,
+                   rep.get("max_offset_px", 0), src))
+        if len(hits) > 8:
+            lines.append("… 还有 %d 个分组同样混了多个指向" % (len(hits) - 8))
+
+        msg = ("发现 %d 个帧组里混了**多个拍摄指向**（像是拍马赛克时视角移动过，\n"
+               "但文件名没区分开），这样直接堆栈会把两片天区叠在一起：\n\n%s\n\n"
+               "要不要现在按天区重新分组？（把同一片天区的帧合成一大组，\n"
+               "硬盘上的原始素材不动）" % (len(hits), "\n".join(lines)))
+        box = MessageBox("发现多个拍摄指向", msg, self)
+        box.yesButton.setText("按天区重组")       # 方案①：不动硬盘，只在项目内重分
+        box.cancelButton.setText("暂不处理")
+        # v3.0.63：这里原来有一句把 yesButton 的 clicked 信号整个 disconnect 掉的代码，
+        # 它连 qfluentwidgets MessageBox 里 yesButton 默认的 accept() 也一并断掉了 ——
+        # 点「按天区重组」按钮不会关闭对话框（exec 不返回，看着像没反应），
+        # 点「暂不处理」/× 关闭时 exec 返回 0，于是两条路都不触发重组。
+        # 现改为与「删除项目」一致：不做任何信号处理，直接靠 exec() 真假判断。
+        # 第三个选项：硬盘上真正建子文件夹——挂在「暂不处理」的菜单上太绕，
+        # 改用 InfoBar 在拆分后再给一次「去硬盘分」的入口（见 _split_in_project）。
+        if box.exec():
+            self._split_in_project()
+
+    def _split_in_project(self):
+        """方案①：不动硬盘，只在项目内存里**按天区重组成 N 大组**（v3.0.62）。
+
+        v3.0.61 初版是「在每个帧组内部一分为二」，于是 15 个批次组被切成 29 个小组；
+        用户实测后指出「不是只有 2 片（2 大组）吗」——本版改为**跨组重组**：
+        把所有帧汇总后一次性按坐标聚簇，同一片天区合成一个大组（见
+        `pm.split_sessions_by_pointing`）。硬盘上的原始素材一动不动。
+        """
+        if self.proj is None:
+            return
+        sessions = self.proj.get("sessions") or []
+        new = pm.split_sessions_by_pointing(sessions)
+        if len(new) == len(sessions):
+            try:
+                InfoBar.info("无需拆分", "所有帧都在同一片天区，没有检测到多个指向",
+                             duration=2000, position=InfoBarPosition.TOP,
+                             parent=self)
+            except Exception:
+                pass
+            return
+        self.proj["sessions"] = new
+        self._fill_sessions(new)
+        self._refresh_stat()
+        self._refresh_inherit_hint()
+        try:
+            InfoBar.success(
+                "已按天区重组",
+                "%d 个帧组 → %d 片天区（硬盘上的原始素材没有动）。\n"
+                "现在一键执行会为每片天区各出一张成品。"
+                % (len(sessions), len(new)),
+                duration=5000, position=InfoBarPosition.TOP, parent=self)
+        except Exception:
+            pass
+
+    def _split_on_disk(self, session):
+        """方案②：在硬盘上把该分组的帧按指向分到 pointing_1 / pointing_2 子文件夹。
+
+        用户口径：移动位置会让已有堆栈记录对不上——「不用管记录对不对得上」，
+        所以这里只提醒一次，确认后就移动（`os.replace`，同盘不复制）。
+        """
+        if self.proj is None or not isinstance(session, dict):
+            return
+        rep = pm.detect_pointing_split(session.get("frames") or [])
+        if not rep.get("has_split"):
+            try:
+                InfoBar.info("无需拆分", "这个分组没有检测到多个指向",
+                             duration=2000, position=InfoBarPosition.TOP,
+                             parent=self)
+            except Exception:
+                pass
+            return
+        cl = rep.get("clusters") or []
+        folder = session.get("dir") or ""
+        box = MessageBox(
+            "按坐标拆分到文件夹",
+            "将在这个分组所在目录下新建 pointing_1 / pointing_2 … 子文件夹，\n"
+            "把 %d 片天区各自 %s 帧分进去（移动，不复制）：\n\n%s\n\n"
+            "注意：移动后已有的堆栈记录会对不上，需要重新扫描。确定要做吗？"
+            % (len(cl), "/".join(str(c.get("count", 0)) for c in cl),
+               folder or "（未知目录）"), self)
+        box.yesButton.setText("开始移动")
+        box.cancelButton.setText("取消")
+        if not box.exec():
+            return
+        sessions = self.proj.get("sessions") or []
+        moved, new, err = pm.split_frames_into_folders(sessions)
+        if err:
+            try:
+                InfoBar.error("拆分未完成", err, duration=4000,
+                              position=InfoBarPosition.TOP, parent=self)
+            except Exception:
+                pass
+        self.proj["sessions"] = new
+        self._fill_sessions(new)
+        self._refresh_stat()
+        self._refresh_inherit_hint()
+        if not err:
+            try:
+                InfoBar.success("已按坐标拆分到文件夹",
+                                "移动了 %d 帧，分入 pointing_* 子文件夹" % moved,
+                                duration=3500, position=InfoBarPosition.TOP,
+                                parent=self)
+            except Exception:
+                pass
 
     def _apply_auto_flat_dark(self):
         """按帧组自动定「使用暗平」（v3.0.57；只对新建项目的首次扫描生效）。
@@ -4012,16 +4293,31 @@ class ProjectDetailView(QWidget):
             pass
 
     def _fill_sessions(self, sessions=None):
+        """帧组树只用「分组」这一层（v3.0.58）。
+
+        旧版每个分组下面还挂一层逐帧明细（文件名 / 单帧曝光等），展开才可见；
+        明细信息量低、还把树撑得很难看，用户要求去掉——现在只列分组行。
+        `_collect_sessions()` 仍从**数据源**取 frames，不依赖树上的子节点，
+        所以去掉子层不影响保存到项目的帧数据。
+        """
         if sessions is None:
             sessions = (self.proj or {}).get("sessions", [])
         self.tree.clear()
         for s in sessions:
             top = QTreeWidgetItem(self.tree)
             self._set_group_item(top, s)
-            for fr in s.get("frames", []):
-                ch = QTreeWidgetItem(top)
-                self._set_frame_item(ch, fr)
-        self.tree.collapseAll()   # v3.0.21：分组默认收拢，展开看逐帧需手动点开
+        self._sync_tree_height()
+
+    def _sync_tree_height(self):
+        """按当前分组数调整帧组树高度（v3.0.58）。
+
+        分组 <=3 → 3 行；4~8 → 跟着长；>8 → 封顶 8 行，树内滚动。
+        """
+        try:
+            n = self.tree.topLevelItemCount()
+            self.tree.setFixedHeight(self._tree_height_for(n))
+        except Exception:
+            traceback.print_exc()
 
     def _set_group_item(self, item, s):
         item.setText(0, pm.FRAME_KINDS.get(s.get("kind"), s.get("kind") or "light"))
@@ -4031,9 +4327,30 @@ class ProjectDetailView(QWidget):
         item.setText(4, str(s.get("gain") or 0))
         item.setText(5, str(s.get("temp") or 0))
         item.setText(6, str(s.get("date") or ""))
-        item.setText(7, str(s.get("dir") or ""))
+        # v3.0.59：目录列显示相对「原始素材目录」的短写法
+        #（根目录本身 = `..\`，子文件夹 = `..\名字`），不再铺一长串绝对路径把
+        #  后面的列全挤掉。完整路径仍存在 UserRole 里，右键「打开文件夹」用它。
+        # v3.0.62：按天区重组的组跨多个文件夹时，`dir` 是「xx 等 N 个文件夹」
+        #  概览串 —— 那种情况不做相对化（它不是真路径，rel_dir_display 也认不出）。
+        dirv = s.get("dir") or ""
+        if " 等 " in dirv:
+            shown = dirv
+        else:
+            shown = self._dir_display(dirv)
+        item.setText(7, shown)
         item.setText(8, str(s.get("note") or ""))
         item.setData(0, Qt.UserRole, dict(s))
+
+    def _source_root(self):
+        """当前「原始素材目录」（帧组卡目录框里的值）——目录列短写法的基准。"""
+        try:
+            return (self.raw_dir_edit.text() or "").strip()
+        except Exception:
+            return ""
+
+    def _dir_display(self, folder):
+        """分组目录 → 界面短写法（v3.0.59）。"""
+        return pm.rel_dir_display(folder, self._source_root())
 
     def _set_frame_item(self, item, fr):
         item.setText(0, pm.FRAME_KINDS.get(fr.get("kind"), fr.get("kind") or "light"))
@@ -4048,45 +4365,60 @@ class ProjectDetailView(QWidget):
         item.setData(0, Qt.UserRole, dict(fr))
 
     def _collect_sessions(self):
+        """从帧组树回读分组清单（v3.0.58 改从数据源取 frames）。
+
+        树自 v3.0.58 起只列分组、不再挂逐帧子节点，所以**不能**再从子节点收
+        frames——否则每组都会被收成空帧、`count` 归零，项目里的帧数据就丢了。
+        frames 与 count 一律沿用分组行 `Qt.UserRole` 里存的那份原始 dict
+        （由 `_set_group_item` 写入，来自扫描结果 / 项目存档，始终是完整的）。
+        """
         out = []
         for i in range(self.tree.topLevelItemCount()):
             top = self.tree.topLevelItem(i)
             s = dict(top.data(0, Qt.UserRole) or {})
-            frames = []
-            for j in range(top.childCount()):
-                fr = top.child(j).data(0, Qt.UserRole)
-                if isinstance(fr, dict):
-                    frames.append(fr)
+            frames = s.get("frames") or []
+            if not isinstance(frames, list):
+                frames = []
             s["frames"] = frames
-            s["count"] = len(frames)
+            s["count"] = len(frames) or int(s.get("count") or 0)
             out.append(s)
         return out
 
     def _delete_selected(self):
+        """移除选中的分组（v3.0.58）。
+
+        **只从项目的帧组清单里移除，不碰硬盘上的任何文件**（用户明确要求：
+        「删除的是原始帧数据库包含的范围，不要删除硬盘文件」）。移除后重扫
+        一次素材目录即可恢复。
+
+        旧版这里是「删除选中」并**连带清理磁盘文件**，风险高且与用户预期不符，
+        本轮一并改掉（树也只列分组，不再有可单独删除的单帧）。
+        """
         items = self.tree.selectedItems()
         if not items:
             return
+        removed = 0
         for it in items:
-            if it.parent() is None:
-                idx = self.tree.indexOfTopLevelItem(it)
-                if idx >= 0:
-                    self.tree.takeTopLevelItem(idx)
-            else:
-                it.parent().removeChild(it)
-        # 顶层分组的 帧数 跟随子节点刷新
-        for i in range(self.tree.topLevelItemCount()):
-            top = self.tree.topLevelItem(i)
-            s = top.data(0, Qt.UserRole)
-            if isinstance(s, dict):
-                s["frames"] = [top.child(j).data(0, Qt.UserRole)
-                               for j in range(top.childCount())
-                               if isinstance(top.child(j).data(0, Qt.UserRole), dict)]
-                s["count"] = len(s["frames"])
-                top.setText(3, str(s["count"]))
+            # 树已无子层，选中项一律是顶层分组
+            idx = self.tree.indexOfTopLevelItem(it)
+            if idx >= 0:
+                self.tree.takeTopLevelItem(idx)
+                removed += 1
+        self._sync_tree_height()
         if self.proj is not None:
+            # 保留被移除分组的 frames 数据，供「按分组删除」后再扫回来
             self.proj["sessions"] = self._collect_sessions()
             self._refresh_stat()
             self._refresh_inherit_hint()
+        if removed:
+            try:
+                InfoBar.success(
+                    "已移除 %d 个分组" % removed,
+                    "仅从项目清单移除，硬盘上的原始文件未改动；"
+                    "需要恢复可重新点「扫描」。",
+                    duration=3000, position=InfoBarPosition.TOP, parent=self)
+            except Exception:
+                pass
 
     def _refresh_stat(self):
         w = self._w
@@ -4122,6 +4454,75 @@ class ProjectDetailView(QWidget):
         else:
             lbl.setText("尚未在「帧组」扫描到亮帧目录，处理暂无可继承的帧。")
             lbl.setToolTip("")
+
+    def _tree_menu(self, pos):
+        """帧组树右键菜单（v3.0.59）。
+
+        在某一行上右键 → 先把该行选中（只选它，避免和左键多选混在一起），
+        再弹菜单。「打开文件夹」用资源管理器定位到**该分组自己的目录**
+        （不是统一的根目录），选多行时取第一行那一组。
+        """
+        item = self.tree.itemAt(pos)
+        if item is None:
+            return
+        self.tree.setCurrentItem(item)
+        s = item.data(0, Qt.UserRole) or {}
+        # v3.0.62：按天区重组后的组可能跨多个文件夹，`dir` 是「xx 等 N 个文件夹」
+        # 这种概览串（不是真路径）；真实路径优先取 `open_dir`。
+        folder = ""
+        if isinstance(s, dict):
+            folder = (s.get("open_dir") or s.get("dir") or "").strip()
+        if not folder:
+            # 目录列显示的是短写法，反查完整路径仍以数据里的 dir 为准
+            return
+        menu = RoundMenu(parent=self)
+        menu.addAction(Action("打开文件夹",
+                              triggered=lambda: self._open_folder(folder)))
+        # v3.0.61：右键「按坐标拆分到文件夹」——只在真的混了多指向时给入口，
+        # 免得单指向的分组也看到一条点了没反应的菜单。
+        if isinstance(s, dict):
+            try:
+                rep = pm.detect_pointing_split(s.get("frames") or [])
+            except Exception:
+                rep = {}
+            if rep.get("has_split"):
+                menu.addAction(Action(
+                    "按坐标拆分到文件夹（%d 片天区）" % rep.get("n_clusters", 0),
+                    triggered=lambda: self._split_on_disk(s)))
+        try:
+            menu.exec(self.tree.viewport().mapToGlobal(pos))
+        except Exception:
+            traceback.print_exc()
+
+    def _open_folder(self, folder):
+        """用系统文件管理器打开目录（v3.0.59）。目录不存在时给人话提示。"""
+        folder = (folder or "").strip()
+        if not folder:
+            return
+        if not os.path.isdir(folder):
+            try:
+                InfoBar.warning("目录不存在",
+                                "这个分组的目录已经找不到了：\n%s" % folder,
+                                duration=3000,
+                                position=InfoBarPosition.TOP, parent=self)
+            except Exception:
+                pass
+            return
+        try:
+            if sys.platform.startswith("win"):
+                os.startfile(folder)          # noqa: S606 —— Windows 资源管理器
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", folder])
+            else:
+                subprocess.Popen(["xdg-open", folder])
+        except Exception:
+            traceback.print_exc()
+            try:
+                InfoBar.warning("打开失败", "无法打开目录：\n%s" % folder,
+                                duration=3000,
+                                position=InfoBarPosition.TOP, parent=self)
+            except Exception:
+                pass
 
     def _pop_filters(self, btn):
         """「添加」按钮：弹出常用滤镜菜单，点一项就追加到「已用滤镜」（v3.0.30）。
