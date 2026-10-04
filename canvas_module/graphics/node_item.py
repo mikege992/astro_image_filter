@@ -1,0 +1,673 @@
+# -*- coding: utf-8 -*-
+"""节点图元 —— 画布上的一个"节点框"。
+
+职责
+----
+一个节点框的全部外观与自身交互：
+    标题栏（节点名 + 状态圆点 + 左上角折叠圆点）
+    端口区（左列 = 输入，右列 = 输出，间距 24px，高度自适应）
+    参数区（紧凑态显示参数控件）
+    缩略图区（展开态才显示）
+    执行按钮（展开态才显示）
+    选中高亮 / 拖拽移动
+
+**不做的事**：不画连线（阶段三）、不执行业务（`engine/`）、不读写文件
+（`data/`）、不造参数控件（`widgets/param_widgets.py`，本阶段用占位控件）。
+
+高度自适应算法（用户要求「多端口时沿边缘垂直排列、间距 24px、高度自适应」）
+--------------------------------------------------------------------------
+    PORT_ROW_H      = 24                      每个端口占一行
+    ports_rows      = max(len(inputs), len(outputs))   两侧取多者（左右并列，不叠加）
+    ports_h         = ports_rows * PORT_ROW_H
+    params_h        = 参数区实际高度（本阶段固定，将来由控件表算出）
+    thumb_h         = 展开时 THUMB_H，紧凑态 0
+    action_h        = 展开时 ACTION_H，紧凑态 0
+    总高 = TITLE_H + ports_h + PAD + params_h + thumb_h + action_h + PAD
+
+要点：**端口区左右并列**，所以是「取两侧的较大值」而不是「相加」——如果相加，
+一个 2 进 1 出的节点会凭空高一截，端口之间出现大片空白。这是 ComfyUI 的实际做法。
+
+为什么节点自己画而不是用 QGraphicsProxyWidget 嵌 QWidget
+---------------------------------------------------------
+ProxyWidget 会让「实时拖拽 + 缩放」变得极慢（每个 QWidget 都要走一遍 StyleSheet
+解析），而画布里节点会有几十个。参数控件将来仍用真 QWidget（`param_widgets.py`），
+但通过**懒创建 + 折叠时销毁**挂上去，避免常态成本。
+
+与其它文件的关系
+----------------
+- 依赖 `graphics/port_item.py` 创建端口；
+- 被 `ui/canvas_scene.py` 添加进场景（本阶段用硬编码 demo）；
+- 阶段四：`engine/workflow_engine.py` 会读 `NodeItem.node_type` / `params()` 组装执行链。
+"""
+
+from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
+from PySide6.QtGui import QBrush, QColor, QFont, QPainterPath, QPen
+from PySide6.QtWidgets import QGraphicsItem
+
+from .port_item import (SIDE_INPUT, SIDE_OUTPUT, PortItem, color_for)
+
+# --------------------------------------------------------------------------- #
+# 外观常量（本应用只有深色主题，写死色值，不做 isDarkTheme 分支）
+# --------------------------------------------------------------------------- #
+NODE_W = 220.0                 # 节点宽度（固定：宽度由参数控件决定会参差不齐）
+TITLE_H = 32.0                 # 标题栏高度
+PORT_ROW_H = 24.0              # 每个端口占一行（用户指定间距 24px）
+PAD_X = 12.0                   # 节点内左右留白
+PAD_Y = 8.0                    # 参数区上下留白
+COLLAPSE_DOT_R = 5.0           # 左上角折叠圆点半径
+STATUS_DOT_R = 4.0             # 右上角状态圆点半径
+CORNER_R = 8.0                 # 节点圆角
+PORT_LABEL_GAP = 10.0          # 端口圆点 → 端口文字的距离
+PORT_LABEL_W = 78.0            # 端口文字可用宽度（超出省略）
+COLLAPSED_PORT_GAP = 4.0       # 折叠态下相邻端口圆点的净距（避免完全重叠）
+
+# 参数区 / 缩略图区 / 执行按钮（尺寸与 widgets/param_widgets.py 口径对齐）
+THUMB_H = 140.0                # 展开态缩略图高度
+THUMB_GAP = 6.0
+ACTION_H = 28.0                # 展开态执行按钮高度
+ACTION_GAP = 6.0
+
+# 配色
+BG_NORMAL = QColor("#313131")      # 节点底
+BG_SELECTED = QColor("#3a3a3a")    # 选中时略亮
+TITLE_BG = QColor("#3d3d3d")       # 标题栏底
+TITLE_BG_SEL = QColor("#46586b")   # 选中时标题栏偏蓝
+BORDER_NORMAL = QColor("#4a4a4a")
+BORDER_SELECTED = QColor("#4a9eff")   # 选中高亮边框（用户要求）
+TEXT_COLOR = QColor("#e8e8e8")
+TEXT_DIM = QColor("#a0a0a0")
+THUMB_BG = QColor("#252525")
+THUMB_BORDER = QColor("#454545")
+ACTION_BG = QColor("#3a6ea5")
+ACTION_TEXT = QColor("#ffffff")
+
+STATUS_COLORS = {
+    "idle": QColor("#7a7a7a"),      # 未执行
+    "ready": QColor("#4ade80"),     # 可执行
+    "running": QColor("#facc15"),   # 执行中
+    "done": QColor("#4a9eff"),      # 已完成
+    "error": QColor("#f87171"),     # 出错
+}
+
+
+class NodeItem(QGraphicsItem, QObject):
+    """一个节点框。
+
+    坐标约定：item 的局部原点 (0,0) 是节点**左上角**（含边框），
+    `setPos()` 决定它在场景里的位置。
+
+    对外信号（QGraphicsItem 本身不是 QObject，所以要**多继承 QObject**
+    才能定义信号；两个基类的初始化都在 __init__ 里显式调用）：
+        param_changed(NodeItem, str, object)  某个参数被用户改了
+        exec_requested(NodeItem)              点了「执行」按钮
+    """
+
+    # 参数被用户改动： (节点, 参数名, 新值)
+    param_changed = Signal(object, str, object)
+    # 「执行」按钮被点： (节点)
+    exec_requested = Signal(object)
+
+    def __init__(self, title, node_type="", inputs=None, outputs=None,
+                 param_labels=None, params=None, parent=None):
+        """
+        Args:
+            title: 标题栏显示的名字。
+            node_type: 节点类型标识（执行时用来查注册表）。
+            inputs: 输入端口描述列表，元素为 (name, dtype) 或
+                (name, dtype, multi) 或 (name, dtype, multi, required)。
+            outputs: 输出端口描述列表，格式同上（第 3 项对输出表示"可多连"）。
+            param_labels: 只给名字的参数简写（界面自动造成 0~1 滑块）。
+            params: 完整参数声明（`widgets.param_widgets.ParamSpec` 列表）。
+                与 `param_labels` 二选一，`params` 优先。
+        """
+        # 两个基类都要初始化：QObject 必须先建（信号系统靠它），
+        # QGraphicsItem.__init__ 接受 parent（可能是另一个 QGraphicsItem）。
+        QObject.__init__(self)
+        QGraphicsItem.__init__(self, parent)
+        self.node_name = title
+        self.node_type = node_type or title
+        self._collapsed = False
+        self._selected = False
+        self._status = "idle"
+        self._thumb_pixmap = None      # 缩略图（QPixmap，由 set_thumbnail 填入）
+        self._param_values = {}        # 参数名 → 当前值（**脱离界面也存在**）
+
+        # 参数声明：params 优先，否则把 param_labels 包装成 0~1 滑块
+        if params:
+            self._param_specs = list(params)
+        else:
+            from ..widgets.param_widgets import ParamSpec
+            self._param_specs = [
+                ParamSpec(lb, "slider", default=0.5, minimum=0.0, maximum=1.0,
+                          decimals=2) for lb in (param_labels or [])]
+        for s in self._param_specs:
+            self._param_values[s.name] = s.default
+
+        # 界面部件（**展开时才创建**，折叠时销毁 —— 见 _sync_widgets）
+        self._param_panel = None       # ParamPanel（参数控件集）
+        self._preview = None           # ImagePreview（缩略图控件）
+        self._proxy = None             # QGraphicsProxyWidget（参数控件的代理）
+        self._proxy2 = None            # QGraphicsProxyWidget（缩略图控件的代理）
+        self._action_proxy = None      # 执行按钮的代理
+        self._exec_btn = None
+
+        # 交互：可移动、可选中
+        self.setFlags(QGraphicsItem.ItemIsMovable
+                      | QGraphicsItem.ItemIsSelectable
+                      | QGraphicsItem.ItemSendsGeometryChanges)
+        self.setAcceptHoverEvents(True)
+        self.setZValue(1.0)
+
+        # 创建端口（左右各一列，纵向按 index 排）
+        self.inputs = []
+        self.outputs = []
+        for i, spec in enumerate(inputs or []):
+            self.inputs.append(self._make_port(spec, SIDE_INPUT, i))
+        for i, spec in enumerate(outputs or []):
+            self.outputs.append(self._make_port(spec, SIDE_OUTPUT, i))
+
+        self._relayout()
+
+    # ---------------- 端口构造 ---------------- #
+    def _make_port(self, spec, side, index):
+        """把 (name, dtype[, multi[, required]]) 归一成 PortItem。"""
+        spec = tuple(spec)
+        name = spec[0] if len(spec) > 0 else "端口"
+        dtype = spec[1] if len(spec) > 1 else "generic"
+        multi = bool(spec[2]) if len(spec) > 2 else (side == SIDE_OUTPUT)
+        required = bool(spec[3]) if len(spec) > 3 else False
+        return PortItem(self, name, dtype, side, index,
+                        multi=multi, required=required)
+
+    # ---------------- 几何 / 尺寸自适应 ---------------- #
+    def _ports_rows(self):
+        """端口区占几行 = 两侧中较多的一侧（左右并列，不叠加）。"""
+        return max(len(self.inputs), len(self.outputs))
+
+    def _ports_height(self):
+        return self._ports_rows() * PORT_ROW_H
+
+    def _params_height(self):
+        """参数区高度 = 行数 × 行高 + 行间距。
+
+        行高与间距必须与 `widgets/param_widgets.py` 的 ROW_H / ROW_GAP 一致，
+        否则节点框会与嵌进去的控件错位（控件是 QGraphicsProxyWidget 按
+        我们算出的矩形摆的，算错就露馅）。
+        """
+        from ..widgets.param_widgets import ROW_GAP, ROW_H
+        n = len(self._param_specs)
+        if n == 0:
+            return 0.0
+        return n * ROW_H + (n - 1) * ROW_GAP
+
+    def _thumb_height(self):
+        """缩略图区高度：展开 + 有图才占位。"""
+        return THUMB_H + THUMB_GAP if (not self._collapsed and self._thumb_pixmap) else 0.0
+
+    def _action_height(self):
+        """执行按钮区高度：展开 + 有图才显示（按钮在缩略图下方，用户要求）。"""
+        return ACTION_H + ACTION_GAP if (not self._collapsed and self._thumb_pixmap) else 0.0
+
+    def body_height(self):
+        """标题栏以下的全部高度（端口 + 参数 + 缩略图 + 按钮 + 留白）。
+
+        折叠态：端口/参数/缩略图/按钮全部收起，主体高度为 0，节点只剩标题栏。
+        """
+        if self._collapsed:
+            return 0.0
+        h = self._ports_height()
+        if h > 0:
+            h += PAD_Y
+        ph = self._params_height()
+        if ph > 0:
+            h += ph + PAD_Y
+        h += self._thumb_height()
+        h += self._action_height()
+        return h
+
+    def total_height(self):
+        """节点总高（标题栏 + 主体）。"""
+        return TITLE_H + self.body_height()
+
+    def boundingRect(self):
+        return QRectF(0.0, 0.0, NODE_W, self.total_height())
+
+    def shape(self):
+        """命中区域：圆角矩形（比外接矩形贴合外观，连线不会误点到节点）。"""
+        path = QPainterPath()
+        path.addRoundedRect(self.boundingRect(), CORNER_R, CORNER_R)
+        return path
+
+    def _port_pos(self, port):
+        """算某个端口圆心在本节点局部坐标里的位置。
+
+        左进右出：输入贴左边缘、输出贴右边缘。
+
+        展开态：纵向从标题栏下方开始，按 index × 24 依次往下。
+        折叠态：节点只剩标题栏（高 32），端口必须**留在标题栏的中线上**——
+        否则端口会浮在收起来的节点外面，连线也跟着连到"空气"里。
+        （阶段二只画节点时看不出来，阶段四有了连线才暴露。）
+        """
+        from .port_item import PORT_EDGE_GAP
+        if self._collapsed:
+            # 折叠态：端口挤在标题栏中线上。多端口时左右错开一点，
+            # 免得同侧好几个圆点完全重叠看不出数量（净距 4px，仍在 32px 内）。
+            rows = max(1, self._ports_rows())
+            span = min(COLLAPSED_PORT_GAP * (rows - 1), TITLE_H - 10.0)
+            y0 = TITLE_H / 2.0 - span / 2.0
+            y = y0 + port.index * COLLAPSED_PORT_GAP
+        else:
+            y = TITLE_H + PORT_ROW_H / 2.0 + port.index * PORT_ROW_H
+        if port.side == SIDE_INPUT:
+            x = PORT_EDGE_GAP
+        else:
+            x = NODE_W - PORT_EDGE_GAP
+        return QPointF(x, y)
+
+    def _relayout(self):
+        """端口位置重算（折叠 / 端口变动后调用），并同步内嵌控件。"""
+        self.prepareGeometryChange()
+        for p in self.inputs + self.outputs:
+            p.setPos(self._port_pos(p))
+        self._sync_widgets()
+        self.update()
+
+    # ---------------- 内嵌控件（阶段五/六）---------------- #
+    def _section_y(self):
+        """算出主体各段的纵向起点（与 paint() 共用，必须口径一致）。
+
+        返回 (params_top, thumb_top, action_top)：
+        某段高度为 0 时，其 top 为 None。
+        """
+        y = TITLE_H
+        ports_h = self._ports_height()
+        if ports_h > 0:
+            y += ports_h + PAD_Y
+        params_top = y if self._params_height() > 0 else None
+        y += self._params_height()
+        if params_top is not None:
+            y += PAD_Y
+        thumb_top = y if self._thumb_height() > 0 else None
+        if thumb_top is not None:
+            y += THUMB_H + THUMB_GAP
+        action_top = y if self._action_height() > 0 else None
+        return params_top, thumb_top, action_top
+
+    def _sync_widgets(self):
+        """按当前状态创建 / 摆放 / 销毁内嵌控件。
+
+        **创建时机**：只有"展开态 + 需要显示"时才建真控件；折叠时销毁。
+        为什么这么做：QGraphicsProxyWidget 嵌真 QWidget 的开销主要在
+        StyleSheet 解析与事件分发。画布上几十个节点若全部常驻真控件，
+        拖动会明显掉帧。用户折叠起来的节点本来也看不见控件，销毁是对的。
+
+        为什么不用"创建一次、靠 setVisible 开关"：隐藏的 proxy 仍然会参与
+        布局与事件分发，且会持续持有 Qt 对象（内存）。本项目已有前车之鉴——
+        隐藏件没有几何、量出来是假值。
+        """
+        if self.scene() is None:
+            return          # 还没加进场景，没法造 proxy（proxy 要能拿到 scene）
+
+        need_params = (not self._collapsed) and bool(self._param_specs)
+        need_preview = (not self._collapsed) and (self._thumb_pixmap is not None)
+        need_action = need_preview          # 执行按钮只在缩略图下方（用户要求）
+
+        params_top, thumb_top, action_top = self._section_y()
+
+        # ---- 参数控件 ----
+        if need_params and self._param_panel is None:
+            self._create_param_panel()
+        elif not need_params and self._param_panel is not None:
+            self._destroy_widget("_param_panel", "_proxy")
+
+        # ---- 缩略图 + 执行按钮 ----
+        if need_preview and self._preview is None:
+            self._create_preview()
+        elif not need_preview and self._preview is not None:
+            self._destroy_widget("_preview", "_proxy2")
+        if need_action and self._exec_btn is None:
+            self._create_action_button()
+        elif not need_action and self._exec_btn is not None:
+            self._destroy_widget("_exec_btn", "_action_proxy")
+
+        # ---- 摆位置 ----
+        if self._proxy is not None and params_top is not None:
+            self._proxy.setPos(PAD_X, params_top)
+            self._proxy.resize(NODE_W - PAD_X * 2, self._params_height())
+        if self._proxy2 is not None and thumb_top is not None:
+            self._proxy2.setPos(PAD_X, thumb_top)
+            self._proxy2.resize(NODE_W - PAD_X * 2, THUMB_H)
+        if self._action_proxy is not None and action_top is not None:
+            self._action_proxy.setPos(PAD_X, action_top)
+            self._action_proxy.resize(NODE_W - PAD_X * 2, ACTION_H)
+
+    def _destroy_widget(self, widget_attr, proxy_attr):
+        """销毁一个内嵌控件及其代理。"""
+        proxy = getattr(self, proxy_attr, None)
+        if proxy is not None:
+            proxy.setWidget(None)       # 先解绑，避免 proxy 析构时连带删控件
+            if proxy.scene() is not None:
+                proxy.scene().removeItem(proxy)
+            setattr(self, proxy_attr, None)
+        w = getattr(self, widget_attr, None)
+        if w is not None:
+            w.setParent(None)
+            w.deleteLater()
+            setattr(self, widget_attr, None)
+
+    def _create_param_panel(self):
+        """造参数控件集并挂上代理。"""
+        from PySide6.QtWidgets import QGraphicsProxyWidget
+        from ..widgets.param_widgets import ParamPanel
+        panel = ParamPanel(self._param_specs, dict(self._param_values))
+        panel.value_changed.connect(self._on_param_changed)
+        self._param_panel = panel
+        proxy = QGraphicsProxyWidget(self)
+        proxy.setWidget(panel)
+        proxy.setZValue(1.5)        # 在节点底之上、端口之下
+        self._proxy = proxy
+
+    def _create_preview(self):
+        """造缩略图控件并挂上代理。"""
+        from PySide6.QtWidgets import QGraphicsProxyWidget
+        from ..widgets.image_preview import ImagePreview
+        pv = ImagePreview()
+        pv.set_caption("已拉伸" if self._thumb_pixmap is not None else "")
+        pv.set_pixmap(self._thumb_pixmap, auto_stretch=True)
+        self._preview = pv
+        proxy = QGraphicsProxyWidget(self)
+        proxy.setWidget(pv)
+        proxy.setZValue(1.5)
+        self._proxy2 = proxy
+
+    def _create_action_button(self):
+        """造「执行」按钮并挂上代理（在缩略图下方）。"""
+        from PySide6.QtWidgets import QGraphicsProxyWidget, QPushButton
+        from PySide6.QtGui import QFont
+        btn = QPushButton("执行")
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.setStyleSheet(
+            "QPushButton { background:%s; color:#ffffff; border:none;"
+            " border-radius:4px; font-weight:bold; }"
+            "QPushButton:hover { background:#4581bd; }"
+            "QPushButton:pressed { background:#356a9e; }"
+            % ACTION_BG.name())
+        f = QFont()
+        f.setPointSizeF(8.5)
+        f.setBold(True)
+        btn.setFont(f)
+        btn.clicked.connect(self._on_exec_clicked)
+        self._exec_btn = btn
+        proxy = QGraphicsProxyWidget(self)
+        proxy.setWidget(btn)
+        proxy.setZValue(1.5)
+        self._action_proxy = proxy
+
+    def _on_param_changed(self, name, value):
+        """参数被用户改动 → 存进节点对象（用户要求"保存到节点对象"）。
+
+        界面只负责"告诉我值变了"，**值的合法性 / 存哪儿由节点决定**，
+        这样将来存盘（workflow_serializer）只读 `self._param_values` 即可。
+        """
+        self._param_values[name] = value
+        self.param_changed.emit(self, name, value)
+
+    def _on_exec_clicked(self):
+        """「执行」按钮被点。当前阶段只发信号，真正执行在阶段七的引擎。"""
+        self.exec_requested.emit(self)
+
+    # ---------------- 折叠 ---------------- #
+    def is_collapsed(self):
+        return self._collapsed
+
+    def set_collapsed(self, on):
+        on = bool(on)
+        if on == self._collapsed:
+            return
+        self.prepareGeometryChange()
+        self._collapsed = on
+        self._relayout()
+        # 折叠会让端口位置变化（端口本身被"收进去"），挂在端口上的连线要跟上
+        self._refresh_attached_connections()
+        self.update()
+
+    def toggle_collapsed(self):
+        self.set_collapsed(not self._collapsed)
+
+    def _collapse_dot_rect(self):
+        """左上角折叠圆点的命中方框（放宽到 16px 见方，好点）。"""
+        cx = PAD_X * 0.5 + COLLAPSE_DOT_R
+        cy = TITLE_H / 2.0
+        return QRectF(cx - 8.0, cy - 8.0, 16.0, 16.0)
+
+    # ---------------- 状态 ---------------- #
+    def set_status(self, status):
+        """设置状态圆点（idle / ready / running / done / error）。"""
+        if status not in STATUS_COLORS:
+            status = "idle"
+        if status == self._status:
+            return
+        self._status = status
+        self.update()
+
+    def status(self):
+        return self._status
+
+    def set_thumbnail(self, pixmap):
+        """设置缩略图（传 QPixmap 或 None）。展开态才显示。
+
+        有没有图会改变节点高度（缩略图 / 执行按钮两段的高度），
+        所以这里必须走 `_relayout()`，不能只 `update()`。
+        """
+        self.prepareGeometryChange()
+        self._thumb_pixmap = pixmap
+        self._relayout()
+
+    def thumbnail(self):
+        return self._thumb_pixmap
+
+    def params(self):
+        """当前参数值（参数名 → 值）。
+
+        返回值直接来自 `self._param_values`（用户改控件时已同步写入），
+        **不读界面**——界面可能根本不存在（折叠态控件已销毁）。
+        阶段七的 workflow_serializer / engine 直接调这个即可。
+        """
+        return dict(self._param_values)
+
+    def param_specs(self):
+        """参数声明列表（`ParamSpec` 对象）。"""
+        return list(self._param_specs)
+
+    def set_param(self, name, value):
+        """外部设置某个参数值（会同步到已存在的控件）。"""
+        if name not in self._param_values:
+            return
+        self._param_values[name] = value
+        if self._param_panel is not None:
+            self._param_panel.set_value(name, value)
+        self.param_changed.emit(self, name, value)
+
+    # ---------------- 选中 ---------------- #
+    def set_selected(self, on):
+        """外部设置选中（供场景多选 / 框选统一入口用）。"""
+        on = bool(on)
+        if on == self._selected:
+            return
+        self._selected = on
+        self.setSelected(on)
+        self.update()
+
+    def is_selected(self):
+        return self._selected
+
+    def itemChange(self, change, value):
+        """Qt 回调：选中 / 位置 / 所属场景变化时同步内部状态。"""
+        if change == QGraphicsItem.ItemSelectedHasChanged:
+            self._selected = bool(value)
+            self.update()
+        elif change == QGraphicsItem.ItemPositionHasChanged:
+            # 节点被拖动 → 挂在它端口上的连线必须重算路径。
+            # 为什么在这里而不是在节点的 mouseMoveEvent 里：`ItemSendsGeometryChanges`
+            # 标志保证任何方式的位置变化（拖拽 / setPos / 动画）都会走到这里，
+            # 只挂钩子一处，不会漏。
+            self._refresh_attached_connections()
+        elif change == QGraphicsItem.ItemSceneHasChanged:
+            # 构造节点时它还没进场景，`_sync_widgets()` 会因拿不到 scene 直接返回
+            # （QGraphicsProxyWidget 必须挂在场景里）。所以进场景这一刻要**再同步一次**，
+            # 否则"加进画布的展开节点"永远没有参数控件。
+            self._sync_widgets()
+        return super().itemChange(change, value)
+
+    def _refresh_attached_connections(self):
+        """重算挂在本人所有端口上的连线（连带处理折叠时的端口位移）。"""
+        sc = self.scene()
+        if sc is None:
+            return
+        refresh = getattr(sc, "refresh_connections", None)
+        if callable(refresh):
+            refresh()
+
+    # ---------------- 鼠标 ---------------- #
+    def mousePressEvent(self, event):
+        # 点左上角圆点 → 折叠 / 展开（命中优先于拖拽）
+        if (event.button() == Qt.LeftButton
+                and self._collapse_dot_rect().contains(event.pos())):
+            self.toggle_collapsed()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def hoverMoveEvent(self, event):
+        """悬停到折叠圆点上时给个手型光标，告诉用户"这里能点"。"""
+        if self._collapse_dot_rect().contains(event.pos()):
+            self.setCursor(Qt.PointingHandCursor)
+        else:
+            self.unsetCursor()
+        super().hoverMoveEvent(event)
+
+    # ---------------- 绘制 ---------------- #
+    def paint(self, painter, option, widget=None):
+        painter.setRenderHint(painter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(painter.RenderHint.TextAntialiasing, True)
+
+        total_h = self.total_height()
+        full = QRectF(0.0, 0.0, NODE_W, total_h)
+
+        # ---- 节点底 + 边框 ----
+        border = BORDER_SELECTED if self._selected else BORDER_NORMAL
+        pen = QPen(border)
+        pen.setWidthF(2.0 if self._selected else 1.0)
+        pen.setCosmetic(False)
+        painter.setPen(pen)
+        painter.setBrush(QBrush(BG_SELECTED if self._selected else BG_NORMAL))
+        painter.drawRoundedRect(full, CORNER_R, CORNER_R)
+
+        # ---- 标题栏（下沿与主体用淡线分开，靠剪切保证圆角）----
+        painter.save()
+        clip = QPainterPath()
+        clip.addRoundedRect(full, CORNER_R, CORNER_R)
+        painter.setClipPath(clip)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QBrush(TITLE_BG_SEL if self._selected else TITLE_BG))
+        painter.drawRect(QRectF(0.0, 0.0, NODE_W, TITLE_H))
+        # 标题栏与主体之间的分隔线
+        painter.setPen(QPen(QColor("#2a2a2a"), 1.0))
+        painter.drawLine(QPointF(0.0, TITLE_H), QPointF(NODE_W, TITLE_H))
+        painter.restore()
+
+        # ---- 折叠圆点（左上角；折叠时画实心，展开时空心）----
+        dot_c = QPointF(PAD_X * 0.5 + COLLAPSE_DOT_R, TITLE_H / 2.0)
+        dp = QPen(QColor("#d0d0d0"))
+        dp.setWidthF(1.6)
+        dp.setCosmetic(True)
+        painter.setPen(dp)
+        if self._collapsed:
+            painter.setBrush(QBrush(QColor("#d0d0d0")))
+        else:
+            painter.setBrush(Qt.NoBrush)
+        painter.drawEllipse(dot_c, COLLAPSE_DOT_R, COLLAPSE_DOT_R)
+        # 展开态在圆点里画一条横线（"减号"），折叠态画加号（用它表达展开）
+        painter.setPen(QPen(QColor("#313131" if self._collapsed else "#d0d0d0"), 1.4))
+        painter.drawLine(QPointF(dot_c.x() - 2.4, dot_c.y()),
+                         QPointF(dot_c.x() + 2.4, dot_c.y()))
+        if self._collapsed:
+            painter.drawLine(QPointF(dot_c.x(), dot_c.y() - 2.4),
+                             QPointF(dot_c.x(), dot_c.y() + 2.4))
+
+        # ---- 标题文字 ----
+        f = QFont()
+        f.setPointSizeF(9.5)
+        f.setBold(True)
+        painter.setFont(f)
+        painter.setPen(QPen(TEXT_COLOR))
+        text_x = PAD_X * 0.5 + COLLAPSE_DOT_R * 2 + 8.0
+        text_w = NODE_W - text_x - PAD_X - STATUS_DOT_R * 2 - 6.0
+        painter.drawText(QRectF(text_x, 0.0, text_w, TITLE_H),
+                         Qt.AlignLeft | Qt.AlignVCenter, self.node_name)
+
+        # ---- 状态圆点（右上角）----
+        sc = QPointF(NODE_W - PAD_X * 0.5 - STATUS_DOT_R, TITLE_H / 2.0)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QBrush(STATUS_COLORS[self._status]))
+        painter.drawEllipse(sc, STATUS_DOT_R, STATUS_DOT_R)
+
+        if self._collapsed:
+            return
+
+        # ---- 端口文字（圆点由 PortItem 自己画）----
+        pf = QFont()
+        pf.setPointSizeF(8.0)
+        painter.setFont(pf)
+        for p in self.inputs:
+            pos = self._port_pos(p)
+            painter.setPen(QPen(TEXT_DIM))
+            painter.drawText(QRectF(pos.x() + PORT_LABEL_GAP,
+                                    pos.y() - PORT_ROW_H / 2.0,
+                                    PORT_LABEL_W, PORT_ROW_H),
+                             Qt.AlignLeft | Qt.AlignVCenter, p.name)
+        for p in self.outputs:
+            pos = self._port_pos(p)
+            painter.setPen(QPen(TEXT_DIM))
+            painter.drawText(QRectF(pos.x() - PORT_LABEL_GAP - PORT_LABEL_W,
+                                    pos.y() - PORT_ROW_H / 2.0,
+                                    PORT_LABEL_W, PORT_ROW_H),
+                             Qt.AlignRight | Qt.AlignVCenter, p.name)
+
+        # ---- 主体各段 y 起点 ----
+        params_top, thumb_top, action_top = self._section_y()
+
+        # ---- 参数区 / 缩略图区 / 执行按钮 ----
+        # 这三段现在由**真 QWidget**（QGraphicsProxyWidget）占据，这里只画底框，
+        # 不再画任何"假控件"（否则会和真控件叠影）。
+        # 缩略图区画一个深色圆角底：控件还没建出来（或图还没生成）时也有个感观，
+        # 控件建出来后正好盖在它上面。
+        if thumb_top is not None:
+            th = QRectF(PAD_X, thumb_top, NODE_W - PAD_X * 2, THUMB_H)
+            painter.setPen(QPen(THUMB_BORDER, 1.0))
+            painter.setBrush(QBrush(THUMB_BG))
+            painter.drawRoundedRect(th, 4.0, 4.0)
+
+        # 参数区 / 执行区只留一条提示线，具体内容由真控件画。
+        if params_top is not None and self._param_panel is None:
+            hint = QRectF(PAD_X, params_top, NODE_W - PAD_X * 2, self._params_height())
+            painter.setPen(QPen(TEXT_DIM))
+            painter.setFont(pf)
+            painter.drawText(hint, Qt.AlignCenter, "（参数控件未就绪）")
+
+    # ---------------- 供阶段三/四使用 ---------------- #
+    def output_port(self, index=0):
+        """取某个输出端口（阶段三连线的起点）。越界返回 None。"""
+        if 0 <= index < len(self.outputs):
+            return self.outputs[index]
+        return None
+
+    def input_port(self, index=0):
+        """取某个输入端口（阶段三连线的终点）。越界返回 None。"""
+        if 0 <= index < len(self.inputs):
+            return self.inputs[index]
+        return None
+
+    def ports(self):
+        """全部端口（先输入后输出）。"""
+        return list(self.inputs) + list(self.outputs)

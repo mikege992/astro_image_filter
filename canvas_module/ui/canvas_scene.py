@@ -1,0 +1,377 @@
+# -*- coding: utf-8 -*-
+"""无限画布 —— 场景层（ComfyUI 风格的底）。
+
+职责（只做一件事）
+------------------
+把「背景」画出来：细网格 / 粗网格 / 坐标轴，并声明场景的可视范围足够大。
+**不处理任何鼠标、键盘、缩放、平移**——那是 `canvas_view.py` 的事。
+
+另有两个"改变场景内容"的出口（都不碰输入事件）：
+    spawn_node(spec, scene_pos)   按规格在指定位置生成节点（阶段三拖放落地）
+    node_count()                  数一数画布上有几个节点
+
+为什么网格画在 `drawBackground()` 而不是 `drawForeground()`
+------------------------------------------------------------
+`drawBackground` 先于所有 item 绘制，网格天然处在最底层；用
+`drawForeground` 会盖在节点上面。这是 Qt 的既定顺序，不该用 zValue 去绕。
+
+为什么网格间距要随缩放「换档」
+------------------------------
+固定像素间距的网格在放大后会稀疏得看不见、缩小后会密成一片灰。
+这里用「基础格 → 逐级 ×5」的换档（8 / 40 / 200 / 1000 …），并且**始终按
+当前缩放挑选出落在 8~80 屏幕像素之间的那一档**，于是无论缩放多少倍，
+屏幕上的网格看起来都一样密。这是所有绘图软件通用做法。
+
+与其它文件的关系
+----------------
+- 由 `canvas_view.py` 创建并 `setScene()`；
+- 由 `canvas_view.py` 调用 `set_zoom()`（告诉它当前缩放，用于换档）；
+- 由 `canvas_view.py` 调用 `spawn_node()`（工具箱拖放落地）；
+- 可选调用 `set_scene_rect()` 调整场景范围（默认 40000×40000）。
+"""
+
+from PySide6.QtCore import QPointF as PointF
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QPen
+from PySide6.QtWidgets import QGraphicsScene
+
+from ..graphics.connection_item import ConnectionItem, rule_check
+from ..graphics.node_item import NodeItem
+from ..graphics.port_item import PortItem
+
+# 场景范围：±20000，够铺开几十个节点；再大只是数字，不影响性能
+SCENE_HALF_W = 20000.0
+SCENE_HALF_H = 20000.0
+
+# 网格换档基数与倍率（8 → 40 → 200 → 1000 …，每档 ×5）
+GRID_BASE = 8.0
+GRID_RATIO = 5.0
+# 屏幕上网格间距的舒适区间（像素）：低于下限就换粗档，高于上限就换细档
+GRID_MIN_PX = 8.0
+GRID_MAX_PX = 80.0
+
+# 配色（本应用只保留深色主题，写死即可，不做 isDarkTheme 分支）
+BG_COLOR = QColor("#1e1e1e")          # 画布底
+GRID_FINE_COLOR = QColor("#2a2a2a")   # 细网格
+GRID_BOLD_COLOR = QColor("#383838")   # 粗网格（每 10 细格一条）
+AXIS_X_COLOR = QColor("#4a3a3a")      # X 轴（原点横线）
+AXIS_Y_COLOR = QColor("#3a4a3a")      # Y 轴（原点竖线）
+
+
+class CanvasScene(QGraphicsScene):
+    """节点画布场景：负责背景网格与坐标轴。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setBackgroundBrush(BG_COLOR)
+        # 显式给范围，避免 Qt 默认的 0,0 原点在左上（我们要的是原点居中）
+        self.setSceneRect(-SCENE_HALF_W, -SCENE_HALF_H,
+                          SCENE_HALF_W * 2, SCENE_HALF_H * 2)
+        self._zoom = 1.0
+
+    # ---------------- 对外 ---------------- #
+    def set_zoom(self, zoom):
+        """由 view 告知当前缩放倍数。
+
+        网格换档依赖它：Qt 已在 applyTransform 后调用 drawBackground 前刷新，
+        所以这里只需要在值变化时更新自身并请求重绘。
+        """
+        zoom = float(zoom) if zoom else 1.0
+        if abs(zoom - self._zoom) < 1e-9:
+            return
+        self._zoom = zoom
+        self.update()
+
+    def set_scene_rect(self, rect):
+        """可选：调整场景范围（传 QRectF）。"""
+        if isinstance(rect, QRectF) and rect.isValid():
+            self.setSceneRect(rect)
+
+    # ---------------- 节点（阶段二：硬编码 demo）---------------- #
+    def spawn_node(self, spec, scene_pos, select=True):
+        """按规格在场景位置生成一个节点（阶段三：拖放的落地动作）。
+
+        Args:
+            spec: `nodes/base_node.py` 的 NodeSpec。
+            scene_pos: 节点**左上角**要落在哪个场景坐标（QPointF）。
+            select: 是否顺手选中它（拖进来的一般就是用户想操作的那个）。
+
+        Returns:
+            新建的 NodeItem。
+
+        为什么先清空选中：拖进来一个新节点时，用户的心智是"我要弄这个"，
+        上一个还高亮着会混淆焦点。这与 ComfyUI 一致。
+        """
+        if select:
+            self.clearSelection()
+        n = NodeItem(
+            title=spec.title,
+            node_type=spec.node_type,
+            inputs=list(spec.inputs),
+            outputs=list(spec.outputs),
+            params=list(spec.param_specs()))
+        n.setPos(PointF(scene_pos))
+        n.setToolTip(spec.description or spec.title)
+        self.addItem(n)
+        if select:
+            n.set_selected(True)
+        return n
+
+    def node_count(self):
+        """当前画布上的节点数（供状态栏 / 验证脚本用）。"""
+        return len([it for it in self.items() if isinstance(it, NodeItem)])
+
+    def connection_count(self):
+        """当前画布上的连线数。"""
+        return len([it for it in self.items() if isinstance(it, ConnectionItem)])
+
+    # ---------------- 连线（阶段四）---------------- #
+    def port_at(self, scene_pos):
+        """取场景坐标处的端口（用于"从这个端口起手拉线"）。
+
+        用 `items()` + `isinstance` 而不是 `itemAt()`：`itemAt` 返回最上层
+        item，端口虽然 zValue 高，但**节点面板的 shape() 是整块圆角矩形**，
+        在重叠处可能先命中节点。逐个筛端口更稳。
+        注意 items 的排序是**从上到下**，因此遍历顺序天然优先命中上层端口。
+        """
+        for it in self.items(scene_pos):
+            if isinstance(it, PortItem):
+                return it
+        return None
+
+    def connection_at(self, scene_pos):
+        """取场景坐标处的连线（用于点选删除）。"""
+        for it in self.items(scene_pos):
+            if isinstance(it, ConnectionItem):
+                return it
+        return None
+
+    def add_connection(self, src_port, dst_port):
+        """建立一根连线。返回 ConnectionItem；参数非法时返回 None。
+
+        合法性判定**只走 `connection_item.rule_check()` 这一个出处**。
+        """
+        ok, _why = rule_check(src_port, dst_port)
+        if not ok:
+            return None
+        conn = ConnectionItem(src_port, dst_port)
+        self.addItem(conn)
+        return conn
+
+    def refresh_connections(self):
+        """让全部连线重算路径（节点移动 / 删除后调用）。
+
+        虽然 `ConnectionItem.refresh()` 是现取端口坐标的，但 Qt 只在 item
+        被标记为"脏"时才重绘。节点移动时 Qt 知道节点脏了，**不一定知道连线
+        也脏了**（连线的 boundingRect 没变），所以这里显式 refresh 一遍。
+        """
+        for it in self.items():
+            if isinstance(it, ConnectionItem):
+                it.refresh()
+
+    def connections_of(self, port):
+        """取挂在某个端口上的全部连线（删除端口/节点时用来清理）。"""
+        return [it for it in self.items()
+                if isinstance(it, ConnectionItem)
+                and (it.src_port is port or it.dst_port is port)]
+
+    def remove_node(self, node):
+        """删掉一个节点，并连带删掉挂在它所有端口上的连线。
+
+        为什么必须连带删线：连线持有端口引用，节点被移除后端口跟着销毁，
+        连线再去 `center_scene_pos()` 就会拿到空指针坐标（线飘到原点）。
+        """
+        if node is None:
+            return 0
+        doomed = set()
+        for port in node.ports():
+            doomed.update(self.connections_of(port))
+        for conn in doomed:
+            self.removeItem(conn)
+        self.removeItem(node)
+        return len(doomed)
+
+    def delete_selected(self):
+        """删除当前选中的全部对象（节点删节点+其连线；连线删连线）。
+
+        Returns:
+            (删掉的节点数, 删掉的连线数)
+        """
+        sel = list(self.selectedItems())
+        nodes = [it for it in sel if isinstance(it, NodeItem)]
+        conns = [it for it in sel if isinstance(it, ConnectionItem)]
+
+        # 先删节点（它会连带删掉挂在身上的线），再删"光选中的线"
+        n_conn = 0
+        for nd in nodes:
+            n_conn += self.remove_node(nd)
+        removed_ids = set(id(c) for c in conns)
+        for c in conns:
+            if id(c) not in removed_ids:
+                continue
+            # 可能已被 remove_node 连带删掉，用 scene() 判存活
+            if c.scene() is self:
+                self.removeItem(c)
+                n_conn += 1
+        return len(nodes), n_conn
+
+    def add_demo_nodes(self):
+        """在画布上摆几个示例节点，供阶段二肉眼验证。
+
+        阶段三之后本方法会被 `nodes/node_registry.py` 的「工具箱 → 拖入画布」
+        取代，届时删除即可。现在保留是为了让本阶段可独立运行、可见即所得。
+        """
+        from ..graphics.port_item import (COLOR_FITS, GENERIC, MONO_FITS,
+                                          STAR_MASK)
+        specs = [
+            # 一进一出：最常见的「胶水」节点
+            dict(title="载入图像", node_type="io/load_image",
+                 inputs=[("文件", GENERIC, False, True)],
+                 outputs=[("彩色图像", COLOR_FITS)],
+                 param_labels=["曝光补偿"]),
+            # 多进单出：验证「高度取两侧较大值」（3 进 1 出 不应叠加高度）
+            dict(title="通道合成", node_type="channel/combine",
+                 inputs=[("R", MONO_FITS, False, True),
+                         ("G", MONO_FITS, False, True),
+                         ("B", MONO_FITS, False, True)],
+                 outputs=[("彩色图像", COLOR_FITS)],
+                 param_labels=["权重", "偏置"]),
+            # 单进多出：验证右侧多端口
+            dict(title="拉伸", node_type="stretch/autostretch",
+                 inputs=[("图像", COLOR_FITS, False, True)],
+                 outputs=[("图像", COLOR_FITS), ("星点蒙版", STAR_MASK)],
+                 param_labels=["目标背景", "阴影裁剪", "高光裁剪"]),
+        ]
+        positions = [PointF(-320.0, -150.0), PointF(0.0, -220.0),
+                     PointF(340.0, -120.0)]
+        nodes = []
+        for spec, pos in zip(specs, positions):
+            n = NodeItem(**spec)
+            n.setPos(pos)
+            self.addItem(n)
+            nodes.append(n)
+            # 顺带给它挂一张缩略图，方便肉眼验证阶段六（参数下方显示预览）
+            self._attach_demo_thumbnail(n, seed=len(nodes))
+        # 一个默认折叠的，验证折叠态（只有标题栏）
+        collapsed = NodeItem(
+            title="导出图像", node_type="io/export_image",
+            inputs=[("图像", COLOR_FITS, False, True)],
+            outputs=[],
+            param_labels=["格式", "质量"])
+        collapsed.setPos(PointF(60.0, 150.0))
+        collapsed.set_collapsed(True)
+        self.addItem(collapsed)
+        nodes.append(collapsed)
+        return nodes
+
+    def _attach_demo_thumbnail(self, node, seed=0):
+        """给 demo 节点造一张占位缩略图（阶段六肉眼验证用）。
+
+        正常流程不在这里：真图应由 `data/thumbnail_cache.get_thumbnail()`
+        按"源图 + 参数"生成后调 `node.set_thumbnail()`。此处只是让
+        **本阶段不依赖任何真实 FITS 文件**也能看到预览效果。
+        """
+        try:
+            from PySide6.QtGui import QPixmap
+            from ..data import thumbnail_cache as tc
+            img = tc.make_placeholder(tc.THUMB_W, tc.THUMB_H, seed=seed,
+                                      label=node.node_name)
+            node.set_thumbnail(QPixmap.fromImage(img))
+        except Exception:
+            pass        # 造不出图不该让 demo 构造失败
+
+    # ---------------- 内部：网格换档 ---------------- #
+    def _grid_step(self):
+        """挑选「屏幕上看起来最舒服」的那一档网格间距（场景单位）。"""
+        step = GRID_BASE
+        px = step * self._zoom
+        # 太密 → 往粗档走
+        while px < GRID_MIN_PX:
+            step *= GRID_RATIO
+            px = step * self._zoom
+        # 太疏 → 往细档退（但不小于基数）
+        while px > GRID_MAX_PX and step > GRID_BASE:
+            step /= GRID_RATIO
+            px = step * self._zoom
+        return step
+
+    # ---------------- 绘制 ---------------- #
+    def drawBackground(self, painter, rect):
+        """画底 + 网格 + 坐标轴。
+
+        rect 是当前需要重绘的场景矩形（Qt 已按可视区算好），
+        因此只画看得见的部分——网格再多也不会拖慢滚动。
+        """
+        super().drawBackground(painter, rect)
+
+        step = self._grid_step()
+        bold_every = 10                      # 每 10 条细线画一条粗线
+        bold_step = step * bold_every
+
+        left = rect.left()
+        top = rect.top()
+        right = rect.right()
+        bottom = rect.bottom()
+
+        # 对齐到格线：把起点往外扩一格，保证贴边也有线
+        x0 = step * int(left / step) - step
+        y0 = step * int(top / step) - step
+
+        # ---- 细网格 ----
+        fine_pen = QPen(GRID_FINE_COLOR)
+        fine_pen.setWidthF(0)
+        fine_pen.setCosmetic(True)           # 缩放时线宽保持 1 屏幕像素
+        painter.setPen(fine_pen)
+
+        bx0 = bold_step * int(left / bold_step) - bold_step
+        by0 = bold_step * int(top / bold_step) - bold_step
+
+        # 细线用 QLineF 批量收集，一次绘制（比逐条 drawLine 快得多）
+        from PySide6.QtCore import QLineF
+        fine_lines = []
+        x = x0
+        while x < right + step:
+            # 跳过粗线位置（粗细各画一道没有意义，还会加重颜色）
+            if abs((x - bx0) / bold_step - round((x - bx0) / bold_step)) > 1e-6:
+                fine_lines.append(QLineF(x, top, x, bottom))
+            x += step
+        y = y0
+        while y < bottom + step:
+            if abs((y - by0) / bold_step - round((y - by0) / bold_step)) > 1e-6:
+                fine_lines.append(QLineF(left, y, right, y))
+            y += step
+        if fine_lines:
+            painter.drawLines(fine_lines)
+
+        # ---- 粗网格 ----
+        bold_pen = QPen(GRID_BOLD_COLOR)
+        bold_pen.setWidthF(0)
+        bold_pen.setCosmetic(True)
+        painter.setPen(bold_pen)
+
+        bold_lines = []
+        x = bx0
+        while x < right + bold_step:
+            bold_lines.append(QLineF(x, top, x, bottom))
+            x += bold_step
+        y = by0
+        while y < bottom + bold_step:
+            bold_lines.append(QLineF(left, y, right, y))
+            y += bold_step
+        if bold_lines:
+            painter.drawLines(bold_lines)
+
+        # ---- 坐标轴（原点两条线，让用户知道 0,0 在哪）----
+        axis_pen_x = QPen(AXIS_X_COLOR)
+        axis_pen_x.setWidthF(0)
+        axis_pen_x.setCosmetic(True)
+        painter.setPen(axis_pen_x)
+        if top <= 0 <= bottom:
+            painter.drawLine(QLineF(left, 0.0, right, 0.0))
+
+        axis_pen_y = QPen(AXIS_Y_COLOR)
+        axis_pen_y.setWidthF(0)
+        axis_pen_y.setCosmetic(True)
+        painter.setPen(axis_pen_y)
+        if left <= 0 <= right:
+            painter.drawLine(QLineF(0.0, top, 0.0, bottom))

@@ -1,0 +1,119 @@
+# -*- coding: utf-8 -*-
+"""节点规格 —— 「一个节点长什么样」的唯一说明书。
+
+职责（只做一件事）
+------------------
+用一份纯数据（`NodeSpec`）把一个节点的**静态外观**描述清楚，供三处消费：
+
+    工具箱面板  读它来列分类树 / 搜索过滤 / 生成拖动时的预览标签
+    画布场景    拖放落地时按它 new 出 `NodeItem`
+    执行引擎    按 `node_type` 反查它，拿到端口表去组织执行链
+
+**它不干活**：不查文件、不调 siril、不碰 Qt 界面。整个模块零 Qt 依赖，
+因此可以在没有 QApplication 的环境里当普通数据导入（本阶段验证脚本依赖这点）。
+
+为什么规格和节点框（NodeItem）要分开
+------------------------------------
+`NodeItem` 是"画出来的那个框"，属于界面层；`NodeSpec` 是"这个节点是什么"，
+属于数据层。分开之后：
+1. 加一个新节点 = 往注册表加一条规格，不用碰任何界面代码；
+2. 工具箱在拖动过程中只需要规格（画个带名字的虚影），没必要先造出真节点；
+3. 将来 `data/workflow_serializer.py` 存盘只存 `node_type` + 参数值，
+   重新打开时靠规格重建外观——规格是可序列化契约的一部分。
+
+端口描述为什么用元组而不是 dict
+------------------------------
+端口在规格里出现上百次，元组写起来短（`("图像", MONO_FITS)`）、出错少
+（键名拼错不会静默失败），而且 `NodeItem._make_port()` 本来就吃元组。
+需要更多字段时继续往后加，位置参数含义固定：
+
+    (名称, 数据类型)                     最简
+    (名称, 数据类型, 可多连)
+    (名称, 数据类型, 可多连, 必需)
+"""
+
+# 分类常量：既是树的分组名，也是 `node_type` 的前缀。
+# 顺序即工具箱里分类的显示顺序（文件输入输出在最前，最常用）。
+CAT_IO = "文件输入输出"
+CAT_CROP = "裁剪与尺寸调整"
+CAT_BG = "背景与校准"
+CAT_CHANNEL = "通道处理"
+CAT_STRETCH = "拉伸与色彩"
+CAT_STAR = "星点处理"
+CAT_ENHANCE = "增强与降噪"
+CAT_GRAXPERT = "GraXpert 集成"
+
+# 全部分类按显示顺序排列
+CATEGORIES = [CAT_IO, CAT_CROP, CAT_BG, CAT_CHANNEL, CAT_STRETCH,
+              CAT_STAR, CAT_ENHANCE, CAT_GRAXPERT]
+
+
+class NodeSpec(object):
+    """一个节点的静态规格（纯数据，不可变使用）。"""
+
+    __slots__ = ("node_type", "title", "category", "inputs", "outputs",
+                 "param_labels", "params", "description", "placeholder")
+
+    def __init__(self, node_type, title, category, inputs=(), outputs=(),
+                 param_labels=(), params=(), description="", placeholder=False):
+        """
+        Args:
+            node_type: 全局唯一标识，约定 `分类英文/动作`，如 `io/load_image`。
+                存盘与执行链都靠它，**改名等于破坏已有工作流**，只增不改。
+            title: 工具箱与节点标题栏显示的中文名。
+            category: 所属分类，取 CAT_* 之一。
+            inputs: 输入端口元组列表，见模块文档。
+            outputs: 输出端口元组列表。
+            param_labels: 参数名列表（**简写**：只给名字，界面自动按"滑块 0~1"
+                造控件）。要精细控制范围 / 类型 / 下拉项时改用 `params`。
+            params: `widgets.param_widgets.ParamSpec` 列表（**完整声明**）。
+                与 `param_labels` 二选一，`params` 优先。
+            description: 一句话说明，用于工具提示与搜索的次要匹配项。
+            placeholder: True 表示"占个分类位置、还不能用"，工具箱里标灰且不可拖。
+
+        为什么同时留 `param_labels` 和 `params`：前者让写规格时少打字
+        （大量参数就是"0~1 的滑块"），后者用于需要范围 / 单位 / 下拉的场合。
+        两者最终都会被翻译成 `ParamSpec` 列表（见 `param_specs()`）。
+        """
+        self.node_type = node_type
+        self.title = title
+        self.category = category
+        self.inputs = tuple(inputs)
+        self.outputs = tuple(outputs)
+        self.param_labels = tuple(param_labels)
+        self.params = tuple(params)
+        self.description = description
+        self.placeholder = bool(placeholder)
+
+    def param_specs(self):
+        """把规格翻译成 `ParamSpec` 列表（界面层唯一的参数来源）。
+
+        `params` 非空就用它；否则把 `param_labels` 的每个名字包装成
+        "0~1 / 两位小数 / 默认 0.5"的滑块——这是最常见的参数形态。
+        """
+        if self.params:
+            return list(self.params)
+        from ..widgets.param_widgets import ParamSpec
+        return [ParamSpec(lb, "slider", default=0.5, minimum=0.0, maximum=1.0,
+                          decimals=2) for lb in self.param_labels]
+
+    def default_values(self):
+        """全部参数的默认值（参数名 → 值）。节点新建时用它初始化。"""
+        return {s.name: s.default for s in self.param_specs()}
+
+    def matches(self, text):
+        """搜索匹配：中文名 / 类型标识 / 说明，任一命中即算匹配。
+
+        大小写不敏感，空串视为"不过滤"。
+        """
+        t = (text or "").strip().lower()
+        if not t:
+            return True
+        return (t in self.title.lower()
+                or t in self.node_type.lower()
+                or t in self.description.lower())
+
+    def __repr__(self):
+        return ("NodeSpec(%r, %r, %r)%s"
+                % (self.node_type, self.title, self.category,
+                   " [placeholder]" if self.placeholder else ""))

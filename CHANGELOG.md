@@ -38,6 +38,24 @@ AIGC:
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
 
+### 画布模块 v0.6.0 — 2026-10-04 「阶段五 参数控件 + 阶段六 缩略图预览」
+
+（无限画布模块 `canvas_module/` 独立演进，版本号与主程序解耦；本次仍未接入主程序。）
+
+用户要求：节点展开后显示**滑块 / 输入框 / 下拉菜单**，参数改动**保存到节点对象**，
+「执行」按钮显示在**缩略图下方**；缩略图显示在**参数下方**、**自动拉伸**（线性数据
+也能看清）、**缓存到本地**避免重复生成。
+
+| # | 改动 | 落地 |
+|---|---|---|
+| 1 | 参数控件工厂 | 新增 `canvas_module/widgets/param_widgets.py`：`ParamSpec`（声明式参数：slider/int/float/combo/check/text + 范围/步进/小数位/单位 + `clamp()` 归一）、`build_widget()`（按声明造控件，返回 `get/set` 句柄）、`ParamPanel`（左标签右控件逐行排布，`value_changed` 信号，`set_values()` 批量回填**静默**不炸信号） |
+| 2 | 缩略图缓存 | 新增 `canvas_module/data/thumbnail_cache.py`：缓存键 = 源图路径 + 尺寸 + **源图 mtime** + **参数指纹** + `CACHE_VERSION`（改了参数或换了源图必失效）；内存 LRU（24 张）→ 磁盘 PNG（`<配置目录>/canvas_thumbs/`，上限 800 个自动清最旧）→ 生成；坏文件自动删掉重算。配置目录口径**照抄** `project_model.config_dir()`（含 `ASTRO_FILTER_CONFIG_DIR`），不 import 主程序以保持模块可独立运行 |
+| 3 | 自动拉伸 | 新增 `canvas_module/widgets/image_preview.py`：`stretch_to_8bit()` 掐两端分位数（暗 15% / 亮 2%）→ 线性归一 → gamma 1/2.2。深空原始数据是线性的、目视近乎全黑，不做 STF 根本看不见（实测直接显示均值 1.2，拉伸后 150.3）。`ImagePreview` 控件负责等比居中显示 + 缩放缓存 + 左下角标 |
+| 4 | 节点内嵌真控件 | `graphics/node_item.py`：`NodeItem` 改为**多继承 `QGraphicsItem, QObject`**（`QGraphicsItem` 不是 `QObject`，不这样没法定义信号），新增 `param_changed` / `exec_requested` 两个信号；参数控件与缩略图通过 `QGraphicsProxyWidget` 挂进节点，**展开时才创建、折叠时销毁**（压常态开销）；`ItemSceneHasChanged` 时补一次同步（构造期还没进场景，proxy 建不出来——这是本阶段踩到的真 bug）。执行按钮严格排在缩略图下方，无缩略图则不显示 |
+| 5 | 参数存储与界面解耦 | 参数值存在 `NodeItem._param_values`，**脱离界面也存在**：折叠销毁控件后值不丢，再展开原样回填；`params()` 直接从字典读，不读界面（界面可能压根没建）。`NodeSpec` 新增 `params` 字段 + `param_specs()` / `default_values()` |
+| 6 | 真节点参数 | `nodes/specs_io.py`：「加载 FITS」= 帧序号(整数) / 自动拉伸(开关) / 拉伸强度(滑块)；「保存图像」= 格式(下拉 PNG/TIFF/JPG) / 品质(滑块) / 覆盖已有(开关)。正好覆盖三种用户要求的控件形态 |
+| 7 | 绘制清理 | `paint()` 删除原参数占位条 / 缩略图 / 执行按钮的**自绘**代码——它们已由真控件占据，继续画会与控件**叠影**。缩略图区保留一个深色圆角底（控件未就绪时的感观） |
+
 ### v3.0.57 — 2026-10-03 「新建项目默认不分段 + 使用暗平自动判断 + 校准段折叠」
 
 用户：「新建项目时默认的分段策略修改为：不分段 全部帧一起叠加；使用暗平 根据帧组
