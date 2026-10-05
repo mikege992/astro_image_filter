@@ -459,7 +459,7 @@ from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
                        err as err_box, info as info_box)
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
 
-__version__ = "3.0.68"
+__version__ = "3.0.69"
 
 # ---------------------------------------------------------------- #
 # 配置持久化（与 Tkinter 版同名同位置同结构，直接复用已有 config.json）

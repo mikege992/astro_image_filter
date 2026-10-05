@@ -15,6 +15,20 @@
     queue.sig_log(pid, line)
     queue.sig_project_done(pid, ok, msg)
 
+v3.0.69：**修「堆栈失败被当成成功」**（用户报：IC 4996 跑完一键执行，界面显示
+已堆栈，文件夹里却一个成品都没有）。根因是调用方只看「results 是不是空」，而
+`astro_stack.run_stack()` / `run_stack_all_segments()` **出错时返回带 `error`
+的结果 dict、并不抛异常** —— 失败也返回 1 个 dict，于是永远非空。本版：
+  · 新增 `_split_results()` 按引擎写的 `ok` 分「成功项 / 失败项」（`stopped`
+    即用户主动中止**不算失败**；结果结构不认识时返回空 → 保持老行为不误报）；
+  · `_run_one()` 调完引擎就检查：全失败 → 返回 err（调用方据此跳过本组 /
+    报错），部分失败 → 保留成功的那几张 + 每条失败原因写进日志；
+  · 按组路径只把**真出了片**的结果并进总账（原来无脑 extend，失败项也算数）；
+  · 结尾消息带上「N 片失败 / N 处未出片」，不再一律报「完成」。
+配套（`astro_stack.py` v1.20.1）：失败原因**立刻进日志**（`run_stack` 的兜底
+except、`_prepare` 的兜底 except 与「没有可堆栈的帧」），此前只塞进返回值，
+而调用方不看返回值 → 界面上一个字都没有，只能靠猜。
+
 v3.0.64：**一键执行改按「拍摄坐标」分天区**（不再按帧组切）。
 用户用 C27 实测后指出「还是按分组堆栈」——属实，是 v3.0.62 的设计错误：
 「帧组」是按「文件夹 + 日期 + 滤镜」切的**拍摄批次**，与「是不是同一片天区」
@@ -474,6 +488,19 @@ class _ProjectWorker(QThread):
             results = [ast.run_stack(
                 ok_frames, sp, on_step=on_step,
                 stop_flag=lambda: self._stop, log=self.sig_log.emit)]
+
+        # v3.0.69：引擎失败是「返回带 error 的 dict」而不是抛异常，必须自己看返回值。
+        # 此前这里直接 return，调用方只判 `if err:`（err 只在筛选 0 OK 帧时非空）
+        # → 堆栈失败被当成成功，界面报「完成」但磁盘没有成品。
+        ok_res, bad_res = _split_results(results)
+        for r in bad_res[:8]:
+            self.sig_log.emit("✗ 堆栈失败：%s" % (r.get("error") or "引擎未给出原因"))
+        if len(bad_res) > 8:
+            self.sig_log.emit("✗ 另有 %d 处堆栈失败（原因同上）" % (len(bad_res) - 8))
+        if bad_res and not ok_res:
+            return ok_frames, results, n_ok, n_bad, False, \
+                "堆栈失败（%d 处，全部没有产出）：%s" % (
+                    len(bad_res), bad_res[0].get("error") or "引擎未给出原因")
         return ok_frames, results, n_ok, n_bad, False, ""
 
     def run(self):
@@ -499,6 +526,7 @@ class _ProjectWorker(QThread):
                                   % len(groups))
                 all_results, all_ok = [], []
                 total_ok = total_bad = 0
+                group_fail = []          # v3.0.69：失败的天区记下来，结尾一并说清楚
                 for g in groups:
                     if self._stop:
                         break
@@ -524,28 +552,42 @@ class _ProjectWorker(QThread):
                     if err:
                         self.sig_log.emit("%s 失败：%s（继续下一组）"
                                           % (g["label"], err))
+                        group_fail.append(g["label"])
                         continue
                     self.sig_log.emit("%s 完成：OK %d / BAD %d"
                                       % (g["label"], n_ok, n_bad))
+                    # v3.0.69：只把**真出了片**的结果并进总账（原来无脑 extend，
+                    # 失败项也算数 → 后面 `if not all_results` 永远不成立）。
+                    ok_only, bad_only = _split_results(results)
+                    if bad_only:
+                        self.sig_log.emit("%s 有 %d 处未出片（成品照常给出）"
+                                          % (g["label"], len(bad_only)))
                     all_ok.extend(ok_f)
-                    all_results.extend(results)
+                    all_results.extend(ok_only or results)
                     # 每组堆完各记一次，但用 merge —— 库首页的「已堆栈 / 累计
                     # 时长」要反映**全部组**，不能被最后一组覆盖掉（v3.0.62）
                     try:
-                        outs, reg_csv = _collect_outs(results)
+                        outs, reg_csv = _collect_outs(ok_only or results)
                         extra = {"reg_csv": reg_csv} if reg_csv else None
                         pm.merge_stack_result(proj, ok_f, outs, extra)
                     except Exception:
                         pass
 
                 if not all_results:
-                    raise RuntimeError("所有天区都没有产出（请检查素材与筛选阈值）")
+                    detail = ("；".join(group_fail[:4]) if group_fail
+                              else "请检查素材与筛选阈值")
+                    raise RuntimeError("所有天区都没有产出：%s" % detail)
+                msg = ("完成：%d 片天区，OK %d / BAD %d"
+                       % (len(groups), total_ok, total_bad))
+                if group_fail:
+                    msg += "；%d 片失败（%s）" % (len(group_fail),
+                                                 "、".join(group_fail[:3]))
                 self.sig_done.emit({"ok": True, "stopped": False,
                                     "n_ok": total_ok, "n_bad": total_bad,
                                     "results": all_results,
                                     "groups": len(groups),
-                                    "msg": "完成：%d 片天区，OK %d / BAD %d"
-                                           % (len(groups), total_ok, total_bad)})
+                                    "failed_groups": group_fail,
+                                    "msg": msg})
                 return
 
             # ---- 以下为「整目录单次堆栈」路径（只有 1 片天区 / 未扫描时走这里）----
@@ -571,16 +613,22 @@ class _ProjectWorker(QThread):
                 return
             # v3.0.50：堆栈结果落盘 —— 库首页信息行的「已堆栈 / 堆栈累计时间 /
             # 有新素材」全靠这份文件。落在输出目录，失败不影响本次处理结果。
+            # v3.0.69：只记**真出了片**的那些（失败项没有输出路径，显式分开更清楚）
+            ok_only, bad_only = _split_results(results)
             try:
-                outs, reg_csv = _collect_outs(results)
+                outs, reg_csv = _collect_outs(ok_only or results)
                 extra = {"reg_csv": reg_csv} if reg_csv else None
                 pm.save_stack_result(proj, ok_frames, outs, extra)
             except Exception:
                 pass
+            msg = "完成：OK %d / BAD %d" % (n_ok, n_bad)
+            if bad_only:
+                msg += "；%d 处未出片（详见上方日志）" % len(bad_only)
             self.sig_done.emit({"ok": True, "stopped": False,
                                 "n_ok": n_ok, "n_bad": n_bad,
                                 "results": results,
-                                "msg": "完成：OK %d / BAD %d" % (n_ok, n_bad)})
+                                "failed_parts": len(bad_only),
+                                "msg": msg})
         except Exception as e:
             self.sig_error.emit("%s: %s" % (type(e).__name__, e),
                                 traceback.format_exc())
@@ -605,6 +653,29 @@ def _collect_outs(results):
                 outs.append(str(v))
                 break
     return outs, reg_csv
+
+
+def _split_results(results):
+    """把引擎结果分成 (成功项, 失败项)。
+
+    v3.0.69：**这是「失败当成功」那个坑的堵口。** `astro_stack.run_stack()` /
+    `run_stack_all_segments()` 出错时**返回带 `error` 的结果 dict、并不抛异常**
+    （见 `astro_stack.py` 的 `except Exception: res["error"] = ...; return res`），
+    而调用方此前只看「results 是不是空」——失败也返回 1 个 dict，于是永远非空，
+    失败被当成成功：界面报「完成」、`stack_result.json` 照写，磁盘上却没有成品。
+
+    判定规则：
+      · `stopped=True`（用户主动中止）**不算失败**，两边都不进；
+      · 只要结果结构不认识（有元素缺 `ok` 键），就返回空 → **保持老行为**，
+        不因为结构变化误报失败；
+      · 成功 / 失败以引擎自己写的 `ok` 为准，不信推测。
+    """
+    items = [r for r in (results or []) if isinstance(r, dict)]
+    if not items or not all("ok" in r for r in items):
+        return [], []
+    oks = [r for r in items if r.get("ok") and not r.get("stopped")]
+    bads = [r for r in items if not r.get("ok") and not r.get("stopped")]
+    return oks, bads
 
 
 # --------------------------------------------------------------------------- #

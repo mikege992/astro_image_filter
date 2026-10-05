@@ -179,6 +179,32 @@
           √(总帧数 / 该像素覆盖帧数)，这是「只用真实覆盖帧」的正确代价。
       v1.19.2 默认 Kappa 倍数由 3.0 改为整数 3（语义不变，仅常数默认值；3 与 3.0 在
           Kappa-Sigma 迭代 `mu ± kappa*σ` 中结果一致）。CLI --kappa 默认值随之变为 3。
+      v1.20.0 成品 FITS 头继承源帧天文卡（用户报「Siril 解析不成功」）：此前
+          save_fits_stack / save_fits_stack16 是 fits.PrimaryHDU 从零新建头块，
+          除 BZERO/BSCALE 与软件自己的处理参数外一无所有 —— 没有天体坐标
+          （RA/DEC）、没有光学参数（FOCALLEN/XPIXSZ），Siril 的 plate solving
+          找不到起点与像素尺度，直接失败。现从**参考帧**（REFIDX 那帧）读头，
+          按两类抄进成品：字符串卡（OBJECT/IMAGETYP/FILTER/TELESCOP/INSTRUME/
+          CREATOR/PRODUCER/OBSERVER/APERTURE）与数值卡（RA/DEC/FOCALLEN/
+          XPIXSZ/YPIXSZ/XBINNING/YBINNING/GAIN/CCD-TEMP/SITELAT/SITELONG/
+          FOCPOS…），另抄日期卡（DATE-OBS/DATE-EXP）。派生卡由本次堆栈给出：
+          EXPTIME=单帧曝光、LIVETIME=单帧×参与帧数、STACKCNT=参与帧数、
+          PROGRAM=生成软件。**源帧真值优先于软件占位值**（OBJECT 由 'stack'
+          改为源帧的对象名，如 'V2119 Cygni' —— 用户确认此改动）。画幅裁剪时
+          按 (CROPX, CROPY) 平移源帧的 XORGSUBF/YORGSUBF，保证坐标不偏；
+          max 画幅不裁（CROPX=CROPY=0）时此段自动跳过。只抄源帧真有值的卡，
+          缺哪条跳过哪条，不硬编、不造假值；读不到头则原样继续、不影响出图。
+          成品头仍保留全部原有软件参数卡（COLORTYP/NCOMBINE/KAPPA/REFFRAME/
+          PREVxxx 等），Siril 不认但不影响它解算。
+      v1.20.1 失败原因「立刻进日志」（配合 GUI v3.0.69 修「堆栈失败被当成成功」）：
+          本引擎出错时是**返回带 error 的结果 dict、不抛异常**，而调用方此前不看
+          返回值 —— 于是「跑完却没有任何成品」时界面上一个字都没有，只能靠猜
+          （内存？磁盘？）。本版在三条失败出口补 `_log()`：
+          ① `run_stack()` 的兜底 except（读盘 / 对齐 / 分带 / 写盘的任何异常）；
+          ② `_prepare()` 的兜底 except（读盘、星点检测、指向分段失败 —— 大批量
+             「秒退且无产出」多半栽在这里）；
+          ③ `_prepare()` 开头「没有可堆栈的帧」。
+          只加日志，不改任何计算与返回值，出图结果与 v1.20.0 完全一致。
       v1.19.1 修正「参考帧星点数被写成 150」：star_pts 在 detect_align_stars() 里
           按亮度排序后被 max_stars（默认 150）截断，而参考帧日志打印的是截断后的
           长度——只要该帧星点多于 150，日志就恒显示 150，看不出参考帧到底多密。
@@ -231,7 +257,7 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.19.2"
+__version__ = "1.20.1"
 
 
 # --------------------------------------------------------------------------- #
@@ -1039,6 +1065,154 @@ def parse_fits_geometry(path):
                 "bzero": float(cards.get("BZERO", "0") or 0.0)}
     except Exception:
         return None
+
+
+# --------------------------------------------------------------------------- #
+# 天文头卡继承（v1.20.0）
+# --------------------------------------------------------------------------- #
+# 从源帧抄进成品的卡：分「照着抄」与「要换算」两类。
+# 只抄源帧里真有值的，缺哪条就跳过哪条——不硬编、不造假值。
+#
+# 为什么需要：此前成品头是 fits.PrimaryHDU 从零新建的，除了 BZERO/BSCALE 与
+# 软件自己的处理参数外一无所有。Siril 拿它做 plate solving 时找不到
+# RA/DEC（天体坐标）与 FOCALLEN/XPIXSZ（像素尺度），解算直接失败。
+_INHERIT_STR = (
+    "OBJECT", "IMAGETYP", "FILTER", "TELESCOP", "INSTRUME", "CREATOR",
+    "PRODUCER", "OBSERVER", "SITENAME",
+)
+_INHERIT_NUM = (
+    "RA", "DEC", "FOCALLEN", "APERTURE", "XPIXSZ", "YPIXSZ", "XBINNING",
+    "YBINNING", "CCDXBIN", "CCDYBIN", "GAIN", "CCD-TEMP", "SITELAT",
+    "SITELONG", "FOCPOS", "FOCUSPOS",
+)
+
+
+def read_header_cards(path):
+    """轻量读 FITS 主头全部卡片 → {KEY: 原始值字符串}；非 FITS / 读不到返回 {}。
+
+    只读头块不碰像素，与 parse_fits_geometry 同一套解析方式，但**保留全部卡片**
+    （含字符串卡与注释），供成品继承源帧的天文信息用。
+    """
+    cards = {}
+    try:
+        with open(path, "rb") as f:
+            for _ in range(64):                    # 头最多扫 64 个 2880 字节块
+                blk = f.read(2880)
+                if len(blk) < 2880:
+                    break
+                end = False
+                for k in range(0, 2880, 80):
+                    card = blk[k:k + 80].decode("ascii", "ignore")
+                    key = card[:8].strip().upper()
+                    if key == "END":
+                        end = True
+                        break
+                    if "=" in card and key and key not in cards:
+                        # 取等号右侧、去掉行内注释（/ 之前）
+                        cards[key] = card.split("=", 1)[1].split("/")[0].strip()
+                if end:
+                    break
+    except Exception:
+        return {}
+    return cards
+
+
+def _card_str(v):
+    """FITS 字符串卡的字面值：去掉两侧引号与多余空格。"""
+    return str(v or "").strip().strip("'").strip('"')
+
+
+def _card_num(v):
+    """FITS 数值卡：能转 float 就返回 float，否则 None（D 指数写法一并兼容）。"""
+    s = _card_str(v)
+    if not s:
+        return None
+    try:
+        return float(s.replace("D", "E").replace("d", "e"))
+    except (TypeError, ValueError):
+        return None
+
+
+def inherit_astro_header(files, ref_i, crop_xy=None, total_exptime=None,
+                         stack_count=None, program=None, log=None):
+    """从参考帧抄出天文头卡，供成品 FITS 继承（v1.20.0）。
+
+    参数：
+        files        : 全部源帧路径（取 files[ref_i] 作参考帧）
+        ref_i        : 参考帧下标
+        crop_xy      : (x0, y0) 画幅裁剪偏移；非 (0,0) 时修正子帧原点
+                       （XORGSUBF/YORGSUBF），保证坐标仍对得上
+        total_exptime: 总积分秒数 → 写 LIVETIME
+        stack_count  : 参与叠加帧数 → 写 STACKCNT
+        program      : 生成软件名 → 写 PROGRAM
+    返回：{卡名: 值}，可直接交给 save_fits_stack 的 header_extra。
+    参考帧读不到头时返回 {}（调用方原样继续，不影响出图）。
+    """
+    out = {}
+    if not files or not (0 <= int(ref_i) < len(files)):
+        return out
+    src = files[int(ref_i)]
+    cards = read_header_cards(src)
+    if not cards:
+        if log:
+            log("源帧头读不到（%s），成品不继承天文信息" % os.path.basename(src))
+        return out
+
+    # ① 字符串卡：照抄
+    for k in _INHERIT_STR:
+        v = _card_str(cards.get(k))
+        if v:
+            out[k] = v
+    # ② 数值卡：照抄（APERTURE 在上表已抄过就跳过）
+    for k in _INHERIT_NUM:
+        if k in out:
+            continue
+        n = _card_num(cards.get(k))
+        if n is not None:
+            out[k] = n
+    # ③ 日期卡：照抄字符串
+    for k in ("DATE-OBS", "DATE-EXP", "TIMESYS", "MJD-OBS"):
+        v = _card_str(cards.get(k))
+        if v:
+            out[k] = v
+
+    # ④ 单帧曝光：EXPTIME / EXPOSURE 都认
+    exp = _card_num(cards.get("EXPTIME"))
+    if exp is None:
+        exp = _card_num(cards.get("EXPOSURE"))
+    if exp is None:
+        exp = _card_num(cards.get("TOTALEXP"))
+    if exp is not None:
+        out["EXPTIME"] = float(exp)
+
+    # ⑤ 裁剪修正：源帧若记了子帧原点，按画幅偏移平移回去
+    #    （max 画幅不裁时 crop_xy 恒为 (0,0)，此段自动跳过）
+    try:
+        x0, y0 = (int(crop_xy[0]), int(crop_xy[1])) if crop_xy else (0, 0)
+    except (TypeError, ValueError):
+        x0, y0 = 0, 0
+    if x0 or y0:
+        for key, add in (("XORGSUBF", x0), ("YORGSUBF", y0)):
+            base = _card_num(cards.get(key))
+            out[key] = int(base or 0) + int(add)
+
+    # ⑥ 派生卡（值由本次堆栈给出，不是源帧的）
+    if total_exptime is not None:
+        try:
+            out["LIVETIME"] = float(total_exptime)
+        except (TypeError, ValueError):
+            pass
+    if stack_count is not None:
+        try:
+            out["STACKCNT"] = int(stack_count)
+        except (TypeError, ValueError):
+            pass
+    if program:
+        out["PROGRAM"] = str(program)
+    if log:
+        log("成品继承源帧天文头 %d 项（参考帧：%s）"
+            % (len(out), os.path.basename(src)))
+    return out
 
 
 class FrameSource(object):
@@ -2254,6 +2428,7 @@ def _prepare(files, p, on_step=None, stop_flag=None, log=None):
     files = [f for f in (files or []) if os.path.isfile(f)]
     if not files:
         prep["error"] = "没有可堆栈的帧"
+        _log(prep["error"])
         return prep
 
     # ---------------- ⓪ 性能自适应（v1.16）：内存预算 / GPU 旁路 ---------------- #
@@ -2438,6 +2613,9 @@ def _prepare(files, p, on_step=None, stop_flag=None, log=None):
         return prep
     except Exception as exc:
         prep["error"] = "%s: %s" % (type(exc).__name__, exc)
+        # v3.0.69：预处理（读盘 / 星点检测 / 分段）失败也要进日志 —— 大批量跑
+        # 「秒退且无产物」多半是栽在这一步，此前界面上完全看不到。
+        _log("预处理失败：%s" % prep["error"])
         return prep
     finally:
         prep["elapsed"] = time.time() - t0
@@ -3244,6 +3422,31 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                         "/".join("%.2f" % b for b in sky_base)),
             "SOFTWARE": "AstroImageFilter AstroStack %s" % __version__,
         }
+        # v1.20.0：从参考帧继承天文头卡（RA/DEC、FOCALLEN、XPIXSZ、TELESCOP、
+        # FILTER、DATE-OBS、SITELAT/LONG …）。此前成品头只有软件自己的处理参数，
+        # Siril 做 plate solving 时找不到天体坐标与像素尺度，解算直接失败。
+        # 放在软件参数之后更新：**源帧的真值优先**（例如 OBJECT 用 'V2119 Cygni'
+        # 而不是占位的 'stack'）。继承失败（源帧非 FITS / 读不到头）时原样继续。
+        try:
+            _n_comb = len(aligns)
+            # 总积分 = 单帧曝光 × 参与帧数（单帧曝光从参考帧头取；取不到就不写）
+            _astro = inherit_astro_header(
+                files, ref_i, crop_xy=(x0, y0),
+                total_exptime=None,
+                stack_count=_n_comb,
+                program="AstroImageFilter AstroStack %s" % __version__,
+                log=_log)
+            _astro = _astro or {}
+            _exp1 = _card_num(_astro.get("EXPTIME"))
+            if _exp1 and _n_comb > 0:
+                _astro["LIVETIME"] = float(_exp1) * float(_n_comb)
+            for _k, _v in _astro.items():
+                try:
+                    header[str(_k)[:8]] = _v
+                except Exception:
+                    continue
+        except Exception as exc:
+            _log("继承源帧天文头失败（不影响出图）：%s: %s" % (type(exc).__name__, exc))
         if p["save_fits"]:
             path = os.path.join(out_dir, base + ".fits")
             save_fits_stack(path, out_data, header)
@@ -3310,6 +3513,9 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
         import traceback
         res["error"] = "%s: %s" % (type(exc).__name__, exc)
         res["traceback"] = traceback.format_exc()
+        # v3.0.69：失败原因**立刻进日志**。此前只塞进返回值，而调用方不看返回值，
+        # 于是「跑完却没有成品」时界面上一个字都没有，只能靠猜（内存？磁盘？）。
+        _log("堆栈失败：%s" % res["error"])
         return res
     finally:
         # 帧来源引用只在「本次自行准备」时释放；复用外部 prep 时由调用方统一收尾
@@ -3350,9 +3556,12 @@ def run_stack_all_segments(files, params=None, on_step=None, stop_flag=None, log
     prep = _prepare(files, p, on_step=on_step, stop_flag=stop_flag, log=log)
     try:
         if not prep.get("ok"):
+            _perr = prep.get("error") or "预处理失败"
+            if log:
+                log("预处理失败：%s" % _perr)
             return [{"ok": False, "stopped": bool(prep.get("stopped")),
                      "n": len(files), "rows": [], "out_fits": "", "out_png": "",
-                     "out_report": "", "error": prep.get("error") or "预处理失败"}]
+                     "out_report": "", "error": _perr}]
 
         if p["segment_mode"] == "off" or p["compute_only"]:
             # 不分段：全部帧一起叠加，只出一张成品（逐段输出对该模式无意义）；
