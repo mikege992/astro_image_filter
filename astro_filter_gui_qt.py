@@ -458,8 +458,9 @@ from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
                        ask as ask_box, warn as warn_box,
                        err as err_box, info as info_box)
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
+import applog               # v3.0.70：全项目唯一的日志出口（本文件只做薄调用）
 
-__version__ = "3.0.69"
+__version__ = "3.0.70"
 
 # ---------------------------------------------------------------- #
 # 配置持久化（与 Tkinter 版同名同位置同结构，直接复用已有 config.json）
@@ -518,21 +519,14 @@ def save_config(data):
 
 
 def _write_error_log(title, exc_info=None):
-    """错误日志：写用户目录下的日志文件，同时打印到控制台（不弹窗、不阻塞）"""
-    try:
-        line = "[%s] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), title)
-        if exc_info:
-            line += "".join(traceback.format_exception(*exc_info))
-        path = os.path.join(config_dir(), "error.log")
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(line + "\n")
-    except Exception:
-        pass
-    try:
-        sys.stderr.write(line + "\n")
-    except Exception:
-        pass
+    """错误日志：v3.0.70 起**转发给 applog**（本文件不再自己拼路径与格式）。
+
+    历史上这里是一份独立实现（路径、时间戳、traceback 拼接都写死在这），
+    与 `astro_stack` / 数据层各自的写法互不相干。现在统一由 `applog.error()`
+    负责：写用户目录下的 error.log + 同步到 stderr，失败也不抛异常。
+    保留本函数只为不改动十来个既有调用点，签名与行为对外一致。
+    """
+    return applog.error(title, exc_info)
 
 
 def parse_geometry(geo):
@@ -1103,6 +1097,7 @@ class FilterPageQt(QWidget):
         self._t0 = None
         self._worker = None
         self._pv_worker = None
+        self._runlog = None          # v3.0.70：本次筛选的运行流水（见 applog）
         self._preview_path = None
         self._preview_plain = None
         self._preview_marked = None
@@ -1575,6 +1570,20 @@ class FilterPageQt(QWidget):
         self.status_lb.setText("识别 %d 个文件...（处理模式：%s）" % (len(files), mode_txt))
         self._stat_timer.start()
 
+        # v3.0.70：本次筛选的运行流水。本页的 worker 不发逐行日志（只回填表格行），
+        # 所以这里记的是「参数 + 起止 + 结果」三段 —— 足够回答「当时怎么设的、
+        # 跑完什么结果」，格式与留存一律交给 applog。
+        try:
+            self._runlog = applog.open_run(
+                applog.run_dir_of(self.input_path()), "筛选",
+                head=["输入：%s" % self.input_path(),
+                      "文件数：%d" % len(files)])
+            if self._runlog:
+                self._runlog.write("[筛选参数] %s" % json.dumps(
+                    params, ensure_ascii=False, sort_keys=True, default=str))
+        except Exception:
+            self._runlog = None
+
         self._worker = BatchWorker(files, params, self._workers, self._reserved,
                                    lambda: self.stop_requested, lambda: self.paused, self)
         self._worker.sig_row.connect(self.on_row)
@@ -1615,17 +1624,13 @@ class FilterPageQt(QWidget):
 
     def _on_batch_error(self, msg, tb):
         self._write_error_log_note(msg, tb)
+        # v3.0.70：筛选崩了也要给流水一个结论（applog.finish 容忍重复收尾）
+        applog.finish(self._runlog, ok=False, msg=msg)
+        self._runlog = None
 
     def _write_error_log_note(self, msg, tb):
-        try:
-            line = "[%s] 批量分析失败：%s\n%s\n" % (
-                time.strftime("%Y-%m-%d %H:%M:%S"), msg, tb)
-            path = os.path.join(config_dir(), "error.log")
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "a", encoding="utf-8") as f:
-                f.write(line)
-        except Exception:
-            pass
+        # v3.0.70：转发给 applog（含已格式化好的 traceback 文本）
+        applog.error("批量分析失败：%s\n%s" % (msg, tb))
 
     def _fire_pipeline(self, key, state):
         """v3.0.22：向主窗口状态条上报执行事件（hook 由 MainWindow 注入）。
@@ -1641,6 +1646,13 @@ class FilterPageQt(QWidget):
                 pass
 
     def _on_batch_done(self, n_ok, n_bad, n_err, total, stopped, workers):
+        # v3.0.70：收尾运行流水（applog 容忍重复收尾：worker 崩溃时 error 先到，
+        # 这里再调一次是空操作）
+        applog.finish(self._runlog, ok=not stopped,
+                      msg="OK %d / BAD %d / 错误 %d，共 %d 个文件%s"
+                          % (n_ok, n_bad, n_err, total or len(self.files),
+                             "（用户中止）" if stopped else ""))
+        self._runlog = None
         self._fire_pipeline("filter", "done")   # v3.0.22：筛选段完成（中止也算收尾）
         self.running = False
         self.paused = False
@@ -3346,6 +3358,12 @@ def main():
                 "AstroImageFilter.Qt.3")
         except Exception:
             pass
+    # v3.0.70：日志出口初始化。① 注入**权威** config_dir（就用本文件已有的那个，
+    # 不另起一套口径）；② 装全局崩溃兜底 —— 此前 Qt 版一个都没装，任何没被主动
+    # 接住的异常都会静默消失（pythonw 启动时连控制台都没有），这正是「失败被当成
+    # 成功」能瞒过去的帮凶之一。
+    applog.configure(config_dir=config_dir(), app_version=__version__)
+    applog.install_crash_handler()
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)

@@ -15,6 +15,11 @@
     queue.sig_log(pid, line)
     queue.sig_project_done(pid, ok, msg)
 
+v3.0.70：**一键执行落一份「运行流水」**（新增 `applog.py` 承担全部日志策略）。
+本文件只做三件薄事：开一份、把已有的 `sig_log` 挂上去、收尾写结论 ——
+格式 / 落点规则 / 保留份数 / 超限处理**一行都不在这里**，全在 `applog` 里
+（这样下一步拆本文件时，日志不构成额外的纠缠）。
+
 v3.0.69：**修「堆栈失败被当成成功」**（用户报：IC 4996 跑完一键执行，界面显示
 已堆栈，文件夹里却一个成品都没有）。根因是调用方只看「results 是不是空」，而
 `astro_stack.run_stack()` / `run_stack_all_segments()` **出错时返回带 `error`
@@ -65,6 +70,7 @@ import traceback
 
 from PySide6.QtCore import QObject, QThread, Signal
 
+import applog
 import project_model as pm
 
 try:
@@ -439,6 +445,9 @@ class _ProjectWorker(QThread):
         super().__init__(parent)
         self._proj = proj
         self._stop = False
+        self._runlog = None        # v3.0.70：本次运行的流水文件（applog.RunLog）
+        self._failed = False       # 供收尾判定 ok（_stop 为真也算失败/中止）
+        self._last_msg = ""
 
     def stop(self):
         self._stop = True
@@ -506,6 +515,18 @@ class _ProjectWorker(QThread):
     def run(self):
         proj = self._proj
         raw = (proj.get("raw_dir") or "").strip()
+        # v3.0.70：开一份「运行流水」。落点＝本次成品目录；「叫什么名字 / 保留
+        # 几份 / 一行长什么样」全在 applog 里，这里只递「放哪、算哪一类、头几行」。
+        self._runlog = applog.open_run(
+            applog.run_dir_of((proj.get("output") or {}).get("dir"), raw),
+            "一键执行",
+            head=["项目：%s（%s）" % (proj.get("name") or "-",
+                                     proj.get("id") or "-"),
+                  "素材目录：%s" % (raw or "-")])
+        if self._runlog:
+            # 已有的日志信号直接挂到文件上 —— 之后所有 sig_log 自动进流水，
+            # 不必在几十个 emit 点上逐个改（改动面最小的接法）。
+            self.sig_log.connect(self._runlog.write)
         try:
             if af is None:
                 raise RuntimeError("识别引擎 astro_image_filter 不可用")
@@ -515,6 +536,15 @@ class _ProjectWorker(QThread):
             params = pm.filter_params_for_project(proj.get("process"))
             sp_base = stack_params_for_project(proj)
             groups = stackable_groups(proj)
+            if self._runlog:
+                # 参数快照：出问题时第一个要问的就是「当时是怎么设的」
+                for tag, d in (("筛选参数", params), ("堆栈参数", sp_base)):
+                    try:
+                        s = json.dumps(d, ensure_ascii=False, sort_keys=True,
+                                       default=str)
+                    except Exception:
+                        s = "<无法序列化>"
+                    self._runlog.write("[%s] %s" % (tag, s[:4000]))
 
             # v3.0.64：**按拍摄坐标**把全项目帧聚成 N 片天区 → 每片各出一张成品。
             # 用户口径（C27 实测后定死）：只按坐标分，不按帧组 —— 帧组是按
@@ -582,6 +612,7 @@ class _ProjectWorker(QThread):
                 if group_fail:
                     msg += "；%d 片失败（%s）" % (len(group_fail),
                                                  "、".join(group_fail[:3]))
+                self._last_msg = msg
                 self.sig_done.emit({"ok": True, "stopped": False,
                                     "n_ok": total_ok, "n_bad": total_bad,
                                     "results": all_results,
@@ -624,14 +655,22 @@ class _ProjectWorker(QThread):
             msg = "完成：OK %d / BAD %d" % (n_ok, n_bad)
             if bad_only:
                 msg += "；%d 处未出片（详见上方日志）" % len(bad_only)
+            self._last_msg = msg
             self.sig_done.emit({"ok": True, "stopped": False,
                                 "n_ok": n_ok, "n_bad": n_bad,
                                 "results": results,
                                 "failed_parts": len(bad_only),
                                 "msg": msg})
         except Exception as e:
-            self.sig_error.emit("%s: %s" % (type(e).__name__, e),
-                                traceback.format_exc())
+            self._failed = True
+            self._last_msg = "%s: %s" % (type(e).__name__, e)
+            self.sig_error.emit(self._last_msg, traceback.format_exc())
+        finally:
+            # v3.0.70：收尾 —— 不管成功、失败还是用户中止，流水文件都要有一个
+            # 明确结论（「跑完了没留下任何痕迹」正是上次 IC 4996 最难受的地方）。
+            applog.finish(self._runlog,
+                          ok=not (self._failed or self._stop),
+                          msg=self._last_msg)
 
 
 def _collect_outs(results):

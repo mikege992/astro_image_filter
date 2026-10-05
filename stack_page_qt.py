@@ -303,9 +303,11 @@ v3.0.2 (2026-09-27)
     .apply_config(dict)             启动时回填设置
 """
 
+import json
 import os
 import traceback
 
+import applog                  # v3.0.70：全项目唯一的日志出口（本文件只做薄调用）
 import project_model as pm     # v3.0.23：kappa 清洗统一走数据层，避免实现漂移
 
 from PySide6.QtCore import Qt, QTimer, Signal, QThread
@@ -342,7 +344,7 @@ try:
 except Exception:
     af = None
 
-__version__ = "3.0.69"
+__version__ = "3.0.70"
 
 EXTS = tuple(getattr(af, "SUPPORTED_EXTS", (
     ".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng", ".orf",
@@ -763,6 +765,7 @@ class StackPageQt(QWidget):
         self._stop = False
         self._results = []
         self._worker = None
+        self._runlog = None        # v3.0.70：本次堆栈的运行流水（见 applog）
         self._list_files = []
         self._pv_job = None
         self._stack_pil = None
@@ -1914,6 +1917,21 @@ class StackPageQt(QWidget):
         self.view.clear("堆栈进行中…完成后在此预览")
         self.prev_hint.setText("堆栈进行中…完成后在此预览")
         self._clear_log()
+        # v3.0.70：开一份「运行流水」——出问题时把这份文件拿出来即可定位。
+        # 落点＝本次输出目录（没设输出目录时退到过程目录 / 首帧所在文件夹）；
+        # 格式、保留份数、超限处理一律在 applog 里，本页只给「放哪、算哪一类」。
+        self._runlog = applog.open_run(
+            applog.run_dir_of(p.get("out_dir"), p.get("process_dir"),
+                              files[0] if files else ""),
+            "堆栈",
+            head=["帧数：%d" % len(files),
+                  "输出目录：%s" % (p.get("out_dir") or "（源帧所在文件夹）")])
+        if self._runlog:
+            try:
+                self._runlog.write("[堆栈参数] %s" % json.dumps(
+                    p, ensure_ascii=False, sort_keys=True, default=str))
+            except Exception:
+                pass
         self.prog.setRange(0, max(1, len(files)))
         self.prog.setValue(0)
         self.ptext.setText("准备中…")
@@ -1932,6 +1950,8 @@ class StackPageQt(QWidget):
         seg_all = (self.seg_box.currentText() == SEG_ALL)
         self._worker = _StackWorker(files, p, seg_all, lambda: self._stop, self)
         self._worker.sig_log.connect(self._append_log)
+        if self._runlog:           # 引擎的逐行日志同时进流水文件
+            self._worker.sig_log.connect(self._runlog.write)
         self._worker.sig_step.connect(self._on_step_ui)
         self._worker.sig_error.connect(self._on_error)
         self._worker.sig_done.connect(self._on_done)
@@ -1960,6 +1980,9 @@ class StackPageQt(QWidget):
             self.ptext.setText("%s %d/%d %s" % (nm, i, total, text or ""))
 
     def _on_error(self, msg, tb):
+        # v3.0.70：崩溃也要给流水一个结论（此前只有界面弹窗与内存日志）
+        applog.finish(self._runlog, ok=False, msg=msg)
+        self._runlog = None
         self._running = False
         self._append_log("堆栈失败：%s" % msg)
         self._append_log(tb)
@@ -1974,6 +1997,15 @@ class StackPageQt(QWidget):
     def _on_done(self, results):
         self._running = False
         self._results = results or []
+        # v3.0.70：收尾运行流水（引擎失败是「返回带 error 的 dict」，不是抛异常，
+        # 所以这里按 ok / stopped 自己判，别指望异常信号）
+        _okn = sum(1 for r in self._results if r and r.get("ok"))
+        _stopd = any(r and r.get("stopped") for r in self._results)
+        applog.finish(self._runlog, ok=bool(_okn) and not _stopd,
+                      msg="成功 %d / 共 %d 段%s"
+                          % (_okn, len(self._results),
+                             "（用户中止）" if _stopd else ""))
+        self._runlog = None
         self.btn_run.setEnabled(True)
         self.btn_stop.setEnabled(False)
         # v3.0.22：状态条收尾——用户主动中止则回到待命，正常结束两段打勾
