@@ -15,6 +15,13 @@
     queue.sig_log(pid, line)
     queue.sig_project_done(pid, ok, msg)
 
+v3.0.72：**新增 `sig_group` 信号，把「第几片天区 / 共几片 / 本片多少帧」送到进度卡片**
+（用户反馈：跑的 IC 4996 分成两个小任务，卡片上只显示项目名，看不出在跑哪一片）。
+`_ProjectWorker` 在按坐标分组的循环里、每片开跑前发一发，队列原样转发给卡片。
+不塞进既有的 `sig_stage`：stage 只有三档（筛选/对齐/叠加），而「第几片」是另一个
+维度 —— 一片跑完三档、下一片又重新回到第一档，卡片光看 stage 分不清「换片重来」
+还是「阶段回退出错」。本文件只加信号与一处 emit，显示逻辑全在卡片里。
+
 v3.0.71：**一键执行收尾记「处理结果台账」+ 落「筛选报告」**（新增
 `run_ledger.py`，同样只在本文件做薄调用，格式 / 落点 / 核实逻辑全在那个模块里）。
 此前一键执行跑完**什么都不留**：筛选结论只在内存（关掉就没了）、堆栈结论只有
@@ -452,6 +459,12 @@ class _ProjectWorker(QThread):
     sig_log = Signal(str)
     sig_done = Signal(object)                  # dict：ok/stopped/n_ok/n_bad/results/msg
     sig_error = Signal(str, str)               # msg, traceback
+    # v3.0.72：进入新的一片天区时单独发一发 {"seq","total","frames"}。
+    # 为什么不能塞进 sig_stage：stage 只有三档（筛/对齐/叠加），而「第几片」是
+    # 另一维度 —— 一片跑完三档、下一片又重新回到第一档，卡片光看 stage 分不清
+    # 是「换片重来」还是「阶段回退出错」（用户反馈：跑的 4996 分两个小任务，
+    # 卡片上只显示项目名，看不出在跑哪一片）。
+    sig_group = Signal(object)
 
     def __init__(self, proj, parent=None):
         super().__init__(parent)
@@ -585,6 +598,10 @@ class _ProjectWorker(QThread):
                         continue
                     self.sig_log.emit("— %s：%d 帧，开始筛选对齐 —"
                                       % (g["label"], len(frames)))
+                    # v3.0.72：告诉进度卡片「现在是第几片 / 共几片 / 本片多少帧」
+                    self.sig_group.emit({"seq": int(g.get("seq") or 0),
+                                         "total": len(groups),
+                                         "frames": len(frames)})
                     # 成品名前缀带分组标记（第1片 → STACK_g1_...，避免两张图互相覆盖）
                     prefix = "%s_g%d" % (sp_base.get("out_prefix") or "STACK",
                                          g["seq"])
@@ -753,6 +770,7 @@ class ProjectPipelineQueue(QObject):
     sig_snapshot = Signal(object)                       # [{"id","name","state"}...]
     sig_stage = Signal(str, str, int, int)              # pid, stage, i, total
     sig_log = Signal(str, str)                          # pid, line
+    sig_group = Signal(str, object)                     # pid, {"seq","total","frames"}
     sig_project_done = Signal(str, bool, str)           # pid, ok, msg
 
     def __init__(self, parent=None):
@@ -817,6 +835,7 @@ class ProjectPipelineQueue(QObject):
         w.sig_stage.connect(
             lambda s, i, t, _pid=pid: self.sig_stage.emit(_pid, s, i, t))
         w.sig_log.connect(lambda line, _pid=pid: self.sig_log.emit(_pid, line))
+        w.sig_group.connect(lambda info, _pid=pid: self.sig_group.emit(_pid, info))
         w.sig_done.connect(self._on_done)
         w.sig_error.connect(self._on_error)
         self._worker = w

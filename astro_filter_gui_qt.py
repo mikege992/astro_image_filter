@@ -19,6 +19,22 @@ AstroImageFilter GUI（Qt / WinUI-Fluent 版）—— 天文摄影照片识别�
 
 界面修订记录
 ------------
+v3.0.72 2026-10-05  自动处理进度卡片两处（用户截图反馈）：
+  1. **位置可以拖了**。原来位置写死左下角，`reposition()` 每次把它拽回去，
+     挡住内容时只能关掉重开。现在按住卡片空白处即可拖动（标题行 / 摘要行已设
+     `WA_TransparentForMouseEvents` 鼠标穿透，不留拖不动的死区；按钮、进度条、
+     节点条照常响应自己的点击）；拖过之后记住位置（`_user_pos`），窗口 resize
+     时按新位置重算并**夹在窗口内**；拖动途中 `reposition()` 主动让路，否则
+     布局回调会一边跟手一边把卡片拽回锚点。位置只在本次会话有效，不写配置。
+  2. **显示「第几片天区 / 共几片 / 本片多少帧」**。一键执行按拍摄坐标把素材聚成
+     N 片、**串行**各跑一遍筛选→对齐→叠加，此前卡片只显示项目名，看不出在跑
+     哪一片、这片多大（用户：「跑的 4996 里是分两个小任务的，只显示了项目名称」）。
+     摘要行加「｜ 第 1/2 片天区」（收起时也看得见），主体补一行「本片 56 帧素材」；
+     片号由 `_ProjectWorker` 新增的 `sig_group` 信号带过来（筛/对齐/堆栈之外单发，
+     因为「第几片」与「三档阶段」是两个维度，混在 stage 里分不清「换片重来」与
+     「阶段回退出错」）。同时修掉连带毛病：第 2 片回到「筛选识别」时，上一片遗留
+     的 done 圆点会被清空重来（检测「阶段回退」），不再自相矛盾；换项目同样清片号。
+     另把「开始执行」处的三行复位收成 `reset_progress()`，免得以后加状态又漏清一处。
 v3.0.68 2026-10-05  同步版本标识（本页无逻辑改动）：视图滚动条统一
                     （`qt_ui_kit.install_fluent_scrollbars`）落在 project_lib_qt.py
                     的平铺视图与帧组树；护栏脚本扩 L 组。
@@ -434,7 +450,7 @@ except Exception:                 # pragma: no cover
 from PIL import Image, ImageDraw
 
 from PySide6.QtCore import (Qt, QTimer, QThread, Signal, QEvent, QRect, QRectF,
-                            QSize, QPointF)
+                            QSize, QPoint, QPointF)
 from PySide6.QtGui import (QColor, QGuiApplication, QImage, QPixmap, QPainter,
                            QPalette, QBrush, QPen, QFont, QFontMetricsF)
 from PySide6.QtWidgets import (
@@ -460,7 +476,7 @@ from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
 import applog               # v3.0.70：全项目唯一的日志出口（本文件只做薄调用）
 
-__version__ = "3.0.71"
+__version__ = "3.0.72"
 
 # ---------------------------------------------------------------- #
 # 配置持久化（与 Tkinter 版同名同位置同结构，直接复用已有 config.json）
@@ -2275,6 +2291,23 @@ class PipelineCard(QWidget):
     定位：作为 MainWindow 的子控件绝对定位在左下角，随窗口 resize 重排
     （见 MainWindow.resizeEvent）。配色遵循 v3.0.21 教训：写死深色，不碰
     qfluentwidgets 托管控件的 setStyleSheet；节点圆点用自绘 NodeStrip。
+
+    v3.0.72（用户反馈两条）：
+
+    ① **位置可以拖了**。原来位置写死左下角、`reposition()` 每次把它拽回去，
+       挡住内容时只能关掉。现在按住卡片空白处（标题行 / 摘要行都算空白处，已让
+       这两处的标签鼠标穿透）即可拖动；拖过之后记住位置（`_user_pos`），窗口
+       resize 时按新位置重算并**夹在窗口内**，不会被拖丢。拖动过程中
+       `reposition()` 主动让路（否则布局回调会把卡片拽回去）。位置只在本次会话
+       有效，不写配置（用户没要求落盘）。
+
+    ② **显示「第几片天区 / 共几片 / 本片多少帧」**。一键执行会把素材按拍摄坐标
+       聚成 N 片、**串行**各跑一遍筛选→对齐→叠加；此前卡片只显示项目名，看不出
+       在跑哪一片、这片多大（用户：「跑的 4996 里是分两个小任务的，只显示了项目
+       名称」）。片号来自 `_ProjectWorker` 新加的 `sig_group` 信号（筛/对齐/堆栈
+       之外单发一发）。同时修掉一个连带毛病：第 2 片开始会回到「筛选识别」，而
+       三个圆点还留着第 1 片的完成状态 —— 现在检测到**阶段回退**就先把圆点清空
+       重来，不再自相矛盾。
     """
 
     NODES = [("filter", "筛选识别"), ("align", "对齐"), ("stack", "叠加输出")]
@@ -2357,6 +2390,14 @@ class PipelineCard(QWidget):
         self._pending_rows = []
         self._collapsed = False
         self._manual_key = None         # 当前手动任务 key（filter/align/stack）
+        self._group = {}                # v3.0.72：当前片天区 {"seq","total","frames"}
+        self._run_pid = None            # v3.0.72：当前运行的 pid（换项目要清片号）
+        self._stage_idx = -1            # v3.0.72：上一阶段序号（用于检测「阶段回退」）
+        # v3.0.72：拖动状态。`_user_pos` 为 None 时仍锚在左下角（默认行为）。
+        self._user_pos = None
+        self._drag_from = None
+        self._drag_orig = None
+        self.setCursor(Qt.OpenHandCursor)
         self.setFixedWidth(self.CARD_W)
         self.setObjectName("pipelineCard")
 
@@ -2367,7 +2408,11 @@ class PipelineCard(QWidget):
         # 头部：标题 + 收起 + 关闭
         head = QHBoxLayout()
         head.setContentsMargins(0, 0, 0, 0)
-        head.addWidget(Lbl(StrongBodyLabel, "自动处理", self))
+        # v3.0.72：标题鼠标穿透 —— 让按住标题行也能拖动卡片（QLabel 默认吃鼠标
+        # 事件，不透传的话「自动处理」那一片就成了拖不动的死区）。
+        title_lb = Lbl(StrongBodyLabel, "自动处理", self)
+        title_lb.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        head.addWidget(title_lb)
         head.addStretch(1)
         self.btn_fold = TTBtn(FluentIcon.UP.icon(), parent=self)
         self.btn_fold.setToolTip("收起 / 展开")
@@ -2388,6 +2433,7 @@ class PipelineCard(QWidget):
         # 摘要行（收起时唯一可见的内容）
         self.summary_lb = Lbl(BodyLabel, "暂无任务", self)
         self.summary_lb.setStyleSheet("color:#9a9a9a;")
+        self.summary_lb.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         root.addWidget(self.summary_lb)
 
         # 主体（可折叠）
@@ -2397,6 +2443,12 @@ class PipelineCard(QWidget):
         bl.setSpacing(M.ROW_GAP)   # 4：节点条 / 进度条 / 消息 / 按钮，同一信息块
         # v3.0.45：删除「项目：×××」行——与摘要行「正在处理：×××」完全重复
         # （用户：「第二行 项目：*** 多余了」），运行/空闲状态由摘要行承担
+        # v3.0.72：补一行「片天区」信息 —— 一键执行按拍摄坐标分 N 片**串行**跑，
+        # 光有项目名看不出在跑哪一片、这片多大（用户反馈）。无分组时整行隐藏。
+        self.group_lb = Lbl(CaptionLabel, "", self.body)
+        self.group_lb.setStyleSheet("color:#cfcfcf;")
+        self.group_lb.hide()
+        bl.addWidget(self.group_lb)
         self.nodes = self.NodeStrip(self.body)
         bl.addWidget(self.nodes)
         self.prog = ProgressBar(self.body)
@@ -2480,9 +2532,65 @@ class PipelineCard(QWidget):
         if lay is not None:
             lay.activate()
         self.adjustSize()
-        self.move(self.MARGIN,
-                  max(self.MARGIN, w.height() - self.height() - self.MARGIN))
+        if self._drag_from is not None:
+            # v3.0.72：正在拖动 → 让路。拖动途中布局仍会回调到这里，若不跳过就会
+            # 一边跟手一边被拽回锚点（卡片抖成筛子）。
+            self.raise_()
+            return
+        if self._user_pos is None:
+            # 默认：左下角（原行为一字不变）
+            self.move(self.MARGIN,
+                      max(self.MARGIN, w.height() - self.height() - self.MARGIN))
+        else:
+            # v3.0.72：用户拖过 → 按新位置来，并夹在窗口内（窗口缩小也不丢）
+            self.move(self._clamp(self._user_pos))
         self.raise_()
+
+    def _clamp(self, pos):
+        """把位置夹进 owner 窗口可视区（留 0 边距：拖到贴边也允许）。"""
+        w = self._win
+        if w is None:
+            return pos
+        x = max(0, min(int(pos.x()), max(0, w.width() - self.width())))
+        y = max(0, min(int(pos.y()), max(0, w.height() - self.height())))
+        return QPoint(x, y)
+
+    # ---------------- 拖动（v3.0.72） ---------------- #
+    # 只有卡片自身的空白处会收到这些事件：标题 / 摘要行已设鼠标穿透，按钮、进度条、
+    # 节点条等交互控件照常响应自己的点击，不会被拖动抢走。
+    def mousePressEvent(self, ev):
+        if ev.button() == Qt.LeftButton:
+            self._drag_from = ev.globalPosition().toPoint()
+            self._drag_orig = self.pos()
+            self.setCursor(Qt.ClosedHandCursor)
+            self.raise_()
+            ev.accept()
+            return
+        super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev):
+        if self._drag_from is not None and (ev.buttons() & Qt.LeftButton):
+            delta = ev.globalPosition().toPoint() - self._drag_from
+            self.move(self._drag_orig + delta)
+            ev.accept()
+            return
+        super().mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev):
+        if self._drag_from is not None:
+            self._drag_from = None
+            self._drag_orig = None
+            self.setCursor(Qt.OpenHandCursor)
+            # 先记下用户放下的位置，再让 reposition() 按**最新高度**夹进窗口 ——
+            # 这里若自己夹一次，重排时高度略有出入就会看到卡片「跳」一下
+            # （自检第 8 项正是这么发现的）。夹完把最终位置回写，语义仍是
+            # 「用户放下的位置」，下次打开还照它摆。
+            self._user_pos = QPoint(self.pos())
+            self.reposition()
+            self._user_pos = QPoint(self.pos())
+            ev.accept()
+            return
+        super().mouseReleaseEvent(ev)
 
     def _settle(self):
         """事件循环跑完一轮后补一次定位（布局 sizeHint 此时才稳定）。"""
@@ -2506,7 +2614,15 @@ class PipelineCard(QWidget):
 
     # ---------------- 队列事件 ---------------- #
     def on_snapshot(self, items):
-        self._snap = list(items or [])
+        items = list(items or [])
+        # v3.0.72：换项目 → 清掉上一片的片号 / 阶段进度，别让新项目顶着旧片号跑
+        pid = items[0].get("id") if items else None
+        if pid != self._run_pid:
+            self._run_pid = pid
+            self._group = {}
+            self._stage_idx = -1
+            self._refresh_group()
+        self._snap = items
         running = next((x for x in self._snap if x.get("state") == "running"), None)
         pend = [x for x in self._snap if x.get("state") == "pending"]
         if running:
@@ -2547,6 +2663,13 @@ class PipelineCard(QWidget):
         order = [k for k, _t in self.NODES]
         if stage in order:
             idx = order.index(stage)
+            # v3.0.72：阶段「回退」= 换了一片天区（或换了一个项目）重新从头跑。
+            # 此时上一片遗留的 done 圆点必须清掉，否则会出现「第 2 片正在筛选」
+            # 却显示「对齐 / 叠加已完成」这种自相矛盾的画面。进度条一并归零。
+            if idx <= self._stage_idx:
+                self.nodes.reset()
+                self.prog.setValue(0)
+            self._stage_idx = idx
             for k in order[:idx]:
                 self.nodes.set_state(k, "done")
             self.nodes.set_state(stage, "running")
@@ -2558,6 +2681,20 @@ class PipelineCard(QWidget):
         self._refresh_summary()
         if self.isVisible():
             QTimer.singleShot(0, self._settle)   # v3.0.28：文案换行后底板跟着长
+
+    def on_group(self, pid, info):
+        """一键执行进入新的一片天区（`_ProjectWorker.sig_group`，v3.0.72）。
+
+        `info` = {"seq": 第几片, "total": 共几片, "frames": 本片帧数}。
+        只更新片号与帧数（阶段圆点由 `on_stage` 的「阶段回退」检测负责清空）。
+        """
+        if self._snap and self._snap[0].get("id") != pid:
+            return
+        self._group = dict(info or {})
+        self._refresh_group()
+        self._refresh_summary()
+        if self.isVisible():
+            QTimer.singleShot(0, self._settle)
 
     def on_project_done(self, pid, ok, msg):
         if ok:
@@ -2603,6 +2740,12 @@ class PipelineCard(QWidget):
         if self._snap:
             run = self._snap[0]
             txt = "正在处理：%s" % run.get("name")
+            # v3.0.72：带上「第几片 / 共几片」。一键执行按拍摄坐标分 N 片串行跑，
+            # 收起卡片时只剩这一行 —— 片号必须在这里，否则看不出在跑哪一片。
+            g = self._group or {}
+            if g and int(g.get("total") or 1) > 1:
+                txt += " ｜ 第 %d/%d 片天区" % (int(g.get("seq") or 1),
+                                               int(g.get("total") or 1))
             n = len(self._snap) - 1
             if n > 0:
                 txt += "（另 %d 个排队）" % n
@@ -2611,6 +2754,30 @@ class PipelineCard(QWidget):
         else:
             txt = self.msg_lb.text() or "暂无任务"
         self.summary_lb.setText(txt)
+
+    def _refresh_group(self):
+        """刷新主体里那行「本片 N 帧素材」；没有分组信息时整行隐藏。"""
+        g = self._group or {}
+        if g and g.get("total"):
+            self.group_lb.setText("本片 %d 帧素材" % int(g.get("frames") or 0))
+            self.group_lb.show()
+        else:
+            self.group_lb.setText("")
+            self.group_lb.hide()
+
+    def reset_progress(self):
+        """清空阶段圆点 / 进度条 / 片号 / 消息（开始新任务时由主窗口调用）。
+
+        v3.0.72：原来这三行散在 MainWindow._run_pipeline 里；补上片号与阶段序号
+        的复位后，改成一句话收在此处，免得以后再加状态时又漏清一处。
+        """
+        self.nodes.reset()
+        self.prog.setValue(0)
+        self.msg_lb.setText("")
+        self._group = {}
+        self._stage_idx = -1
+        self._refresh_group()
+        self._refresh_summary()
 
     def _cancel(self, pid):
         q = getattr(self._win, "pipeline_queue", None)
@@ -2679,6 +2846,8 @@ class MainWindow(FluentWindow):
         self.pipeline_card = PipelineCard(self)
         self.pipeline_queue.sig_snapshot.connect(self.pipeline_card.on_snapshot)
         self.pipeline_queue.sig_stage.connect(self.pipeline_card.on_stage)
+        # v3.0.72：片天区信息（第几片 / 共几片 / 本片帧数）
+        self.pipeline_queue.sig_group.connect(self.pipeline_card.on_group)
         self.pipeline_queue.sig_project_done.connect(
             self.pipeline_card.on_project_done)
 
@@ -2763,9 +2932,7 @@ class MainWindow(FluentWindow):
             return
         name = proj.get("name") or "未命名"
         pos = self.pipeline_queue.enqueue(proj)
-        self.pipeline_card.nodes.reset()
-        self.pipeline_card.msg_lb.setText("")
-        self.pipeline_card.prog.setValue(0)
+        self.pipeline_card.reset_progress()
         self.pipeline_card.show_card()
         try:
             if pos <= 1:
