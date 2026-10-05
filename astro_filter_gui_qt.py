@@ -19,6 +19,9 @@ AstroImageFilter GUI（Qt / WinUI-Fluent 版）—— 天文摄影照片识别�
 
 界面修订记录
 ------------
+v3.0.68 2026-10-05  同步版本标识（本页无逻辑改动）：视图滚动条统一
+                    （`qt_ui_kit.install_fluent_scrollbars`）落在 project_lib_qt.py
+                    的平铺视图与帧组树；护栏脚本扩 L 组。
 v3.0.67 2026-10-05  滚动框统一走 `qt_ui_kit.make_scroll_area()`（全项目唯一入口）：
                     本页 `self.scroll` 由裸 `ScrollArea()` 改为调该入口，按钮文案 /
                     滚动条样式不变（本来就是 Fluent 细条）。配套加了一致性护栏
@@ -456,7 +459,7 @@ from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
                        err as err_box, info as info_box)
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
 
-__version__ = "3.0.67"
+__version__ = "3.0.68"
 
 # ---------------------------------------------------------------- #
 # 配置持久化（与 Tkinter 版同名同位置同结构，直接复用已有 config.json）

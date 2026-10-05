@@ -13,6 +13,16 @@
 
 修订记录
 --------
+v3.0.68 2026-10-05  续修滚动条：上一版只统一了「滚动框」，但**自带滚动条的视图**
+  漏了——项目库平铺视图（QListWidget）与帧组树（QTreeWidget）用的是 Qt 原生视图，
+  它们不归滚动框管，滚动条仍是系统粗条（用户实测报「平铺视图右侧滚动条还是没改
+  过来」）。同一个「两种做法」问题，故同样收成一个入口：
+  1. 新增 `qt_ui_kit.install_fluent_scrollbars()` 作为**唯一的视图滚动条入口**：
+     把原生视图的竖直滚动条换成 Fluent 细条（原生条策略改 AlwaysOff + 浮一根
+     SmoothScrollBar 同步 range/value）。**只换竖直**——树有 9 列，窄窗口真需要
+     横向滚动，不能被藏掉。本页 `self.tiles`、`self.tree` 建完即调它。
+  2. `_selftest_3067_consistency.py` 扩 L 组：建了原生 QListWidget / QTreeWidget /
+     QTableWidget 就必须调该入口，否则报红（21 项）。
 v3.0.67 2026-10-05  统一滚动条样式：项目页此前用 Qt 原生 QScrollArea（系统粗条 +
   上下箭头按钮），与筛选页 / 堆栈页的 Fluent 细条不一致（用户实测报「项目页滚动
   条样式和另外两页不一样」）。根因是「同一个东西有两个做法」。改法：
@@ -709,7 +719,7 @@ from qfluentwidgets import (CardWidget, StrongBodyLabel, BodyLabel, CaptionLabel
                             ToolTipFilter, ToolTipPosition,
                             MaskDialogBase, RoundMenu, Action)
 from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, accent_text_color,
-                       make_scroll_theme_aware, make_scroll_area,
+                       make_scroll_area, install_fluent_scrollbars,
                        make_message_box)
 
 import project_model as pm
@@ -719,7 +729,7 @@ import catalog as cat       # v3.0.50：天体分类自动判断（星表反查�
 # 注：catalog 也曾随「概览卡」一起下线（v3.0.30），v3.0.50 因信息行要自动判断
 # 天体分类重新引入——只用于 lookup_object 反查类型，不重建任何界面。
 
-__version__ = "3.0.67"
+__version__ = "3.0.68"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -2014,6 +2024,9 @@ class ProjectLibraryPage(QWidget):
         self.tiles.currentItemChanged.connect(self._on_tile_current_changed)
         self.view_stack.addWidget(self.tiles)
         self._apply_tiles_theme()   # v3.0.15：平铺底色与 GUI 主题统一（去掉白底）
+        # v3.0.68：平铺是 Qt 原生 QListWidget，自带系统粗滚动条（与另两页的
+        # Fluent 细条不一样，用户实测指出）。换成 Fluent 滚动条——统一入口。
+        self.tiles_sb = install_fluent_scrollbars(self.tiles)
         bl2.addWidget(self.view_stack, 1)
 
         self.info_lb = Lbl(BodyLabel, "", self)
@@ -4098,6 +4111,9 @@ class ProjectDetailView(QWidget):
         self.tree.setMinimumHeight(self._tree_height_for(0))
         self.tree.setMaximumHeight(self._tree_height_for(8))
         self._apply_tree_theme()   # v3.0.21：帧组列表强制深色（去掉刺眼白底）
+        # v3.0.68：帧组树也是 Qt 原生 QTreeWidget，竖直滚动条同样换成 Fluent 细条
+        # （只换竖直，横向不动——9 列在窄窗口下真的需要横向滚动）。
+        self.tree_sb = install_fluent_scrollbars(self.tree)
         # 兜底：qfluentwidgets 换主题时会重涂全局 QSS，连上回调确保树配色不被清掉
         try:
             from qfluentwidgets import qconfig

@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.0.67**（堆栈引擎 `astro_stack.py` 至 v1.20.0） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.0.68**（堆栈引擎 `astro_stack.py` 至 v1.20.0） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -80,6 +80,27 @@ Siril 做 plate solving 时找不到天体起点与像素尺度，解算直接�
 **实测（真实项目 5 帧）**：成品头新增 26 项天文卡，`RA=307.300005`
 `DEC=37.126667` `FOCALLEN=160.0` `XPIXSZ=2.9` `TELESCOP='S30 Pro_98a9e244'`
 `OBJECT='V2119 Cygni'`，与 Siril 参照帧**逐卡一致**。
+
+### GUI v3.0.68 — 2026-10-05 「滚动条续修：平铺视图 / 帧组树也换成 Fluent 细条」
+
+**用户报**：重启后项目页（非最大化）平铺视图右侧的滚动条**还是**系统旧样式。
+
+**根因**：上一版只统一了「滚动框」（`QScrollArea` 那一类），但**自带滚动条的视图**
+不归滚动框管 —— 项目库平铺视图是原生 `QListWidget`、帧组树是原生 `QTreeWidget`，
+它们的滚动条由 Qt 自己画，依旧是系统粗条。同一类问题（同一个东西两种做法），漏网。
+
+**改动**：
+- `qt_ui_kit.py` 新增 **`install_fluent_scrollbars(view)`** —— 全项目唯一的**视图滚动条**
+  入口：把原生视图的竖直滚动条策略改为 `AlwaysOff`，再浮一根 Fluent `SmoothScrollBar`
+  并与原生条的 range/value 双向同步。**只换竖直**，横向保持原样（帧组树有 9 列，
+  窄窗口真的需要横向滚动，不能被藏掉）。
+- `project_lib_qt.py`：`self.tiles`（平铺）与 `self.tree`（帧组树）建完即调该入口。
+- `_selftest_3067_consistency.py` 扩 **L 组**：建了原生 `QListWidget` / `QTreeWidget` /
+  `QTableWidget` 就必须调该入口，否则报红（共 21 项）。
+
+**验证**：探针实测（`_dev/_probe_fluentsb.py`，离屏）——换后原生竖直条 `isVisible=False`、
+Fluent 条 `maximum` 与原生一致（590）、滚轮 `value` 0→84 且 Fluent 条同步、横向策略不变；
+护栏 21/21 通过。
 
 ### GUI v3.0.67 — 2026-10-05 「滚动条样式统一 + 加一致性护栏」
 

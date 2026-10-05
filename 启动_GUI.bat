@@ -2,10 +2,10 @@
 setlocal
 cd /d "%~dp0"
 chcp 936 >nul 2>nul
-title AstroImageFilter v3.0.67
+title AstroImageFilter v3.0.68
 
 echo ==================================================
-echo    AstroImageFilter v3.0.67   天文照片废帧筛选 / 对齐堆栈
+echo    AstroImageFilter v3.0.68   天文照片废帧筛选 / 对齐堆栈
 echo    （Qt 新版界面：PySide6 + qfluentwidgets）
 echo ==================================================
 echo.
@@ -104,7 +104,7 @@ echo.
 goto :fallback
 :launched
 echo.
-echo AstroImageFilter v3.0.67（Qt 新版）已启动，本窗口可关闭。
+echo AstroImageFilter v3.0.68（Qt 新版）已启动，本窗口可关闭。
 exit /b 0
 
 :core_fail

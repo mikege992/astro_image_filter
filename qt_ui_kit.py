@@ -13,6 +13,9 @@ qfluentwidgets 的 PushButton / LineEdit / 各类 Label 构造函数只接受 pa
 - accent_text_color      : 强调文字色（浅色 / 暗色各一套）
 - make_scroll_theme_aware: 让 ScrollArea 底色随主题（修暗色白底残留）
 - apply_splitter_style   : 分栏手柄配色随主题
+- make_scroll_area       : 滚动框唯一入口（Fluent ScrollArea）
+- install_fluent_scrollbars: 视图滚动条唯一入口（给原生 QListWidget / QTreeWidget
+                          等自带滚动条的视图换 Fluent 细条，只换竖直）
 - WheelRelay / install_wheel_relay : 滚轮转发（鼠标在输入框/滑块上也能滚参数区）
 - ask / warn / err / info: 消息弹窗（统一深色样式与按钮文案）
 
@@ -29,6 +32,12 @@ qfluentwidgets 的 PushButton / LineEdit / 各类 Label 构造函数只接受 pa
           原生 QScrollArea，滚动条样式与筛选页/堆栈页不一致——根因就是「同一个
           东西有两个做法」。以后一律走这个入口，由 _selftest_3067_consistency
           静态把关（禁止再直接 new 原生 QScrollArea / QMessageBox 等）。
+  v3.0.68 新增 install_fluent_scrollbars()：**视图滚动条**的唯一入口。上一版只
+          统一了「滚动框」，漏了 QListWidget / QTreeWidget 这类自带滚动条的视图
+          （用户实测报「平铺视图右侧滚动条还是系统粗条」）。做法 = 把原生竖直条
+          策略改 AlwaysOff，再浮一根 Fluent SmoothScrollBar 同步 range/value；
+          **只换竖直**，横向保持原样（树有 9 列，窄窗口真需要横向滚动）。
+          护栏脚本相应扩 L 组。
 """
 
 from PySide6.QtCore import Qt, QEvent
@@ -37,7 +46,7 @@ from PySide6.QtWidgets import (QWidget, QFrame, QAbstractSlider,
                                QPlainTextEdit, QTextEdit, QScrollArea)
 from qfluentwidgets import (PushButton, PrimaryPushButton,
                             TransparentToolButton, LineEdit as FLineEdit, Slider,
-                            ScrollArea, MessageBox, isDarkTheme)
+                            ScrollArea, SmoothScrollBar, MessageBox, isDarkTheme)
 
 
 def PBtn(text="", icon=None, primary=False, parent=None):
@@ -153,6 +162,41 @@ def make_scroll_area(parent=None, widget=None, h_off=True):
     if widget is not None:
         sc.setWidget(widget)
     return sc
+
+
+# ---------------------------------------------------------------------- #
+# 视图滚动条（v3.0.68）：给「自带滚动条的原生视图」换 Fluent 滚动条
+#
+# 为什么还要有这个：make_scroll_area() 只管「滚动框」——那种「把一个 widget 塞
+# 进去、由外部套一层」的场景。但 QListWidget / QTreeWidget / QTableWidget 这类
+# **视图控件自己就带滚动条**，不归滚动框管。用户实测「项目库平铺视图的滚动条
+# 样式还是系统粗条」，根因就是它。与滚动框是同一类问题（同一个东西两种做法），
+# 所以同样收成一个入口。
+#
+# 做法：Fluent 的 ScrollBar 构造时会把宿主的原生滚动条策略改成 AlwaysOff，然后
+# 自己在上面浮一根 WinUI 细条，并与原生条的 range/value 双向同步。这里只用它
+# 换**竖直**条（横向不动）——树有 9 列，窄窗口时真需要横向滚动，不能藏掉。
+#
+# 约定：**凡是用 QListWidget / QTreeWidget / QTableWidget（原生）的地方，建完
+# 立刻调 install_fluent_scrollbars()**。Fluent 自带的 TableWidget 已经内置好，
+# 无需调用。由 _selftest_3067_consistency.py 静态把关。
+# ---------------------------------------------------------------------- #
+def install_fluent_scrollbars(view):
+    """把原生视图（QListWidget / QTreeWidget / …）的竖直滚动条换成 Fluent 细条。
+
+    Args:
+        view: 任何带竖直滚动条的原生视图（QAbstractScrollArea / QAbstractItemView）。
+
+    Returns:
+        list: 装上的 Fluent 滚动条（持有引用，防止被回收；失败返回 []）。
+
+    只接管竖直方向：横向保持原样，避免把树 / 表格需要的横向滚动条藏掉。
+    """
+    try:
+        bar = SmoothScrollBar(Qt.Vertical, view)
+    except Exception:
+        return []
+    return [bar]
 
 
 # ---------------------------------------------------------------------- #
