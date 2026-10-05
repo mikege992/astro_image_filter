@@ -19,6 +19,10 @@ AstroImageFilter GUI（Qt / WinUI-Fluent 版）—— 天文摄影照片识别�
 
 界面修订记录
 ------------
+v3.0.66 2026-10-05  结构整理（**界面行为零变化**）：把原先本文件与 stack_page_qt.py
+                    各写一份的「滚轮转发」（WheelRelay / install_wheel_relay）与
+                    「消息弹窗」（_ask / _warn / _err / _info）统一收进 qt_ui_kit.py。
+                    本文件只保留同名转发方法（取父窗口仍走 _win），调用点一字未改。
 v3.0.62 2026-10-04  同步版本标识（本页无逻辑改动）：「一键执行按帧组分别处理」
                     落在 pipeline_runner.py（挑组 + 逐组堆栈 + 成品名带 _gN）与
                     project_model.py（merge_stack_result 并入堆栈结果）。
@@ -428,7 +432,7 @@ from PySide6.QtGui import (QColor, QGuiApplication, QImage, QPixmap, QPainter,
                            QPalette, QBrush, QPen, QFont, QFontMetricsF)
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QSplitter, QFileDialog,
-    QFrame, QSizePolicy, QAbstractSlider, QAbstractSpinBox, QComboBox, QLineEdit,
+    QSizePolicy, QComboBox, QLineEdit,
     QPlainTextEdit, QTextEdit, QTableWidgetItem, QHeaderView, QAbstractItemView,
     QScrollArea, QLabel, QMenu, QApplication, QStyledItemDelegate,
     QGraphicsDropShadowEffect, QToolTip,
@@ -438,13 +442,16 @@ from qfluentwidgets import (
     CardWidget, StrongBodyLabel, BodyLabel, CaptionLabel, ComboBox, LineEdit,
     PushButton, PrimaryPushButton, TransparentToolButton, SwitchButton, Slider,
     TableWidget, ProgressBar, ScrollArea, ToolTipFilter, ToolTipPosition,
-    InfoBar, InfoBarPosition, MessageBox, SegmentedWidget, isDarkTheme, qconfig,
+    InfoBar, InfoBarPosition, SegmentedWidget, isDarkTheme, qconfig,
 )
 from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
-                       apply_splitter_style, make_scroll_theme_aware)
+                       apply_splitter_style, make_scroll_theme_aware,
+                       install_wheel_relay,
+                       ask as ask_box, warn as warn_box,
+                       err as err_box, info as info_box)
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
 
-__version__ = "3.0.65"
+__version__ = "3.0.66"
 
 # ---------------------------------------------------------------- #
 # 配置持久化（与 Tkinter 版同名同位置同结构，直接复用已有 config.json）
@@ -831,49 +838,6 @@ class VerdictDelegate(QStyledItemDelegate):
 # ====================================================================== #
 # 滚轮转发过滤器（修复「滚轮绑在子控件上失效」）
 # ====================================================================== #
-class WheelRelay(QFrame):
-    """除输入类 / 滑块类控件外，其余子控件的滚轮一律转发给参数区滚动条。"""
-
-    _CONSUME = (QAbstractSlider, QAbstractSpinBox, QComboBox, QLineEdit,
-                QPlainTextEdit, QTextEdit, QScrollArea)
-
-    def __init__(self, scroll_area, parent=None):
-        super().__init__(parent)
-        self.sa = scroll_area
-
-    def eventFilter(self, obj, ev):
-        try:
-            if ev.type() == QEvent.Wheel:
-                if isinstance(obj, self._CONSUME):
-                    return False
-                sb = self.sa.verticalScrollBar()
-                dy = ev.angleDelta().y()
-                if dy == 0:
-                    return False
-                steps = int(dy / 120) or (1 if dy > 0 else -1)
-                sb.setValue(sb.value() - steps * max(30, sb.pageStep() // 6))
-                return True
-        except Exception:
-            pass
-        return False
-
-
-def install_wheel_relay(scroll_area):
-    """把滚轮转发过滤器装到滚动区全部后代控件上。"""
-    relay = WheelRelay(scroll_area)
-    targets = [scroll_area.viewport(), scroll_area]
-    inner = scroll_area.widget()
-    if inner is not None:
-        targets.append(inner)
-        targets.extend(inner.findChildren(QWidget))
-    for w in targets:
-        try:
-            w.installEventFilter(relay)
-        except Exception:
-            pass
-    return relay
-
-
 # ====================================================================== #
 # 预览画布
 # ====================================================================== #
@@ -2255,7 +2219,7 @@ class FilterPageQt(QWidget):
         self.status_lb.setText("已恢复默认参数")
 
     # ------------------------------------------------------------------ #
-    # 提示框
+    # 提示框（v3.0.66：实现已收进 qt_ui_kit，这里只做转发，取父窗口统一走 _win）
     # ------------------------------------------------------------------ #
     def _win(self):
         try:
@@ -2264,23 +2228,16 @@ class FilterPageQt(QWidget):
             return None
 
     def _ask(self, title, text):
-        box = MessageBox(title, text, self._win())
-        box.yesButton.setText("确定")
-        box.cancelButton.setText("取消")
-        return bool(box.exec())
+        return ask_box(title, text, self._win())
 
     def _warn(self, title, text):
-        box = MessageBox(title, text, self._win())
-        box.hideCancelButton()
-        box.exec()
+        warn_box(title, text, self._win())
 
     def _err(self, title, text):
-        box = MessageBox(title, text, self._win())
-        box.hideCancelButton()
-        box.exec()
+        err_box(title, text, self._win())
 
     def _info(self, title, text):
-        self._warn(title, text)
+        info_box(title, text, self._win())
 
 
 # ====================================================================== #

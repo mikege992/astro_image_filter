@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.0.65**（堆栈引擎 `astro_stack.py` 至 v1.20.0） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.0.66**（堆栈引擎 `astro_stack.py` 至 v1.20.0） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -80,6 +80,36 @@ Siril 做 plate solving 时找不到天体起点与像素尺度，解算直接�
 **实测（真实项目 5 帧）**：成品头新增 26 项天文卡，`RA=307.300005`
 `DEC=37.126667` `FOCALLEN=160.0` `XPIXSZ=2.9` `TELESCOP='S30 Pro_98a9e244'`
 `OBJECT='V2119 Cygni'`，与 Siril 参照帧**逐卡一致**。
+
+### GUI v3.0.66 — 2026-10-05 「结构整理：滚轮转发 / 消息弹窗收进 qt_ui_kit（界面零变化）」
+
+**动机**：结构分析发现两处「同一件事写了两遍」——`astro_filter_gui_qt.py` 与
+`stack_page_qt.py` 各写了一份滚轮转发（`WheelRelay` / `_WheelRelay` +
+`install_wheel_relay`），以及各写了一套消息弹窗（`_ask` / `_warn` / `_err` / `_info`）。
+
+**改动**（纯搬运，**不改任何界面行为、不改任何业务逻辑**）：
+
+- `qt_ui_kit.py` 新增并作为唯一出处：
+  - `WheelRelay` + `install_wheel_relay`。原两份实现只差滚动步长（gui 版
+    「视口高/6、至少 30」，stack 版「单步×8、至少 24」），合并时取「取较大者」，
+    手感与两份原实现都接近。
+  - `ask` / `warn` / `err` / `info` 弹窗封装（原两页实现逐字相同，只差取父窗口的
+    方法名，现统一收 `parent` 参数）。
+- 两个页面各删掉自己的副本，改为从 `qt_ui_kit` 引入；页面内保留同名
+  `_ask` / `_warn` / `_err`（`_info` 仅 gui 版有）转发方法，**调用点一字未改**。
+- 顺手清掉因此不再使用的导入（`QFrame` / `QAbstractSlider` / `QAbstractSpinBox` /
+  `QComboBox` / `QLineEdit` / `QPlainTextEdit` / `QTextEdit` / `QScrollArea` /
+  `MessageBox` 等一并在两个页面卸载）。
+- **`_card` 未动**：三个页面的 `_card` 签名与内容各不相同（gui 版返 QVBoxLayout、
+  stack 版返 (card, layout) 元组、project_lib 版接 builder + 栅格），硬合会改界面，
+  留待后续单独处理。
+
+**净效果**：两个 GUI 文件合计减约 100 行；滚轮转发与弹窗此后只有一处实现。
+
+**验证**：新增 `_dev/_verify_3066.py`（39 项，含真装滚轮过滤器验证「普通控件被接管 /
+输入框被放行 / 滚动条真的动」、真打桩 MessageBox 验证 ask 真/假与 warn/err 单按钮、
+真实例化两个页面类）全过；28 个既有自检全量复跑，与改动前**逐项一致**
+（3027 33/34、3031 13/14、3035 33/34 —— 三者改动前即为同值或更差，非本次引入）。
 
 ### GUI v3.0.65 — 2026-10-05 「天区分组门槛：每项目可调（默认 50%）」
 

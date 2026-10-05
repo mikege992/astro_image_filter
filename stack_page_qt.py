@@ -5,6 +5,11 @@
 
 修订记录
 --------
+v3.0.66 (2026-10-05)  结构整理（**界面行为零变化**）：把原先本文件与
+  astro_filter_gui_qt.py 各写一份的「滚轮转发」（_WheelRelay / WheelRelay /
+  install_wheel_relay）与「消息弹窗」（_ask / _warn / _err）统一收进
+  qt_ui_kit.py。本文件只保留同名转发方法（取父窗口仍走 _parent_window），
+  调用点一字未改；顺手清掉因此不再使用的导入。
 v3.0.62 (2026-10-04)  同步版本标识（本页无逻辑改动）：「一键执行按帧组分别处理」
   落在 pipeline_runner.py 与 project_model.py。
 v3.0.61 (2026-10-04)  同步版本标识（本页无逻辑改动）：帧组多指向的扫描进度 /
@@ -297,23 +302,25 @@ import traceback
 
 import project_model as pm     # v3.0.23：kappa 清洗统一走数据层，避免实现漂移
 
-from PySide6.QtCore import Qt, QTimer, Signal, QThread, QEvent
+from PySide6.QtCore import Qt, QTimer, Signal, QThread
 from PySide6.QtGui import QImage, QPixmap, QPainter, QColor, QFont
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QSplitter, QFileDialog,
-    QFrame, QSizePolicy, QAbstractSlider, QAbstractSpinBox, QComboBox, QLineEdit,
-    QPlainTextEdit, QTextEdit, QTableWidgetItem, QHeaderView, QAbstractItemView,
-    QScrollArea, QLabel, QToolTip,
+    QSizePolicy, QTableWidgetItem, QHeaderView, QAbstractItemView,
+    QScrollArea,
 )
 from qfluentwidgets import (
     CardWidget, StrongBodyLabel, BodyLabel, CaptionLabel, TitleLabel,
     ComboBox, EditableComboBox, LineEdit, PushButton, PrimaryPushButton, TransparentPushButton,
     SwitchButton, Slider, TableWidget, PlainTextEdit, ProgressBar, ScrollArea,
     ToolTipFilter, ToolTipPosition, FluentIcon, InfoBar, InfoBarPosition,
-    MessageBox, isDarkTheme,
+    isDarkTheme,
 )
 from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
-                       apply_splitter_style, make_scroll_theme_aware)
+                       apply_splitter_style, make_scroll_theme_aware,
+                       install_wheel_relay,
+                       ask as ask_box, warn as warn_box,
+                       err as err_box, info as info_box)
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
 
 from PIL import Image
@@ -328,7 +335,7 @@ try:
 except Exception:
     af = None
 
-__version__ = "3.0.65"
+__version__ = "3.0.66"
 
 EXTS = tuple(getattr(af, "SUPPORTED_EXTS", (
     ".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng", ".orf",
@@ -407,37 +414,6 @@ def pil_to_pixmap(pil_img):
     return QPixmap.fromImage(qimg.copy())
 
 
-class _WheelRelay(QFrame):
-    """滚轮转发过滤器：子控件上的滚轮事件统一转给参数区滚动条。
-
-    Tk 版的历史缺陷是 MouseWheel 不冒泡、必须逐个后代绑定；Qt 版虽会向父级
-    传播未被消费的滚轮事件，但下拉框 / 滑块 / 输入框会自行消费滚轮，导致
-    悬停在这些控件上时左栏滚不动。这里显式过滤：除「输入类 / 滑块类」控件
-    外，其余子控件的滚轮一律转发给滚动条。
-    """
-
-    _CONSUME = (QAbstractSlider, QAbstractSpinBox, QComboBox, QLineEdit,
-                QPlainTextEdit, QTextEdit, QScrollArea)
-
-    def __init__(self, scroll_area, parent=None):
-        super().__init__(parent)
-        self.sa = scroll_area
-
-    def eventFilter(self, obj, ev):
-        try:
-            if ev.type() == QEvent.Wheel:
-                if isinstance(obj, self._CONSUME):
-                    return False                      # 让控件自己处理（有焦点时才有意义）
-                sb = self.sa.verticalScrollBar()
-                steps = int(ev.angleDelta().y() / 120) or (1 if ev.angleDelta().y() > 0 else -1)
-                sb.setValue(sb.value() - steps *
-                            max(24, int(self.sa.verticalScrollBar().singleStep() * 8)))
-                return True
-        except Exception:
-            pass
-        return False
-
-
 def _add_to_splitter(parent, widget, stretch):
     """v3.0.2：把卡片加进 QSplitter（QSplitter.addWidget 不接受 stretch 参数），
     同时用 setStretchFactor 表达「预览大 / 帧列表小」的占比意图。"""
@@ -474,23 +450,6 @@ def fold_filename(name, max_len=FOLD_MAX_LEN, head=FOLD_HEAD, tail=FOLD_TAIL):
     if head + tail + 1 >= len(name):
         return name, False
     return name[:head] + "*" + name[-tail:], True
-
-
-def install_wheel_relay(scroll_area):
-    """把滚轮转发过滤器装到滚动区全部后代（含后续新建的控件）。"""
-    relay = _WheelRelay(scroll_area)
-    targets = [scroll_area.viewport(), scroll_area]
-    inner = scroll_area.widget()
-    if inner is not None:
-        targets.append(inner)
-        targets.extend(inner.findChildren(QWidget))
-    for w in targets:
-        try:
-            w.installEventFilter(relay)
-            w.setMouseTracking(True)
-        except Exception:
-            pass
-    return relay
 
 
 # ====================================================================== #
@@ -2274,21 +2233,15 @@ class StackPageQt(QWidget):
         except Exception:
             return None
 
+    # v3.0.66：弹窗实现已收进 qt_ui_kit，这里只做转发（取父窗口统一走 _parent_window）
     def _ask(self, title, text):
-        box = MessageBox(title, text, self._parent_window())
-        box.yesButton.setText("确定")
-        box.cancelButton.setText("取消")
-        return bool(box.exec())
+        return ask_box(title, text, self._parent_window())
 
     def _warn(self, title, text):
-        box = MessageBox(title, text, self._parent_window())
-        box.hideCancelButton()
-        box.exec()
+        warn_box(title, text, self._parent_window())
 
     def _err(self, title, text):
-        box = MessageBox(title, text, self._parent_window())
-        box.hideCancelButton()
-        box.exec()
+        err_box(title, text, self._parent_window())
 
     # ------------------------------------------------------------------ #
     # 主题刷新（v3.0.1：主窗口切换浅色/暗色后回调）
