@@ -13,6 +13,17 @@
 
 修订记录
 --------
+v3.0.67 2026-10-05  统一滚动条样式：项目页此前用 Qt 原生 QScrollArea（系统粗条 +
+  上下箭头按钮），与筛选页 / 堆栈页的 Fluent 细条不一致（用户实测报「项目页滚动
+  条样式和另外两页不一样」）。根因是「同一个东西有两个做法」。改法：
+  1. 新增 `qt_ui_kit.make_scroll_area()` 作为**全项目唯一的滚动框入口**；本页
+     `_scroll()` 改走它（Fluent ScrollArea 自带主题适配，不再调
+     make_scroll_theme_aware）。
+  2. 新增 `qt_ui_kit.make_message_box()` 作为**唯一的弹窗构造入口**（给需自定义
+     按钮 / 加第三按钮的场景用）；本页 5 处裸 `MessageBox(...)` 全部改走
+     `self._msgbox(...)`（ProjectLibraryPage 与 ProjectDetailView 各一个转发方法）。
+  3. 新增 `_selftest_3067_consistency.py` 静态把关：以后谁再裸写 QScrollArea /
+     MessageBox / 自带滚轮实现，一律报红。
 v3.0.66 2026-10-05  结构整理（**本文件界面行为零变化**）：把原先在
   astro_filter_gui_qt.py 与 stack_page_qt.py 各写一份的「滚轮转发」与
   「消息弹窗」统一收进 qt_ui_kit.py。本文件本来就没有这两样，本版仅随发布
@@ -698,7 +709,8 @@ from qfluentwidgets import (CardWidget, StrongBodyLabel, BodyLabel, CaptionLabel
                             ToolTipFilter, ToolTipPosition,
                             MaskDialogBase, RoundMenu, Action)
 from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, accent_text_color,
-                       make_scroll_theme_aware)
+                       make_scroll_theme_aware, make_scroll_area,
+                       make_message_box)
 
 import project_model as pm
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
@@ -707,7 +719,7 @@ import catalog as cat       # v3.0.50：天体分类自动判断（星表反查�
 # 注：catalog 也曾随「概览卡」一起下线（v3.0.30），v3.0.50 因信息行要自动判断
 # 天体分类重新引入——只用于 lookup_object 反查类型，不重建任何界面。
 
-__version__ = "3.0.66"
+__version__ = "3.0.67"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -1917,6 +1929,11 @@ class ProjectLibraryPage(QWidget):
         self._build_ui()
         self.refresh()
 
+    def _msgbox(self, title, text, yes=None, cancel=None, hide_cancel=False):
+        """本页统一的 MessageBox 构造入口（v3.0.67：不再裸写 MessageBox）。"""
+        return make_message_box(title, text, self, yes=yes, cancel=cancel,
+                                hide_cancel=hide_cancel)
+
     # ---------------- 界面 ---------------- #
     def _build_ui(self):
         root = QVBoxLayout(self)
@@ -2370,10 +2387,9 @@ class ProjectLibraryPage(QWidget):
         p = self._selected_project()
         if p is None:
             return
-        box = MessageBox("删除项目", "确定删除「%s」？\n（只删除库内记录，磁盘上的照片不受影响）"
-                         % (p.get("name") or "未命名"), self)
-        box.yesButton.setText("删除")
-        box.cancelButton.setText("取消")
+        box = self._msgbox("删除项目", "确定删除「%s」？\n（只删除库内记录，磁盘上的照片不受影响）"
+                          % (p.get("name") or "未命名"),
+                          yes="删除", cancel="取消")
         if not box.exec():
             return
         i = self._find_index(p)
@@ -3768,12 +3784,22 @@ class ProjectDetailView(QWidget):
             self._cover_path = f
             self._refresh_cover_hint()
 
+    def _msgbox(self, title, text, yes=None, cancel=None, hide_cancel=False):
+        """本页统一的 MessageBox 构造入口（v3.0.67：不再裸写 MessageBox）。
+
+        需自定义按钮文案 / 加第三按钮的弹窗走这里；一步封装够用的走
+        qt_ui_kit 的 ask / warn / err / info 转发方法。
+        """
+        return make_message_box(title, text, self, yes=yes, cancel=cancel,
+                                hide_cancel=hide_cancel)
+
     def _scroll(self, inner):
-        sc = QScrollArea(self)
-        sc.setWidgetResizable(True)
-        sc.setFrameShape(QFrame.NoFrame)
-        sc.setWidget(inner)
-        make_scroll_theme_aware(sc)
+        # v3.0.67：改用全项目统一的滚动框入口（qt_ui_kit.make_scroll_area）——
+        # 此前这里是 Qt 原生 QScrollArea，滚动条是系统粗条 + 上下箭头按钮，
+        # 与筛选页 / 堆栈页的 Fluent 细条不一致（用户实测报「项目页滚动条样式
+        # 和另外两页不一样」）。Fluent ScrollArea 自带主题适配，不再需要
+        # make_scroll_theme_aware。
+        sc = make_scroll_area(self, inner)
         return sc
 
     # ---------------- 各配置卡片 ---------------- #
@@ -4280,9 +4306,8 @@ class ProjectDetailView(QWidget):
                "但文件名没区分开），这样直接堆栈会把两片天区叠在一起：\n\n%s\n\n"
                "要不要现在按天区重新分组？（把同一片天区的帧合成一大组，\n"
                "硬盘上的原始素材不动）" % (len(hits), "\n".join(lines)))
-        box = MessageBox("发现多个拍摄指向", msg, self)
-        box.yesButton.setText("按天区重组")       # 方案①：不动硬盘，只在项目内重分
-        box.cancelButton.setText("暂不处理")
+        box = self._msgbox("发现多个拍摄指向", msg,
+                           yes="按天区重组", cancel="暂不处理")       # 方案①：不动硬盘，只在项目内重分
         # v3.0.63：这里原来有一句把 yesButton 的 clicked 信号整个 disconnect 掉的代码，
         # 它连 qfluentwidgets MessageBox 里 yesButton 默认的 accept() 也一并断掉了 ——
         # 点「按天区重组」按钮不会关闭对话框（exec 不返回，看着像没反应），
@@ -4347,15 +4372,14 @@ class ProjectDetailView(QWidget):
             return
         cl = rep.get("clusters") or []
         folder = session.get("dir") or ""
-        box = MessageBox(
+        box = self._msgbox(
             "按坐标拆分到文件夹",
             "将在这个分组所在目录下新建 pointing_1 / pointing_2 … 子文件夹，\n"
             "把 %d 片天区各自 %s 帧分进去（移动，不复制）：\n\n%s\n\n"
             "注意：移动后已有的堆栈记录会对不上，需要重新扫描。确定要做吗？"
             % (len(cl), "/".join(str(c.get("count", 0)) for c in cl),
-               folder or "（未知目录）"), self)
-        box.yesButton.setText("开始移动")
-        box.cancelButton.setText("取消")
+               folder or "（未知目录）"),
+            yes="开始移动", cancel="取消")
         if not box.exec():
             return
         sessions = self.proj.get("sessions") or []
@@ -4739,9 +4763,8 @@ class ProjectDetailView(QWidget):
             name = self._w["name"].text().strip() or name
         except Exception:
             pass
-        box = MessageBox("未保存的修改", "「%s」的配置有改动，是否保存？" % name, self)
-        box.yesButton.setText("保存")
-        box.cancelButton.setText("不保存")
+        box = self._msgbox("未保存的修改", "「%s」的配置有改动，是否保存？" % name,
+                           yes="保存", cancel="不保存")
         choice = {"v": None}
         # 第三态「取消」（继续留在详情页）：Esc / 点遮罩关闭也算取消
         try:
@@ -4969,6 +4992,7 @@ class ProjectDetailView(QWidget):
                 self._baseline = self._snapshot()   # v3.0.26：保存后不再是「有改动」
                 self.onSaved.emit(p)
             else:
-                MessageBox("保存失败", "项目库写入失败，请检查配置目录权限。", self).exec()
+                self._msgbox("保存失败", "项目库写入失败，请检查配置目录权限。",
+                             hide_cancel=True).exec()
         except Exception:
             traceback.print_exc()

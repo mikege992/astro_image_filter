@@ -19,6 +19,10 @@ AstroImageFilter GUI（Qt / WinUI-Fluent 版）—— 天文摄影照片识别�
 
 界面修订记录
 ------------
+v3.0.67 2026-10-05  滚动框统一走 `qt_ui_kit.make_scroll_area()`（全项目唯一入口）：
+                    本页 `self.scroll` 由裸 `ScrollArea()` 改为调该入口，按钮文案 /
+                    滚动条样式不变（本来就是 Fluent 细条）。配套加了一致性护栏
+                    `_selftest_3067_consistency.py`，防止「同一个东西两种做法」复发。
 v3.0.66 2026-10-05  结构整理（**界面行为零变化**）：把原先本文件与 stack_page_qt.py
                     各写一份的「滚轮转发」（WheelRelay / install_wheel_relay）与
                     「消息弹窗」（_ask / _warn / _err / _info）统一收进 qt_ui_kit.py。
@@ -446,12 +450,13 @@ from qfluentwidgets import (
 )
 from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
                        apply_splitter_style, make_scroll_theme_aware,
+                       make_scroll_area,
                        install_wheel_relay,
                        ask as ask_box, warn as warn_box,
                        err as err_box, info as info_box)
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
 
-__version__ = "3.0.66"
+__version__ = "3.0.67"
 
 # ---------------------------------------------------------------- #
 # 配置持久化（与 Tkinter 版同名同位置同结构，直接复用已有 config.json）
@@ -1132,9 +1137,8 @@ class FilterPageQt(QWidget):
         lv.setContentsMargins(0, 0, 0, 0)
         lv.setSpacing(M.SECTION_GAP)
 
-        self.scroll = ScrollArea()
+        self.scroll = make_scroll_area()          # v3.0.67：统一滚动框入口
         self.scroll.setWidgetResizable(True)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         holder = QWidget()
         hv = QVBoxLayout(holder)
         # 右留 16：给 Fluent 滚动条留位（原 8 会把卡片压到条底下）

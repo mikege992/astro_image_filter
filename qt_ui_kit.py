@@ -24,6 +24,11 @@ qfluentwidgets 的 PushButton / LineEdit / 各类 Label 构造函数只接受 pa
           一份的 WheelRelay / install_wheel_relay 合并到这里（两份实现只差滚动
           步长，取「取较大者」）；新增 ask/warn/err/info 弹窗封装，取代两个页面
           各自维护的 _ask/_warn/_err/_info。
+  v3.0.67 新增 make_scroll_area()：全项目**唯一**的滚动框创建入口（Fluent
+          ScrollArea，自带主题适配与 WinUI 细滚动条）。此前项目详情页用的是
+          原生 QScrollArea，滚动条样式与筛选页/堆栈页不一致——根因就是「同一个
+          东西有两个做法」。以后一律走这个入口，由 _selftest_3067_consistency
+          静态把关（禁止再直接 new 原生 QScrollArea / QMessageBox 等）。
 """
 
 from PySide6.QtCore import Qt, QEvent
@@ -32,7 +37,7 @@ from PySide6.QtWidgets import (QWidget, QFrame, QAbstractSlider,
                                QPlainTextEdit, QTextEdit, QScrollArea)
 from qfluentwidgets import (PushButton, PrimaryPushButton,
                             TransparentToolButton, LineEdit as FLineEdit, Slider,
-                            MessageBox, isDarkTheme)
+                            ScrollArea, MessageBox, isDarkTheme)
 
 
 def PBtn(text="", icon=None, primary=False, parent=None):
@@ -118,6 +123,36 @@ def apply_splitter_style(splitter):
         splitter.setStyleSheet("QSplitter::handle{background:%s;}" % color)
     except Exception:
         pass
+
+
+# ---------------------------------------------------------------------- #
+# 滚动框（v3.0.67：全项目唯一入口）
+#
+# 为什么要有这个函数：全项目「滚动区」此前有两套做法——筛选页 / 堆栈页用 Fluent
+# 的 ScrollArea（细滚动条、悬停才显形、自带主题适配），项目详情页却用 Qt 原生的
+# QScrollArea（系统粗条 + 上下箭头按钮）。用户实测「项目页滚动条样式和另外两页不
+# 一样」，根因就是同一个东西有两个做法。
+#
+# 约定：**任何需要滚动区的地方，一律调 make_scroll_area()**，不要直接
+# QScrollArea() / ScrollArea()。由 _selftest_3067_consistency.py 静态把关。
+# ---------------------------------------------------------------------- #
+def make_scroll_area(parent=None, widget=None, h_off=True):
+    """全项目统一的滚动框（Fluent ScrollArea）。
+
+    - 自带主题适配（暗色不残留白底，无需再调 make_scroll_theme_aware）；
+    - 滚动条为 WinUI 细条，与筛选页 / 堆栈页一致；
+    - h_off=True 时关掉横向滚动条（参数区宽度由布局保证，不该出现横向条）。
+
+    传 widget 时直接 setWidget；否则调用方拿到后自行 setWidget（须 setWidgetResizable）。
+    """
+    sc = ScrollArea(parent)
+    sc.setWidgetResizable(True)
+    sc.setFrameShape(QFrame.NoFrame)
+    if h_off:
+        sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    if widget is not None:
+        sc.setWidget(widget)
+    return sc
 
 
 # ---------------------------------------------------------------------- #
@@ -209,3 +244,26 @@ def err(title, text, parent=None):
 def info(title, text, parent=None):
     """信息框：与 warn 同一实现，保留独立入口。"""
     warn(title, text, parent)
+
+
+def make_message_box(title, text, parent=None, yes=None, cancel=None,
+                     hide_cancel=False):
+    """构造一个**尚未弹出**的 MessageBox（v3.0.67：唯一弹窗构造入口）。
+
+    给需要自定义按钮文案 / 自定义第三按钮 / 需要介入按钮点击的场景用——
+    这类场景无法用 ask/warn/err 一步封装，但仍必须走这里构造，避免各处
+    再写裸 MessageBox（由 _selftest_3067_consistency 静态把关）。
+
+    - yes / cancel：按钮文案，传 None 用 Fluent 默认（"确定" / "取消"）；
+    - hide_cancel=True：隐藏取消按钮（单按钮提示框）。
+    返回 box，调用方自行 `if box.exec(): ...` / 取按钮做进一步接线。
+    """
+    box = MessageBox(title, text, parent)
+    if yes is not None:
+        box.yesButton.setText(yes)
+    if cancel is not None:
+        box.cancelButton.setText(cancel)
+    if hide_cancel:
+        box.hideCancelButton()
+    return box
+

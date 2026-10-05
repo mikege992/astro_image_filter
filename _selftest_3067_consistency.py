@@ -1,0 +1,109 @@
+# -*- coding: utf-8 -*-
+"""一致性护栏（v3.0.67 新增）：防止「同一个东西出现两种做法」再次发生。
+
+背景：用户实测「项目页滚动条样式和筛选页/堆栈页不一样」——根因是项目详情页
+用 Qt 原生 QScrollArea，另两页用 Fluent ScrollArea。这类问题的防法不是「小心」，
+而是**静态把关**：把「只许有一个做法」的东西列成清单，每次改完自动检查，
+一旦源代码里又冒出被禁写法就报红。
+
+本脚本扫 3 个 GUI 源文件（project_lib_qt.py / astro_filter_gui_qt.py /
+stack_page_qt.py），检查下列「唯一入口」约定：
+
+  S 滚动框  : 禁止直接 QScrollArea(...) / ScrollArea(...)；须走 qt_ui_kit.make_scroll_area
+  D 弹窗    : 禁止直接 MessageBox(...)；须走 qt_ui_kit.ask/warn/err/info
+  W 滚轮    : 禁止再自带 WheelRelay 类 / install_wheel_relay 定义
+
+白名单：qt_ui_kit.py 自身是实现处，不参与；出现次数为注解/字符串的不算（按
+AST 只认真正的 Call 节点与 ClassDef/FunctionDef 定义）。
+用法：python _selftest_3067_consistency.py
+"""
+import ast
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+TARGETS = ["project_lib_qt.py", "astro_filter_gui_qt.py", "stack_page_qt.py"]
+
+R = []
+
+
+def ck(cond, msg):
+    R.append((bool(cond), msg))
+
+
+def banned_calls(fn):
+    """→ [(行号, 被调名字)]，只认真正的函数调用（注解里的不算）。"""
+    with open(os.path.join(ROOT, fn), encoding="utf-8") as f:
+        src = f.read()
+    tree = ast.parse(src)
+    hits = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            f_ = node.func
+            name = None
+            if isinstance(f_, ast.Name):
+                name = f_.id
+            elif isinstance(f_, ast.Attribute):
+                name = f_.attr
+            if name:
+                hits.append((node.lineno, name))
+    return hits
+
+
+def banned_defs(fn):
+    """→ [(行号, 定义名)]，类/函数定义。"""
+    with open(os.path.join(ROOT, fn), encoding="utf-8") as f:
+        src = f.read()
+    tree = ast.parse(src)
+    hits = []
+    for node in tree.body:
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef)):
+            hits.append((node.lineno, node.name))
+        elif isinstance(node, ast.ClassDef):
+            for sub in node.body:
+                if isinstance(sub, (ast.FunctionDef, ast.ClassDef)):
+                    hits.append((sub.lineno, sub.name))
+    return hits
+
+
+print("== S 滚动框：只许走统一入口 ==")
+for fn in TARGETS:
+    bad = [(ln, n) for ln, n in banned_calls(fn) if n in ("QScrollArea", "ScrollArea")]
+    ck(not bad, "%s 无直接构造滚动框（%s）"
+       % (fn, bad if bad else "干净"))
+    okcall = any(n == "make_scroll_area" for _ln, n in banned_calls(fn))
+    if fn == "project_lib_qt.py":
+        ck(okcall, "%s 有 make_scroll_area 调用点（旧 QScrollArea 已换）" % fn)
+
+print("== D 弹窗：只许走统一入口 ==")
+for fn in TARGETS:
+    bad = [(ln, n) for ln, n in banned_calls(fn) if n == "MessageBox"]
+    ck(not bad, "%s 无直接构造 MessageBox（%s）" % (fn, bad if bad else "干净"))
+
+print("== W 滚轮：只许有一处实现 ==")
+for fn in TARGETS:
+    bad = [(ln, n) for ln, n in banned_defs(fn)
+           if n in ("WheelRelay", "_WheelRelay", "install_wheel_relay")]
+    ck(not bad, "%s 无重复滚轮实现（%s）" % (fn, bad if bad else "干净"))
+
+print("== E 唯一入口本身可用 ==")
+import qt_ui_kit as K
+ck(hasattr(K, "make_scroll_area"), "qt_ui_kit.make_scroll_area 存在")
+from PySide6.QtWidgets import QApplication
+from qfluentwidgets import ScrollArea as FSC
+app = QApplication.instance() or QApplication(sys.argv)
+sa = K.make_scroll_area()
+ck(isinstance(sa, FSC), "make_scroll_area 返回 Fluent ScrollArea（%s）"
+   % type(sa).__name__)
+ck(sa.widgetResizable() is True, "make_scroll_area 默认 widgetResizable")
+ck(sa.horizontalScrollBarPolicy().name == "ScrollBarAlwaysOff",
+   "make_scroll_area 默认关横向条（%s）" % sa.horizontalScrollBarPolicy().name)
+
+ok = all(c for c, _ in R)
+for c, m in R:
+    print(("  ok   " if c else "  FAIL ") + m)
+print("一致性护栏：%d/%d" % (sum(1 for c, _ in R if c), len(R)))
+sys.stdout.flush()
+os._exit(0 if ok else 1)

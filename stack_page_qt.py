@@ -5,6 +5,9 @@
 
 修订记录
 --------
+v3.0.67 (2026-10-05)  滚动框统一走 qt_ui_kit.make_scroll_area（全项目唯一入口）：
+  本页 self.scroll 由裸 ScrollArea() 改为调该入口，按钮文案 / 滚动条样式不变。
+  配套加了一致性护栏 _selftest_3067_consistency.py，防止「同一个东西两种做法」复发。
 v3.0.66 (2026-10-05)  结构整理（**界面行为零变化**）：把原先本文件与
   astro_filter_gui_qt.py 各写一份的「滚轮转发」（_WheelRelay / WheelRelay /
   install_wheel_relay）与「消息弹窗」（_ask / _warn / _err）统一收进
@@ -318,6 +321,7 @@ from qfluentwidgets import (
 )
 from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
                        apply_splitter_style, make_scroll_theme_aware,
+                       make_scroll_area,
                        install_wheel_relay,
                        ask as ask_box, warn as warn_box,
                        err as err_box, info as info_box)
@@ -335,7 +339,7 @@ try:
 except Exception:
     af = None
 
-__version__ = "3.0.66"
+__version__ = "3.0.67"
 
 EXTS = tuple(getattr(af, "SUPPORTED_EXTS", (
     ".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng", ".orf",
@@ -800,9 +804,8 @@ class StackPageQt(QWidget):
         # 保证任何控件都不会越出左栏；宽于此值时控件随左栏自适应收缩。
         left.setMinimumWidth(self._left_min_width())
 
-        self.scroll = ScrollArea()
+        self.scroll = make_scroll_area()          # v3.0.67：统一滚动框入口
         self.scroll.setWidgetResizable(True)
-        self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         holder = QWidget()
         hv = QVBoxLayout(holder)
         # 右留 16：给 Fluent 滚动条留位

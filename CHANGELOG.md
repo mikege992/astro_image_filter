@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.0.66**（堆栈引擎 `astro_stack.py` 至 v1.20.0） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.0.67**（堆栈引擎 `astro_stack.py` 至 v1.20.0） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -80,6 +80,31 @@ Siril 做 plate solving 时找不到天体起点与像素尺度，解算直接�
 **实测（真实项目 5 帧）**：成品头新增 26 项天文卡，`RA=307.300005`
 `DEC=37.126667` `FOCALLEN=160.0` `XPIXSZ=2.9` `TELESCOP='S30 Pro_98a9e244'`
 `OBJECT='V2119 Cygni'`，与 Siril 参照帧**逐卡一致**。
+
+### GUI v3.0.67 — 2026-10-05 「滚动条样式统一 + 加一致性护栏」
+
+**用户报**：非最大化时项目页出现滚动条，样式与筛选页 / 堆栈页不一致。
+
+**根因**：项目详情页用 Qt 原生 `QScrollArea`（系统粗条 + 上下箭头按钮），筛选页 /
+堆栈页用 Fluent `ScrollArea`（WinUI 细条、悬停显形、自带主题适配）。同一个「滚动区」
+有两套做法。
+
+**改动**：
+- `qt_ui_kit.py` 新增 **`make_scroll_area()`** —— 全项目唯一的滚动框入口（Fluent
+  ScrollArea，自带主题适配，默认关横向条）。三个页面一律改走它。
+- `project_lib_qt.py` `_scroll()` 由原生 `QScrollArea` 换成该入口 → **滚动条外观与
+  另两页一致**；不再需要 `make_scroll_theme_aware`。
+- `qt_ui_kit.py` 新增 **`make_message_box()`** —— 唯一的弹窗构造入口（给需自定义
+  按钮文案 / 加第三按钮的场景用）。`project_lib_qt.py` 里 5 处裸 `MessageBox(...)`
+  全部改走页内 `_msgbox(...)` 转发方法（两个页面类各一个）。
+- **新增 `_selftest_3067_consistency.py` 一致性护栏（14 项）**：静态扫 3 个 GUI 源
+  文件，禁止再出现裸 `QScrollArea` / `ScrollArea` / `MessageBox` 构造与重复的滚轮
+  实现；并验证 `make_scroll_area()` 返回的确是 Fluent ScrollArea。**这类「同一个
+  东西只许有一个做法」的约定，从此有自动检查兜底，不靠人记。**
+- 三处 `__version__` + `启动_GUI.bat`（GBK）同步 3.0.66 → 3.0.67。
+
+**自检**：一致性护栏 14/14；既有自检全量复跑与改动前**逐项一致**（3027 33/34、
+3031 13/14、3035 33/34 与改动前同值，非本次引入）；VERSION_GUARD PASS。
 
 ### GUI v3.0.66 — 2026-10-05 「结构整理：滚轮转发 / 消息弹窗收进 qt_ui_kit（界面零变化）」
 
