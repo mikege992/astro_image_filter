@@ -13,6 +13,13 @@
 
 修订记录
 --------
+v3.0.64 2026-10-05  一键执行改按坐标分天区（界面侧文案同步）：
+  1. 用户用 C27 实测：「一键自动处理还是按分组堆栈」——属实。分组逻辑改在
+     `pipeline_runner.py`（见该文件 v3.0.64 修订记录：按坐标聚簇，不再按帧组）。
+  2. 本页只改文案：`_split_in_project` 的 InfoBar 由「现在一键执行会为每片天区
+     各出一张成品」改为「一键执行会为每片天区各出一张成品」——一键执行已不依赖
+     先点这个按钮（它自己会按坐标算），措辞去掉「现在」以免让人以为必须依赖它。
+
 v3.0.63 2026-10-04  修「按天区重组」按钮点了没反应：
   1. 用户实测 IC 4996：扫完弹窗提示有 2 片天区，点「按天区重组」毫无反应。
      根因是 `_check_pointing_split` 里多写了一句 `box.yesButton.clicked.disconnect()`
@@ -681,7 +688,7 @@ import catalog as cat       # v3.0.50：天体分类自动判断（星表反查�
 # 注：catalog 也曾随「概览卡」一起下线（v3.0.30），v3.0.50 因信息行要自动判断
 # 天体分类重新引入——只用于 lookup_object 反查类型，不重建任何界面。
 
-__version__ = "3.0.63"
+__version__ = "3.0.64"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -4211,7 +4218,7 @@ class ProjectDetailView(QWidget):
             InfoBar.success(
                 "已按天区重组",
                 "%d 个帧组 → %d 片天区（硬盘上的原始素材没有动）。\n"
-                "现在一键执行会为每片天区各出一张成品。"
+                "一键执行会为每片天区各出一张成品。"
                 % (len(sessions), len(new)),
                 duration=5000, position=InfoBarPosition.TOP, parent=self)
         except Exception:

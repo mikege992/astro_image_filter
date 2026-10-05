@@ -89,7 +89,8 @@ except Exception as e:
 
 # ---------------- D. 版本同步 ----------------
 ok("D1 三处 __version__ 一致", len(set(raw_ver)) == 1, raw_ver)
-ok("D2 版本号 = 3.0.63", raw_ver[0] == "3.0.63", raw_ver[0])
+ok("D2 版本号 >= 3.0.63",
+   tuple(int(x) for x in raw_ver[0].split(".")) >= (3, 0, 63), raw_ver[0])
 
 print("\n==== v3.0.63  %d PASS / %d FAIL ====" % (PASS, FAIL))
 for m in MSGS:

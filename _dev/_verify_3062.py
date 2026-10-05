@@ -40,29 +40,51 @@ def _sess(sid, kind, paths, note="", d="D:/x"):
 
 
 # ---------------------------------------------------------------- #
-# A. stackable_groups 规则
+# A. stackable_groups 规则（v3.0.64 起：**按坐标**聚簇，不再按帧组）
 # ---------------------------------------------------------------- #
-# A1 两组 light → 返回 2 组，标「第N片」
+# 打桩坐标：让 "A"/"B" 两个文件夹分属两片天区，其余全算同一片。
+_REAL_FP = pm.frame_pointing
+_REAL_CL = pm.cluster_by_pointing
+
+
+def _stub_pointing(p):
+    """按文件名首字母分两片：A* → RA 100，B* → RA 110，其余算 100。"""
+    name = os.path.basename(str(p)).upper()
+    return (110.0, 30.0, 2.0, 3.0) if name.startswith("B") else (100.0, 20.0, 2.0, 3.0)
+
+
+def _stub_cluster(pts, hx, hy):
+    a = [p for r, _d, p in pts if abs(r - 100.0) < 1.0]
+    b = [p for r, _d, p in pts if abs(r - 110.0) < 1.0]
+    return [c for c in (a, b) if c]
+
+
+pm.frame_pointing = _stub_pointing
+pm.cluster_by_pointing = _stub_cluster
+
+# A1 两个坐标簇 → 返回 2 组，标「第N片」
 proj2 = {"sessions": [
-    _sess("s1", "light", ["D:/x/a1.fit", "D:/x/a2.fit"], "第1片 / 共2片"),
-    _sess("s2", "light", ["D:/x/b1.fit", "D:/x/b2.fit", "D:/x/b3.fit"],
-          "第2片 / 共2片"),
+    _sess("s1", "light", ["D:/x/A1.fit", "D:/x/A2.fit"]),
+    _sess("s2", "light", ["D:/x/B1.fit", "D:/x/B2.fit", "D:/x/B3.fit"]),
 ]}
 g = plr.stackable_groups(proj2)
-ok("A1 两组 light → 2 组", len(g) == 2, "got %d" % len(g))
+ok("A1 两片天区 → 2 组", len(g) == 2, "got %d" % len(g))
 ok("A2 标签为第1/2片", [x["label"] for x in g] == ["第1片", "第2片"],
    "got %s" % [x["label"] for x in g])
 ok("A3 seq 1..2", [x["seq"] for x in g] == [1, 2])
-ok("A4 帧数正确", [len(x["frames"]) for x in g] == [2, 3],
+# 簇按帧数降序：B 簇 3 帧在前、A 簇 2 帧在后
+ok("A4 帧数正确（降序 3+2）", [len(x["frames"]) for x in g] == [3, 2],
    "got %s" % [len(x["frames"]) for x in g])
-ok("A5 帧已排序", g[0]["frames"] == ["D:/x/a1.fit", "D:/x/a2.fit"])
+ok("A5 帧已排序", g[1]["frames"] == ["D:/x/A1.fit", "D:/x/A2.fit"],
+   "got %s" % g[1]["frames"])
 
-# A6 单组 → 空列表（整目录跑等价，不硬加「第1片」后缀）
-proj1 = {"sessions": [_sess("s1", "light", ["D:/x/a.fit", "D:/x/b.fit"])]}
-ok("A6 单组 → []（保持原路径）", plr.stackable_groups(proj1) == [])
+# A6 全在同一片 → 空列表（整目录跑等价，不硬加「第1片」后缀）
+#   注意：文件名首字母决定打桩坐标，这里两个都用 A* 才保证同片
+proj1 = {"sessions": [_sess("s1", "light", ["D:/x/A1.fit", "D:/x/A2.fit"])]}
+ok("A6 同一片 → []（保持原路径）", plr.stackable_groups(proj1) == [])
 
-# A7 未扫描 → 空
-ok("A7 无 sessions → []", plr.stackable_groups({}) == [])
+# A7 没有任何帧 → 空
+ok("A7 无 sessions 无目录 → []", plr.stackable_groups({}) == [])
 ok("A8 sessions 为空 → []", plr.stackable_groups({"sessions": []}) == [])
 
 # A9 全是校准帧 → 空（不单独出图）
@@ -73,47 +95,69 @@ proj_cal = {"sessions": [
 ]}
 ok("A9 纯校准帧 → []", plr.stackable_groups(proj_cal) == [])
 
-# A10 校准帧 + 两亮场组 → 只取两个亮场组
+# A10 校准帧 + 两片亮场 → 只取两个亮场片
 proj_mix = {"sessions": [
     _sess("s1", "dark", ["D:/x/d1.fit"]),
-    _sess("s2", "light", ["D:/x/a1.fit"]),
-    _sess("s3", "light", ["D:/x/b1.fit"]),
+    _sess("s2", "light", ["D:/x/A1.fit"]),
+    _sess("s3", "light", ["D:/x/B1.fit"]),
 ]}
 g = plr.stackable_groups(proj_mix)
-ok("A10 混校准 → 只取 2 亮场组", len(g) == 2, "got %d" % len(g))
+ok("A10 混校准 → 只取 2 片", len(g) == 2, "got %d" % len(g))
 ok("A11 校准帧不出现在组里",
    all("dark" not in " ".join(x["frames"]) for x in g))
 
 # A12 color 类型也算可堆栈
 proj_col = {"sessions": [
-    _sess("s1", "light", ["D:/x/a.fit"]),
-    _sess("s2", "color", ["D:/x/b.fit"]),
+    _sess("s1", "light", ["D:/x/A1.fit"]),
+    _sess("s2", "color", ["D:/x/B1.fit"]),
 ]}
-ok("A12 color 计入 → 2 组", len(plr.stackable_groups(proj_col)) == 2)
+ok("A12 color 计入 → 2 片", len(plr.stackable_groups(proj_col)) == 2)
 
 # A13 已堆栈的 STACK_ 前缀帧被排除
 proj_stk = {"sessions": [
-    _sess("s1", "light", ["D:/x/STACK_100frames.fit", "D:/x/a.fit"]),
-    _sess("s2", "light", ["D:/x/b.fit"]),
+    _sess("s1", "light", ["D:/x/STACK_100frames.fit", "D:/x/A1.fit"]),
+    _sess("s2", "light", ["D:/x/B1.fit"]),
 ]}
 g = plr.stackable_groups(proj_stk)
-ok("A13 STACK_ 帧被排除", len(g[0]["frames"]) == 1 and g[0]["frames"] == ["D:/x/a.fit"],
-   "got %s" % g[0]["frames"])
+ok("A13 STACK_ 帧被排除", all(not f.startswith("D:/x/STACK_")
+                             for x in g for f in x["frames"]))
 
-# A14 某组只有 STACK_ 帧 → 该组不进（组数为 1 → 返回 []）
+# A14 剔掉 STACK_ 后只剩一片 → []
 proj_stk2 = {"sessions": [
     _sess("s1", "light", ["D:/x/STACK_a.fit"]),
-    _sess("s2", "light", ["D:/x/b.fit"]),
+    _sess("s2", "light", ["D:/x/A1.fit"]),
 ]}
-ok("A14 只含 STACK_ 的组被剔 → 单组 → []",
+ok("A14 只含 STACK_ 的组被剔 → 单片 → []",
    plr.stackable_groups(proj_stk2) == [])
 
-# A15 三组 → 第1/2/3片
-proj3 = {"sessions": [_sess("s%d" % i, "light", ["D:/x/%d.fit" % i])
-                      for i in range(1, 4)]}
+# A15 三个坐标簇 → 第1/2/3片
+def _stub_pointing3(p):
+    name = os.path.basename(str(p)).upper()
+    for tag, ra in (("C", 100.0), ("D", 110.0), ("E", 120.0)):
+        if name.startswith(tag):
+            return (ra, 20.0, 2.0, 3.0)
+    return (100.0, 20.0, 2.0, 3.0)
+
+
+def _stub_cluster3(pts, hx, hy):
+    out = []
+    for lo, hi in ((100.0, 101.0), (110.0, 111.0), (120.0, 121.0)):
+        c = [p for r, _d, p in pts if lo <= r < hi]
+        if c:
+            out.append(c)
+    return out
+
+
+pm.frame_pointing = _stub_pointing3
+pm.cluster_by_pointing = _stub_cluster3
+proj3 = {"sessions": [_sess("s%d" % i, "light", ["D:/x/%s1.fit" % t])
+                      for i, t in enumerate("CDE", 1)]}
 g3 = plr.stackable_groups(proj3)
-ok("A15 三组标签", [x["label"] for x in g3] == ["第1片", "第2片", "第3片"],
+ok("A15 三片标签", [x["label"] for x in g3] == ["第1片", "第2片", "第3片"],
    "got %s" % [x["label"] for x in g3])
+
+pm.frame_pointing = _REAL_FP
+pm.cluster_by_pointing = _REAL_CL
 
 # ---------------------------------------------------------------- #
 # B. merge_stack_result —— 并集、不被覆盖

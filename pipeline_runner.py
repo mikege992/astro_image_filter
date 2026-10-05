@@ -15,6 +15,26 @@
     queue.sig_log(pid, line)
     queue.sig_project_done(pid, ok, msg)
 
+v3.0.64：**一键执行改按「拍摄坐标」分天区**（不再按帧组切）。
+用户用 C27 实测后指出「还是按分组堆栈」——属实，是 v3.0.62 的设计错误：
+「帧组」是按「文件夹 + 日期 + 滤镜」切的**拍摄批次**，与「是不是同一片天区」
+无关，拿它出图会把同一片天区切碎（C27：155 帧坐标只差 0.02°/0.09°、
+远小于半个视场，却出了 4 张）。本版：
+  · 新增 `collect_stackable_frames(proj)` 汇总全项目 light/color 帧（去重、
+    跳 STACK_；sessions 为空时退回扫 raw_dir）；
+  · `stackable_groups()` 改为**按坐标聚簇**（`pm.cluster_by_pointing`，
+    半视场由帧头现算）；只有 1 片 / 读不到坐标 / 帧数 < 2 → 返回空列表
+    → 退回整目录单次堆栈（老项目行为一字不变）；
+  · 日志「N 个帧组」→「N 片天区」；整目录路径加一句说明。
+
+v3.0.62：**一键执行按帧组分别处理**（v3.0.64 已被按坐标取代，保留记录）。
+此前 run() 无视 proj["sessions"]，只把 raw_dir 整目录素材混成一堆叠——于是
+v3.0.61「在项目里拆分」拆完，一键照样把两片天区叠在一起（真实缺口）。本版：
+  · 抽出 `_run_one()` 供两条路径共用；
+  · 按组堆栈时 `out_prefix` 加 `_g<N>` 后缀 → 两张成品不互相覆盖；
+  · 新增 `pm.merge_stack_result()` 让每组的结果并入 stack_result.json（并集，
+    不被最后一组覆盖）。
+
 v3.0.51：「指定段号」策略移除（`SEG_TEXTS` 少一项），「不分段」改用
 `SEG_TEXTS[-1]` 判定，不再依赖硬编码索引 3；`seg_index` 在非不分段时一律 0。
 
@@ -23,7 +43,10 @@ stack_result.json）——库首页信息行的「已堆栈 / 堆栈累计时间
 落盘失败不影响本次处理结果（包在 try 里）。
 """
 import copy
+import hashlib
+import json
 import os
+import time
 import traceback
 
 from PySide6.QtCore import QObject, QThread, Signal
@@ -110,6 +133,282 @@ def is_seg_all(proj):
 
 
 # --------------------------------------------------------------------------- #
+# 按天区分别处理（v3.0.62 建，v3.0.64 改为按坐标聚簇）
+# --------------------------------------------------------------------------- #
+# 可堆栈的帧类型：亮场与彩色亮场（暗场 / 平场 / 偏置 / 暗平只作校准，不单独出图）
+STACK_KINDS = ("light", "color")
+
+
+def collect_stackable_frames(proj):
+    """汇总项目里**所有**能堆栈的帧路径（去重、去已堆栈产物）。
+
+    只认 `light` / `color` 类（校准帧不单独出图），并按扩展名粗筛；
+    跳过 `STACK_` 开头的文件（那是以前的成品，不是原始素材）。
+    `sessions` 为空时退回扫 `raw_dir` 整个目录 —— 保证「没扫描过」的项目
+    也能按坐标分组。
+    """
+    paths = []
+    seen = set()
+
+    def _add(p):
+        p = str(p or "").strip()
+        if not p or p in seen:
+            return
+        if os.path.basename(p).upper().startswith("STACK_"):
+            return
+        seen.add(p)
+        paths.append(p)
+
+    sess = proj.get("sessions") or []
+    scanned = False
+    for s in sess:
+        if not isinstance(s, dict):
+            continue
+        if str(s.get("kind") or "light") not in STACK_KINDS:
+            continue
+        for f in (s.get("frames") or []):
+            _add((f or {}).get("path") if isinstance(f, dict) else f)
+            scanned = True
+
+    if not scanned:
+        # 没有帧组信息（老项目 / 还没扫描）→ 直接扫目录
+        root = str(proj.get("raw_dir") or "").strip()
+        if root and os.path.isdir(root):
+            try:
+                for s in pm.scan_frames(root):
+                    if str(s.get("kind") or "light") not in STACK_KINDS:
+                        continue
+                    for f in (s.get("frames") or []):
+                        _add((f or {}).get("path") if isinstance(f, dict) else f)
+            except Exception:
+                pass
+    return sorted(paths)
+
+
+def stackable_groups(proj):
+    """把项目里的帧**按拍摄坐标**聚成 N 片天区（v3.0.64）→ 列表，元素为
+    `{"frames": [路径...], "label": "第N片", "note": "", "seq": N}`。
+
+    用户口径（2026-10-05 实测 C27 后定死）：**只按坐标分，不按帧组分**。
+    帧组是按「文件夹 + 日期 + 滤镜」切的**拍摄批次**，跟「是不是同一片天区」
+    毫无关系 —— 旧版照着帧组出图，会把同一片天区切碎成好几张（C27 实测：
+    155 帧坐标只差 0.02°/0.09°、远小于半个视场，却出了 4 张）。
+
+    规则：
+      · 汇总全项目 light / color 帧（见 `collect_stackable_frames`）；
+      · 按 `pm.cluster_by_pointing` 聚簇，半视场由帧头现算（读不到才退回默认）；
+      · **只有 1 片 / 读不到坐标 / 总帧数 < 2** → 返回空列表，调用方退回
+        原来的整目录单次堆栈（老项目行为一字不变，也不会被硬加「第1片」后缀）。
+    """
+    paths = collect_stackable_frames(proj)
+    if len(paths) < 2:
+        return []
+
+    pts, half = [], None
+    for p in paths:
+        try:
+            ra, dec, fx, fy = pm.frame_pointing(p)
+        except Exception:
+            continue
+        if ra is None or dec is None:
+            continue
+        pts.append((ra, dec, p))
+        if half is None and fx and fy:
+            half = (fx / 2.0, fy / 2.0)
+
+    if len(pts) < 2:
+        return []
+    hx, hy = half if half else (pm.DEFAULT_HALF_FOV_DEG, pm.DEFAULT_HALF_FOV_DEG)
+
+    try:
+        clusters = pm.cluster_by_pointing(pts, hx, hy)
+    except Exception:
+        return []
+    if len(clusters) < 2:
+        return []          # 同一片天区 → 整目录单次堆栈即可
+
+    clusters.sort(key=len, reverse=True)
+    n_clusters = len(clusters)
+    point_of = {p: (ra, dec) for ra, dec, p in pts}
+    groups = []
+    for i, paths_i in enumerate(clusters, 1):
+        coords = [point_of[p] for p in paths_i if p in point_of]
+        n = max(1, len(coords))
+        ra_c = sum(c[0] for c in coords) / n
+        dec_c = sum(c[1] for c in coords) / n
+        groups.append({
+            "frames": sorted(paths_i),
+            "label": "第%d片" % i,
+            "note": "第%d片 / 共%d片，%d 帧（RA %.3f DEC %.3f）"
+                    % (i, n_clusters, len(paths_i), ra_c, dec_c),
+            "dir": pan_core_dir(paths_i),
+            "date": "",
+            "seq": i,
+            "n_groups": n_clusters,
+            "n_sessions": len(proj.get("sessions") or []),
+        })
+    return groups
+
+
+def pan_core_dir(paths):
+    """取一组帧所在的主文件夹（给人看的概览，可能是「xx 等 N 个文件夹」）。"""
+    dirs = []
+    for p in paths:
+        d = os.path.dirname(p)
+        if d and d not in dirs:
+            dirs.append(d)
+    if not dirs:
+        return ""
+    if len(dirs) == 1:
+        return dirs[0]
+    return "%s 等 %d 个文件夹" % (dirs[0], len(dirs))
+    if len(groups) < 2:
+        return []
+    total = len(sess)
+    for i, g in enumerate(groups, 1):
+        g["seq"] = i
+        # 只有一个分组时用「整组」；多个时标「第N片」——与拆分 note 呼应
+        g["label"] = "第%d片" % i if len(groups) > 1 else "整组"
+        g["n_groups"] = len(groups)
+        g["n_sessions"] = total
+    return groups
+
+
+# --------------------------------------------------------------------------- #
+# 中间数据复用（v3.0.60）
+# --------------------------------------------------------------------------- #
+def _params_key(params):
+    """把筛选参数折成一个短字符串（当缓存的「参数指纹」）。"""
+    try:
+        blob = json.dumps(params or {}, sort_keys=True, ensure_ascii=False,
+                          default=str)
+    except (TypeError, ValueError):
+        blob = repr(params)
+    return hashlib.sha1(blob.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def _screen_with_cache(proj, files, params, worker):
+    """① 筛选识别——带缓存复用，返回 (rows, n_ok, n_bad, stopped)。
+
+    复用规则（方案二）：
+      · 一帧一条记录：路径 + 文件大小 + 修改时间 + 本次筛选结论；
+      · 老帧三项指纹都没变 **且** 筛选参数没变 → 直接吃缓存，不读图；
+      · 新帧 / 改动过的帧 → 照常识别；
+      · 参数指纹变了 → 整份作废，全部重算（否则会拿错结论）。
+    """
+    key = _params_key(params)
+    cache = pm.load_screen_cache(proj)
+    cached = {}
+    if cache and str(cache.get("params_key") or "") == key:
+        cached = cache.get("frames") or {}
+    if not isinstance(cached, dict):
+        cached = {}
+
+    hits, todo = {}, []
+    for f in files:
+        rec = cached.get(pm._frame_key(f))
+        if not rec:
+            todo.append(f)
+            continue
+        sig = pm._stat_sig(f)
+        if sig is None or sig[0] != rec.get("size") or sig[1] != rec.get("mtime"):
+            todo.append(f)                 # 被改过 / 读不到 → 重算
+            continue
+        row = rec.get("row")
+        if not isinstance(row, dict) or not row.get("path"):
+            todo.append(f)
+            continue
+        row = dict(row)                    # 浅拷一层，别把缓存里的 dict 拿出去了
+        row["path"] = f
+        hits[pm._frame_key(f)] = row
+
+    n_total = len(files)
+    n_hit = len(hits)
+    if n_hit:
+        worker.sig_log.emit("筛选复用：%d 帧直接吃上次结论（指纹未变），"
+                            "需重算 %d 帧" % (n_hit, len(todo)))
+
+    new_rows = []
+    if todo:
+        new_rows, _n_ok, _n_bad, _n_err, stopped, _used = af.analyze_batch(
+            todo, params, workers=None, use_parallel=True, reserved_cores=1,
+            on_row=lambda i, r, t: worker.sig_stage.emit(
+                "filter", int(i), int(t or 0)),
+            should_stop=lambda: worker._stop, should_pause=lambda: False)
+        if stopped or worker._stop:
+            return [], 0, 0, True
+    else:
+        worker.sig_stage.emit("filter", n_total, n_total)
+
+    # 汇总：按 files 原顺序拼（缓存命中 + 新算），保证口径与「全量重扫」一致
+    by_key = dict(hits)
+    for r in (new_rows or []):
+        if isinstance(r, dict) and r.get("path"):
+            by_key[pm._frame_key(r["path"])] = r
+    rows = []
+    for f in files:
+        r = by_key.get(pm._frame_key(f))
+        if r is not None:
+            rows.append(r)
+    n_ok = sum(1 for r in rows if r.get("verdict") == "OK")
+    n_bad = sum(1 for r in rows if r.get("verdict") == "BAD")
+
+    # 全量落盘（含命中行）：这样下次再跑，本次新算的那批也变成「老帧」
+    try:
+        pm.save_screen_cache(proj, key, rows)
+    except Exception:
+        traceback.print_exc()
+    return rows, n_ok, n_bad, False
+
+
+def _build_reg_hint(proj, ok_frames, want_reg_out):
+    """决定本次堆栈要不要复用上次的对齐数据（v3.0.60）。
+
+    返回 `sp` 的补丁 dict：
+      · `reg_out`：本次把对齐数据写到哪（用户没指定时也给个默认落点，
+        这样「第一次跑」就能留下可复用的数据）；
+      · `reg_in` ：本次从哪份旧数据复用。
+
+    **复用条件**：本次要堆的 OK 帧与上次堆过的那批**完全一致**（路径集合相同）。
+    理由在引擎侧：`reg_in` 非空时会走「跳过逐帧星点检测」那条路，旧矩阵按文件名
+    取用、**任何不在 CSV 里的帧会被直接判成对齐失败**——也就是说引擎当前不支持
+    「吃旧矩阵 + 顺手把新帧算出来」。所以帧集合一变就整份重算，宁可慢、不出错。
+    完全一致时复用最省：跳过读盘与逐帧检测，只重做 warp / 画幅 / 堆叠。
+    """
+    hint = {}
+    if not want_reg_out:
+        return hint
+    reg_out = want_reg_out
+    try:
+        old = pm.load_stack_result(proj)
+    except Exception:
+        old = {}
+    prev_reg = str(old.get("reg_csv") or "").strip()
+    prev_frames = [str(p) for p in (old.get("frames") or []) if p]
+    if not prev_reg or not prev_frames or not os.path.isfile(prev_reg):
+        return {"reg_out": reg_out}
+    prev_keys = {pm._frame_key(p) for p in prev_frames}
+    now_keys = {pm._frame_key(p) for p in ok_frames}
+    if now_keys != prev_keys:
+        return {"reg_out": reg_out}        # 帧集合变了 → 不复用（引擎不支持增量）
+    return {"reg_out": reg_out, "reg_in": prev_reg}
+
+
+def default_reg_out(proj):
+    """一键执行默认的对齐数据落点：过程文件目录下的 reg_data.csv。
+
+    选它是因为 `pm.save_stack_result` 已经把 `reg_csv` 记成同一个路径，
+    下次重跑时 `_build_reg_hint` 能直接对上。
+    """
+    d = ((proj.get("output") or {}).get("process_dir") or "").strip()
+    if not d:
+        d = (proj.get("process_dir") or "").strip()
+    if not d:
+        d = pm.default_process_dir(proj)
+    return os.path.join(d, "reg_data.csv") if d else ""
+
+
+# --------------------------------------------------------------------------- #
 # 单项目流水线工作线程
 # --------------------------------------------------------------------------- #
 class _ProjectWorker(QThread):
@@ -126,6 +425,53 @@ class _ProjectWorker(QThread):
     def stop(self):
         self._stop = True
 
+    def _run_one(self, proj, files, params, sp_base, reg_hint_proj,
+                 out_prefix=""):
+        """跑「一批帧」的完整流水线：筛选 → 对齐 → 叠加。
+
+        v3.0.62：从 run() 抽出来，供「整目录单次堆栈」与「按帧组分别堆栈」共用。
+        返回 (ok_frames, results, n_ok, n_bad, stopped, err)；
+        err 非空表示这批失败（调用方决定是中止还是继续下一组）。
+        """
+        # ① 筛选识别
+        self.sig_stage.emit("filter", 0, 0)
+        rows, n_ok, n_bad, stopped = _screen_with_cache(proj, files, params, self)
+        if stopped or self._stop:
+            return [], [], n_ok, n_bad, True, ""
+        ok_frames = sorted(r["path"] for r in (rows or [])
+                           if isinstance(r, dict)
+                           and r.get("verdict") == "OK" and r.get("path"))
+        if not ok_frames:
+            return [], [], n_ok, n_bad, False, \
+                "筛选完成但没有 OK 帧可堆栈（OK 0 / BAD %d）" % n_bad
+
+        # ② 对齐 → ③ 叠加输出
+        sp = dict(sp_base)
+        if out_prefix:
+            sp["out_prefix"] = out_prefix      # 按组堆栈时成品名带分组标记
+        try:
+            hint = _build_reg_hint(reg_hint_proj, ok_frames, default_reg_out(proj))
+            sp.update(hint)
+            if hint.get("reg_in"):
+                self.sig_log.emit("复用上次的对齐数据：%s"
+                                  % os.path.basename(hint["reg_in"]))
+        except Exception:
+            traceback.print_exc()
+
+        def on_step(kind, i, total, text):
+            stage = "align" if kind in ("load", "align") else "stack"
+            self.sig_stage.emit(stage, int(i or 0), int(total or 0))
+
+        if is_seg_all(proj):
+            results = ast.run_stack_all_segments(
+                ok_frames, sp, on_step=on_step,
+                stop_flag=lambda: self._stop, log=self.sig_log.emit)
+        else:
+            results = [ast.run_stack(
+                ok_frames, sp, on_step=on_step,
+                stop_flag=lambda: self._stop, log=self.sig_log.emit)]
+        return ok_frames, results, n_ok, n_bad, False, ""
+
     def run(self):
         proj = self._proj
         raw = (proj.get("raw_dir") or "").strip()
@@ -135,44 +481,86 @@ class _ProjectWorker(QThread):
             if ast is None:
                 raise RuntimeError("堆栈引擎 astro_stack 不可用")
 
-            # ① 筛选识别（输入＝帧组页「原始素材目录」最顶层地址，递归由引擎处理）
+            params = pm.filter_params_for_project(proj.get("process"))
+            sp_base = stack_params_for_project(proj)
+            groups = stackable_groups(proj)
+
+            # v3.0.64：**按拍摄坐标**把全项目帧聚成 N 片天区 → 每片各出一张成品。
+            # 用户口径（C27 实测后定死）：只按坐标分，不按帧组 —— 帧组是按
+            # 「文件夹 + 日期 + 滤镜」切的拍摄批次，照它出图会把同一片天区
+            # 切碎（C27：155 帧只差 0.02°/0.09°，却出了 4 张）。
+            # 只有 1 片 / 读不到坐标时 groups 为空 → 保持原整目录单次堆栈。
+            if groups:
+                self.sig_log.emit("检测到 %d 片天区，分别处理（各出一张成品）"
+                                  % len(groups))
+                all_results, all_ok = [], []
+                total_ok = total_bad = 0
+                for g in groups:
+                    if self._stop:
+                        break
+                    frames = [f for f in g["frames"] if os.path.isfile(f)]
+                    if not frames:
+                        self.sig_log.emit("%s：素材文件已不存在，跳过"
+                                          % g["label"])
+                        continue
+                    self.sig_log.emit("— %s：%d 帧，开始筛选对齐 —"
+                                      % (g["label"], len(frames)))
+                    # 成品名前缀带分组标记（第1片 → STACK_g1_...，避免两张图互相覆盖）
+                    prefix = "%s_g%d" % (sp_base.get("out_prefix") or "STACK",
+                                         g["seq"])
+                    ok_f, results, n_ok, n_bad, stopped, err = self._run_one(
+                        proj, frames, params, sp_base, proj, out_prefix=prefix)
+                    total_ok += n_ok
+                    total_bad += n_bad
+                    if stopped or self._stop:
+                        self.sig_done.emit({"ok": False, "stopped": True,
+                                            "msg": "已在 %s 阶段中止"
+                                                   % g["label"]})
+                        return
+                    if err:
+                        self.sig_log.emit("%s 失败：%s（继续下一组）"
+                                          % (g["label"], err))
+                        continue
+                    self.sig_log.emit("%s 完成：OK %d / BAD %d"
+                                      % (g["label"], n_ok, n_bad))
+                    all_ok.extend(ok_f)
+                    all_results.extend(results)
+                    # 每组堆完各记一次，但用 merge —— 库首页的「已堆栈 / 累计
+                    # 时长」要反映**全部组**，不能被最后一组覆盖掉（v3.0.62）
+                    try:
+                        outs, reg_csv = _collect_outs(results)
+                        extra = {"reg_csv": reg_csv} if reg_csv else None
+                        pm.merge_stack_result(proj, ok_f, outs, extra)
+                    except Exception:
+                        pass
+
+                if not all_results:
+                    raise RuntimeError("所有天区都没有产出（请检查素材与筛选阈值）")
+                self.sig_done.emit({"ok": True, "stopped": False,
+                                    "n_ok": total_ok, "n_bad": total_bad,
+                                    "results": all_results,
+                                    "groups": len(groups),
+                                    "msg": "完成：%d 片天区，OK %d / BAD %d"
+                                           % (len(groups), total_ok, total_bad)})
+                return
+
+            # ---- 以下为「整目录单次堆栈」路径（只有 1 片天区 / 未扫描时走这里）----
+            self.sig_log.emit("整片天区一起堆栈（未检测到多个拍摄指向）")
             self.sig_stage.emit("filter", 0, 0)
             files = af.collect_files(raw, af.SUPPORTED_EXTS)
             files = [f for f in files
                      if not os.path.basename(f).upper().startswith("STACK_")]
             if not files:
                 raise RuntimeError("素材目录里没有可识别的图像文件")
-            params = pm.filter_params_for_project(proj.get("process"))
-            rows, n_ok, n_bad, _n_err, stopped, _used = af.analyze_batch(
-                files, params, workers=None, use_parallel=True, reserved_cores=1,
-                on_row=lambda i, r, t: self.sig_stage.emit("filter", int(i), int(t or 0)),
-                should_stop=lambda: self._stop, should_pause=lambda: False)
+            ok_frames, results, n_ok, n_bad, stopped, err = self._run_one(
+                proj, files, params, sp_base, proj)
             if stopped or self._stop:
                 self.sig_done.emit({"ok": False, "stopped": True,
                                     "msg": "已在筛选阶段中止"})
                 return
-            ok_frames = sorted(r["path"] for r in (rows or [])
-                               if isinstance(r, dict)
-                               and r.get("verdict") == "OK" and r.get("path"))
-            if not ok_frames:
-                raise RuntimeError("筛选完成但没有 OK 帧可堆栈（OK 0 / BAD %d）" % n_bad)
+            if err:
+                raise RuntimeError(err)
             self.sig_log.emit("筛选完成：OK %d / BAD %d，开始对齐堆栈" % (n_ok, n_bad))
-
-            # ② 对齐 → ③ 叠加输出（引擎 sig_step：load/align→对齐，stack/out→叠加）
-            sp = stack_params_for_project(proj)
-
-            def on_step(kind, i, total, text):
-                stage = "align" if kind in ("load", "align") else "stack"
-                self.sig_stage.emit(stage, int(i or 0), int(total or 0))
-
-            if is_seg_all(proj):
-                results = ast.run_stack_all_segments(
-                    ok_frames, sp, on_step=on_step,
-                    stop_flag=lambda: self._stop, log=self.sig_log.emit)
-            else:
-                results = [ast.run_stack(
-                    ok_frames, sp, on_step=on_step,
-                    stop_flag=lambda: self._stop, log=self.sig_log.emit)]
             if self._stop:
                 self.sig_done.emit({"ok": False, "stopped": True,
                                     "msg": "已在堆栈阶段中止"})
@@ -180,16 +568,9 @@ class _ProjectWorker(QThread):
             # v3.0.50：堆栈结果落盘 —— 库首页信息行的「已堆栈 / 堆栈累计时间 /
             # 有新素材」全靠这份文件。落在输出目录，失败不影响本次处理结果。
             try:
-                outs = []
-                for r in (results or []):
-                    if not isinstance(r, dict):
-                        continue
-                    for k in ("out_fits", "out_fits16", "out_png"):
-                        v = r.get(k)
-                        if v:
-                            outs.append(str(v))
-                            break
-                pm.save_stack_result(proj, ok_frames, outs)
+                outs, reg_csv = _collect_outs(results)
+                extra = {"reg_csv": reg_csv} if reg_csv else None
+                pm.save_stack_result(proj, ok_frames, outs, extra)
             except Exception:
                 pass
             self.sig_done.emit({"ok": True, "stopped": False,
@@ -199,6 +580,27 @@ class _ProjectWorker(QThread):
         except Exception as e:
             self.sig_error.emit("%s: %s" % (type(e).__name__, e),
                                 traceback.format_exc())
+
+
+def _collect_outs(results):
+    """从引擎结果里收「成品路径」与「对齐数据 CSV 路径」（v3.0.62 抽出复用）。
+
+    返回 (outs, reg_csv)：outs 每份成品只取第一个存在的输出（FITS16 > FITS >
+    PNG 的优先级由引擎结果键顺序决定，这里按 out_fits / out_fits16 / out_png 取
+    第一个非空），reg_csv 是首个对齐报告路径。
+    """
+    outs, reg_csv = [], ""
+    for r in (results or []):
+        if not isinstance(r, dict):
+            continue
+        if not reg_csv and r.get("out_reg"):
+            reg_csv = str(r["out_reg"])
+        for k in ("out_fits", "out_fits16", "out_png"):
+            v = r.get(k)
+            if v:
+                outs.append(str(v))
+                break
+    return outs, reg_csv
 
 
 # --------------------------------------------------------------------------- #
