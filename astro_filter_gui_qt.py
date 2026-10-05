@@ -19,6 +19,15 @@ AstroImageFilter GUI（Qt / WinUI-Fluent 版）—— 天文摄影照片识别�
 
 界面修订记录
 ------------
+v3.0.73 2026-10-05  图标按钮尺寸统一（用户：「收起/展开、隐藏按钮好像都有点大，是统一
+                   标注大小的吗？整个程序图标大小设计标准统一了吗？」）。结论：图标本身
+                   一致（16×16，界面库写死）；不一致的是**外框**——项目页那批显式定了
+                   28×28，没定的走界面库默认 36×30，本卡片头部的收起/隐藏与排队行的
+                   取消按钮都在后者（用户看到的「大」就是它）。改法：标准表 `ui_metrics`
+                   补 `ICON_BTN`（= 28），`qt_ui_kit.TTBtn()` 统一按它 setFixedSize，
+                   图标按钮的唯一造处兜底 → 漏网 3 处（本卡片收起/隐藏、排队行取消、
+                   项目页返回箭头）自动归位。另删掉本文件未被使用的 TransparentToolButton
+                   导入（留着等于告诉人「可以绕过 TTBtn 直接造」，正是病根）。
 v3.0.72 2026-10-05  自动处理进度卡片两处（用户截图反馈）：
   1. **位置可以拖了**。原来位置写死左下角，`reposition()` 每次把它拽回去，
      挡住内容时只能关掉重开。现在按住卡片空白处即可拖动（标题行 / 摘要行已设
@@ -463,7 +472,7 @@ from PySide6.QtWidgets import (
 from qfluentwidgets import (
     FluentWindow, NavigationItemPosition, FluentIcon, Theme, setTheme,
     CardWidget, StrongBodyLabel, BodyLabel, CaptionLabel, ComboBox, LineEdit,
-    PushButton, PrimaryPushButton, TransparentToolButton, SwitchButton, Slider,
+    PushButton, PrimaryPushButton, SwitchButton, Slider,
     TableWidget, ProgressBar, ScrollArea, ToolTipFilter, ToolTipPosition,
     InfoBar, InfoBarPosition, SegmentedWidget, isDarkTheme, qconfig,
 )
@@ -476,7 +485,7 @@ from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
 import applog               # v3.0.70：全项目唯一的日志出口（本文件只做薄调用）
 
-__version__ = "3.0.72"
+__version__ = "3.0.73"
 
 # ---------------------------------------------------------------- #
 # 配置持久化（与 Tkinter 版同名同位置同结构，直接复用已有 config.json）

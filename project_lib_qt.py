@@ -13,6 +13,18 @@
 
 修订记录
 --------
+v3.0.73 2026-10-05  图标按钮尺寸统一（用户：「收起/展开、隐藏按钮好像都有点大，是统一
+  标注大小的吗？」）。实查：图标本身全项目都是 16×16（qfluentwidgets 的 ToolButton
+  写死，一致）；**不统一的是外框**——本页的行内图标按钮显式定过 28×28，而凡是没有
+  显式定过的都走 qfluentwidgets 默认的 36×30（进度卡片的收起/隐藏、排队行的取消、
+  本页左上角的返回箭头），宽 8px、高 2px。根因同「滚动条」：尺寸标准表 `ui_metrics`
+  里只有「间距」和「控件高」，**压根没有图标按钮这一项**，于是各写各的。
+  1. `ui_metrics` 新增 `ICON_BTN`（= CTRL_H = 28），把这一项补进标准表；
+  2. `qt_ui_kit.TTBtn()` 统一 `setFixedSize(M.ICON_BTN, M.ICON_BTN)`——图标按钮的
+     唯一造处兜底，新加的想漏都漏不掉（漏网的 3 处自动归位）；
+  3. 本页 `FORM_ICON_W` 由 `M.CTRL_H` 改引 `M.ICON_BTN`，全项目一个出处；
+  4. 顺手删掉本页与 astro_filter_gui_qt 里**未被使用**的 `TransparentToolButton`
+     导入——留着会让人以为可以绕过 TTBtn 直接造按钮，正是「没有唯一入口」的病根。
 v3.0.68 2026-10-05  续修滚动条：上一版只统一了「滚动框」，但**自带滚动条的视图**
   漏了——项目库平铺视图（QListWidget）与帧组树（QTreeWidget）用的是 Qt 原生视图，
   它们不归滚动框管，滚动条仍是系统粗条（用户实测报「平铺视图右侧滚动条还是没改
@@ -714,7 +726,7 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
 from qfluentwidgets import (CardWidget, StrongBodyLabel, BodyLabel, CaptionLabel,
                             ComboBox, LineEdit, SpinBox, DoubleSpinBox,
                             SwitchButton, PushButton, PrimaryPushButton,
-                            TransparentToolButton, TableWidget, FluentIcon,
+                            TableWidget, FluentIcon,
                             MessageBox, InfoBar, InfoBarPosition, isDarkTheme,
                             ToolTipFilter, ToolTipPosition,
                             MaskDialogBase, RoundMenu, Action)
@@ -729,7 +741,7 @@ import catalog as cat       # v3.0.50：天体分类自动判断（星表反查�
 # 注：catalog 也曾随「概览卡」一起下线（v3.0.30），v3.0.50 因信息行要自动判断
 # 天体分类重新引入——只用于 lookup_object 反查类型，不重建任何界面。
 
-__version__ = "3.0.72"
+__version__ = "3.0.73"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -780,7 +792,10 @@ FORM_LABEL_W = 116       # 标签列宽（右对齐，4pt 半格；按最长标�
 FORM_CTRL_H = M.CTRL_H   # 28  输入控件 / 按钮统一高度（= 4×7）
 FORM_ROW_GAP = M.ROW_GAP     # 4   表单行距（行节距 = 28+4 = 32 = 8×4）
 FORM_COL_GAP = M.LABEL_GAP   # 12  标签右缘 ↔ 控件左缘（同字段组，紧）
-FORM_ICON_W = M.CTRL_H   # 28  行内图标按钮（选目录 / 选文件）边长 = 控件高
+FORM_ICON_W = M.ICON_BTN  # 28  行内图标按钮（选目录 / 选文件）边长
+                          #     v3.0.73：改引 M.ICON_BTN —— 与 qt_ui_kit.TTBtn
+                          #     同源，全项目一个出处；此前写 M.CTRL_H（同值但各
+                          #     自一份，改一处不会联动）。
 FORM_PATH_W = 460        # 帧组卡「原始素材目录」路径框最大宽（不跟着整行拉长）
 FORM_FIELD_MIN_W = 140   # 控件最小宽度（窄窗口下兜住可用性）
 FORM_CELL_MIN_W = 96     # 数值参数格最小宽（保证 200.0 / 21.375 不被截断）

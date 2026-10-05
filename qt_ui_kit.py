@@ -6,7 +6,7 @@ qfluentwidgets 的 PushButton / LineEdit / 各类 Label 构造函数只接受 pa
 "构造即传文本"的写法，也便于后续统一维护。
 
 - PBtn   : 普通按钮 / 主按钮（可带 FluentIcon）
-- TTBtn  : 透明工具按钮（可带 FluentIcon）
+- TTBtn  : 透明工具按钮（可带 FluentIcon；外框统一 28×28）
 - Edit   : 单行输入框（可带初值 / 占位符）
 - Lbl    : 各类标签（Strong/Body/Caption/Subtitle...）统一构造
 - HSlider: 横向滑块
@@ -38,7 +38,13 @@ qfluentwidgets 的 PushButton / LineEdit / 各类 Label 构造函数只接受 pa
           策略改 AlwaysOff，再浮一根 Fluent SmoothScrollBar 同步 range/value；
           **只换竖直**，横向保持原样（树有 9 列，窄窗口真需要横向滚动）。
           护栏脚本相应扩 L 组。
+  v3.0.73 TTBtn() 统一设外框尺寸 M.ICON_BTN（28×28）。此前不设 → 走
+          qfluentwidgets 默认 36×30，于是「谁忘了设谁就大一圈」（进度卡片的
+          收起/隐藏、排队行的取消、项目页返回箭头都比项目页那批宽 8px）。
+          这是「尺寸标准表里压根没有这一项」的后果，补上令牌后由本入口兜底。
 """
+
+import ui_metrics as M   # v3.0.73：图标按钮边长令牌（尺寸的唯一出处）
 
 from PySide6.QtCore import Qt, QEvent
 from PySide6.QtWidgets import (QWidget, QFrame, QAbstractSlider,
@@ -60,10 +66,19 @@ def PBtn(text="", icon=None, primary=False, parent=None):
 
 
 def TTBtn(icon=None, parent=None):
-    """透明工具按钮（无文字，仅图标）。"""
+    """透明工具按钮（无文字，仅图标）。
+
+    尺寸统一为 `M.ICON_BTN`（28×28，与控件同高）——v3.0.73。
+    此前这里不设尺寸，于是走 qfluentwidgets 默认的 36×30：凡是忘了显式设尺寸
+    的图标按钮都比项目页那批（28×28）宽 8px、高 2px（用户实测报「收起 / 隐藏
+    按钮好像有点大」）。收在本入口之后，新加的图标按钮不必再自己记得设。
+    刻意在 setIcon 之后再 setFixedSize：qfluentwidgets 的 ToolButton 会在设图标
+    时按 iconSize 调尺寸，顺序反了会被它盖掉。
+    """
     btn = TransparentToolButton(parent)
     if icon is not None:
         btn.setIcon(icon)
+    btn.setFixedSize(M.ICON_BTN, M.ICON_BTN)
     return btn
 
 
