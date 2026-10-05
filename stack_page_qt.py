@@ -5,6 +5,9 @@
 
 修订记录
 --------
+v3.0.74 (2026-10-05)  同步版本标识（本页无逻辑改动）：进度卡片进度文案补单位
+  （帧 / 帧 / 条带，在 astro_filter_gui_qt.py 的 PipelineCard）。本页自 v1.15.1
+  起「堆栈」段就直接显示引擎下发的整句（参与叠加 N 帧 ｜ 内存分带 x/y），不受影响。
 v3.0.68 (2026-10-05)  同步版本标识（本页无逻辑改动）：视图滚动条统一
   （qt_ui_kit.install_fluent_scrollbars）落在 project_lib_qt.py 的平铺视图与帧组树；
   护栏脚本扩 L 组。
@@ -344,7 +347,7 @@ try:
 except Exception:
     af = None
 
-__version__ = "3.0.73"
+__version__ = "3.0.74"
 
 EXTS = tuple(getattr(af, "SUPPORTED_EXTS", (
     ".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng", ".orf",

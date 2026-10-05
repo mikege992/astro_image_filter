@@ -19,6 +19,18 @@ AstroImageFilter GUI（Qt / WinUI-Fluent 版）—— 天文摄影照片识别�
 
 界面修订记录
 ------------
+v3.0.74 2026-10-05  进度卡片文案补单位（用户：「叠加输出 后面的两个数字是什么意思？
+                   没单位也看不懂代表了什么意思」）。实查：同一个「N/M」位置，前两段
+                   （筛选识别 / 对齐）数的是**帧**，第三段数的是**内存分带** —— 叠加时
+                   输出画幅按内存预算横切成若干条、一条条合成，条数只与内存有关、
+                   与帧数无关（引擎 total_bands = ceil(画幅高 / 带高)）。单位一换却
+                   没标，于是「叠加输出 9/31」无从判读。改法：
+                   ① 新增 `STAGE_UNIT = {筛选:帧, 对齐:帧, 叠加:条带}`，进度文案改为
+                      「叠加输出 9/31 条带」，三格口径各自写明；
+                   ② 纯文案，不碰算法与进度计算，出图结果一字不变。
+                   引擎其实已把完整说明（参与叠加 N 帧 ｜ 内存分带 x/y ｜ 已完成 a/b 帧）
+                   下发，是进度卡片只取了后两个数字（堆栈页 v1.15.1 起已显示全，本卡片
+                   漏了）；本版只补最小必要的单位，未改成整句以免卡片换行变高。
 v3.0.73 2026-10-05  图标按钮尺寸统一（用户：「收起/展开、隐藏按钮好像都有点大，是统一
                    标注大小的吗？整个程序图标大小设计标准统一了吗？」）。结论：图标本身
                    一致（16×16，界面库写死）；不一致的是**外框**——项目页那批显式定了
@@ -485,7 +497,7 @@ from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
 import applog               # v3.0.70：全项目唯一的日志出口（本文件只做薄调用）
 
-__version__ = "3.0.73"
+__version__ = "3.0.74"
 
 # ---------------------------------------------------------------- #
 # 配置持久化（与 Tkinter 版同名同位置同结构，直接复用已有 config.json）
@@ -2320,6 +2332,13 @@ class PipelineCard(QWidget):
     """
 
     NODES = [("filter", "筛选识别"), ("align", "对齐"), ("stack", "叠加输出")]
+    # v3.0.74：进度文案的单位。同一个「N/M」位置，前两段数的是**帧**，第三段数的
+    # 却是**内存分带** —— 叠加时输出画幅按内存预算横切成若干条、一条条合成，条数
+    # 只取决于内存（引擎 astro_stack：total_bands = ceil(画幅高 / 带高)），与参与
+    # 帧数完全无关。此前裸显示「叠加输出 9/31」，用户看不懂（「没单位也看不懂代表
+    # 了什么」）。此处把单位显式标出，避免重演「堆栈 12/240 被误读成只有 240 帧」
+    # （引擎 v1.15.1 注释有记，当时补的是堆栈页文案，进度卡片没跟上）。
+    STAGE_UNIT = {"filter": "帧", "align": "帧", "stack": "条带"}
     CARD_W = 320          # 卡片宽（8pt：40 格）；内容宽 = 320 - 2×12 = 296
     MARGIN = M.FLOAT_MARGIN  # 24：距窗口左/下边（留出投影的 8px 余量）
     RADIUS = 10            # 圆角半径
@@ -2685,8 +2704,10 @@ class PipelineCard(QWidget):
         if total:
             self.prog.setRange(0, max(1, int(total)))
             self.prog.setValue(min(int(i), int(total)))
-            self.msg_lb.setText("%s %d/%d" % (
-                dict(self.NODES).get(stage, stage), int(i), int(total)))
+            # v3.0.74：带单位（帧 / 帧 / 条带），否则「9/31」无从判读
+            self.msg_lb.setText("%s %d/%d %s" % (
+                dict(self.NODES).get(stage, stage), int(i), int(total),
+                self.STAGE_UNIT.get(stage, "")))
         self._refresh_summary()
         if self.isVisible():
             QTimer.singleShot(0, self._settle)   # v3.0.28：文案换行后底板跟着长
