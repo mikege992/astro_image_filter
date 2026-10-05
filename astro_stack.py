@@ -196,6 +196,18 @@
           缺哪条跳过哪条，不硬编、不造假值；读不到头则原样继续、不影响出图。
           成品头仍保留全部原有软件参数卡（COLORTYP/NCOMBINE/KAPPA/REFFRAME/
           PREVxxx 等），Siril 不认但不影响它解算。
+      v1.20.2 「对齐报告不再跑完即消失」+「不再重复写副本」（配合 GUI v3.0.71）：
+          用户反馈「对齐有报告，实际等于没有」。查实两处都是本引擎的锅：
+          ① `clean_process_files()` 原来把 `out_reg`（对齐数据 / 报告 CSV）一并列进
+             清理名单 —— 勾了「不保留过程文件」就把它删了。而这份 CSV 一人兼两职：
+             既是给人看的「对齐报告」，又是**下次复用对齐矩阵的唯一输入**
+             （复用条件就是「它还在」）。删掉 = 报告没了 + 复用永远命中不了。
+             本版把它从清理名单移出，只清星点缓存（真·中间产物，大且可再生）。
+          ② `save_report` 原来只在「报告路径恰好等于对齐数据路径」时才复用同一份，
+             否则照写第二份内容一样的 CSV —— 用户看到的「报告」与「对齐数据」于是
+             各是一份、容易被当成两件事。本版改为：**有对齐数据就直接指向它**，
+             不另写副本；只有没给对齐数据（如堆栈页未指定 reg_out）才单独写一份。
+          不改任何计算与成品内容，出图结果与 v1.20.1 完全一致。
       v1.20.1 失败原因「立刻进日志」（配合 GUI v3.0.69 修「堆栈失败被当成成功」）：
           本引擎出错时是**返回带 error 的结果 dict、不抛异常**，而调用方此前不看
           返回值 —— 于是「跑完却没有任何成品」时界面上一个字都没有，只能靠猜
@@ -257,7 +269,7 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.20.1"
+__version__ = "1.20.2"
 
 
 # --------------------------------------------------------------------------- #
@@ -2150,12 +2162,18 @@ def process_file(p, files, name):
 
 
 def clean_process_files(p, files, results=None, log=None):
-    """删除本次运行写出的过程文件（星点缓存 / 对齐数据 CSV / 对齐报告 CSV）。
+    """删除本次运行写出的**纯中间产物**（星点缓存）。返回删除的文件数。
 
     clean_process=True 时由引擎在整批结束后调用：只逐条删已知路径（缺失即跳过），
     绝不做目录通配扫描，因此不会误伤用户的其它文件；删完后若过程目录已空，一并
     移除这个空目录（只删空目录）。成品 FITS / PNG 不在清理范围内。
-    返回删除的文件数。
+
+    v1.20.2：**不再删对齐数据 / 对齐报告 CSV**（此前 `out_reg`、`out_report` 都在
+    清理名单里）。理由：这份 CSV 一人兼两职 —— 既是给人看的「对齐报告」，又是下次
+    复用对齐矩阵的**唯一输入**（`pipeline_runner._build_reg_hint` 的复用条件就是
+    「它还在」）。把它当过程垃圾清掉，直接导致两件事：界面上勾了「报告」却跑完即
+    消失（用户反馈「等于没有」），以及对齐数据复用永远命中不了。它只有几百 KB，
+    留在过程目录里远比对不上账划算。星点缓存才是真·中间产物（大、可再生），照旧清。
     """
     def _log(msg):
         if log:
@@ -2167,11 +2185,6 @@ def clean_process_files(p, files, results=None, log=None):
     targets = []
     if p.get("star_cache"):
         targets.append(star_cache_path(p, files))
-    for r in (results or []):
-        for k in ("out_reg", "out_report"):
-            v = str((r or {}).get(k) or "")
-            if v:
-                targets.append(v)
 
     seen, n = set(), 0
     for path in targets:
@@ -3479,16 +3492,22 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
             res["out_png"] = path
             _log("已写出 PNG 预览：%s" % path)
         if p["save_report"]:
-            # 过程文件统一落「目标帧所在文件夹」（不跟随 out_dir），便于用户就地
-            # 确认 / 清理，二次运行也可直接 --use-reg 复用这份矩阵数据
-            path = os.path.join(process_dir(p, files), base + "_对齐报告.csv")
-            # 报告与「对齐数据」共用一套 CSV：除统计列外还含每帧变换矩阵（M00..M12）
-            # 与帧级 FWHM，首行 # meta= 记参考帧 / 几何 / 段号，可直接被 --use-reg 复用
-            if res.get("out_reg") and os.path.abspath(res["out_reg"]) == os.path.abspath(path):
+            # v1.20.2：**已有对齐数据就不再写第二份副本**。两者本来就是同一套 CSV
+            # （每帧变换矩阵 M00..M12 + 帧级 FWHM + 统计列，首行 # meta= 记参考帧 /
+            # 几何 / 段号，可直接被 --use-reg 复用）。原来只在「路径恰好相同」时才
+            # 复用，路径不同就白写一份内容一样的文件 —— 用户看到的「报告」与
+            # 「对齐数据」于是各是一份，还容易被当成两件事。现在统一：有对齐数据，
+            # 报告就指向它。
+            if res.get("out_reg"):
                 res["out_report"] = res["out_reg"]
-                _log("对齐报告与对齐数据为同一文件（目标帧文件夹）：%s" % path)
+                _log("对齐报告即对齐数据（同一份 CSV，不另写副本）：%s"
+                     % res["out_reg"])
             else:
-                write_reg_csv(path, files, ref_i, rows, (H, W, C, layout, bayer or ""),
+                # 没有对齐数据（例如堆栈页没给 reg_out）才单独写一份，落「目标帧
+                # 所在文件夹」的过程目录，便于用户就地确认 / 清理
+                path = os.path.join(process_dir(p, files), base + "_对齐报告.csv")
+                write_reg_csv(path, files, ref_i, rows,
+                              (H, W, C, layout, bayer or ""),
                               seg_no=seg_no, log=None)
                 res["out_report"] = path
                 _log("已写出对齐报告（目标帧文件夹）：%s" % path)

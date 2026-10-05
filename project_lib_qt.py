@@ -729,7 +729,7 @@ import catalog as cat       # v3.0.50：天体分类自动判断（星表反查�
 # 注：catalog 也曾随「概览卡」一起下线（v3.0.30），v3.0.50 因信息行要自动判断
 # 天体分类重新引入——只用于 lookup_object 反查类型，不重建任何界面。
 
-__version__ = "3.0.70"
+__version__ = "3.0.71"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -2193,11 +2193,21 @@ class ProjectLibraryPage(QWidget):
         # v3.0.50：堆栈结果（有无 / 累计时间 / 新素材）出自输出目录的 stack_result.json，
         # 带 mtime 缓存，滚轮翻页不会反复读盘。
         res = pm.load_stack_result(p)
+        # v3.0.71：「已堆栈」不再只看记录在不在 —— stack_result.json 是**累计快照**，
+        # 可能记着一堆早已不存在的成品（IC 4996：界面显示已堆栈、文件夹里一个都没有）。
+        # 这里按「记录里的成品是否还有真在的」判；东西没了就如实说，不再替它圆场。
+        alive, _miss = pm.live_stack_outputs(p, res)
+        if not res:
+            st_state = "未堆栈"
+        elif alive or not (res.get("outputs") or []):
+            st_state = "已堆栈"        # 老记录没有 outputs 字段 → 按老口径，不误报
+        else:
+            st_state = "成品已不在"
         bits = [
             # v3.0.50：开头用项目名称 + 自动识别的天体分类（旧版是「目标：M42（发射星云）」）
             "%s（%s）" % ((p.get("name") or "").strip() or "—", self._sky_type(p)),
             # v3.0.50：状态 = 是否已堆栈（旧版是手填的「进行中」，跟处理进度无关）
-            "已堆栈" if res else "未堆栈",
+            st_state,
             # v3.0.50：「总积分」改名为「素材累计时间」，并并列「堆栈累计时间」
             "素材累计时间 %.2f h" % (st.get("light_hours", 0.0)),
             "堆栈累计时间 %.2f h" % ((res.get("stack_seconds") or 0.0) / 3600.0),
@@ -3830,7 +3840,13 @@ class ProjectDetailView(QWidget):
         self._tip(kp, "保留对齐 / 叠加的中间文件（过程文件目录）")
         fg.row([("保存 FITS", self._switch("save_fits", True), 1),
                 ("PNG", self._switch("save_png", True), 1)])
-        fg.row([("报告", self._switch("save_report", True), 1),
+        # v3.0.71：标签由「报告」改为「对齐报告」—— 这个开关写的就是**对齐报告 /
+        # 对齐数据**那份 CSV（同一份文件：每帧变换矩阵 + FWHM + 统计），叫「报告」
+        # 一直被误认成「堆栈报告」（用户点名过）。
+        rep = self._switch("save_report", True)
+        self._tip(rep, "写对齐报告 / 对齐数据 CSV（每帧变换矩阵 + FWHM + 统计列）。"
+                       "一键执行时这份数据同时供下次复用对齐矩阵，落在过程文件目录")
+        fg.row([("对齐报告", rep, 1),
                 ("过程文件", kp, 1)])
         fg.row([("过程目录", self._dir_box(
             "process_dir", "留空＝帧组文件夹下的 process_files（可手填覆盖）"), 1)])

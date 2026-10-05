@@ -2180,6 +2180,37 @@ def load_stack_result(proj):
     return data
 
 
+def live_stack_outputs(proj, result=None):
+    """堆栈记录里的成品中**当前真实存在**的那些 → (存活路径列表, 缺失数)。
+
+    v3.0.71：修「界面显示已堆栈、文件夹里一个成品都没有」。`stack_result.json`
+    是**累计快照** —— `merge_stack_result` 取并集，后来的运行不会清掉旧路径；
+    用户一旦把成品挪走 / 删掉（或成品当时压根没写成功），记录里那些路径就成了
+    幽灵，界面照样报「已堆栈」（IC 4996 事故）。这里逐条核实文件是否真的在，
+    由调用方（库首页信息行）据此显示，**不再让记录单方面说了算**。
+
+    不去改 `load_stack_result()` 的返回值：那里被复用逻辑（`_build_reg_hint` /
+    `new_material_frames`）与既有自检**按原样**依赖，过滤输出会连带改语义。
+
+    记录里**没有 outputs 字段**（老版本写的）时返回 ([], 0)，由调用方按老口径
+    显示 —— 不能因为老记录没这个字段就一律报「未堆栈」。
+    """
+    res = result if result is not None else load_stack_result(proj)
+    outs = [str(x) for x in ((res or {}).get("outputs") or []) if x]
+    if not outs:
+        return [], 0
+    alive, miss = [], 0
+    for o in outs:
+        try:
+            if os.path.isfile(o):
+                alive.append(o)
+            else:
+                miss += 1
+        except OSError:
+            miss += 1
+    return alive, miss
+
+
 def new_material_frames(proj, result=None):
     """当前帧组里「上次堆栈之后新加入」的亮帧路径列表（用于「有新素材」提示）。
 

@@ -15,6 +15,17 @@
     queue.sig_log(pid, line)
     queue.sig_project_done(pid, ok, msg)
 
+v3.0.71：**一键执行收尾记「处理结果台账」+ 落「筛选报告」**（新增
+`run_ledger.py`，同样只在本文件做薄调用，格式 / 落点 / 核实逻辑全在那个模块里）。
+此前一键执行跑完**什么都不留**：筛选结论只在内存（关掉就没了）、堆栈结论只有
+`stack_result.json` 那份累计快照 —— 它会被后来的运行合并、**可能记着早已不存在
+的文件**，正是 IC 4996「界面显示已堆栈、文件夹里一个都没有」的成因之一。本版：
+  · 收尾写 `筛选报告.csv`（含参数快照与 OK/BAD 计数头），此前只能手点「导出 CSV」；
+  · 收尾追加一行 `run_ledger.jsonl`：本次成没成、出了哪些文件（**逐条核实真的在**）、
+    不在的单独记 `missing`、对齐数据落在哪；
+  · 筛选行在 `_run_one()` 里顺手累积到 `self._screen_rows`（多片天区也会汇总成一份
+    报告），两条出口各自把结果存进 `self._done_results` 供收尾记账。
+
 v3.0.70：**一键执行落一份「运行流水」**（新增 `applog.py` 承担全部日志策略）。
 本文件只做三件薄事：开一份、把已有的 `sig_log` 挂上去、收尾写结论 ——
 格式 / 落点规则 / 保留份数 / 超限处理**一行都不在这里**，全在 `applog` 里
@@ -72,6 +83,7 @@ from PySide6.QtCore import QObject, QThread, Signal
 
 import applog
 import project_model as pm
+import run_ledger
 
 try:
     import astro_image_filter as af
@@ -448,6 +460,8 @@ class _ProjectWorker(QThread):
         self._runlog = None        # v3.0.70：本次运行的流水文件（applog.RunLog）
         self._failed = False       # 供收尾判定 ok（_stop 为真也算失败/中止）
         self._last_msg = ""
+        self._screen_rows = []     # v3.0.71：本次全部筛选结论（多片天区汇总）
+        self._done_results = []    # v3.0.71：本次真出了片的结果（供台账记账）
 
     def stop(self):
         self._stop = True
@@ -463,6 +477,10 @@ class _ProjectWorker(QThread):
         # ① 筛选识别
         self.sig_stage.emit("filter", 0, 0)
         rows, n_ok, n_bad, stopped = _screen_with_cache(proj, files, params, self)
+        # v3.0.71：筛选结论累积到实例上 —— 收尾要写一份涵盖**全部天区**的报告，
+        # 而 _run_one 是按片调用的，返回值里再塞 rows 会动到两条调用方的签名。
+        if rows:
+            self._screen_rows.extend(rows)
         if stopped or self._stop:
             return [], [], n_ok, n_bad, True, ""
         ok_frames = sorted(r["path"] for r in (rows or [])
@@ -613,6 +631,7 @@ class _ProjectWorker(QThread):
                     msg += "；%d 片失败（%s）" % (len(group_fail),
                                                  "、".join(group_fail[:3]))
                 self._last_msg = msg
+                self._done_results = list(all_results)   # v3.0.71：供收尾记账
                 self.sig_done.emit({"ok": True, "stopped": False,
                                     "n_ok": total_ok, "n_bad": total_bad,
                                     "results": all_results,
@@ -656,6 +675,7 @@ class _ProjectWorker(QThread):
             if bad_only:
                 msg += "；%d 处未出片（详见上方日志）" % len(bad_only)
             self._last_msg = msg
+            self._done_results = list(ok_only or results)   # v3.0.71：供收尾记账
             self.sig_done.emit({"ok": True, "stopped": False,
                                 "n_ok": n_ok, "n_bad": n_bad,
                                 "results": results,
@@ -668,9 +688,18 @@ class _ProjectWorker(QThread):
         finally:
             # v3.0.70：收尾 —— 不管成功、失败还是用户中止，流水文件都要有一个
             # 明确结论（「跑完了没留下任何痕迹」正是上次 IC 4996 最难受的地方）。
-            applog.finish(self._runlog,
-                          ok=not (self._failed or self._stop),
-                          msg=self._last_msg)
+            ok = not (self._failed or self._stop)
+            applog.finish(self._runlog, ok=ok, msg=self._last_msg)
+            # v3.0.71：处理结果台账 + 筛选报告。两件事全在 run_ledger 里做，
+            # 这里只递料（筛选行 / 结果 / 成败 / 消息）——格式、落点、文件是否
+            # 真在的核实逻辑一行都不在本文件。记账失败不影响「图已经出了」，
+            # 故整段吞异常，只留个 traceback。
+            try:
+                run_ledger.finish_run(
+                    proj, "一键执行", rows=self._screen_rows,
+                    results=self._done_results, ok=ok, msg=self._last_msg)
+            except Exception:
+                traceback.print_exc()
 
 
 def _collect_outs(results):
