@@ -204,7 +204,8 @@ def stackable_groups(proj):
     if len(paths) < 2:
         return []
 
-    pts, half = [], None
+    pts, fov = [], None
+    pts, fov = [], None
     for p in paths:
         try:
             ra, dec, fx, fy = pm.frame_pointing(p)
@@ -213,12 +214,15 @@ def stackable_groups(proj):
         if ra is None or dec is None:
             continue
         pts.append((ra, dec, p))
-        if half is None and fx and fy:
-            half = (fx / 2.0, fy / 2.0)
+        if fov is None and fx and fy:
+            fov = (fx, fy)
 
     if len(pts) < 2:
         return []
-    hx, hy = half if half else (pm.DEFAULT_HALF_FOV_DEG, pm.DEFAULT_HALF_FOV_DEG)
+    # v3.0.65：门槛 = 视场 × 项目设置的比例（默认 50% → 半个视场）
+    ratio = pm.pointing_tol_of(proj)[0]
+    hx, hy = ((fov[0] * ratio, fov[1] * ratio) if fov
+              else (pm.DEFAULT_HALF_FOV_DEG, pm.DEFAULT_HALF_FOV_DEG))
 
     try:
         clusters = pm.cluster_by_pointing(pts, hx, hy)

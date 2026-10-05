@@ -140,7 +140,8 @@ vers = [re.search(r'__version__\s*=\s*"([^"]+)"',
                   open(os.path.join(HERE, f), encoding="utf-8").read()).group(1)
         for f in ("project_lib_qt.py", "astro_filter_gui_qt.py", "stack_page_qt.py")]
 ok("E1 三处版本一致", len(set(vers)) == 1, vers)
-ok("E2 版本 = 3.0.64", vers[0] == "3.0.64", vers[0])
+ok("E2 版本 >= 3.0.64",
+   tuple(int(x) for x in vers[0].split(".")) >= (3, 0, 64), vers[0])
 
 print("\n==== v3.0.64  %d PASS / %d FAIL ====" % (PASS, FAIL))
 for m in MSGS:

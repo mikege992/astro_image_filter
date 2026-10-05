@@ -13,6 +13,21 @@
 
 修订记录
 --------
+v3.0.65 2026-10-05  天区分组门槛做成「每项目可调」（默认 50%）：
+  1. 用户问「天区划分是不是固定 50%，能不能每个项目单独改」——查证：不是固定
+     数值，「50%」只是「取视场的一半」这一步，半视场由帧头现算；用户口径是
+     **默认保持 50%、但每项目可调**，实际拍摄移动范围可能只有 30%。
+  2. 帧组卡「原始素材目录」行的**中段留白**新增入口：
+     `天区门槛 [50] % 视场 [重新分组]`（用户指定：放帧组附近合理位置）。
+     控件 `tol_edit`（objectName `pointingTolEdit`）、按钮 `btnResplitPointing`。
+  3. 新增 `_tol_pct()`（读控件，控件未建则回退读项目）与 `_resplit_pointing()`
+     （按新门槛只重算坐标聚簇、**不重新读盘**，完成后 InfoBar 报
+     「N 个帧组 → M 片天区（门槛：视场 X%）」）。
+  4. 扫描完的弹窗 `_check_pointing_split`、`_split_report`、`_split_in_project`、
+     `_split_on_disk`、树右键菜单**全部**改用项目门槛（不再固定半视场）。
+  5. 进详情页回填 `tol_edit`（没存过显示默认 50）；`collect_to_project` 写回
+     `pointing_tol_pct`（保存 / 一键执行时落盘），所以每个项目各记一份。
+
 v3.0.64 2026-10-05  一键执行改按坐标分天区（界面侧文案同步）：
   1. 用户用 C27 实测：「一键自动处理还是按分组堆栈」——属实。分组逻辑改在
      `pipeline_runner.py`（见该文件 v3.0.64 修订记录：按坐标聚簇，不再按帧组）。
@@ -688,7 +703,7 @@ import catalog as cat       # v3.0.50：天体分类自动判断（星表反查�
 # 注：catalog 也曾随「概览卡」一起下线（v3.0.30），v3.0.50 因信息行要自动判断
 # 天体分类重新引入——只用于 lookup_object 反查类型，不重建任何界面。
 
-__version__ = "3.0.64"
+__version__ = "3.0.65"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -3995,6 +4010,31 @@ class ProjectDetailView(QWidget):
         self.scan_hint.hide()
         dl.addWidget(self.scan_hint)
         dl.addStretch(1)                           # 中间留白：删除动作推到行尾
+        # v3.0.65：天区分组门槛——每项目可调（默认 50% = 半个视场）。
+        # 用户口径：实际拍摄时移动范围不一定是 50%，可能只挪 30% 就该分开。
+        # 放在「目录行」的中段留白里（帧组树正上方），与帧组语义就近；
+        # 改完点右侧「重新分组」或直接点「扫描」都会按新门槛重算。
+        lb_tol = Lbl(BodyLabel, "天区门槛", self)
+        lb_tol.setFixedHeight(FORM_CTRL_H)
+        lb_tol.setToolTip("偏移量超过「视场 × 该百分比」就算换了一片天区。\n"
+                          "默认 50%（= 半个视场）。拍马赛克想分得更细就调大，\n"
+                          "同一片天区被误拆成多张就调小。")
+        dl.addWidget(lb_tol)
+        self.tol_edit = LineEdit(self)
+        self.tol_edit.setObjectName("pointingTolEdit")
+        self.tol_edit.setFixedSize(56, FORM_CTRL_H)
+        self.tol_edit.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.tol_edit.setToolTip("视场的百分比，5 ~ 100")
+        dl.addWidget(self.tol_edit)
+        lb_pct = Lbl(BodyLabel, "% 视场", self)
+        lb_pct.setFixedHeight(FORM_CTRL_H)
+        dl.addWidget(lb_pct)
+        b_tol = self._btn("重新分组", "SYNC", 100,
+                          tip="按新的天区门槛重新检测并分组（不重新读盘）")
+        b_tol.setObjectName("btnResplitPointing")
+        b_tol.clicked.connect(self._resplit_pointing)
+        dl.addWidget(b_tol)
+        dl.addStretch(1)                           # 后半段留白，删除动作仍靠行尾
         b_del = self._btn("移除分组", "DELETE", FORM_BTN_W_DEL,
                           tip="从项目清单移除选中分组（不删除硬盘上的原始文件）")
         b_del.clicked.connect(self._delete_selected)
@@ -4129,7 +4169,9 @@ class ProjectDetailView(QWidget):
 
         视场由每帧头里的 FOCALLEN / XPIXSZ 现算（用户明确：不许写死视场），
         读不到光学参数时才退回默认 1° 半视场（detect_pointing_split 内部处理）。
+        门槛百分比取项目设置（v3.0.65，见 `_tol_pct`）。
         """
+        tol = self._tol_pct()
         hits = []
         for s in (sessions or []):
             if not isinstance(s, dict):
@@ -4137,12 +4179,69 @@ class ProjectDetailView(QWidget):
             if len(s.get("frames") or []) < 2:
                 continue
             try:
-                rep = pm.detect_pointing_split(s.get("frames") or [])
+                rep = pm.detect_pointing_split(s.get("frames") or [], tol_pct=tol)
             except Exception:
                 continue
             if rep.get("has_split"):
                 hits.append((s, rep))
         return hits
+
+    def _tol_pct(self):
+        """当前项目的天区分组门槛（视场百分比）。控件没建好时读 proj。"""
+        try:
+            return pm.normalize_pointing_tol(self.tol_edit.text())
+        except Exception:
+            pass
+        try:
+            return pm.normalize_pointing_tol((self.proj or {}).get("pointing_tol_pct"))
+        except Exception:
+            return pm.DEFAULT_POINTING_TOL_PCT
+
+    def _resplit_pointing(self):
+        """按当前门槛重新检测并分组（v3.0.65，**不重新读盘**）。
+
+        用户口径：门槛是每项目可调的参数，改完要能立刻看到新的分组结果。
+        这里直接用项目里已有的帧（frames[].path），只重算坐标聚簇，不重新读 FITS 头。
+        """
+        if self.proj is None:
+            return
+        pct = self._tol_pct()
+        try:
+            self.tol_edit.setText("%g" % pct)
+        except Exception:
+            pass
+        self.proj["pointing_tol_pct"] = pct
+        sessions = self.proj.get("sessions") or []
+        if not sessions:
+            try:
+                InfoBar.info("还没扫描", "请先点「扫描」读取帧组",
+                             duration=2000, position=InfoBarPosition.TOP,
+                             parent=self)
+            except Exception:
+                pass
+            return
+        new = pm.split_sessions_by_pointing(sessions, tol_pct=pct)
+        if len(new) == len(sessions):
+            try:
+                InfoBar.info("无需分组", "按当前门槛（视场 %g%%）所有帧都算同一片天区"
+                             % pct, duration=2500,
+                             position=InfoBarPosition.TOP, parent=self)
+            except Exception:
+                pass
+            self._fill_sessions(sessions)
+            return
+        self.proj["sessions"] = new
+        self._fill_sessions(new)
+        self._refresh_stat()
+        self._refresh_inherit_hint()
+        try:
+            InfoBar.success(
+                "已按天区重新分组",
+                "%d 个帧组 → %d 片天区（门槛：视场 %g%%）。一键执行会为每片各出一张成品。"
+                % (len(sessions), len(new), pct),
+                duration=4000, position=InfoBarPosition.TOP, parent=self)
+        except Exception:
+            pass
 
     def _check_pointing_split(self):
         """扫描结束后检查是否有帧组混了多个指向 —— 有则弹窗提醒（v3.0.61）。
@@ -4201,7 +4300,7 @@ class ProjectDetailView(QWidget):
         if self.proj is None:
             return
         sessions = self.proj.get("sessions") or []
-        new = pm.split_sessions_by_pointing(sessions)
+        new = pm.split_sessions_by_pointing(sessions, tol_pct=self._tol_pct())
         if len(new) == len(sessions):
             try:
                 InfoBar.info("无需拆分", "所有帧都在同一片天区，没有检测到多个指向",
@@ -4232,7 +4331,8 @@ class ProjectDetailView(QWidget):
         """
         if self.proj is None or not isinstance(session, dict):
             return
-        rep = pm.detect_pointing_split(session.get("frames") or [])
+        rep = pm.detect_pointing_split(session.get("frames") or [],
+                                       tol_pct=self._tol_pct())
         if not rep.get("has_split"):
             try:
                 InfoBar.info("无需拆分", "这个分组没有检测到多个指向",
@@ -4489,7 +4589,8 @@ class ProjectDetailView(QWidget):
         # 免得单指向的分组也看到一条点了没反应的菜单。
         if isinstance(s, dict):
             try:
-                rep = pm.detect_pointing_split(s.get("frames") or [])
+                rep = pm.detect_pointing_split(s.get("frames") or [],
+                                               tol_pct=self._tol_pct())
             except Exception:
                 rep = {}
             if rep.get("has_split"):
@@ -4714,6 +4815,11 @@ class ProjectDetailView(QWidget):
             self.raw_dir_edit.setText(p.get("raw_dir") or "")   # v3.0.16：原始素材目录回填
         except Exception:
             pass
+        try:   # v3.0.65：天区门槛回填（没存过 → 显示默认 50）
+            self.tol_edit.setText("%g" % pm.normalize_pointing_tol(
+                p.get("pointing_tol_pct")))
+        except Exception:
+            pass
         st = pm.project_stats(p)
         # v3.0.27：统计挪到页头（概览卡省一行）——单行省略，全文进 tooltip
         self._set_elided(w["stat"],
@@ -4784,6 +4890,11 @@ class ProjectDetailView(QWidget):
         w = self._w
         p = self.proj if target is None else target
         p["raw_dir"] = self.raw_dir_edit.text().strip()   # v3.0.16：原始素材目录
+        # v3.0.65：天区分组门槛（视场百分比，默认 50）——每项目各自记
+        try:
+            p["pointing_tol_pct"] = pm.normalize_pointing_tol(self.tol_edit.text())
+        except Exception:
+            pass
         # v3.0.30：name / target.* / tags / status 在本页已无编辑入口——一律保留
         # 原值不覆盖（改别的字段时不会把这些记录冲掉）；封面仍由本页页头按钮管理。
         p["cover"] = self._cover_path

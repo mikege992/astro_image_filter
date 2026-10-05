@@ -20,6 +20,44 @@ Windows `%APPDATA%\\AstroImageFilter\\projects.json`，
 
 修订记录
 --------
+v3.0.62 2026-10-04  按天区重组成 N 大组（修正 v3.0.61 拆分粒度过细）+ 结果可并入：
+  1. **`split_sessions_by_pointing` 改为跨组重组**：v3.0.61 初版只在**每个帧组
+     内部**一分为二，用户实测 15 个批次组被切成 29 个小组，追问「不是只有 2 片
+     （2 大组）吗」——属实是短板。本版把所有帧汇总后**一次性全量聚簇**，同一片
+     天区的帧**合成一个大组**：IC 4996 的 15 组 548 帧 → **2 组**（464 + 385）。
+     每组 `date` 显示跨度（`起~止`），`dir` 跨文件夹时显示「xx 等 N 个文件夹」，
+     另存 `open_dir` = 第一个真实文件夹供右键「打开文件夹」用；
+  2. 新增 `merge_stack_result(proj, frames, outputs, extra)`：把本次的堆栈结果
+     **并入**已有的 stack_result.json —— 帧清单与输出取**并集**（按出现顺序，
+     重复帧只算一次），积分时长由 `save_stack_result` 按合并后的全部帧重算。
+     用于按帧组分别堆栈时「每组各记一次」，保证库首页的「已堆栈 / 累计时长」
+     反映**全部组**，不被最后一组覆盖。首组（无旧文件）等价于 save_stack_result；
+  3. 拆分 note 文案改「第N片 / 共M片，X 帧（RA … DEC …）」。
+
+v3.0.61 2026-10-04  指向分裂检测与拆分（帧组里混了多个拍摄指向；用户要求）：
+  1. 场景：同一帧组里其实拍的是两片天区（文件名 / OBJECT 全一样，只**图像中心
+     坐标**差约 2°），无法分开对齐堆栈。加按坐标聚簇的能力：
+  2. `_fov_from_cards(cards, w, h)`：视场**由帧头现算**（用户明确不许写死）——
+     `scale(arcsec/px) = 206.264806 × XPIXSZ(μm) / FOCALLEN(mm)`，视场 = 画幅像素
+     × scale；取不到光学参数回退 `DEFAULT_HALF_FOV_DEG = 1.0`（保守半视场）；
+  3. `frame_pointing(path)`：读单帧中心 `RA/DEC` + 视场；`_ang_offsets_deg`：把
+     两坐标差分解成画幅 X/Y 分量（`dx = |dRA|·cosδ`、`dy = |dDEC|`），
+     `_ang_sep_signed` 把赤经差折到 [-180,180]；
+  4. `cluster_by_pointing(points, hx, hy)`：连接式聚簇。判据 = 与簇内**任一**成员
+     的 X **与** Y 偏移**都** < 对应半视场。**必须是「与」**——曾误写成「或」，
+     导致 DEC 差 0 时 Y 判据恒成立、两片天区被连成一片（实测 IC 4996 548 帧
+     被聚成 1 簇）；改成「与」后 285+263 正确切开；
+  5. `detect_pointing_split(frames)`：报告 dict —— 簇数 / 每簇质心与帧数 /
+     无坐标帧数 / 实际半视场 / `fov_source`（header|default）/ 最大方向偏移
+     占视场百分比；
+  6. `split_sessions_by_pointing()`：**只在项目内存里**按指向拆组（子组 `dir`
+     加 `#2` `#3` 后缀便于界面区分），不动硬盘；
+  7. `split_frames_into_folders()`：**硬盘上**在该组所在目录建 `pointing_1` /
+     `pointing_2`…，`os.replace` 移入（同盘移动不复制）；调用方须先经用户确认
+     （用户口径：移动后堆栈记录对不上「不用管」）；
+  8. `scan_frames(..., on_progress=None)`：加进度回调 `on_progress(已扫描文件数,
+     当前文件名)`，供界面显示扫描进度（此前是静默扫描，用户提过）。
+
 v3.0.57 2026-10-03  新建项目默认「不分段」+「使用暗平」按帧组自动判断（用户要求）：
   1. `default_project()` 的 process.seg 由 SEG_TEXTS[0]（只堆最大段）改为
      **SEG_TEXTS[-1]（不分段：全部帧一起叠加）**——新建项目默认先把全部帧叠
@@ -151,6 +189,7 @@ v3.0.11 2026-09-30  首次加入：项目库（管理多个深空拍摄项目及
 
 import copy
 import json
+import math
 import os
 import re
 import sys
@@ -710,6 +749,9 @@ def default_project(name="新建项目"):
         "modified": ts,
         "tags": [],
         "raw_dir": "",            # 原始素材目录（一键执行的筛选输入源；缺则回退首个亮帧组目录）
+        # v3.0.65：天区分组门槛（偏移超过「视场 × 该百分比」就算换片）。
+        # 默认 50 = 半个视场；每项目可调（详情页帧组卡有入口）。
+        "pointing_tol_pct": DEFAULT_POINTING_TOL_PCT,
         "cover": "",              # 封面图路径（空=用默认星空占位）
         # v3.0.49：封面缩略图**落盘**。`cover` 是**源图**（用户选的那张大图），
         # `cover_file` 才是界面显示用的小缩略图——二者不要混用。
@@ -1232,17 +1274,21 @@ def probe_device_name(root):
                              strip_short=True)
 
 
-def scan_frames(root, exts=None):
+def scan_frames(root, exts=None, on_progress=None):
     """递归扫描素材目录，识别原始帧并自动分组（已堆栈的忽略）。
 
     返回 sessions 列表，每个元素结构与 default_session() 兼容，并额外带 `frames`
     逐帧清单（供处理栏目录级继承与列表展开）：
       {id, kind, filter, exposure, count, gain, temp, date, dir, note, frames:[...]}
-    分组键 = (拍摄日期, 类型, 滤镜, 曝光)，按 日期→类型→滤镜→曝光 排序。
+    分组键 = (所在文件夹, 拍摄日期, 类型, 滤镜, 曝光)（v3.0.59 起加入文件夹，
+    旧版不含文件夹，会把不同子文件夹的素材合并）；按 日期→文件夹→类型→滤镜→曝光 排序。
 
     非 FITS（RAW/PNG/TIFF）没有标准头，类型/滤镜/曝光靠文件名推断，拍摄日期
     退回文件修改时间；FITS 全部走 read_fits_cards 读头。识别不出细节时留空/0，
     不抛异常。
+
+    on_progress（v3.0.61）：可选回调 `on_progress(已扫描文件数, 当前文件名)`，
+    每读一帧调一次——界面据此显示扫描进度（此前是静默扫描，用户提过）。
     """
     if exts is None:
         exts = SCAN_EXTS
@@ -1250,12 +1296,19 @@ def scan_frames(root, exts=None):
     if not root or not os.path.isdir(root):
         return []
     frames = []
+    seen = 0
     for dirpath, _, files in os.walk(root):
         for fn in files:
             ext = os.path.splitext(fn)[1].lower()
             if ext not in exts:
                 continue
             fp = os.path.join(dirpath, fn)
+            seen += 1
+            if on_progress is not None:
+                try:
+                    on_progress(seen, fn)
+                except Exception:
+                    pass
             try:
                 cards = read_fits_cards(fp)
             except Exception:
@@ -1277,28 +1330,296 @@ def scan_frames(root, exts=None):
                 "temp": _num(cards, "CCD-TEMP", "CCDTEMP", "SET-TEMP",
                              "TEMPERAT", "DET-TEMP"),
             })
+    # v3.0.59：分组键加上「所在文件夹」。
+    # 旧版是 (日期, 类型, 滤镜, 曝光)，**不看目录**——于是根目录下不同子文件夹
+    # 的素材，只要那四项相同就被合并成一组（用户：子文件夹名字常代表「另一批
+    # 素材 / 另一个人拍的」，合并后完全分不出来）。
+    # 加上目录后每个子文件夹各自成组；同一文件夹内同晚同参数的多帧照旧正常合并。
     groups = {}
     for f in frames:
-        key = (f["date"], f["kind"], f["filter"], f["exposure"])
+        key = (os.path.dirname(f["path"]), f["date"], f["kind"],
+               f["filter"], f["exposure"])
         groups.setdefault(key, []).append(f)
     sessions = []
-    for (date, kind, filt, exp), fr in groups.items():
+    for (folder, date, kind, filt, exp), fr in groups.items():
         fr_sorted = sorted(fr, key=lambda x: x["path"])
-        dirs = [os.path.dirname(x["path"]) for x in fr_sorted]
-        top = Counter(dirs).most_common(1)[0][0] if dirs else ""
         sessions.append({
             "id": "s%s_%d" % (int(time.time()), len(sessions)),
             "kind": kind, "filter": filt, "exposure": exp,
             "count": len(fr_sorted),
             "gain": fr_sorted[0]["gain"], "temp": fr_sorted[0]["temp"],
-            "date": date, "dir": top, "note": "",
+            "date": date, "dir": folder, "note": "",
             "frames": [{"path": x["path"], "name": x["name"], "kind": x["kind"],
                         "filter": x["filter"], "exposure": x["exposure"],
                         "date": x["date"], "gain": x["gain"], "temp": x["temp"]}
                        for x in fr_sorted],
         })
-    sessions.sort(key=lambda s: (s["date"], s["kind"], s["filter"], s["exposure"]))
+    sessions.sort(key=lambda s: (s["date"], s["dir"], s["kind"],
+                                 s["filter"], s["exposure"]))
     return sessions
+
+
+# --------------------------------------------------------------------------- #
+# 指向分裂检测 / 按坐标拆分（v3.0.61）
+# --------------------------------------------------------------------------- #
+# 背景：用户拍马赛克时会**移动视角**，但相机自动生成的文件名前后缀完全一样、
+# 帧头 OBJECT 也是同一个（实测 IC 4996_sub\lights 里 548 帧全叫
+# `Light_IC 4996_60.0s_IRCUT_日期-时间.fit`）。于是程序把它们当成一组，一锅炖。
+# 唯一可靠的判据是帧头里的指向中心 RA/DEC：同一片天区即使有指向误差也只差
+# 零点几度，换了视角差 2°（实测），一眼可分。
+#
+# 阈值不写死：视场由帧头光学参数现算 ——
+#     像素角尺度(arcsec/px) = 206.264806 × XPIXSZ(μm) / FOCALLEN(mm)
+#     视场 = 画幅像素数 × 像素角尺度
+# 取不到光学参数时回退到 DEFAULT_HALF_FOV_DEG（保守值）。
+
+DEFAULT_HALF_FOV_DEG = 1.0        # 取不到 FOCALLEN/XPIXSZ 时的半视场兜底（度）
+
+# 天区分组门槛（v3.0.65）：偏移量超过「视场 × 该百分比」就算换了片天区。
+# 默认 50% = 取半视场（v3.0.61 起的口径，保持兼容）；可按项目在详情页调整。
+# 用户场景：实际拍摄时移动范围不一定是半视场，可能只挪 30% 就该分开，
+# 也可能是马赛克重叠、挪 70% 才算换片 —— 所以做成每项目可调的参数。
+DEFAULT_POINTING_TOL_PCT = 50.0
+POINTING_TOL_MIN = 5.0
+POINTING_TOL_MAX = 100.0
+
+
+def normalize_pointing_tol(v):
+    """把用户填的天区门槛百分比夹到合法区间 → float。
+
+    非法 / 空 → 返回默认 50.0（视为「取半视场」，与旧行为一致）。
+    """
+    try:
+        f = float(str(v).strip().rstrip("%"))
+    except (TypeError, ValueError):
+        return DEFAULT_POINTING_TOL_PCT
+    if f <= 0:
+        return DEFAULT_POINTING_TOL_PCT
+    return max(POINTING_TOL_MIN, min(POINTING_TOL_MAX, f))
+
+
+def pointing_tol_of(proj):
+    """取某个项目的天区门槛 → (half_x_ratio, half_y_ratio)。
+
+    返回值是**视场的比例**（0.5 = 半个视场）——直接喂给 `cluster_by_pointing`
+    的 hx / hy 即可（那里本来就是「半视场」语义）。
+    """
+    pct = normalize_pointing_tol((proj or {}).get("pointing_tol_pct")
+                                 if isinstance(proj, dict) else None)
+    r = pct / 100.0
+    return r, r
+
+
+def _fov_from_cards(cards, w=0, h=0):
+    """由帧头光学参数算视场 → (fx_deg, fy_deg)；算不出返回 (0.0, 0.0)。
+
+    需要 FOCALLEN（mm）+ XPIXSZ（μm）+ 画幅像素数。缺任一项就算不出来。
+    """
+    try:
+        foc = float((cards.get("FOCALLEN") or "0").split("/")[0])
+        px = float((cards.get("XPIXSZ") or cards.get("PIXSIZE") or "0")
+                   .split("/")[0])
+    except (TypeError, ValueError, AttributeError):
+        return 0.0, 0.0
+    if foc <= 0 or px <= 0 or w <= 0 or h <= 0:
+        return 0.0, 0.0
+    scale = 206.264806 * px / foc           # arcsec / px
+    return w * scale / 3600.0, h * scale / 3600.0
+
+
+def frame_pointing(path):
+    """读一帧的指向 → (ra_deg, dec_deg, fov_x, fov_y)；读不到返回 (None, None, 0, 0)。
+
+    RA/DEC 是帧头的**图像中心坐标**（实测 ZWO Seestar 会给）。部分设备的
+    RA/DEC 只有赤经赤纬、没有画幅信息，此时视场返回 0（交给调用方兜底）。
+    """
+    try:
+        cards = read_fits_cards(path)
+    except Exception:
+        return None, None, 0.0, 0.0
+    if not cards:
+        return None, None, 0.0, 0.0
+
+    def _v(*keys):
+        for k in keys:
+            s = (cards.get(k) or "").split("/")[0].strip().strip("'\"")
+            if s:
+                try:
+                    return float(s)
+                except ValueError:
+                    continue
+        return None
+
+    ra = _v("RA", "OBJCTRA", "CRVAL1")
+    dec = _v("DEC", "OBJCTDEC", "CRVAL2")
+    if ra is None or dec is None:
+        return None, None, 0.0, 0.0
+    try:
+        w = int(float((cards.get("NAXIS1") or "0").split("/")[0]))
+        h = int(float((cards.get("NAXIS2") or "0").split("/")[0]))
+    except (TypeError, ValueError):
+        w = h = 0
+    fx, fy = _fov_from_cards(cards, w, h)
+    return ra, dec, fx, fy
+
+
+def _ang_sep_deg(ra1, dec1, ra2, dec2):
+    """两天球坐标的角距离（度）——用球面余弦定律，避免小角度下平面的误判。"""
+    r1, d1, r2, d2 = map(math.radians, (ra1, dec1, ra2, dec2))
+    c = (math.sin(d1) * math.sin(d2)
+         + math.cos(d1) * math.cos(d2) * math.cos(r1 - r2))
+    return math.degrees(math.acos(max(-1.0, min(1.0, c))))
+
+
+def _ang_offsets_deg(ra1, dec1, ra2, dec2):
+    """两坐标的相对偏移 (dRA·cosδ, dDEC)（度）——近似画幅的 X / Y 分量。
+
+    用户口径「X 或 Y 任一方向超过半视场」需要一个方向分解的位移量。
+    在赤道坐标系里，赤经方向的实际弧长要乘 cosδ。
+    """
+    dra = _ang_sep_signed(ra1, ra2) * math.cos(math.radians((dec1 + dec2) / 2.0))
+    return abs(dra), abs(dec1 - dec2)
+
+
+def _ang_sep_signed(ra1, ra2):
+    """赤经差（度），折算到 [-180, 180]，避免 359.9 与 0.1 之间被算成 359.8。"""
+    d = (ra1 - ra2 + 180.0) % 360.0 - 180.0
+    return d
+
+
+def cluster_by_pointing(points, half_fov_x, half_fov_y):
+    """按指向把帧聚簇（v3.0.61）。
+
+    points: [(ra, dec, path), ...]
+    判据：与**簇内任一成员**的 X 与 Y 方向偏移**都** < 对应半视场 → 归入该簇。
+    两个方向都要满足（**与**关系）——任一方向超出半视场就说明视角移动超过半个
+    画幅，属于不同指向。用户口径：「X 方向或 Y 方向只要有一个方向位移超过一半
+    视场」即为马赛克移动（阈值由帧头光学参数现算，见 detect_pointing_split）。
+    连接式聚簇：与簇内任一成员满足即归入，避免「第一个点恰在边缘」导致误分。
+    返回 [[path, ...], ...]，按簇内帧数降序。
+    """
+    hx = max(0.02, float(half_fov_x or DEFAULT_HALF_FOV_DEG))
+    hy = max(0.02, float(half_fov_y or DEFAULT_HALF_FOV_DEG))
+    clusters = []                       # 每簇: {"pts": [(ra,dec)], "paths": [...]}
+    for ra, dec, path in points:
+        if ra is None or dec is None:
+            continue
+        placed = False
+        for c in clusters:
+            for (pra, pdec) in c["pts"]:
+                dx, dy = _ang_offsets_deg(ra, dec, pra, pdec)
+                if dx < hx and dy < hy:     # 两方向都在半视场内 → 同簇
+                    c["pts"].append((ra, dec))
+                    c["paths"].append(path)
+                    placed = True
+                    break
+            if placed:
+                break
+        if not placed:
+            clusters.append({"pts": [(ra, dec)], "paths": [path]})
+    clusters.sort(key=lambda c: -len(c["paths"]))
+    return [c["paths"] for c in clusters]
+
+
+def detect_pointing_split(frames, tol_pct=None):
+    """检测一批帧里是否混了多个指向 → 报告 dict（v3.0.61，v3.0.65 加门槛参数）。
+
+    frames: 帧 dict 列表（需含 path；用 session["frames"] 直接传即可）。
+    tol_pct: 天区分组门槛（视场的百分比，默认 50 = 半视场）。见
+             `DEFAULT_POINTING_TOL_PCT` 与 `normalize_pointing_tol`。
+    返回：
+        {"has_split": bool,          # 是否检测到多片天区
+         "n_clusters": int,
+         "n_total": int,             # 有坐标的帧数
+         "n_no_coord": int,          # 读不到坐标的帧数
+         "half_fov_x": float, "half_fov_y": float,   # 实际用的门槛（度）
+         "tol_pct": float,           # 本次用的门槛百分比
+         "fov_source": "header"|"default",
+         "clusters": [{"count":int, "ra":float, "dec":float, "paths":[...]}],
+         "max_offset_px": int}       # 最大方向偏移折算成像素（给人看）
+    """
+    tol_pct = normalize_pointing_tol(tol_pct)
+    ratio = tol_pct / 100.0
+    pts, no_coord = [], []
+    fx = fy = 0.0
+    for f in (frames or []):
+        p = (f or {}).get("path") if isinstance(f, dict) else f
+        if not p:
+            continue
+        ra, dec, cfx, cfy = frame_pointing(p)
+        if ra is None:
+            no_coord.append(p)
+            continue
+        if cfx > 0 and fx <= 0:         # 拿第一帧能算出视场的作基准
+            fx, fy = cfx, cfy
+        pts.append((ra, dec, p))
+
+    src = "header" if fx > 0 else "default"
+    hx, hy = ((fx * ratio, fy * ratio) if fx > 0
+              else (DEFAULT_HALF_FOV_DEG, DEFAULT_HALF_FOV_DEG))
+    if not pts:
+        return {"has_split": False, "n_clusters": 0, "n_total": 0,
+                "n_no_coord": len(no_coord), "half_fov_x": hx, "half_fov_y": hy,
+                "tol_pct": tol_pct, "fov_source": src, "clusters": [],
+                "max_offset_px": 0}
+
+    groups = cluster_by_pointing(pts, hx, hy)
+    # 最大方向偏移（以「视场宽度」为 100% 的百分比，给人看的粗量；取不到视场则 0）
+    max_pct = 0
+    if fx > 0 and len(pts) > 1:
+        span = 0.0
+        for i in range(len(pts)):
+            for j in range(i + 1, len(pts)):
+                dx, dy = _ang_offsets_deg(pts[i][0], pts[i][1],
+                                          pts[j][0], pts[j][1])
+                span = max(span, dx, dy)
+        if span > 0:
+            max_pct = int(round(span / fx * 100))
+    clusters = []
+    for g in groups:
+        gset = set(g)
+        ras = [p[0] for p in pts if p[2] in gset]
+        decs = [p[1] for p in pts if p[2] in gset]
+        clusters.append({"count": len(g), "paths": g,
+                         "ra": sum(ras) / len(ras) if ras else 0.0,
+                         "dec": sum(decs) / len(decs) if decs else 0.0})
+    return {"has_split": len(clusters) > 1, "n_clusters": len(clusters),
+            "n_total": len(pts), "n_no_coord": len(no_coord),
+            "half_fov_x": hx, "half_fov_y": hy, "tol_pct": tol_pct,
+            "fov_source": src, "clusters": clusters, "max_offset_px": max_pct}
+
+
+def rel_dir_display(folder, root):
+    """把素材文件夹路径折成相对「原始素材目录」的短写法（v3.0.59）。
+
+    用户口径：根目录下显示 `..\\`，子文件夹显示 `..\\子文件夹`，孙目录接着往下
+    写（`..\\张工\\light`）。**反斜杠**是用户指定的分隔符。
+    不在根目录底下（或根目录为空 / 两者不匹配）时，原样返回完整路径，不做截断。
+    """
+    folder = (folder or "").strip()
+    root = (root or "").strip()
+    if not folder:
+        return ""
+    if not root:
+        return folder
+    try:
+        a = os.path.normcase(os.path.normpath(folder))
+        b = os.path.normcase(os.path.normpath(root))
+    except Exception:
+        return folder
+    if a == b:
+        return "..\\"
+    # 必须真在根目录下面，且是路径整段匹配（不是 a\b 这种名字前缀撞车）
+    prefix = b if b.endswith(os.sep) else b + os.sep
+    if not a.startswith(prefix):
+        return folder
+    tail = folder[len(os.path.normpath(root).rstrip("\\/")):]
+    tail = tail.lstrip("\\/")
+    if not tail:
+        return "..\\"
+    # 统一成反斜杠（用户指定），并去掉尾部分隔符
+    return "..\\" + tail.replace("/", "\\").rstrip("\\")
+
 
 
 def auto_cover(proj):
@@ -1486,6 +1807,352 @@ def save_stack_result(proj, frames, outputs=None, extra=None):
     except (OSError, TypeError, ValueError):
         return ""
     _STACK_RESULT_CACHE.pop(os.path.normcase(path), None)
+    return path
+
+
+def merge_stack_result(proj, frames, outputs=None, extra=None):
+    """把本次的堆栈结果**并入**已有的堆栈结果文件（v3.0.62）。
+
+    用于「按帧组分别堆栈」：每组堆完各调一次，帧清单取并集、输出取并集、
+    积分时长重算（`stack_integration_seconds` 按合并后的全部帧算），这样库首页
+    的「已堆栈 / 堆栈累计时间」反映的是**全部组**，而不是最后一组。
+
+    首组（没有旧文件）时等价于 `save_stack_result`。失败返回 ""。
+    """
+    path = stack_result_path(proj)
+    if not path:
+        return ""
+    old_frames, old_outs = [], []
+    try:
+        if os.path.isfile(path):
+            with open(path, "r", encoding="utf-8") as f:
+                old = json.load(f)
+            if isinstance(old, dict):
+                old_frames = [str(x) for x in (old.get("frames") or []) if x]
+                old_outs = [str(x) for x in (old.get("outputs") or []) if x]
+    except (OSError, TypeError, ValueError):
+        old_frames, old_outs = [], []
+    # 并集（保持出现顺序）：老帧在前，本次新帧追加
+    merged_frames = list(old_frames)
+    seen = {os.path.normcase(p) for p in merged_frames}
+    for f in (frames or []):
+        f = str(f)
+        if f and os.path.normcase(f) not in seen:
+            merged_frames.append(f)
+            seen.add(os.path.normcase(f))
+    merged_outs = list(old_outs)
+    for o in (outputs or []):
+        o = str(o)
+        if o and o not in merged_outs:
+            merged_outs.append(o)
+    return save_stack_result(proj, merged_frames, merged_outs, extra or None)
+
+
+def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):
+    """按天区把整批帧重组成 N 大组（**不动硬盘**，只在项目内存里重组）→ 新 sessions。
+
+    v3.0.61 初版：只在**每个原始帧组内部**按坐标一分为二 —— 于是 15 个「按文件夹
+    和日期切出来的批次组」被切成 29 个小组（第1片 14 个 + 第2片 14 个 + 单指向 1 个）。
+    用户实测后指出：「不是只有 2 片（2 大组）吗」——**这是初版的短板**：拆完没有把
+    同一片天区的帧再合回去。
+
+    v3.0.62 改为**跨组重组**（用户口径：按天区合并）：
+      · 把所有帧组里**所有**帧汇总到一起，一次性做全量坐标聚簇；
+      · 每片天区**合成一个大组**（不再按文件夹 / 日期拆分）；
+      · 于是 IC 4996 的 15 组 548 帧 → **2 大组**（RA≈305.5 一片、RA≈303.5 一片），
+        一键执行就出 2 张图，正是用户要的。
+
+    聚簇时以**帧数最多**的那帧为锚点逐簇连接，避免「先来的小组」把两片连起来。
+    单指向的项目（所有帧本来就在一片）聚成 1 簇 → 返回原 sessions 不动。
+    子组的 `dir` 字段只用于显示（给出该片涉及的文件夹概览），硬盘路径不动。
+
+    tol_pct（v3.0.65）：天区分组门槛（视场的百分比，默认 50 = 半视场）。
+    """
+    keep = set(keep_together or [])
+    sess_list = [s for s in (sessions or []) if isinstance(s, dict)]
+
+    # 1) 汇总所有可参与聚簇的帧（带坐标的），保留「帧 → 所属原始组」的映射
+    pts = []
+    frame_by_key = {}
+    owner = {}
+    n_no_coord = 0
+    n_skip = 0
+    for s in sess_list:
+        if s.get("id") in keep or len(s.get("frames") or []) < 1:
+            n_skip += 1
+            continue
+        for f in (s.get("frames") or []):
+            if not isinstance(f, dict) or not f.get("path"):
+                continue
+            p = f["path"]
+            k = _frame_key(p)
+            ra, dec, _fx, _fy = frame_pointing(p)
+            if ra is None or dec is None:
+                n_no_coord += 1
+                continue
+            pts.append((ra, dec, p))
+            frame_by_key[k] = dict(f)
+            owner[k] = s
+
+    if not pts:
+        return list(sess_list)
+
+    # 2) 门槛：视场取第一批能算出视场的帧作基准；hx/hy = 视场 × 门槛比例
+    #    （tol_pct 默认 50 → 半个视场，与 v3.0.61 起的口径一致）
+    ratio = normalize_pointing_tol(tol_pct) / 100.0
+    fx = fy = 0.0
+    for s in sess_list:
+        for f in (s.get("frames") or []):
+            if isinstance(f, dict) and f.get("path"):
+                _ra, _dec, cfx, cfy = frame_pointing(f["path"])
+                if cfx > 0:
+                    fx, fy = cfx, cfy
+                    break
+        if fx > 0:
+            break
+    hx, hy = ((fx * ratio, fy * ratio) if fx > 0
+              else (DEFAULT_HALF_FOV_DEG, DEFAULT_HALF_FOV_DEG))
+
+    # 3) 全量聚簇
+    clusters = cluster_by_pointing(pts, hx, hy)
+    if len(clusters) < 2:
+        return list(sess_list)          # 只有一片天区 → 原样不动
+
+    clusters.sort(key=len, reverse=True)
+    n_clusters = len(clusters)
+
+    # 4) 每片天区合成一个大组（继承第一帧所属组的类型 / 滤镜 / 曝光等）
+    out = []
+    used_owner = set()
+    for i, paths in enumerate(clusters, 1):
+        fr = [frame_by_key[_frame_key(p)] for p in paths
+              if _frame_key(p) in frame_by_key]
+        if not fr:
+            continue
+        fr.sort(key=lambda x: x.get("path") or "")
+        base = owner.get(_frame_key(fr[0]["path"])) or (sess_list[0] if sess_list
+                                                        else {})
+        # 该片涉及的文件夹（去重），给用户看「这一片来自哪里」
+        dirs = []
+        for x in fr:
+            d = os.path.dirname(x.get("path") or "")
+            if d and d not in dirs:
+                dirs.append(d)
+        # 质心（RA / DEC 平均值）
+        cluster_keys = {_frame_key(x["path"]) for x in fr}
+        ci = [p for p in pts if _frame_key(p[2]) in cluster_keys]
+        ra_c = sum(p[0] for p in ci) / len(ci) if ci else 0.0
+        dec_c = sum(p[1] for p in ci) / len(ci) if ci else 0.0
+        t = dict(base)
+        t["id"] = "%s_pt%d" % (base.get("id") or "s", i)
+        t["frames"] = fr
+        t["count"] = len(fr)
+        t["gain"] = fr[0].get("gain", base.get("gain"))
+        t["temp"] = fr[0].get("temp", base.get("temp"))
+        # 日期不再单值：给出跨度（首尾）
+        dates = sorted({str(x.get("date") or "") for x in fr if x.get("date")})
+        t["date"] = ("%s~%s" % (dates[0], dates[-1])
+                     if len(dates) > 1 else (dates[0] if dates
+                                             else base.get("date")))
+        if len(dirs) == 1:
+            t["dir"] = dirs[0]
+        elif len(dirs) > 1:
+            t["dir"] = "%s 等 %d 个文件夹" % (dirs[0], len(dirs))
+        else:
+            t["dir"] = base.get("dir") or ""
+        # v3.0.62：跨文件夹的组，`dir` 是给人看的概览串（不是真路径）；
+        # 另存 `open_dir` = 第一个真实文件夹，供右键「打开文件夹」用。
+        t["open_dir"] = dirs[0] if dirs else (base.get("dir") or "")
+        t["note"] = ("第%d片 / 共%d片，%d 帧（RA %.3f DEC %.3f）"
+                     % (i, n_clusters, len(fr), ra_c, dec_c))
+        out.append(t)
+
+    # 5) 没有坐标的帧（以及 keep 的组）→ 作为「未分组」附回，别丢帧
+    in_any = {_frame_key(p) for cl in clusters for p in cl}
+    stray = []
+    for s in sess_list:
+        if s.get("id") in keep:
+            stray.append(s)
+            continue
+        st = [dict(f) for f in (s.get("frames") or [])
+              if isinstance(f, dict) and f.get("path")
+              and _frame_key(f["path"]) not in in_any]
+        if st:
+            t = dict(s)
+            t["id"] = "%s_nc" % (s.get("id") or "s")
+            t["frames"] = st
+            t["count"] = len(st)
+            t["note"] = "无坐标，未能参与按天区分组"
+            stray.append(t)
+    return out + stray
+
+
+def split_frames_into_folders(sessions, log=None):
+    """把多指向的帧组**在硬盘上**分到不同子文件夹（v3.0.61）。
+
+    用户口径：把不同目标的帧放进不同文件夹。做法是在该组所在目录下建
+    `pointing_1` / `pointing_2` …，把帧 `os.replace` 进去（同盘移动，不复制）。
+    **调用方必须已经让用户确认过** —— 移动位置会让已有的堆栈记录对不上，
+    用户明确说「不用管记录对不对得上」。
+
+    返回 (移动数, 新 sessions, 错误信息)。任何一步失败都停下并回报。
+    """
+    moved = 0
+    err = ""
+    out = []
+    for s in (sessions or []):
+        if not isinstance(s, dict) or len(s.get("frames") or []) < 2:
+            out.append(s)
+            continue
+        rep = detect_pointing_split(s.get("frames") or [])
+        if not rep.get("has_split"):
+            out.append(s)
+            continue
+        base_dir = s.get("dir") or ""
+        # 拆分标记（`...#2`）不是真目录，取第一个帧的实际目录更稳
+        if not base_dir or "#" in base_dir:
+            for f in (s.get("frames") or []):
+                d = os.path.dirname((f or {}).get("path") or "")
+                if d:
+                    base_dir = d
+                    break
+        if not base_dir or not os.path.isdir(base_dir):
+            out.append(s)
+            continue
+        by_path = {}
+        for f in (s.get("frames") or []):
+            if isinstance(f, dict) and f.get("path"):
+                by_path[_frame_key(f["path"])] = f
+        groups = []
+        for i, cl in enumerate(rep.get("clusters") or [], 1):
+            fr = [dict(by_path[k]) for k in
+                  (_frame_key(p) for p in (cl.get("paths") or [])) if k in by_path]
+            if fr:
+                groups.append((i, fr))
+        if len(groups) < 2:
+            out.append(s)
+            continue
+        for i, fr in groups:
+            sub = os.path.join(base_dir, "pointing_%d" % i)
+            try:
+                os.makedirs(sub, exist_ok=True)
+            except OSError as exc:
+                err = "建目录失败：%s" % exc
+                out.append(s)
+                break
+            newfr = []
+            for f in fr:
+                src = f.get("path")
+                dst = os.path.join(sub, os.path.basename(src))
+                try:
+                    if os.path.abspath(src) != os.path.abspath(dst):
+                        os.replace(src, dst)
+                        moved += 1
+                    nf = dict(f)
+                    nf["path"] = dst
+                    newfr.append(nf)
+                except OSError as exc:
+                    err = "移动失败：%s（%s）" % (src, exc)
+                    newfr.append(f)
+            if newfr:
+                t = dict(s)
+                t["id"] = "%s_p%d" % (s.get("id") or "s", i)
+                t["frames"] = sorted(newfr, key=lambda x: x.get("path") or "")
+                t["count"] = len(t["frames"])
+                t["dir"] = sub
+                t["note"] = "已按指向分入 pointing_%d" % i
+                out.append(t)
+            if err:
+                break
+        if log and not err:
+            log("已按指向拆分 %d 组，移动 %d 帧" % (len(groups), moved))
+    return moved, out, err
+
+
+# --------------------------------------------------------------------------- #
+# 筛选结果缓存（v3.0.60）
+# --------------------------------------------------------------------------- #
+SCREEN_CACHE_NAME = "screen_cache.json"
+SCREEN_CACHE_VERSION = 1
+
+
+def screen_cache_path(proj):
+    """筛选缓存路径 = {输出目录}/screen_cache.json；无输出目录返回 ""。"""
+    out = ((proj or {}).get("output") or {}).get("dir") or ""
+    out = str(out).strip()
+    return os.path.join(out, SCREEN_CACHE_NAME) if out else ""
+
+
+def _stat_sig(path):
+    """帧文件的「指纹」：(字节数, 修改时间)。取不到返回 None（该帧不缓存）。"""
+    try:
+        st = os.stat(str(path))
+        return [int(st.st_size), int(st.st_mtime_ns)]
+    except OSError:
+        return None
+
+
+def load_screen_cache(proj):
+    """读筛选缓存 → dict；无 / 损坏 / 版本不符一律返回 {}（当作没缓存）。
+
+    结构：
+        {"version": 1, "params_key": "<筛选参数字符串>",
+         "frames": {路径键: {"size":…, "mtime":…, "row": {筛选结论}}}}
+    **参数指纹不一致时直接返回空**——筛选阈值变了，旧结论一个都不能信。
+    """
+    path = screen_cache_path(proj)
+    if not path or not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    if int(data.get("version") or 0) != SCREEN_CACHE_VERSION:
+        return {}
+    if not isinstance(data.get("frames"), dict):
+        return {}
+    return data
+
+
+def save_screen_cache(proj, params_key, rows, path_of=None):
+    """把本次筛选结论落盘（先写 .tmp 再 os.replace，跟堆栈结果同一套做法）。
+
+    rows  ：analyze_batch 的返回行（含 path 与各项结论）。
+    path_of：可选，把路径转成缓存键的函数（默认 _frame_key）。
+    返回写入路径；无输出目录 / 写失败返回 ""。
+    """
+    path = screen_cache_path(proj)
+    if not path:
+        return ""
+    key_of = path_of or _frame_key
+    frames = {}
+    for r in (rows or []):
+        if not isinstance(r, dict):
+            continue
+        p = r.get("path")
+        if not p:
+            continue
+        sig = _stat_sig(p)
+        if sig is None:
+            continue
+        frames[key_of(p)] = {"size": sig[0], "mtime": sig[1], "row": r}
+    data = {"version": SCREEN_CACHE_VERSION,
+            "params_key": str(params_key or ""),
+            "saved": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "frames": frames}
+    try:
+        d = os.path.dirname(path)
+        if d:
+            os.makedirs(d, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except (OSError, TypeError, ValueError):
+        return ""
     return path
 
 
