@@ -14,6 +14,19 @@
 
 修订记录
 --------
+v3.0.87 2026-10-06  项目库两处按用户反馈重做：① **平铺选中高亮**改「整格底板提亮 +
+                    一道极淡高光边」——v3.0.85 那版「蓝框 + 名称/摘要变蓝」被用户
+                    否掉（淡蓝色边框 / 高亮项目名 / 高亮摘要文字都不好看）；
+                    ② 封面下方摘要**去掉「素材」「堆栈」两个中文标签**，只剩
+                    `帧数 · 堆栈x.xh/素材x.xh`，没堆栈过时堆栈位写 0。均只动界面
+                    文案与绘制，不碰数据层。
+v3.0.86 2026-10-06  详情页处理卡追加「Kappa 低侧 / Kappa 高侧」两格、「稳健 σ」开关
+                    （默认关：清固定图案热像素；实测会把星翼当真离群裁掉、亮星测光暗
+                    约 3%，故默认关）与「天光方式」下拉（加性平移 / 乘性缩放，归一化
+                    关掉时置灰）；_fill_from_project / collect_to_project 同步，只增键
+                    process.kappa_low / kappa_high / robust_sigma / sky_norm_mode
+                    （旧库缺键在数据层就地补缺、不改旧值）。配合引擎 v1.21.0
+                    （可分侧阈值 + 稳健 σ 开关 + 天光乘性归一化）。
 v3.0.85 2026-10-06  项目库**平铺视图的选中高亮改「外圈描边」**（用户：「选中高亮
                     框会覆盖到项目封面」）。旧版是一条样式表规则给整个格子铺半透明
                     蓝，封面连同文字一起被盖住；现改为底色放空 + 项目名换强调色，
@@ -810,7 +823,7 @@ import catalog as cat       # v3.0.50：天体分类自动判断（星表反查�
 # 注：catalog 也曾随「概览卡」一起下线（v3.0.30），v3.0.50 因信息行要自动判断
 # 天体分类重新引入——只用于 lookup_object 反查类型，不重建任何界面。
 
-__version__ = "3.0.85"
+__version__ = "3.0.87"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -882,13 +895,15 @@ DIVIDER_COLOR = "#4a4a4a"  # 区块分割线
 ERR_COLOR = "#ff7b72"    # 表单校验错误提示
 HINT_COLOR = "#9a9a9a"   # 次级文字（页头设备名 / 弹框说明 / 齿轮图标）
 
-# 平铺视图选中高亮的强调蓝（v3.0.85）。
-#   ⚠️ 刻意**写死深色值**、不走 `accent_text_color()`：本页样式是一次性
-#   应用的，而那个函数按 `isDarkTheme()` 分支取色 —— 若在主题设置之前调用
-#   会拿到浅色版 `#005fb8`，在深底上几乎看不见。与本页其余写死值
-#   （底 #2b2b2b / 字 #e6e6e6）同一口径。
-TILE_ACCENT = "#60cdff"
-TILE_TEXT = "#e6e6e6"   # 平铺项目名的常态色（与原样式表一致）；选中时换 TILE_ACCENT
+# 平铺视图的选中态（v3.0.87：v3.0.85 那版「蓝框 + 文字变蓝」被用户否掉后重做）。
+#   口径：**选中靠「表面」表达，绝不靠文字颜色** —— 选中项整块底板提亮，封面与
+#   三行文字一个字不动（Apple 深色界面的做法）。见 `TileItemDelegate`。
+#   ⚠️ 色值一律**写死深色值**、不走 `accent_text_color()`：本页样式是一次性应用的，
+#   而那个函数按 `isDarkTheme()` 分支取色 —— 若在主题设置之前调用会拿到浅色版，
+#   在深底上几乎看不见。与本页其余写死值（底 #2b2b2b / 字 #e6e6e6）同一口径。
+TILE_TEXT = "#e6e6e6"                        # 平铺三行文字的常态色（选中也不变）
+TILE_SEL_FILL = QColor(255, 255, 255, 26)    # 选中底板：10% 白（叠在 #2b2b2b ≈ #3c3c3c）
+TILE_SEL_EDGE = QColor(255, 255, 255, 36)    # 底板那一道极淡高光边：14% 白
 COVER_W = 240          # 中间封面宽（**布局基准**：卡间距 / 透视焦距 / minHeight 全按它算）
 COVER_H = 320          # 中间封面高
 # v3.0.49：封面缩略图落盘参数（尺寸 / 格式与数据层同一口径，避免两处打架）
@@ -916,20 +931,22 @@ SIDE_STEP = 132        # 相邻封面水平间距（透视后递减）
 # 封面
 # ===================================================================== #
 def _cover_note(proj, stack_hours=0.0, with_filters=True):
-    """封面下方那行摘要 —— 封面流与平铺的**唯一**出处（v3.0.80）。
+    """封面下方那行摘要 —— 封面流与平铺的**唯一**出处（v3.0.80 / v3.0.87）。
 
-    格式：`帧数 · 素材 x.xh [· 堆栈 y.yh] [· 滤镜]`。
-    没堆栈过（stack_hours ≤ 0）时**不出现**「堆栈」项，保持老样子——挂一个
-    「堆栈 0.00h」只是噪音。堆栈过的口径与库首页信息条**同一份数据**
-    （输出目录 stack_result.json 的 stack_seconds 折小时）。
+    格式：`帧数 · 堆栈 x.xh/素材 x.xh [· 滤镜]`。
+    v3.0.87（用户）：去掉「素材」「堆栈」两个中文标签，只剩两个累计时间、用 `/`
+    分隔，**堆栈在前**；从没堆栈过时堆栈位写 0（如 `212 帧 · 0/4.2h`）—— 留个 0
+    是为了说清「这里并排的是两个数」，否则两个时间看着像同一类东西。
+    两个时间的口径与库首页信息条**同一份数据**：素材 = 亮帧曝光总和；
+    堆栈 = 输出目录 stack_result.json 的 stack_seconds 折小时。
 
     `with_filters`：封面流那行在标题带下方铺得开，带滤镜；平铺格子窄，不带。
     """
     st = (proj or {}).get("stats", {}) or {}
-    bits = ["%d 帧" % st.get("light_frames", 0),
-            "素材 %.1fh" % st.get("light_hours", 0.0)]
-    if float(stack_hours or 0.0) > 0:
-        bits.append("堆栈 %.1fh" % float(stack_hours))
+    mat = float(st.get("light_hours") or 0.0)
+    stk = float(stack_hours or 0.0)
+    times = ("%.1fh/%.1fh" % (stk, mat)) if stk > 0 else ("0/%.1fh" % mat)
+    bits = ["%d 帧" % (st.get("light_frames") or 0), times]
     if with_filters:
         bits.append("/".join(st.get("filters", [])[:4]) or "无滤镜")
     return " · ".join(bits)
@@ -2049,55 +2066,48 @@ class CoverFlowView(QWidget):
 # 项目库页（工具条 + Cover Flow + 信息条 + 详情视图切换）
 # ===================================================================== #
 class TileItemDelegate(QStyledItemDelegate):
-    """平铺格子的选中高亮（v3.0.85）：只在外圈描一圈细边。
+    """平铺格子的选中高亮（v3.0.87）：整格底板提亮，封面与文字一个字不动。
 
-    旧版选中态是一条样式表规则 —— 给**整个格子**铺一层半透明蓝。而一个格子 =
-    封面 + 下面三行文字，于是那层蓝把封面也一起盖住了（用户：「选中高亮框会覆盖
-    到项目封面」）。问题不在位置，在于高亮被画成了「一层覆盖物」。
+    v3.0.85 那版是「外圈一道强调蓝细边 + 名称/摘要变蓝」，用户否掉（「淡蓝色边框
+    不好看，高亮项目名也不好看，高亮项目摘要文字也不好看」）。三条病根：
+      · 蓝框套在**整格**外面、离封面很远，读起来是「一个选择框」，不是「这张
+        封面被选中」；
+      · 用**颜色**编码选中，把字号 / 明度辛苦建立的层级一把盖掉 —— Apple 的深色
+        界面里文字颜色只表达层级，选中一律靠**表面**表达；
+      · 边框与封面之间留了一圈空底，视觉上裂成两块。
 
-    改法：高亮只剩「外圈一道边」，由这里自绘；底色放空、名称换强调色。两处关键：
-      · 不用样式表 border —— QSS 边框会进 Qt 盒模型（撑大格子、挤窄文字行），
-        自绘完全不参与布局：卡片尺寸、间距、滚动条一个字不动；
-      · 同时摘掉「已选中」标志 —— 否则 Qt 会把封面按选中态重绘并染上一层灰。
+    现方案（用户拍板）：选中项整格底板提亮 10% 白 + 一道 14% 白的极淡高光边，
+    封面、项目名、摘要全部原样。底板画在 `super().paint()` **之前** —— 是「托着」
+    内容，不是「盖着」内容；自绘也不参与 Qt 盒模型，卡片尺寸 / 间距 / 滚动条不动。
+
+    ⚠️ 仍需摘掉「已选中」标志：Qt 画选中项的图标时会按选中态重绘（一张纯色封面
+    被掺进约六成中灰，(192,96,48) → (148,109,93)），那同样是「盖住封面」。摘掉后
+    原生就按原样画图标；副作用是样式表的 `:selected` 不再命中，故底色与文字色
+    全部由这里给（样式表那边刻意留 transparent、刻意不写 color）。
     """
 
-    RADIUS = 8          # 与外层 #tileList::item 的圆角一致
-    WIDTH = 1.5         # 描边粗细
-    INSET = 0.75        # 内缩半个笔宽：笔迹外缘正好压在格子边缘内侧
-    ALPHA = 200         # 强调色透明度（收一档，不喧宾夺主）
+    RADIUS = 10         # 底板圆角：比格子自身的 6 更圆一档，像一张浮起来的卡片
+    EDGE_W = 1.0        # 高光边粗细
 
     def initStyleOption(self, option, index):
-        """摘掉「已选中」标志 + 按状态给文字上色。
-
-        ⚠️ 实测：Qt 绘制选中项时会**把图标按「选中态」重绘** —— 一张纯色封面被
-        掺进约六成中灰（(192,96,48) → (148,109,93)）。这同样是「盖住封面」，只是
-        旧版被那层半透明蓝压着看不出来。摘掉标志后原生就按原样画图标了。
-        摘标志的副作用是样式表的 `:selected` 不再命中，故文字色改由调色板给
-        （样式表因此刻意不写 color）。
-        """
+        """摘掉「已选中」标志 + 文字色写死常态色（选中不再变蓝，见类注释）。"""
         super().initStyleOption(option, index)
-        if option.state & QStyle.State_Selected:
-            option.state &= ~QStyle.State_Selected
-            txt = QColor(TILE_ACCENT)
-        else:
-            txt = QColor(TILE_TEXT)
+        option.state &= ~QStyle.State_Selected
+        txt = QColor(TILE_TEXT)
         option.palette.setColor(QPalette.Text, txt)
         option.palette.setColor(QPalette.HighlightedText, txt)
 
     def paint(self, painter, option, index):
+        if option.state & QStyle.State_Selected:
+            painter.save()
+            painter.setRenderHint(QPainter.Antialiasing, True)
+            # 半个像素的内缩：1px 笔迹正好压在格子边缘内侧，不外溢也不糊
+            r = QRectF(option.rect).adjusted(0.5, 0.5, -0.5, -0.5)
+            painter.setPen(QPen(QColor(TILE_SEL_EDGE), self.EDGE_W))
+            painter.setBrush(QColor(TILE_SEL_FILL))
+            painter.drawRoundedRect(r, self.RADIUS, self.RADIUS)
+            painter.restore()
         super().paint(painter, option, index)      # 原生：封面 + 三行文字
-        if not (option.state & QStyle.State_Selected):
-            return
-        painter.save()
-        painter.setRenderHint(QPainter.Antialiasing, True)
-        r = QRectF(option.rect).adjusted(self.INSET, self.INSET,
-                                         -self.INSET, -self.INSET)
-        col = QColor(TILE_ACCENT)
-        col.setAlpha(self.ALPHA)
-        painter.setPen(QPen(col, self.WIDTH))
-        painter.setBrush(Qt.NoBrush)
-        painter.drawRoundedRect(r, self.RADIUS, self.RADIUS)
-        painter.restore()
 
 
 class ProjectLibraryPage(QWidget):
@@ -2968,18 +2978,17 @@ class ProjectLibraryPage(QWidget):
         """
         bg = "#2b2b2b"
         hover = "rgba(255,255,255,0.07)"
-        # v3.0.85：选中态**不再铺填充** —— 那层半透明蓝会把封面一起盖住（用户报
-        # 「高亮框覆盖到封面」）。现改为：底色放空、外圈一道边由 `TileItemDelegate`
-        # 自绘（不参与盒模型，不动布局）。
-        # ⚠️ 这里**刻意不写 color**：文字色由自绘器的调色板给（常态 TILE_TEXT /
-        # 选中 TILE_ACCENT）—— 样式表的 color 会盖过调色板，写死就没法按选中变蓝。
-        # `:selected` 那条是兜底（自绘器已把选中标志摘掉，正常不会命中）。
+        # v3.0.87：选中态由 `TileItemDelegate` 自绘「整格底板提亮」——底板画在原生
+        # 内容**之下**，所以这里必须把格子底色放空，否则样式表底色会盖掉那块底板。
+        # ⚠️ **刻意不写 color**：文字色由自绘器的调色板给（常态 TILE_TEXT，选中不变）。
+        # ⚠️ 悬停那条一字未动（用户 v3.0.85 口径）。悬停 + 选中并存时 = 7% 白叠在
+        # 10% 白的底板上，仍读得清「这格被选中、鼠标正停在上面」。
         self.tiles.setStyleSheet(
             "#tileList{background-color:%s;border:none;border-radius:6px;}"
-            "#tileList::item{background-color:%s;border-radius:6px;padding:4px;}"
+            "#tileList::item{background-color:transparent;border-radius:6px;padding:4px;}"
             "#tileList::item:hover{background-color:%s;}"
             "#tileList::item:selected{background-color:transparent;}"
-            % (bg, bg, hover))
+            % (bg, hover))
 
 
 # ===================================================================== #
@@ -3861,11 +3870,27 @@ class ProjectDetailView(QWidget):
         self._tip(astr, "链式：结果稳定、与历史一致；并行：更快，大位移时风险略高")
         kap = self._edit("kappa", "3")
         self._tip(kap, "Kappa-Sigma 剔野倍数，通常 3（≈3σ）")
+        # v1.21：非对称剔除阈值（留空＝与 Kappa 对称，即旧行为）
+        klo = self._edit("kappa_low", placeholder="留空＝同 Kappa")
+        self._tip(klo, "剔除低侧倍数：下侧放宽，保住无平场时边缘的暗弱信号")
+        khi = self._edit("kappa_high", placeholder="留空＝同 Kappa")
+        self._tip(khi, "剔除高侧倍数：上侧收紧，清掉热像素 / 坏点 / 卫星轨迹")
         mc = self._edit("min_cover", "1")
         self._tip(mc, "画幅=最大化时，一个像素至少被多少帧覆盖才保留"
                       "（1=保留全体帧并集）。整数，非百分比")
         sn = self._switch("sky_norm", True)
         self._tip(sn, "多夜次 / 混滤镜堆栈时消除亮度台阶，默认开启")
+        # v1.21：归一化方式（引擎 sky_norm_mode）——加性保通量；乘性拉平混滤镜透过率差
+        smode = self._combo("sky_norm_mode", ["加性平移", "乘性缩放"], "加性平移")
+        self._tip(smode, "加性＝只平背景、保目标通量（默认）；乘性＝连混滤镜的透过率差"
+                         "一起拉平，会改变目标绝对亮度、放大低信号噪声")
+        sn.checkedChanged.connect(lambda on: smode.setEnabled(bool(on)))
+        smode.setEnabled(bool(sn.isChecked()))
+        # v1.21：稳健 σ（引擎 robust_sigma，默认关）——中位数起点 + 1.4826×MAD 估 σ，
+        # 压制固定图案热像素；实测会把星翼当真离群裁掉、亮星测光暗约 3%，无热点时别开
+        rsig = self._switch("robust_sigma", False)
+        self._tip(rsig, "稳健 σ（清固定图案热像素）。实测会把星翼当真离群裁掉、亮星测光"
+                        "暗约 3%，素材无孤立热点时保持关闭；关闭时输出与旧版逐位一致")
         fg.row([("筛选参数", screen, 1),
                 ("叠加方式", self._combo("stack", list(pm.STACK_VALUES.values()),
                                          pm.STACK_VALUES["kappa"]), 1)])
@@ -3877,6 +3902,8 @@ class ProjectDetailView(QWidget):
                 ("手动参考帧", self._edit("ref_frame", placeholder="序号或文件名"), 1)])
         fg.row([("Kappa 倍数", kap, 1),
                 ("Kappa 迭代", self._edit("kappa_iters", "3"), 1)])
+        fg.row([("Kappa 低侧", klo, 1),
+                ("Kappa 高侧", khi, 1)])
         # v3.0.51：「指定段号」策略与「段号」参数一并移除；单字段行由 FormGrid
         # 末字段自动横跨整卡宽度，无需补位。
         # v3.0.57：默认改为「不分段：全部帧一起叠加」（= SEG_TEXTS[-1]，
@@ -3893,6 +3920,8 @@ class ProjectDetailView(QWidget):
         fg.row([("GPU", self._combo("gpu", list(pm.GPU_VALUES.values()),
                                     pm.GPU_VALUES["auto"]), 1),
                 ("天光归一", sn, 1)])
+        fg.row([("天光方式", smode, 1),
+                ("稳健 σ", rsig, 1)])
 
         # ② 器材匹配：暗场匹配（温度 / 增益 / Binning）与滤镜分组的判据
         fg.section("器材匹配")
@@ -4921,7 +4950,12 @@ class ProjectDetailView(QWidget):
                                                        pm.PAR_VALUES["balanced"]))
         w["gpu"].setCurrentText(pm.GPU_VALUES.get(pr.get("gpu"),
                                                   pm.GPU_VALUES["auto"]))
+        w["kappa_low"].setText(str(pr.get("kappa_low") or ""))
+        w["kappa_high"].setText(str(pr.get("kappa_high") or ""))
+        w["robust_sigma"].setChecked(bool(pr.get("robust_sigma")))
         w["sky_norm"].setChecked(bool(pr.get("sky_norm")))
+        w["sky_norm_mode"].setCurrentText(
+            "乘性缩放" if pr.get("sky_norm_mode") == "mul" else "加性平移")
 
     def collect_to_project(self, target=None):
         """把界面控件的值写回 project dict（不落盘）。
@@ -4993,7 +5027,12 @@ class ProjectDetailView(QWidget):
             w["parallel"].currentText(), "balanced")
         pr["gpu"] = {v: k for k, v in pm.GPU_VALUES.items()}.get(
             w["gpu"].currentText(), "auto")
+        pr["kappa_low"] = w["kappa_low"].text().strip()
+        pr["kappa_high"] = w["kappa_high"].text().strip()
+        pr["robust_sigma"] = bool(w["robust_sigma"].isChecked())
         pr["sky_norm"] = bool(w["sky_norm"].isChecked())
+        pr["sky_norm_mode"] = ("mul" if w["sky_norm_mode"].currentText() == "乘性缩放"
+                               else "add")
         p["sessions"] = self._table_to_sessions()
         p["modified"] = time.strftime("%Y-%m-%d %H:%M")
         pm.project_stats(p)

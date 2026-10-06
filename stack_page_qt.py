@@ -5,6 +5,13 @@
 
 修订记录
 --------
+v3.0.86 (2026-10-06)  堆栈参数新增「Kappa 低侧 / Kappa 高侧」两格（留空＝同 Kappa，
+                      非法值拦下并提示）、「稳健 σ」开关（默认关：清热像素；实测会把
+                      星翼当真离群裁掉、亮星测光暗约 3%，故默认关）与「天光方式」下拉
+                      （加性平移 / 乘性缩放，归一化关掉时置灰）；_build_params /
+                      collect_config / apply_config 三处同步，只增键 kappa_low /
+                      kappa_high / robust_sigma / sky_norm_mode。配合引擎 v1.21.0
+                      （可分侧阈值 + 稳健 σ 开关 + 天光乘性归一化）。
 v3.0.85 (2026-10-06)  同步版本标识（本页无逻辑改动）：项目库平铺视图的选中高亮改
                       「外圈描边」，封面不再被填充盖住，改动在 project_lib_qt.py。
 v3.0.84 (2026-10-06)  同步版本标识（本页无逻辑改动）：全局设置页「筛选与判据」改
@@ -369,7 +376,7 @@ try:
 except Exception:
     af = None
 
-__version__ = "3.0.85"
+__version__ = "3.0.87"
 
 EXTS = tuple(getattr(af, "SUPPORTED_EXTS", (
     ".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng", ".orf",
@@ -396,6 +403,9 @@ ALIGN_ITEM = {"相似变换（平移+旋转+缩放）": "similarity", "纯平移
 ALIGN_ITEM_R = {v: k for k, v in ALIGN_ITEM.items()}
 STACK_ITEM = {"Kappa-Sigma（推荐）": "kappa", "均值": "mean", "中位数": "median"}
 STACK_ITEM_R = {v: k for k, v in STACK_ITEM.items()}
+# v1.21：天光归一化方式（引擎 sky_norm_mode）——add=加性平移（保通量）；mul=乘性缩放（拉平滤镜差）
+SKY_MODE_ITEM = {"加性平移": "add", "乘性缩放": "mul"}
+SKY_MODE_ITEM_R = {v: k for k, v in SKY_MODE_ITEM.items()}
 REF_ITEM = {"星点最多（推荐）": "best",
             "覆盖优先：帧数最多的段内取": "cover",
             "首帧": "first",
@@ -433,6 +443,16 @@ TIP_SKY_NORM = (
     "不同」造成的亮度台阶（成品一边偏亮、一边偏暗的平滑落差）。\n"
     "星点与目标的相对通量不变；关闭（默认）时引擎输出与 v1.18.0 逐位一致，可与历史成品对比。\n"
     "注意：它只把背景水平拉平，不改变单帧内的光害梯度与滤镜造成的目标色差。")
+
+
+TIP_ROBUST_SIGMA = (
+    "稳健 σ（引擎 v1.21.0，默认关闭）：\n"
+    "开启后 Kappa-Sigma 的起点改用中位数、σ 改用 1.4826×MAD（沿帧轴逐像素），\n"
+    "用于压制固定图案热像素——旧口径下同一位点反复偏高会把均值与 σ 一起抬高，\n"
+    "离群点反而躲进 μ+κσ 里剔不掉。\n"
+    "⚠️ 默认关闭：MAD 在星翼这种「带真实视宁度散布」的非高斯分布上偏小，会把星翼当真\n"
+    "离群裁掉（孔径测光实测亮星变暗约 2.8%~7.5%）。素材无孤立热点时不要开；关闭时输出\n"
+    "与旧版 v1.20.2 逐位一致。")
 
 
 # ====================================================================== #
@@ -1121,6 +1141,26 @@ class StackPageQt(QWidget):
 
         self.kiter_edit = Edit("2")
         _row("迭代轮数", self.kiter_edit, chars=8, ratio=0.5)
+
+        # v1.21：非对称剔除阈值（留空＝与 Kappa 对称，即旧行为）
+        self.klo_edit = Edit("")
+        self.klo_edit.setPlaceholderText("留空＝同 Kappa")
+        _row("Kappa 低侧", self.klo_edit, chars=8, ratio=0.5)
+
+        self.khi_edit = Edit("")
+        self.khi_edit.setPlaceholderText("留空＝同 Kappa")
+        _row("Kappa 高侧", self.khi_edit, chars=8, ratio=0.5)
+
+        # v1.21：稳健 σ（引擎 robust_sigma，默认关）——中位数起点 + 1.4826×MAD 估 σ，
+        # 压制固定图案热像素；实测会把星翼当真离群裁掉、亮星测光暗约 3%，无热点时别开
+        self.robust_sw = SwitchButton()
+        self.robust_sw.setOnText("稳健 σ（清热像素）")
+        self.robust_sw.setOffText("稳健 σ（清热像素）")
+        self.robust_sw.setChecked(False)
+        self.robust_sw.setToolTip(TIP_ROBUST_SIGMA)
+        self.robust_tip = ToolTipFilter(self.robust_sw, 350, ToolTipPosition.TOP)
+        self._sw_fit(self.robust_sw)
+        v.addWidget(self.robust_sw)
         parent.addWidget(card)
 
     # ------------------------------------------------------------------ #
@@ -1256,6 +1296,15 @@ class StackPageQt(QWidget):
         self.sky_norm_tip = ToolTipFilter(self.sky_norm_sw, 350, ToolTipPosition.TOP)
         self._sw_fit(self.sky_norm_sw)
         v.addWidget(self.sky_norm_sw)
+
+        # v1.21：归一化方式（引擎 sky_norm_mode）；归一化关掉时置灰不可改
+        self.sky_mode_box = ComboBox()
+        self.sky_mode_box.addItems(list(SKY_MODE_ITEM.keys()))
+        self.sky_mode_box.setCurrentText(SKY_MODE_ITEM_R["add"])
+        self.sky_norm_sw.checkedChanged.connect(
+            lambda on: self.sky_mode_box.setEnabled(bool(on)))
+        self.sky_mode_box.setEnabled(bool(self.sky_norm_sw.isChecked()))
+        _row("天光方式", self.sky_mode_box, texts=list(SKY_MODE_ITEM.keys()), ratio=0.85)
 
         self.perf_lb = self._note("")
         v.addWidget(self.perf_lb)
@@ -1843,6 +1892,19 @@ class StackPageQt(QWidget):
         except ValueError:
             self._warn("参数错误", "Kappa 倍数 / 迭代轮数必须是数字。")
             return None
+        # v1.21：非对称剔除阈值（留空＝None＝与 Kappa 对称）与天光归一化方式
+        for _k, _e in (("kappa_low", self.klo_edit), ("kappa_high", self.khi_edit)):
+            _t = _e.text().strip()
+            if _t:
+                try:
+                    p[_k] = float(_t)
+                except ValueError:
+                    self._warn("参数错误", "Kappa 低侧 / 高侧必须是数字，或留空（留空＝与 Kappa 对称）。")
+                    return None
+            else:
+                p[_k] = None
+        p["robust_sigma"] = bool(self.robust_sw.isChecked())   # v1.21：稳健 σ（默认关）
+        p["sky_norm_mode"] = SKY_MODE_ITEM.get(self.sky_mode_box.currentText(), "add")
 
         p["ref_mode"] = REF_ITEM.get(self.ref_box.currentText(), "best")
         p["ref_frame"] = self.ref_frame_edit.text().strip()
@@ -2377,6 +2439,9 @@ class StackPageQt(QWidget):
             "ref_frame": self.ref_frame_edit.text().strip(),
             "kappa": self.kappa_edit.text().strip(),
             "kappa_iters": self.kiter_edit.text().strip(),
+            "kappa_low": self.klo_edit.text().strip(),
+            "kappa_high": self.khi_edit.text().strip(),
+            "robust_sigma": bool(self.robust_sw.isChecked()),   # v1.21：只增键，旧配置兼容
             "seg": self.seg_box.currentText(),
             "seg_min_frac": self.segminf_box.currentText().strip(),
             "canvas": self.canvas_box.currentText(),
@@ -2384,6 +2449,7 @@ class StackPageQt(QWidget):
             "parallel": self.par_box.currentText(),
             "gpu": self.gpu_box.currentText(),
             "sky_norm": bool(self.sky_norm_sw.isChecked()),   # v3.0.6：只增键，旧配置兼容
+            "sky_norm_mode": SKY_MODE_ITEM.get(self.sky_mode_box.currentText(), "add"),
             "out_custom": bool(self.out_custom_sw.isChecked()),
             "out_dir": self.out_dir_edit.text().strip(),
             "save_fits": bool(self.save_fits_sw.isChecked()),
@@ -2432,6 +2498,15 @@ class StackPageQt(QWidget):
             v = d.get("kappa_iters")
             if isinstance(v, str) and v.strip():
                 self.kiter_edit.setText(v)
+            v = d.get("kappa_low")
+            if isinstance(v, str):
+                self.klo_edit.setText(v.strip())
+            v = d.get("kappa_high")
+            if isinstance(v, str):
+                self.khi_edit.setText(v.strip())
+            v = d.get("robust_sigma")               # v1.21：旧配置无此键 -> 保持默认关
+            if isinstance(v, bool):
+                self.robust_sw.setChecked(v)
             v = d.get("seg")
             if v in SEG_VALUES:
                 self.seg_box.setCurrentText(v)
@@ -2461,6 +2536,9 @@ class StackPageQt(QWidget):
             v = d.get("sky_norm")                     # v3.0.6：旧配置无此键 -> 保持默认关
             if isinstance(v, bool):
                 self.sky_norm_sw.setChecked(v)
+            v = d.get("sky_norm_mode")
+            if v in SKY_MODE_ITEM_R:
+                self.sky_mode_box.setCurrentText(SKY_MODE_ITEM_R[v])
             v = d.get("out_custom")
             if isinstance(v, bool):
                 self.out_custom_sw.setChecked(v)
