@@ -14,6 +14,14 @@
 
 修订记录
 --------
+v3.0.85 2026-10-06  项目库**平铺视图的选中高亮改「外圈描边」**（用户：「选中高亮
+                    框会覆盖到项目封面」）。旧版是一条样式表规则给整个格子铺半透明
+                    蓝，封面连同文字一起被盖住；现改为底色放空 + 项目名换强调色，
+                    外圈那一道边由新增的 `TileItemDelegate` 自绘 —— 不参与 Qt 盒模型，
+                    卡片尺寸 / 间距 / 滚动条一个字不动。另：Qt 绘制选中项时会**把图标
+                    按选中态重绘**（封面掺进约六成中灰），已由 `initStyleOption` 摘掉
+                    选中标志根治；文字色随之改由调色板给，样式表不再写 color。
+                    悬停态按用户口径保持原样。
 v3.0.84 2026-10-06  同步版本标识（本文件无逻辑改动）：全局设置页「筛选与判据」改
                     **三区 + 三级留白 + 分区可折叠**，档位列头移出滚动区，
                     卡头加状态摘要。
@@ -772,7 +780,8 @@ import weakref
 from PySide6.QtCore import (Qt, QTimer, QRect, QRectF, QPoint, QPointF, QSize,
                             Signal, QPropertyAnimation, QEasingCurve, Property,
                             QThread, QEvent)
-from PySide6.QtGui import (QPainter, QPixmap, QColor, QLinearGradient, QFont,
+from PySide6.QtGui import (QPainter, QPixmap, QColor, QPalette, QLinearGradient,
+                           QFont,
                            QPen, QBrush, QRadialGradient, QImage, QTransform,
                            QPolygonF, QIcon, QIntValidator, QDoubleValidator,
                            QImageReader, QFontMetricsF, QCursor)
@@ -781,7 +790,8 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
                                QLabel, QStackedWidget, QAbstractItemView,
                                QHeaderView, QTableWidgetItem, QSplitter,
                                QTreeWidget, QTreeWidgetItem, QListWidget,
-                               QListWidgetItem, QDialog, QProgressBar)
+                               QListWidgetItem, QDialog, QProgressBar,
+                               QStyledItemDelegate, QStyle)
 from qfluentwidgets import (CardWidget, StrongBodyLabel, BodyLabel, CaptionLabel,
                             ComboBox, LineEdit, SpinBox, DoubleSpinBox,
                             SwitchButton, PushButton, PrimaryPushButton,
@@ -800,7 +810,7 @@ import catalog as cat       # v3.0.50：天体分类自动判断（星表反查�
 # 注：catalog 也曾随「概览卡」一起下线（v3.0.30），v3.0.50 因信息行要自动判断
 # 天体分类重新引入——只用于 lookup_object 反查类型，不重建任何界面。
 
-__version__ = "3.0.84"
+__version__ = "3.0.85"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -872,6 +882,13 @@ DIVIDER_COLOR = "#4a4a4a"  # 区块分割线
 ERR_COLOR = "#ff7b72"    # 表单校验错误提示
 HINT_COLOR = "#9a9a9a"   # 次级文字（页头设备名 / 弹框说明 / 齿轮图标）
 
+# 平铺视图选中高亮的强调蓝（v3.0.85）。
+#   ⚠️ 刻意**写死深色值**、不走 `accent_text_color()`：本页样式是一次性
+#   应用的，而那个函数按 `isDarkTheme()` 分支取色 —— 若在主题设置之前调用
+#   会拿到浅色版 `#005fb8`，在深底上几乎看不见。与本页其余写死值
+#   （底 #2b2b2b / 字 #e6e6e6）同一口径。
+TILE_ACCENT = "#60cdff"
+TILE_TEXT = "#e6e6e6"   # 平铺项目名的常态色（与原样式表一致）；选中时换 TILE_ACCENT
 COVER_W = 240          # 中间封面宽（**布局基准**：卡间距 / 透视焦距 / minHeight 全按它算）
 COVER_H = 320          # 中间封面高
 # v3.0.49：封面缩略图落盘参数（尺寸 / 格式与数据层同一口径，避免两处打架）
@@ -2031,6 +2048,58 @@ class CoverFlowView(QWidget):
 # ===================================================================== #
 # 项目库页（工具条 + Cover Flow + 信息条 + 详情视图切换）
 # ===================================================================== #
+class TileItemDelegate(QStyledItemDelegate):
+    """平铺格子的选中高亮（v3.0.85）：只在外圈描一圈细边。
+
+    旧版选中态是一条样式表规则 —— 给**整个格子**铺一层半透明蓝。而一个格子 =
+    封面 + 下面三行文字，于是那层蓝把封面也一起盖住了（用户：「选中高亮框会覆盖
+    到项目封面」）。问题不在位置，在于高亮被画成了「一层覆盖物」。
+
+    改法：高亮只剩「外圈一道边」，由这里自绘；底色放空、名称换强调色。两处关键：
+      · 不用样式表 border —— QSS 边框会进 Qt 盒模型（撑大格子、挤窄文字行），
+        自绘完全不参与布局：卡片尺寸、间距、滚动条一个字不动；
+      · 同时摘掉「已选中」标志 —— 否则 Qt 会把封面按选中态重绘并染上一层灰。
+    """
+
+    RADIUS = 8          # 与外层 #tileList::item 的圆角一致
+    WIDTH = 1.5         # 描边粗细
+    INSET = 0.75        # 内缩半个笔宽：笔迹外缘正好压在格子边缘内侧
+    ALPHA = 200         # 强调色透明度（收一档，不喧宾夺主）
+
+    def initStyleOption(self, option, index):
+        """摘掉「已选中」标志 + 按状态给文字上色。
+
+        ⚠️ 实测：Qt 绘制选中项时会**把图标按「选中态」重绘** —— 一张纯色封面被
+        掺进约六成中灰（(192,96,48) → (148,109,93)）。这同样是「盖住封面」，只是
+        旧版被那层半透明蓝压着看不出来。摘掉标志后原生就按原样画图标了。
+        摘标志的副作用是样式表的 `:selected` 不再命中，故文字色改由调色板给
+        （样式表因此刻意不写 color）。
+        """
+        super().initStyleOption(option, index)
+        if option.state & QStyle.State_Selected:
+            option.state &= ~QStyle.State_Selected
+            txt = QColor(TILE_ACCENT)
+        else:
+            txt = QColor(TILE_TEXT)
+        option.palette.setColor(QPalette.Text, txt)
+        option.palette.setColor(QPalette.HighlightedText, txt)
+
+    def paint(self, painter, option, index):
+        super().paint(painter, option, index)      # 原生：封面 + 三行文字
+        if not (option.state & QStyle.State_Selected):
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        r = QRectF(option.rect).adjusted(self.INSET, self.INSET,
+                                         -self.INSET, -self.INSET)
+        col = QColor(TILE_ACCENT)
+        col.setAlpha(self.ALPHA)
+        painter.setPen(QPen(col, self.WIDTH))
+        painter.setBrush(Qt.NoBrush)
+        painter.drawRoundedRect(r, self.RADIUS, self.RADIUS)
+        painter.restore()
+
+
 class ProjectLibraryPage(QWidget):
     """① 项目库页。外部通过 app 访问主窗口（筛选页 / 堆栈页）。"""
 
@@ -2129,6 +2198,9 @@ class ProjectLibraryPage(QWidget):
         # v3.0.52：平铺选中 → 同步给封面流。旧版只有双击（itemActivated）才带索引，
         # 单击选中根本没同步，于是「删除」删的是封面流当前项，不是点中的那个。
         self.tiles.currentItemChanged.connect(self._on_tile_current_changed)
+        # v3.0.85：选中高亮的唯一出口 —— 不再是「铺一层填充」，
+        # 而是「在外圈描一圈边」，封面与文字一个像素都不被盖住。
+        self.tiles.setItemDelegate(TileItemDelegate(self.tiles))
         self.view_stack.addWidget(self.tiles)
         self._apply_tiles_theme()   # v3.0.15：平铺底色与 GUI 主题统一（去掉白底）
         # v3.0.68：平铺是 Qt 原生 QListWidget，自带系统粗滚动条（与另两页的
@@ -2895,16 +2967,19 @@ class ProjectLibraryPage(QWidget):
         故写死深色调（不再依赖 isDarkTheme 的构造时序分支）。
         """
         bg = "#2b2b2b"
-        item_txt = "#e6e6e6"
         hover = "rgba(255,255,255,0.07)"
-        sel = "rgba(96,205,255,0.22)"
+        # v3.0.85：选中态**不再铺填充** —— 那层半透明蓝会把封面一起盖住（用户报
+        # 「高亮框覆盖到封面」）。现改为：底色放空、外圈一道边由 `TileItemDelegate`
+        # 自绘（不参与盒模型，不动布局）。
+        # ⚠️ 这里**刻意不写 color**：文字色由自绘器的调色板给（常态 TILE_TEXT /
+        # 选中 TILE_ACCENT）—— 样式表的 color 会盖过调色板，写死就没法按选中变蓝。
+        # `:selected` 那条是兜底（自绘器已把选中标志摘掉，正常不会命中）。
         self.tiles.setStyleSheet(
             "#tileList{background-color:%s;border:none;border-radius:6px;}"
-            "#tileList::item{color:%s;background-color:%s;border-radius:6px;padding:4px;}"
+            "#tileList::item{background-color:%s;border-radius:6px;padding:4px;}"
             "#tileList::item:hover{background-color:%s;}"
-            "#tileList::item:selected{background-color:%s;}"
-            "#tileList::item:selected{color:%s;}"
-            % (bg, item_txt, bg, hover, sel, item_txt))
+            "#tileList::item:selected{background-color:transparent;}"
+            % (bg, bg, hover))
 
 
 # ===================================================================== #
