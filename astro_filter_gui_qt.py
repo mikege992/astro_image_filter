@@ -468,6 +468,12 @@ except Exception:                 # pragma: no cover
     project_lib = None
     traceback.print_exc()
 
+try:                              # ④ 全局设置页（v3.0.76 新增）
+    import settings_page_qt
+except Exception:                 # pragma: no cover
+    settings_page_qt = None
+    traceback.print_exc()
+
 from PIL import Image, ImageDraw
 
 from PySide6.QtCore import (Qt, QTimer, QThread, Signal, QEvent, QRect, QRectF,
@@ -497,7 +503,7 @@ from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
 import applog               # v3.0.70：全项目唯一的日志出口（本文件只做薄调用）
 
-__version__ = "3.0.75"
+__version__ = "3.0.76"
 
 # ---------------------------------------------------------------- #
 # 配置持久化（与 Tkinter 版同名同位置同结构，直接复用已有 config.json）
@@ -2863,6 +2869,21 @@ class MainWindow(FluentWindow):
                 traceback.print_exc()
                 self.stack_page = None
 
+        # v3.0.76：④ 全局设置页。筛选参数三档预设从「项目详情 → 处理卡齿轮」搬到
+        # 这里——那份配置本来就落在 config_dir()/screen_presets.json、所有项目共用
+        # 一套，入口挂在单个项目里语义对不上（用户要求「入口调整为全局」）。项目
+        # 详情里只留「选哪一档」的下拉框。
+        self.settings_page = None
+        if settings_page_qt is not None:
+            try:
+                self.settings_page = settings_page_qt.GlobalSettingsPage(self)
+                self.settings_page.setObjectName("settingsPageQt")
+                self.addSubInterface(self.settings_page, FluentIcon.SETTING,
+                                     "④ 全局设置")
+            except Exception:
+                traceback.print_exc()
+                self.settings_page = None
+
         # v3.0.1：页面切换导航从「左侧导航栏」改为「窗口顶部横向导航栏」
         self._setup_top_navigation()
 
@@ -3003,7 +3024,8 @@ class MainWindow(FluentWindow):
             self.filter_page._render_preview_now(reset=False)
         except Exception:
             pass
-        for page in (self.library_page, self.filter_page, self.stack_page):
+        for page in (self.library_page, self.filter_page, self.stack_page,
+                     self.settings_page):
             fn = getattr(page, "refresh_theme_colors", None)
             if callable(fn):
                 try:
@@ -3026,6 +3048,10 @@ class MainWindow(FluentWindow):
                                  lambda: self._switch_page("library"))
         self.nav_seg.addItem("filter", "② 筛选识别", lambda: self._switch_page("filter"))
         self.nav_seg.addItem("stack", "③ 对齐堆栈", lambda: self._switch_page("stack"))
+        if self.settings_page is not None:
+            # v3.0.76：④ 全局设置（没有该页模块时不出现，导航自动退回三项）
+            self.nav_seg.addItem("settings", "④ 全局设置",
+                                 lambda: self._switch_page("settings"))
         self.nav_top = QWidget(self)
         top_lay = QHBoxLayout(self.nav_top)
         top_lay.setContentsMargins(M.GAP_LG, M.GAP_SM, M.GAP_LG, M.GAP_SM)
@@ -3096,6 +3122,8 @@ class MainWindow(FluentWindow):
             page = self.stack_page if self.stack_page is not None else self.filter_page
         elif key == "library":
             page = self.library_page if self.library_page is not None else self.filter_page
+        elif key == "settings" and self.settings_page is not None:
+            page = self.settings_page
         else:
             page = self.filter_page
             key = "filter"
@@ -3279,12 +3307,12 @@ class MainWindow(FluentWindow):
         # v3.0.11：上次停留的页面（只增键；缺失 / 非法一律 None，由 _goto_start_page
         # 决定默认页）。旧 config.json 没有这个键，行为不变（首次默认项目库）。
         lp = cfg.get("last_page") if isinstance(cfg, dict) else None
-        self._last_page = lp if lp in ("library", "filter", "stack") else None
+        self._last_page = lp if lp in ("library", "filter", "stack", "settings") else None
 
     def _goto_start_page(self):
         """启动页：优先上次停留的页面，首次运行进项目库（作为进入项目的入口）。"""
         key = str(getattr(self, "_last_page", "") or "")
-        if key not in ("library", "filter", "stack"):
+        if key not in ("library", "filter", "stack", "settings"):
             key = "library" if self.library_page is not None else "filter"
         if key == "library" and self.library_page is None:
             key = "filter"

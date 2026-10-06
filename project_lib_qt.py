@@ -7,12 +7,23 @@
 ② 项目详情（v3.0.30 单页三段）：头部（返回 / 大号只读项目名 / 拍摄设备名 /
    封面按钮 / 统计）→ 帧组整行 → 处理 | 输出 并排，处理卡内用分割线分
    「堆栈参数 / 器材匹配 / 校准」三段，底部保存 + 一键执行；筛选参数下拉框
-   右侧有齿轮入口，点开可自定义三档阈值（v3.0.34）。
+   只用来选档位（严格 / 适中 / 粗略），逐项阈值统一在顶部「④ 全局设置」页
+   （v3.0.76 起；此前是本页齿轮弹出的悬浮卡片）。
 
 数据全部走 `project_model.py`，本文件不含任何算法，只做界面与存储桥接。
 
 修订记录
 --------
+v3.0.76 2026-10-06  筛选参数入口改全局（用户：「把这个入口调整为全局，并且把
+  所有的参数都罗列出来」）：
+  1. 删除本页的 ScreenPresetDialog（三档自定义悬浮卡片）与齿轮入口 `_gear_btn` /
+     `_gear_tip` / `_pop_screen_presets`，整块迁到新增的 settings_page_qt.py ——
+     那份配置本来就落在 config_dir()/screen_presets.json、所有项目共用一套，入口
+     挂在单个项目里语义对不上。参数表也一并扩到引擎全集（12 → 26 项）。
+  2. 处理卡「筛选参数」行去掉齿轮，只留下拉框：**选哪一档**按项目定（每个项目各选
+     各的），**改阈值**走顶部「④ 全局设置」。
+  3. `_screen_tip()` 摘要改简版：三档已 26 项，逐项罗列会撑爆 tooltip，现在只报
+     最少星点 / FWHM 区间 / 过曝占比上限 / 天光上限，其余指到全局设置页。
 v3.0.74 2026-10-05  同步版本标识（本页无逻辑改动）：进度卡片进度文案补单位
   （帧 / 帧 / 条带，落在 astro_filter_gui_qt.py 的 PipelineCard.STAGE_UNIT）——
   此前「叠加输出 9/31」没单位，看不出数的是内存分带而非帧。
@@ -744,7 +755,7 @@ import catalog as cat       # v3.0.50：天体分类自动判断（星表反查�
 # 注：catalog 也曾随「概览卡」一起下线（v3.0.30），v3.0.50 因信息行要自动判断
 # 天体分类重新引入——只用于 lookup_object 反查类型，不重建任何界面。
 
-__version__ = "3.0.75"
+__version__ = "3.0.76"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -3144,309 +3155,6 @@ class NewProjectDialog(MaskDialogBase):
         self.accept()
 
 
-class ScreenPresetDialog(MaskDialogBase):
-    """筛选参数三档自定义悬浮卡片（v3.0.34）。
-
-    从处理卡「筛选参数」下拉框右侧的灰色齿轮进入：遮罩 + 居中卡片 + 淡入
-    （均由 MaskDialogBase 提供），卡内把严格 / 适中 / 粗略**三档并排成三列**，
-    左边一列是参数名（沿用识别页 PARAM_GROUPS 的措辞，不自创），每格一个输入框，
-    改完点「保存」落盘。
-
-    语义约定
-    --------
-    · 允许留空的两项：「FWHM 上限」（留空 = 关闭上限判据，值取 None，与内置
-      「粗略」档一致）与「拉线占比上限」（留空 = 不判拉线占比）；
-      其余留空一律视为非法，保存时点名报错。
-    · 「拉线检出」是拉线判据的**总开关**（v3.0.36）：某档关掉后，该档的三个
-      拉线参数格隐藏。隐藏的是**格子**不是整行——行位置保留，三列不会错位，
-      另外两档的值照常可见可比；格内旧值不清空，再打开开关还在。
-      保存时对隐藏格只收「本来就合法」的值，空值 / 非法值直接忽略
-      （回退内置默认），不会因为「看不见」而误报必填错误。
-    · 「恢复默认」只把格子填回**内置默认值**，不落盘，仍需点「保存」。
-    · 保存只写「与内置默认不同的项」（见 pm.save_screen_presets），所以内置默认
-      以后继续演进时，用户没动过的参数会自动跟上，不会被一份全量快照锁死。
-    · 落盘位置：`config_dir()/screen_presets.json`（全局共享，所有项目共用一套）。
-
-    用法：
-        dlg = ScreenPresetDialog(self.window())
-        if dlg.exec() == QDialog.Accepted:
-            ...        # 值已落盘，调用方刷新 tooltip 即可
-    """
-
-    CARD_W = 780        # 卡片宽（4pt 半格）：1 参数名列 + 3 档值列
-    # 参数名列宽。**按实测字宽定**：最长名是「FWHM 上限 (px)」/「FWHM 下限 (px)」
-    # （半角括号 + 空格），真机字体下各占 168px；148 装不下，而右对齐的定宽
-    # QLabel 溢出时从**左侧**裁字（真机 8× 特写下「FWHM 上限 (px)（可留空）」
-    # 显示成「M 上限 (px)（可留空）」）。176 = 22×8 落在 8pt 主格上，留 8px 呼吸位。
-    # 列宽合计 176 + 12 + 3×150 = 638 ≤ 卡片可用宽（780 − 2×20 = 740），余量充足。
-    LABEL_W = 176
-    VALUE_COL_MIN_W = 150   # 单档值列最小宽（放得下 0.0005 / 21.375）
-
-    _SPEC_BY_KEY = dict((s[0], s) for s in pm.SCREEN_PARAM_SPECS)
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self._levels = list(pm.SCREEN_LEVELS.keys())   # strict / balanced / coarse
-        self._cells = {}        # (key, level) -> LineEdit
-        # (key, level) -> SwitchButton（v3.0.36 起有两行开关：elong / trail，
-        # 所以必须按 (键, 档) 索引，不能只按档位）
-        self._switches = {}
-        self._build()
-
-    # ---------------- 数值格式化 ---------------- #
-    @staticmethod
-    def _fmt(value, kind):
-        """把值转成输入框里的文本：整数不带小数点；小数保留有效位、至少一位。
-
-        6.0 → "6.0"（不是 "6"，看得出是浮点项）/ 0.9 → "0.9" / 0.0005 → "0.0005"。
-        """
-        if kind == "int":
-            return str(int(value))
-        s = ("%.6f" % float(value)).rstrip("0").rstrip(".")
-        return s if "." in s else s + ".0"
-
-    # ---------------- 界面 ---------------- #
-    def _build(self):
-        # 卡片底板：id 选择器只命中卡片本体，不波及卡内 Fluent 控件
-        # （v3.0.12「父级 setStyleSheet 污染整棵子树」的老坑）
-        self.widget.setObjectName("centerWidget")
-        self.widget.setFixedWidth(self.CARD_W)
-        self.widget.setStyleSheet(
-            "QFrame#centerWidget{background-color:%s;border:1px solid %s;"
-            "border-radius:10px;}" % (PANEL_BG, PANEL_BORDER))
-        try:
-            # MaskDialogBase 只 addWidget 未给对齐，定宽卡片会贴左，这里强制居中
-            self._hBoxLayout.setAlignment(self.widget, Qt.AlignCenter)
-        except Exception:
-            pass
-
-        v = QVBoxLayout(self.widget)
-        v.setContentsMargins(*M.PAD_CARD)
-        v.setSpacing(M.ROW_GAP)
-        v.addWidget(Lbl(StrongBodyLabel, "筛选参数 · 档位自定义", self.widget))
-        cap = Lbl(CaptionLabel,
-                  "识别引擎的坏帧剔除判据，按档位分组。改动保存后立即生效"
-                  "（重新扫描 / 一键执行时按所选档位取值）；"
-                  "「FWHM 上限」「拉线占比上限」可留空＝不判该条。"
-                  "关掉某档「拉线检出」后，该档三个拉线参数自动隐藏。", self.widget)
-        cap.setStyleSheet("color:%s;" % HINT_COLOR)
-        v.addWidget(cap)
-
-        grid = QGridLayout()
-        grid.setContentsMargins(0, 0, 0, 0)
-        grid.setHorizontalSpacing(FORM_COL_GAP)
-        grid.setVerticalSpacing(FORM_ROW_GAP)
-        grid.setColumnMinimumWidth(0, self.LABEL_W)
-        for i in range(len(self._levels)):
-            grid.setColumnMinimumWidth(i + 1, self.VALUE_COL_MIN_W)
-            grid.setColumnStretch(i + 1, 1)
-        v.addLayout(grid)
-
-        # 列头：三档档位名（居中，与下面的值列同宽）
-        for i, lv in enumerate(self._levels):
-            lb = Lbl(StrongBodyLabel, pm.SCREEN_LEVELS[lv], self.widget)
-            lb.setObjectName("presetLevelHead")
-            lb.setAlignment(Qt.AlignCenter)
-            lb.setFixedHeight(M.GAP_XL)
-            grid.addWidget(lb, 0, i + 1)
-
-        eff = pm.screen_presets_effective()
-        for r, (key, name, kind, allow_blank) in enumerate(
-                pm.SCREEN_PARAM_SPECS, start=1):
-            # 标签不加「（可留空）」后缀：定宽 LABEL_W 的右对齐 QLabel 会把超出的
-            # 部分从**左侧**裁掉（真机 8× 特写下「FH」两个字母直接消失）。留空语义
-            # 由上方说明行 + 该列输入框自己的 placeholder 表达，更靠近操作点。
-            lb = Lbl(BodyLabel, name, self.widget)
-            lb.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            lb.setFixedSize(self.LABEL_W, FORM_CTRL_H)
-            grid.addWidget(lb, r, 0)
-
-            if kind == "bool":
-                # 布尔项用开关（复用 v3.0.32 的三处文本清空规则，否则胶囊里
-                # 会残留 qfluentwidgets 默认的 On/Off 并右端裁字）
-                for i, lv in enumerate(self._levels):
-                    sw = SwitchButton(self.widget)
-                    sw.setText("")
-                    sw.setOnText("")
-                    sw.setOffText("")
-                    sw.setFixedSize(M.SW_W, M.GAP_XL)
-                    sw.setChecked(bool(eff.get(lv, {}).get(key, True)))
-                    sw.setToolTip("「%s」档是否启用该项判据" % pm.SCREEN_LEVELS[lv])
-                    self._switches[(key, lv)] = sw
-                    if key == "elong":
-                        # 拉线总开关：关掉就把**该档**的三个拉线参数格藏起来
-                        sw.checkedChanged.connect(
-                            lambda _c, lv=lv: self._sync_elong(lv))
-                    box = QWidget(self.widget)
-                    box.setFixedHeight(FORM_CTRL_H)
-                    h = QHBoxLayout(box)
-                    h.setContentsMargins(0, 0, 0, 0)
-                    h.addStretch(1)
-                    h.addWidget(sw)
-                    h.addStretch(1)     # 居中：与上下行的输入框同列宽
-                    grid.addWidget(box, r, i + 1)
-                continue
-
-            for i, lv in enumerate(self._levels):
-                e = LineEdit(self.widget)
-                e.setObjectName("presetCell")
-                e.setFixedHeight(FORM_CTRL_H)
-                e.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-                # 校验器只拦「形状」（负号、字母），语义范围留给保存时统一报错，
-                # 免得用户想输 0.85 时被中途吞掉按键
-                if kind == "int":
-                    e.setValidator(QIntValidator(0, 1000000, e))
-                else:
-                    dv = QDoubleValidator(0.0, 100.0, 6, e)
-                    dv.setNotation(QDoubleValidator.StandardNotation)
-                    e.setValidator(dv)
-                if allow_blank:
-                    # 「留空」的提示放在输入框内：正对着需要留空的那一格，
-                    # 比塞进标签（会被裁）或只写在上方说明里都更好找
-                    e.setPlaceholderText("留空＝不判")
-                e.setText("")
-                self._cells[(key, lv)] = e
-                grid.addWidget(e, r, i + 1)
-
-        # 初值统一走 _fill：它会把 None 渲染成空文本（「粗略」档的 FWHM 上限
-        # 就是 None＝关闭上限），不必在每个分支里各写一遍空值判断
-        self._fill(eff)
-
-        # 错误提示：原生 QLabel + QSS（Fluent 的 Label 颜色会被全局样式表夺走）
-        self.lb_err = QLabel("", self.widget)
-        self.lb_err.setObjectName("presetErr")
-        self.lb_err.setFixedHeight(M.GAP_XL)     # 常驻占位，出错时卡片高度不跳
-        self.lb_err.setStyleSheet("color:%s;background:transparent;" % ERR_COLOR)
-        v.addWidget(self.lb_err)
-
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(M.GAP_SM)
-        b_reset = PBtn("恢复默认", parent=self.widget)
-        b_reset.setObjectName("btnPresetReset")
-        b_reset.setFixedHeight(M.CTRL_H)
-        b_reset.setToolTip("把三档全部填回内置默认值（还需点「保存」才写入）")
-        b_reset.clicked.connect(self._restore)
-        b_cancel = PBtn("取消", parent=self.widget)
-        b_cancel.setFixedHeight(M.CTRL_H)
-        b_cancel.clicked.connect(self.reject)
-        b_ok = PBtn("保存", _icon("ACCEPT"), primary=True, parent=self.widget)
-        b_ok.setObjectName("btnPresetSave")
-        b_ok.setFixedHeight(M.CTRL_H)
-        b_ok.setToolTip("校验通过后写入配置，所有项目共用")
-        b_ok.clicked.connect(self._save)
-        row.addWidget(b_reset)
-        row.addStretch(1)
-        row.addWidget(b_cancel)
-        row.addWidget(b_ok)
-        v.addLayout(row)
-        self.setClosableOnMaskClicked(True)
-
-    # ---------------- 动作 ---------------- #
-    def _fill(self, data):
-        """把一份 {level: {key: value}} 写进所有格子（None → 空文本）。"""
-        for (key, lv), e in self._cells.items():
-            kind = self._SPEC_BY_KEY[key][2]
-            val = (data.get(lv) or {}).get(key)
-            e.setText("" if val is None else self._fmt(val, kind))
-        for (key, lv), sw in self._switches.items():
-            sw.setChecked(bool((data.get(lv) or {}).get(key, True)))
-        # 开关状态可能随填充变了（内置「粗略」档的「拉线检出」默认就是关的），
-        # 显隐必须跟着走——_restore() 也走这条路
-        for lv in self._levels:
-            self._sync_elong(lv)
-
-    def _sync_elong(self, lv):
-        """按「拉线检出」开关显隐**该档**的三个拉线参数格（v3.0.36）。
-
-        隐藏的是格子而不是整行：行在栅格里的位置保留，所以三档的列宽、行距
-        都不跳，另外两档的值照常可见可比。格内文本不动——再打开开关还在。
-        """
-        sw = self._switches.get(("elong", lv))
-        if sw is None:
-            return
-        on = bool(sw.isChecked())
-        for key in pm.ELONG_KEYS:
-            e = self._cells.get((key, lv))
-            if e is not None:
-                e.setVisible(on)
-
-    def _restore(self):
-        """恢复默认：只改格子里的值，不落盘（仍需点保存）。"""
-        self._fill(pm.SCREEN_PRESETS_DEFAULT)
-        self.lb_err.setText("已填回内置默认值，点「保存」后生效")
-
-    def _collect(self):
-        """读出并校验全部 36 格。返回 (data, "") 或 (None, 错误文案)。
-
-        12 项参数 × 3 档：其中 2 项是开关（6 个），10 项数值（30 个输入框）。
-        """
-        out = {}
-        for lv in self._levels:
-            name_lv = pm.SCREEN_LEVELS[lv]
-            one = {}
-            for key, name, kind, allow_blank in pm.SCREEN_PARAM_SPECS:
-                if kind == "bool":
-                    one[key] = bool(self._switches[(key, lv)].isChecked())
-                    continue
-                e = self._cells[(key, lv)]
-                txt = e.text().strip()
-                # 用 isHidden() 而不是 isVisible()：前者只认「被显式隐藏」，
-                # 不受父窗口是否显示影响；用后者会在弹框还没 show 时把全部格子
-                # 误判成隐藏（离屏自检就是这么红的）。
-                if e.isHidden():
-                    # 该档「拉线检出」已关闭 → 格子不显示、也不参与报错。
-                    # 合法值仍原样保留（再打开开关时还在）；空值 / 非法值直接
-                    # 忽略，回退内置默认——不能因为「看不见」就报必填错误。
-                    if txt:
-                        try:
-                            v = int(txt) if kind == "int" else float(txt)
-                        except ValueError:
-                            v = None
-                        lo, hi = pm.SCREEN_PARAM_RANGES[key]
-                        if v is not None and lo <= v <= hi:
-                            one[key] = v
-                    continue
-                if not txt:
-                    if allow_blank:
-                        one[key] = None
-                        continue
-                    return None, "「%s」档的「%s」不能留空" % (name_lv, name)
-                if kind == "int":
-                    try:
-                        one[key] = int(txt)
-                    except ValueError:
-                        return None, "「%s」档的「%s」必须是整数，当前填的是 %s" \
-                            % (name_lv, name, txt)
-                else:
-                    try:
-                        one[key] = float(txt)
-                    except ValueError:
-                        return None, "「%s」档的「%s」必须是数字，当前填的是 %s" \
-                            % (name_lv, name, txt)
-                lo, hi = pm.SCREEN_PARAM_RANGES[key]
-                if not (lo <= one[key] <= hi):
-                    return None, "「%s」档的「%s」超出范围：应在 %s ~ %s 之间" \
-                        % (name_lv, name, self._fmt(lo, kind), self._fmt(hi, kind))
-            # 交叉校验：下限不能超过上限（上限留空＝不判上限，跳过）
-            if one.get("fwhm_max") is not None and one["fwhm_min"] > one["fwhm_max"]:
-                return None, "「%s」档的 FWHM 下限 %s 不能大于上限 %s" \
-                    % (name_lv, self._fmt(one["fwhm_min"], "float"),
-                       self._fmt(one["fwhm_max"], "float"))
-            out[lv] = one
-        return out, ""
-
-    def _save(self):
-        data, err = self._collect()
-        if data is None:
-            self.lb_err.setText(err)
-            return
-        if not pm.save_screen_presets(data):
-            self.lb_err.setText("写入配置失败——配置目录不可写？")
-            return
-        self.accept()
-
-
 class ProjectDetailView(QWidget):
     """单个项目的详细配置（v3.0.30 结构重构：三卡合并入处理卡）。
 
@@ -3732,7 +3440,11 @@ class ProjectDetailView(QWidget):
         return "balanced"
 
     def _screen_tip(self):
-        """「筛选参数」下拉框 tooltip：说明 + 当前档位**生效值**一行摘要。"""
+        """「筛选参数」下拉框 tooltip：说明 + 当前档位**关键阈值**一行摘要。
+
+        v3.0.76：三档参数从 12 项扩到引擎全集（26 项），再逐项罗列会撑成一大片
+        tooltip；这里只挑最能说明「这一档有多严」的四项，逐项调整指到全局设置页。
+        """
         base = ("识别引擎坏帧剔除强度：严格只留最干净帧，"
                 "粗略尽量多留帧、容忍瑕疵")
         try:
@@ -3741,50 +3453,24 @@ class ProjectDetailView(QWidget):
             return base
         eff = pm.screen_params(lv)
         mark = "（已自定义）" if pm.screen_presets().get(lv) else ""
-        vals = "，".join(
-            "%s %s" % (s[1].split("（")[0],
-                       "关闭" if eff.get(s[0]) is None else
-                       ("开" if eff.get(s[0]) is True else
-                        ("关" if eff.get(s[0]) is False else eff.get(s[0]))))
-            for s in pm.SCREEN_PARAM_SPECS)
-        return "%s\n当前「%s」档%s：%s" % (base, pm.SCREEN_LEVELS[lv], mark, vals)
 
-    def _gear_btn(self):
-        """灰色齿轮入口：点开「三档筛选参数」自定义悬浮卡片。
+        def _v(key):
+            v = eff.get(key)
+            if v is None:
+                return "不判"
+            if v is True:
+                return "开"
+            if v is False:
+                return "关"
+            return v
 
-        图标取**固定的次级灰**（#9a9a9a，与页头设备名同色）——不是按主题自动
-        取色的 FluentIconBase，而是已着色的 QIcon，这样 hover / 主题切换都不会
-        又把它染回主色（qfluentwidgets 的按钮会在主题变化时重设图标）。
-        """
-        b = TTBtn(FluentIcon.SETTING.icon(color=QColor(HINT_COLOR)), parent=self)
-        b.setObjectName("formIconBtn")     # 与选目录图标按钮同款，自检可定位
-        b.setFixedSize(FORM_ICON_W, FORM_CTRL_H)
-        b.setToolTip(self._gear_tip())
-        return b
-
-    def _gear_tip(self):
-        """齿轮 tooltip：哪些档位被改过（一眼看出「这项目跑的不是内置值」）。"""
-        base = "自定义三档筛选参数（严格 / 适中 / 粗略）"
-        try:
-            custom = pm.screen_presets()
-        except Exception:
-            custom = {}
-        if not custom:
-            return base + "\n当前三档全部使用内置默认值"
-        names = "、".join(pm.SCREEN_LEVELS[lv] for lv in pm.SCREEN_LEVELS
-                          if lv in custom)
-        return "%s\n已自定义的档位：%s（改动对所有项目生效）" % (base, names)
-
-    def _pop_screen_presets(self, btn=None):
-        """弹「筛选参数 · 档位自定义」悬浮卡片；保存后刷新两处 tooltip。"""
-        dlg = ScreenPresetDialog(self.window())
-        if dlg.exec() == QDialog.Accepted:
-            if btn is not None:
-                btn.setToolTip(self._gear_tip())
-            try:
-                self._w["screen"].setToolTip(self._screen_tip())
-            except Exception:
-                pass
+        brief = "最少星点 %s，FWHM %s~%s，过曝占比 %s，天光 %s" % (
+            _v("min_stars"), _v("fwhm_min"), _v("fwhm_max"),
+            _v("max_sat_ratio"), _v("max_sky_bg"))
+        return ("%s\n当前「%s」档%s：%s\n（共 %d 项参数，逐项调整见顶部"
+                "「④ 全局设置」）"
+                % (base, pm.SCREEN_LEVELS[lv], mark, brief,
+                   len(pm.SCREEN_PARAM_SPECS)))
 
     def _set_elided(self, label, text, width=290):
         """单行小字：超宽用省略号，全文进 tooltip（省高度）。"""
@@ -3886,8 +3572,6 @@ class ProjectDetailView(QWidget):
         self._tip(screen, self._screen_tip())
         screen.currentIndexChanged.connect(
             lambda *_: screen.setToolTip(self._screen_tip()))
-        b_gear = self._gear_btn()
-        b_gear.clicked.connect(lambda: self._pop_screen_presets(b_gear))
         astr = self._combo("align_strategy", list(pm.ALIGN_STRGY_VALUES.values()),
                            pm.ALIGN_STRGY_VALUES["chain"])
         self._tip(astr, "链式：结果稳定、与历史一致；并行：更快，大位移时风险略高")
@@ -3898,7 +3582,7 @@ class ProjectDetailView(QWidget):
                       "（1=保留全体帧并集）。整数，非百分比")
         sn = self._switch("sky_norm", True)
         self._tip(sn, "多夜次 / 混滤镜堆栈时消除亮度台阶，默认开启")
-        fg.row([("筛选参数", _BtnRow(self, screen, [b_gear]), 1),
+        fg.row([("筛选参数", screen, 1),
                 ("叠加方式", self._combo("stack", list(pm.STACK_VALUES.values()),
                                          pm.STACK_VALUES["kappa"]), 1)])
         fg.row([("对齐模式", self._combo("align", list(pm.ALIGN_VALUES.values()),

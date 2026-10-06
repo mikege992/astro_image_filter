@@ -29,7 +29,10 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
-TARGETS = ["project_lib_qt.py", "astro_filter_gui_qt.py", "stack_page_qt.py"]
+# v3.0.76：加入 settings_page_qt.py（新增的全局设置页）——它是第四个界面模块，
+# 同一套「唯一入口」约定照样管它。
+TARGETS = ["project_lib_qt.py", "astro_filter_gui_qt.py", "stack_page_qt.py",
+           "settings_page_qt.py"]
 
 R = []
 

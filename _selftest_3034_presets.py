@@ -5,7 +5,8 @@
 `project_model.SCREEN_PRESETS` 里的**硬编码常量**，界面上没有任何入口能看到或
 修改。v3.0.34 把它改成「内置默认 + 用户自定义」：处理卡下拉框右侧加一个灰色
 齿轮，点开弹出一张卡片，三档并排成三列可改可存，落盘到
-`config_dir()/screen_presets.json`。
+`config_dir()/screen_presets.json`。（v3.0.76 起入口搬到顶部「④ 全局设置」页，
+项目详情里只留「选哪一档」的下拉框；参数表也从 12 项扩到引擎全集 26 项。）
 
 本护栏七节，越往下越接近真相：
   1. 数据层：内置默认 / 参数表 / 未自定义时等于内置；
@@ -14,9 +15,9 @@
   4. 交叉校验：fwhm_min > fwhm_max 时丢弃该档 fwhm_max 覆盖；
   5. 端到端：filter_params_for_project 真的读到自定义值（**这条最关键**——
      参数能改但引擎读不到＝白改）；v3.0.36 起含拉线三项透传；
-  6. 弹框结构：4 列（参数名 + 三档）× 12 行 = 30 输入框 + 6 开关；
-     含「拉线检出」开关关闭后该档三格隐藏、且旧值不丢；
-  7. 入口与像素：齿轮在处理卡里、紧跟下拉框、28×28、图标是次级灰 #9a9a9a。
+  6. 全局设置页的三档卡结构：4 列（参数名 + 三档）× 26 行 = 60 输入框 + 18 开关；
+     所有格子一律可见（v3.0.76 起不再「关掉开关就藏起来」）；
+  7. 入口：项目详情里**只剩**选档下拉框（齿轮已迁走），tooltip 指向全局设置页。
 
 离屏运行：QT_QPA_PLATFORM=offscreen。
 """
@@ -33,7 +34,8 @@ os.environ["ASTRO_FILTER_CONFIG_DIR"] = tempfile.mkdtemp(prefix="aif_st3034_")
 from PySide6.QtCore import Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
 from PySide6.QtWidgets import QApplication, QDialog, QWidget  # noqa: E402
-from qfluentwidgets import LineEdit, SwitchButton, ToolButton  # noqa: E402
+from qfluentwidgets import (LineEdit, SwitchButton, ToolButton,  # noqa: E402
+                            StrongBodyLabel, BodyLabel)
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import project_lib_qt as pl   # noqa: E402
@@ -84,8 +86,21 @@ def main():
     print("== 1. 内置默认 / 参数表 ==")
     chk("内置快照与 SCREEN_PRESETS 同源",
         pm.SCREEN_PRESETS_DEFAULT == pm.SCREEN_PRESETS)
-    chk("参数表 12 项", len(pm.SCREEN_PARAM_SPECS) == 12,
+    chk("参数表 26 项（v3.0.76 扩到引擎全集）",
+        len(pm.SCREEN_PARAM_SPECS) == 26,
         "实测 %d" % len(pm.SCREEN_PARAM_SPECS))
+    chk("分组键集合 == 参数表键集合（单一出处）",
+        set(k for _g, _ks in pm.SCREEN_PARAM_GROUPS for k in _ks)
+        == set(s[0] for s in pm.SCREEN_PARAM_SPECS))
+    _base = pm.base_filter_params()
+    chk("新增项内置默认 == 引擎基准值（扩表本身不改任何档位的行为）",
+        all(pm.SCREEN_PRESETS_DEFAULT[lv][k] == _base[k]
+            for lv in pm.SCREEN_LEVELS
+            for k in ("star_percentile", "min_star_area", "max_star_area",
+                      "trail_pix_sigma", "trail_min_line_frac", "trail_sig_mean",
+                      "trail_downsample", "trail_votes", "trail_max_gap",
+                      "max_sky_bg", "enable_min_stars", "enable_fwhm_min",
+                      "enable_sat", "enable_sky")))
     keys = [s[0] for s in pm.SCREEN_PARAM_SPECS]
     chk("参数表键名与内置默认逐项对应",
         all(set(pm.SCREEN_PRESETS_DEFAULT[lv]) == set(keys)
@@ -238,127 +253,98 @@ def main():
         pm.filter_params_for_project({"screen": "balanced"})["min_stars"] == 50)
     pm.reset_screen_presets()
 
-    # ================= 6. 弹框结构 ================= #
-    print("== 6. 悬浮弹框结构 ==")
+    # ================= 6. 全局设置页 · 三档参数卡 ================= #
+    print("== 6. 全局设置页 · 三档参数卡 ==")
+    import settings_page_qt as spg
     eff = pm.screen_presets_effective()
     eff["strict"]["min_stars"] = 71
     assert pm.save_screen_presets(eff)
-    # MaskDialogBase 的 __init__ 会用 parent 的尺寸铺遮罩，parent 不能为 None
     host = QWidget()
     host.resize(1600, 940)
-    dlg = pl.ScreenPresetDialog(host)
-    chk("卡片宽 == CARD_W(780)", dlg.widget.width() == pl.ScreenPresetDialog.CARD_W,
-        "实测 %d" % dlg.widget.width())
-    chk("卡片强制居中（否则定宽卡片会贴左）",
-        bool(dlg._hBoxLayout.itemAt(0).alignment() & Qt.AlignHCenter),
-        "对齐标志 %r" % int(dlg._hBoxLayout.itemAt(0).alignment()))
-    cells = dlg.findChildren(LineEdit, "presetCell")
-    chk("输入框 30 个（10 数值项 × 3 档）", len(cells) == 30, "实测 %d" % len(cells))
-    sws = dlg.findChildren(SwitchButton)
-    chk("开关 6 个（拉线检出 + 轨迹检出，各 × 3 档）", len(sws) == 6,
-        "实测 %d" % len(sws))
-    heads = [lb.text() for lb in dlg.findChildren(pl.StrongBodyLabel, "presetLevelHead")]
+    page = spg.GlobalSettingsPage(host)
+    card = page.preset_card
+    cells = card.findChildren(LineEdit, "presetCell")
+    chk("输入框 60 个（20 数值项 × 3 档）", len(cells) == 60, "实测 %d" % len(cells))
+    sws = card.findChildren(SwitchButton)
+    chk("开关 18 个（6 个判据开关 × 3 档）", len(sws) == 18, "实测 %d" % len(sws))
+    heads = [lb.text() for lb in card.findChildren(StrongBodyLabel, "presetLevelHead")]
     chk("列头是严格 / 适中 / 粗略三档",
         heads == ["严格", "适中", "粗略"], "实测 %r" % heads)
     chk("打开时载入当前生效值（strict.min_stars=71）",
-        dlg._cells[("min_stars", "strict")].text() == "71",
-        "实测 %r" % dlg._cells[("min_stars", "strict")].text())
+        card._cells[("min_stars", "strict")].text() == "71",
+        "实测 %r" % card._cells[("min_stars", "strict")].text())
     chk("「粗略」档 FWHM 上限留空（＝关闭上限）",
-        dlg._cells[("fwhm_max", "coarse")].text() == "",
-        "实测 %r" % dlg._cells[("fwhm_max", "coarse")].text())
+        card._cells[("fwhm_max", "coarse")].text() == "",
+        "实测 %r" % card._cells[("fwhm_max", "coarse")].text())
     chk("浮点项保留小数形态（6.0 不显示成 6）",
-        dlg._cells[("star_sigma", "strict")].text() == "6.0",
-        "实测 %r" % dlg._cells[("star_sigma", "strict")].text())
+        card._cells[("star_sigma", "strict")].text() == "6.0",
+        "实测 %r" % card._cells[("star_sigma", "strict")].text())
+
+    # v3.0.76：三档扩到引擎全集，「所有参数都罗列出来」——新增项也必须有格子
+    new_num = ("star_percentile", "min_star_area", "max_star_area",
+               "trail_pix_sigma", "trail_min_line_frac", "trail_sig_mean",
+               "trail_downsample", "trail_votes", "trail_max_gap", "max_sky_bg")
+    new_sw = ("enable_min_stars", "enable_fwhm_min", "enable_sat", "enable_sky")
+    chk("新增的 10 个数值项都有输入格",
+        all((k, lv) in card._cells for k in new_num for lv in pm.SCREEN_LEVELS))
+    chk("新增的 4 个判据开关都有开关格",
+        all((k, lv) in card._switches for k in new_sw for lv in pm.SCREEN_LEVELS))
+    chk("所有格子一律可见（不再「关掉开关就藏起来」）",
+        not any(e.isHidden() for e in card._cells.values()),
+        "被隐藏 %r" % [k for k, e in card._cells.items() if e.isHidden()])
 
     # 标签不许被裁：定宽 + 右对齐的 QLabel 一旦装不下，会从**左侧**切掉字
-    # （真机 8× 特写下「FWHM 上限 (px)（可留空）」变成了「M 上限 (px)（可留空）」）。
-    # 这里按字体实际宽度逐项核对，换字体 / 改措辞都能拦住。
     names = [s[1] for s in pm.SCREEN_PARAM_SPECS]
-    lbls = [b for b in dlg.findChildren(pl.BodyLabel)
-            if b.width() == pl.ScreenPresetDialog.LABEL_W and b.text() in names]
+    lbls = [b for b in card.findChildren(BodyLabel)
+            if b.width() == spg.ScreenPresetCard.LABEL_W and b.text() in names]
     chk("参数名标签全部找齐（%d 个）" % len(names), len(lbls) == len(names),
         "实测 %d" % len(lbls))
     clipped = [(b.text(), b.fontMetrics().horizontalAdvance(b.text()))
                for b in lbls
                if b.fontMetrics().horizontalAdvance(b.text())
-               > pl.ScreenPresetDialog.LABEL_W]
+               > spg.ScreenPresetCard.LABEL_W]
     chk("参数名标签都不超出 LABEL_W(%d)（超出会被裁掉左侧字符）"
-        % pl.ScreenPresetDialog.LABEL_W, not clipped,
-        "超宽 %r" % clipped)
+        % spg.ScreenPresetCard.LABEL_W, not clipped, "超宽 %r" % clipped)
     chk("可留空项的输入框带「留空」提示",
-        "留空" in dlg._cells[("fwhm_max", "coarse")].placeholderText()
-        and "留空" in dlg._cells[("max_elongated_ratio", "coarse")].placeholderText(),
-        "实测 %r / %r" % (dlg._cells[("fwhm_max", "coarse")].placeholderText(),
-                          dlg._cells[("max_elongated_ratio", "coarse")].placeholderText()))
+        "留空" in card._cells[("fwhm_max", "coarse")].placeholderText()
+        and "留空" in card._cells[("max_elongated_ratio", "coarse")].placeholderText(),
+        "实测 %r / %r" % (card._cells[("fwhm_max", "coarse")].placeholderText(),
+                          card._cells[("max_elongated_ratio", "coarse")].placeholderText()))
+    chk("必填项的输入框没有「留空」提示",
+        not card._cells[("min_stars", "strict")].placeholderText())
 
-    # ---- v3.0.36：「拉线检出」总开关的显隐联动 ---- #
-    chk("拉线三项 × 三档的格子都建出来了",
-        all((k, lv) in dlg._cells
-            for k in pm.ELONG_KEYS for lv in pm.SCREEN_LEVELS))
-    chk("粗略档拉线开关初始为关（内置默认就是关）",
-        dlg._switches[("elong", "coarse")].isChecked() is False)
-    # 注意用 isHidden()（只认「被显式隐藏」）而不是 isVisible()：离屏环境下弹框
-    # 没真 show，isVisible() 恒为 False，会把所有格子都误判成隐藏
-    chk("粗略档三个拉线参数格被隐藏",
-        all(dlg._cells[(k, "coarse")].isHidden() for k in pm.ELONG_KEYS),
-        "实测 %r" % {k: dlg._cells[(k, "coarse")].isHidden()
-                     for k in pm.ELONG_KEYS})
-    chk("严格 / 适中档三个拉线参数格没被隐藏",
-        all(not dlg._cells[(k, lv)].isHidden()
-            for k in pm.ELONG_KEYS for lv in ("strict", "balanced")))
-    chk("隐藏只是不可见，格内旧值仍在（再打开不丢）",
-        dlg._cells[("elongated_ratio", "coarse")].text() == "2.8"
-        and dlg._cells[("small_elongated_ratio", "coarse")].text() == "2.0",
-        "实测 %r / %r" % (dlg._cells[("elongated_ratio", "coarse")].text(),
-                          dlg._cells[("small_elongated_ratio", "coarse")].text()))
-    # 隐藏的格子不能触发必填报错（否则关了开关就保存不了）
-    _d, _e = dlg._collect()
-    chk("拉线开关关闭时，隐藏格不报必填错误",
-        _d is not None, "实测 %r" % _e)
-    # 打开开关 → 三格恢复、值还在
-    dlg._switches[("elong", "coarse")].setChecked(True)
-    chk("打开粗略档拉线开关 → 三格恢复显示",
-        all(not dlg._cells[(k, "coarse")].isHidden() for k in pm.ELONG_KEYS))
-    chk("恢复显示后旧值没被清掉",
-        dlg._cells[("max_elongated_ratio", "coarse")].text() == "0.12",
-        "实测 %r" % dlg._cells[("max_elongated_ratio", "coarse")].text())
-    dlg._switches[("elong", "coarse")].setChecked(False)
-
-    # 校验：必填留空 / 交叉越界 —— 都不许关框
-    dlg._cells[("fwhm_min", "balanced")].setText("")
-    data, err = dlg._collect()
+    # 校验：必填留空 / 交叉越界 / 超范围 —— 三种都不许写进配置
+    card._cells[("fwhm_min", "balanced")].setText("")
+    data, err = card._collect()
     chk("必填项留空 → 报错且点名档位+参数",
         data is None and "不能留空" in err and "适中" in err and "FWHM 下限" in err,
         "实测 %r" % err)
-    dlg._cells[("fwhm_min", "balanced")].setText("1.2")
-    dlg._cells[("fwhm_min", "strict")].setText("9.0")
-    data, err = dlg._collect()
+    card._cells[("fwhm_min", "balanced")].setText("1.2")
+    card._cells[("fwhm_min", "strict")].setText("9.0")
+    data, err = card._collect()
     chk("下限 > 上限 → 报错", data is None and "不能大于上限" in err, "实测 %r" % err)
-    dlg._cells[("fwhm_min", "strict")].setText("1.8")
-    dlg._cells[("sat_level", "strict")].setText("99")
-    data, err = dlg._collect()
-    chk("超出范围 → 报错且带区间", data is None and "超出范围" in err, "实测 %r" % err)
-    dlg._cells[("sat_level", "strict")].setText("0.9")
+    card._cells[("fwhm_min", "strict")].setText("1.8")
+    card._cells[("max_sky_bg", "strict")].setText("99")   # 新项共用同一套区间
+    data, err = card._collect()
+    chk("新项（背景天光上限）超出范围 → 报错且带区间",
+        data is None and "超出范围" in err, "实测 %r" % err)
+    card._cells[("max_sky_bg", "strict")].setText("0.3")
 
     # 恢复默认：只改格子、不落盘
-    dlg._restore()
+    card._restore()
     chk("恢复默认把格子填回内置默认",
-        dlg._cells[("min_stars", "strict")].text() == "80",
-        "实测 %r" % dlg._cells[("min_stars", "strict")].text())
+        card._cells[("min_stars", "strict")].text() == "80",
+        "实测 %r" % card._cells[("min_stars", "strict")].text())
     chk("恢复默认**不落盘**（仍需点保存）",
         pm.screen_params("strict")["min_stars"] == 71,
         "实测 %r" % pm.screen_params("strict")["min_stars"])
 
-    # 保存：落盘 + 关框
-    dlg._cells[("min_stars", "strict")].setText("55")
-    dlg._cells[("fwhm_max", "coarse")].setText("")          # 留空 = 关闭上限
-    dlg._save()
-    # MaskDialogBase.done() 是**带动画的**：它先起一个 100ms 的淡出，动画 finished
-    # 才回调 _onDone() → QDialog.done()。所以 result() 不是立刻置位。
-    # 生产路径 `exec()` 会阻塞到那一刻，写法没毛病；测试必须等动画走完。
-    QTest.qWait(300)
-    chk("保存后关框（Accepted）", dlg.result() == QDialog.Accepted,
-        "实测 %r（动画未走完？）" % dlg.result())
+    # 保存：落盘；页面不关框，改在页内给提示
+    card._cells[("min_stars", "strict")].setText("55")
+    card._cells[("fwhm_max", "coarse")].setText("")          # 留空 = 关闭上限
+    card._save()
+    chk("保存后页内提示成功", "已保存" in card.lb_err.text(),
+        "实测 %r" % card.lb_err.text())
     chk("保存后落盘生效", pm.screen_params("strict")["min_stars"] == 55,
         "实测 %r" % pm.screen_params("strict")["min_stars"])
     chk("留空的 FWHM 上限存成 None（＝关闭）",
@@ -366,46 +352,28 @@ def main():
         "实测 %r" % pm.screen_params("coarse")["fwhm_max"])
     pm.reset_screen_presets()
 
-    # ================= 7. 入口：齿轮紧跟下拉框 ================= #
-    print("== 7. 入口位置与图标 ==")
-    page = pl.ProjectDetailView(None)
-    page.load_project(pm.default_project("齿轮"))
-    page.resize(1600, 940)
-    page.show()
+    # ================= 7. 入口：处理卡只剩「选档位」 ================= #
+    print("== 7. 项目详情里只留「选档位」 ==")
+    detail = pl.ProjectDetailView(None)
+    detail.load_project(pm.default_project("入口"))
+    detail.resize(1600, 940)
+    detail.show()
     for _ in range(6):
         app.processEvents()
-    gears = [b for b in page.findChildren(ToolButton, "formIconBtn")
-             if "自定义三档" in (b.toolTip() or "")]
-    chk("处理卡里找得到齿轮入口", len(gears) == 1, "实测 %d 个" % len(gears))
-    if gears:
-        g = gears[0]
-        chk("齿轮 28×28（与其它行内图标按钮同规格）",
-            g.width() == pl.FORM_ICON_W and g.height() == pl.FORM_CTRL_H,
-            "实测 %d x %d" % (g.width(), g.height()))
-        chk("齿轮是 23 号预设图标按钮家族的成员（objectName 一致）",
-            g.objectName() == "formIconBtn", "实测 %r" % g.objectName())
-        # 「放在下拉框后面」的结构断言：齿轮与下拉框同在一个 _BtnRow 里，
-        # 且齿轮在右、下拉框在左
-        row = g.parent()
-        chk("齿轮与筛选参数下拉框同在一个 _BtnRow 内",
-            isinstance(row, pl._BtnRow) and row.field is page._w["screen"],
-            "父级 %r" % type(row).__name__)
-        chk("齿轮在下拉框右侧（『放在下拉框后面』）",
-            g.x() > row.field.x(), "齿轮 x=%d 下拉框 x=%d" % (g.x(), row.field.x()))
-        chk("齿轮右缘 = 组合体右缘（守住列右缘）",
-            abs((g.x() + g.width()) - row.width()) <= 1,
-            "齿轮右缘 %d  组合体宽 %d" % (g.x() + g.width(), row.width()))
-        chk("齿轮图标已挂上（不是空图标/文字按钮）",
-            not g.icon().isNull(), "icon.isNull() 为真")
-        top = _icon_dominant_color(g.icon())
-        chk("齿轮图标是次级灰 #9a9a9a",
-            top is not None and top[0] == (154, 154, 154) and top[1] > 30,
-            "实测主色 %r（占比 %s 像素）" % (top[0] if top else None,
-                                            top[1] if top else "-"))
-        chk("齿轮 tooltip 说明用途", "筛选参数" in g.toolTip(), "实测 %r" % g.toolTip())
-    chk("下拉框 tooltip 带当前档位生效值摘要",
-        "当前「适中」档" in (page._w["screen"].toolTip() or ""),
-        "实测 %r" % (page._w["screen"].toolTip() or "")[:60])
+    gear_like = [b for b in detail.findChildren(ToolButton, "formIconBtn")
+                 if "筛选参数" in (b.toolTip() or "")]
+    chk("处理卡里不再有筛选参数齿轮入口（v3.0.76 已迁到全局设置页）",
+        len(gear_like) == 0, "实测 %d 个" % len(gear_like))
+    tip = detail._w["screen"].toolTip() or ""
+    chk("下拉框仍能选三档", detail._w["screen"].count() == 3,
+        "实测 %d" % detail._w["screen"].count())
+    chk("下拉框 tooltip 仍带当前档位摘要", "当前「适中」档" in tip,
+        "实测 %r" % tip[:80])
+    chk("下拉框 tooltip 指向全局设置页", "全局设置" in tip, "实测 %r" % tip[:160])
+
+    # 主程序里真的挂上了第四页
+    import astro_filter_gui_qt as gq
+    chk("主程序导入得到全局设置页模块", gq.settings_page_qt is not None)
 
     print()
     print("3034 presets: %d/%d" % (_ok, _all))

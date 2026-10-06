@@ -1,0 +1,340 @@
+# -*- coding: utf-8 -*-
+"""AstroImageFilter · 「全局设置」页（v3.0.76）
+
+为什么有这一页
+--------------
+「筛选参数三档预设」原先长在「① 项目库 → 项目详情 → 处理卡」的齿轮里，但那份配置
+**本来就不分项目**——它落在 `config_dir()/screen_presets.json`，所有项目共用一套。
+入口挂在某个项目里，语义与位置对不上（用户：「我想把这个入口调整为全局」）。
+v3.0.76 起搬到顶部导航的「④ 全局设置」，项目详情里只留「选哪一档」的下拉框
+（选档是按项目定的，不能一起搬走）。
+
+本页内容
+--------
+· 「筛选参数 · 三档预设」卡：严格 / 适中 / 粗略三档并排，**引擎全部判据参数**
+  （20 项数值 + 6 个判据开关），逐档可改，保存后立即生效。
+
+组织方式
+--------
+参数名、分组、顺序、类型、是否允许留空、取值区间**全部取自 project_model**
+（`SCREEN_PARAM_GROUPS` / `SCREEN_PARAM_SPECS` / `SCREEN_PARAM_RANGES`）——界面
+不另抄一份表。以后往数据层加一行参数，本页自动多一行，不必改这里。
+
+刻意**不**做的事
+----------------
+不再「关掉某个判据就把它的参数隐藏起来」：用户的要求是「把所有的参数都罗列出来」，
+藏起来正好相反。开关只表示该判据是否参与好坏判定，值照常可改可看（关掉时留着，
+重新打开即用）。
+
+修订记录：
+  v3.0.76 首次加入：新增 GlobalSettingsPage + ScreenPresetCard（自 project_lib_qt
+          的 ScreenPresetDialog 迁出并扩到引擎全集）。
+"""
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QIntValidator, QDoubleValidator
+from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
+                               QLabel)
+
+from qfluentwidgets import (CardWidget, StrongBodyLabel, BodyLabel, CaptionLabel,
+                            LineEdit, SwitchButton)
+
+import project_model as pm
+from qt_ui_kit import PBtn, Lbl, accent_text_color, make_scroll_area, install_wheel_relay
+import ui_metrics as M
+
+# 与 project_lib_qt 的表单提示色保持一致（次级文字 / 校验错误）
+_HINT = "#9a9a9a"
+_ERR = "#ff7b72"
+
+
+class ScreenPresetCard(CardWidget):
+    """筛选参数三档预设卡：引擎全部判据参数 × 严格 / 适中 / 粗略。
+
+    左起一列参数名，右起三列对应三档；判据开关单独成组，用胶囊开关表示。
+    校验口径与数据层完全一致（同一张 SCREEN_PARAM_SPECS / SCREEN_PARAM_RANGES）。
+    """
+
+    LABEL_W = 200           # 参数名列宽（最长名「轨迹最短长度(对角比)」约 150px）
+    VALUE_COL_MIN_W = 150   # 单档值列最小宽（放得下 0.0005 / 1000000）
+    CARD_MAX_W = 820        # 卡片最大宽：再宽输入框就拉得过长，不好看也不好点
+
+    _SPEC_BY_KEY = dict((s[0], s) for s in pm.SCREEN_PARAM_SPECS)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._levels = list(pm.SCREEN_LEVELS.keys())   # strict / balanced / coarse
+        self._cells = {}      # (key, level) -> LineEdit
+        self._switches = {}   # (key, level) -> SwitchButton
+        self._group_labels = []   # 组标题（主题切换要重上强调色）
+        self.setMaximumWidth(self.CARD_MAX_W)
+        self._build()
+        self.reload()
+
+    # ---------------- 数值格式化 ---------------- #
+    @staticmethod
+    def _fmt(value, kind):
+        """把值转成输入框里的文本：整数不带小数点；小数保留有效位、至少一位。
+
+        6.0 → "6.0"（不是 "6"，看得出是浮点项）/ 0.9 → "0.9" / 0.0005 → "0.0005"。
+        """
+        if kind == "int":
+            return str(int(value))
+        s = ("%.6f" % float(value)).rstrip("0").rstrip(".")
+        return s if "." in s else s + ".0"
+
+    # ---------------- 界面 ---------------- #
+    def _build(self):
+        v = QVBoxLayout(self)
+        v.setContentsMargins(*M.PAD_CARD)
+        v.setSpacing(M.ROW_GAP)
+        v.addWidget(Lbl(StrongBodyLabel, "筛选参数 · 三档预设", self))
+
+        cap = Lbl(CaptionLabel,
+                  "识别引擎的全部坏帧剔除判据，按「严格 / 适中 / 粗略」三档分别取值。"
+                  "项目详情里选哪一档、这里定每档的具体阈值；改完点「保存」立即生效"
+                  "（重新扫描 / 一键执行时按所选档位取值），所有项目共用这一套。"
+                  "「FWHM 上限」「拉线占比上限」留空＝不判该条。", self)
+        cap.setWordWrap(True)
+        cap.setStyleSheet("color:%s;" % _HINT)
+        v.addWidget(cap)
+
+        grid = QGridLayout()
+        grid.setContentsMargins(0, M.TITLE_GAP, 0, 0)
+        grid.setHorizontalSpacing(M.LABEL_GAP)
+        grid.setVerticalSpacing(M.ROW_GAP)
+        grid.setColumnMinimumWidth(0, self.LABEL_W)
+        for i in range(len(self._levels)):
+            grid.setColumnMinimumWidth(i + 1, self.VALUE_COL_MIN_W)
+            grid.setColumnStretch(i + 1, 1)
+        v.addLayout(grid)
+
+        span = len(self._levels) + 1     # 参数名 + 三档
+
+        # 列头：三档档位名（居中）
+        for i, lv in enumerate(self._levels):
+            lb = Lbl(StrongBodyLabel, pm.SCREEN_LEVELS[lv], self)
+            lb.setObjectName("presetLevelHead")
+            lb.setAlignment(Qt.AlignCenter)
+            lb.setFixedHeight(M.GAP_XL)
+            grid.addWidget(lb, 0, i + 1)
+
+        r = 1
+        for gi, (grp, keys) in enumerate(pm.SCREEN_PARAM_GROUPS):
+            # 组标题：横跨整行；非首组上方留 8px 呼吸位（组与组之间属「并列内容」）
+            gh = QLabel(grp, self)
+            gh.setStyleSheet("color:%s;font-weight:600;background:transparent;"
+                             % accent_text_color())
+            self._group_labels.append(gh)
+            box = QWidget(self)
+            bl = QVBoxLayout(box)
+            bl.setContentsMargins(0, 0 if gi == 0 else M.GAP_SM, 0, 0)
+            bl.setSpacing(0)
+            bl.addWidget(gh)
+            grid.addWidget(box, r, 0, 1, span)
+            r += 1
+
+            for key in keys:
+                _key, name, kind, allow_blank = self._SPEC_BY_KEY[key]
+                lb = Lbl(BodyLabel, name, self)
+                lb.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                lb.setFixedSize(self.LABEL_W, M.CTRL_H)
+                grid.addWidget(lb, r, 0)
+
+                if kind == "bool":
+                    for i, lv in enumerate(self._levels):
+                        grid.addWidget(self._mk_switch(key, lv), r, i + 1)
+                else:
+                    for i, lv in enumerate(self._levels):
+                        grid.addWidget(self._mk_cell(key, lv, kind, allow_blank),
+                                       r, i + 1)
+                r += 1
+
+        # 提示行：原生 QLabel + QSS（Fluent 的 Label 颜色会被全局样式表夺走）
+        self.lb_err = QLabel("", self)
+        self.lb_err.setObjectName("presetErr")
+        self.lb_err.setFixedHeight(M.GAP_XL)   # 常驻占位，出错时卡片高度不跳
+        self.lb_err.setWordWrap(True)
+        self.lb_err.setStyleSheet("color:%s;background:transparent;" % _ERR)
+        v.addWidget(self.lb_err)
+
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(M.GAP_SM)
+        b_reset = PBtn("恢复默认", parent=self)
+        b_reset.setObjectName("btnPresetReset")
+        b_reset.setFixedHeight(M.CTRL_H)
+        b_reset.setToolTip("把三档全部填回内置默认值（还需点「保存」才写入）")
+        b_reset.clicked.connect(self._restore)
+        self.b_save = PBtn("保存", primary=True, parent=self)
+        self.b_save.setObjectName("btnPresetSave")
+        self.b_save.setFixedHeight(M.CTRL_H)
+        self.b_save.setToolTip("校验通过后写入配置，所有项目共用")
+        self.b_save.clicked.connect(self._save)
+        row.addWidget(b_reset)
+        row.addStretch(1)
+        row.addWidget(self.b_save)
+        v.addLayout(row)
+
+    def _mk_switch(self, key, lv):
+        """判据开关格：与上下行的输入框同列宽，开关居中。
+
+        三处文本都要清空——qfluentwidgets 的 SwitchButton 默认带 On/Off 文案，
+        不清空会在胶囊里右端裁字（v3.0.32 起的老规矩）。
+        """
+        sw = SwitchButton(self)
+        sw.setText("")
+        sw.setOnText("")
+        sw.setOffText("")
+        sw.setFixedSize(M.SW_W, M.GAP_XL)
+        sw.setToolTip("「%s」档是否启用该项判据" % pm.SCREEN_LEVELS[lv])
+        self._switches[(key, lv)] = sw
+        box = QWidget(self)
+        box.setFixedHeight(M.CTRL_H)
+        h = QHBoxLayout(box)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.addStretch(1)
+        h.addWidget(sw)
+        h.addStretch(1)
+        return box
+
+    def _mk_cell(self, key, lv, kind, allow_blank):
+        """数值格：右对齐输入框。
+
+        校验器只拦「形状」（负号、字母），语义范围留给保存时统一报错——免得用户
+        想输 0.85 时被中途吞掉按键。
+        """
+        e = LineEdit(self)
+        e.setObjectName("presetCell")
+        e.setFixedHeight(M.CTRL_H)
+        e.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        if kind == "int":
+            e.setValidator(QIntValidator(0, 1000000, e))
+        else:
+            dv = QDoubleValidator(0.0, 100.0, 6, e)
+            dv.setNotation(QDoubleValidator.StandardNotation)
+            e.setValidator(dv)
+        if allow_blank:
+            # 「留空」的提示放在输入框内：正对着需要留空的那一格
+            e.setPlaceholderText("留空＝不判")
+        self._cells[(key, lv)] = e
+        return e
+
+    # ---------------- 取值 / 回填 ---------------- #
+    def refresh_theme_colors(self):
+        """主题切换后重上组标题的强调色（与其它页同一入口，由 MainWindow 调用）。"""
+        color = accent_text_color()
+        for lb in self._group_labels:
+            lb.setStyleSheet("color:%s;font-weight:600;background:transparent;"
+                             % color)
+
+    def reload(self):
+        """从配置目录重新读一份生效值填进格子（切页 / 保存后调用）。"""
+        self._fill(pm.screen_presets_effective())
+
+    def _fill(self, data):
+        """把一份 {level: {key: value}} 写进所有格子（None → 空文本）。"""
+        for (key, lv), e in self._cells.items():
+            kind = self._SPEC_BY_KEY[key][2]
+            val = (data.get(lv) or {}).get(key)
+            e.setText("" if val is None else self._fmt(val, kind))
+        for (key, lv), sw in self._switches.items():
+            sw.setChecked(bool((data.get(lv) or {}).get(key, True)))
+
+    def _restore(self):
+        """恢复默认：只改格子里的值，不落盘（仍需点保存）。"""
+        self._fill(pm.SCREEN_PRESETS_DEFAULT)
+        self._say("已填回内置默认值，点「保存」后生效", ok=True)
+
+    def _say(self, text, ok=False):
+        self.lb_err.setStyleSheet("color:%s;background:transparent;"
+                                  % (_HINT if ok else _ERR))
+        self.lb_err.setText(text)
+
+    # ---------------- 校验 / 保存 ---------------- #
+    def _collect(self):
+        """读出并校验全部格子。返回 (data, "") 或 (None, 错误文案)。"""
+        out = {}
+        for lv in self._levels:
+            name_lv = pm.SCREEN_LEVELS[lv]
+            one = {}
+            for key, name, kind, allow_blank in pm.SCREEN_PARAM_SPECS:
+                if kind == "bool":
+                    one[key] = bool(self._switches[(key, lv)].isChecked())
+                    continue
+                txt = self._cells[(key, lv)].text().strip()
+                if not txt:
+                    if allow_blank:
+                        one[key] = None
+                        continue
+                    return None, "「%s」档的「%s」不能留空" % (name_lv, name)
+                if kind == "int":
+                    try:
+                        one[key] = int(txt)
+                    except ValueError:
+                        return None, "「%s」档的「%s」必须是整数，当前填的是 %s" \
+                            % (name_lv, name, txt)
+                else:
+                    try:
+                        one[key] = float(txt)
+                    except ValueError:
+                        return None, "「%s」档的「%s」必须是数字，当前填的是 %s" \
+                            % (name_lv, name, txt)
+                lo, hi = pm.SCREEN_PARAM_RANGES[key]
+                if not (lo <= one[key] <= hi):
+                    return None, "「%s」档的「%s」超出范围：应在 %s ~ %s 之间" \
+                        % (name_lv, name, self._fmt(lo, kind), self._fmt(hi, kind))
+            # 交叉校验：FWHM 下限不能超过上限（上限留空＝不判上限，跳过）
+            if one.get("fwhm_max") is not None \
+                    and one["fwhm_min"] > one["fwhm_max"]:
+                return None, "「%s」档的 FWHM 下限 %s 不能大于上限 %s" \
+                    % (name_lv, self._fmt(one["fwhm_min"], "float"),
+                       self._fmt(one["fwhm_max"], "float"))
+            out[lv] = one
+        return out, ""
+
+    def _save(self):
+        data, err = self._collect()
+        if data is None:
+            self._say(err)
+            return
+        if not pm.save_screen_presets(data):
+            self._say("写入配置失败——配置目录不可写？")
+            return
+        self.reload()          # 按「只存差异」的规则回读一遍，界面与磁盘对齐
+        self._say("已保存，所有项目共用（重新扫描 / 一键执行时生效）", ok=True)
+
+
+class GlobalSettingsPage(QWidget):
+    """全局设置页：与具体项目无关的设置集中在这里。
+
+    目前只有「筛选参数三档预设」一张卡；以后 siril-cli / GraXpert 路径、默认输出
+    目录这类全局项也往这一页放。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(*M.PAD_PAGE)
+        outer.setSpacing(M.FRAME_GAP)
+
+        outer.addWidget(Lbl(StrongBodyLabel, "全局设置", self))
+        sub = Lbl(CaptionLabel, "这里的设置与具体项目无关，所有项目共用。", self)
+        sub.setStyleSheet("color:%s;" % _HINT)
+        outer.addWidget(sub)
+
+        body = QWidget()
+        bl = QVBoxLayout(body)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(M.CARD_GAP)
+        self.preset_card = ScreenPresetCard(body)
+        bl.addWidget(self.preset_card)
+        bl.addStretch(1)
+
+        self.scroll = make_scroll_area(self, body)
+        outer.addWidget(self.scroll, 1)
+        install_wheel_relay(self.scroll)
+
+    def refresh_theme_colors(self):
+        """主题切换后刷新页内自绘颜色（与其它页同一入口，由 MainWindow 调用）。"""
+        self.preset_card.refresh_theme_colors()

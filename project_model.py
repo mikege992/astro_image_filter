@@ -20,6 +20,25 @@ Windows `%APPDATA%\\AstroImageFilter\\projects.json`，
 
 修订记录
 --------
+v3.0.76 2026-10-06  三档筛选参数扩到**引擎全集**（用户：「把所有的参数都罗列出来」）：
+                    ① 三档字典由 12 项扩到 26 项——20 项数值 + 6 个判据开关
+                       （新增 enable_min_stars / enable_fwhm_min / enable_sat /
+                       enable_sky，与既有 elong / trail 合起来对应引擎的 6 条判据）。
+                       新增数值项：背景百分位 / 最小面积 / 最大面积 / 轨迹选点阈值 /
+                       轨迹最短长度 / 轨迹沿线均值 / 轨迹降采样倍数 / 轨迹 Hough 票数 /
+                       轨迹最大断裂 / 背景天光上限。
+                    ② 新增项的内置默认**一律取引擎基准值 base_filter_params() 的值**，
+                       且三档同值 → 扩表本身不改变任何档位现有的判定结果，只是把原先
+                       写死在代码里的旋钮交到用户手里（想分档由用户自己改）。
+                    ③ 新增 SCREEN_PARAM_GROUPS（组名 + 键序），SCREEN_PARAM_SPECS
+                       由它逐组展平而来——单一出处，界面不会再「表里有、界面没画」；
+                       附 module 级 assert 守住两组键集合一致。
+                    ④ filter_params_for_project() 由「逐项点名覆盖」改成**按参数表遍历**：
+                       预设里有什么就覆盖什么。以后往表里加一行，后台执行器自动跟上，
+                       不会再出现「界面能调、引擎收不到」（v3.0.36 就踩过这个坑）。
+                    ⑤ SCREEN_PARAM_RANGES 补齐 10 项新区间。
+                    ⑥ 入口从「项目详情 → 处理卡齿轮」搬到新增的全局设置页（界面层），
+                       本文件只负责取值与透传，一行未动即可生效。
 v3.0.62 2026-10-04  按天区重组成 N 大组（修正 v3.0.61 拆分粒度过细）+ 结果可并入：
   1. **`split_sessions_by_pointing` 改为跨组重组**：v3.0.61 初版只在**每个帧组
      内部**一分为二，用户实测 15 个批次组被切成 29 个小组，追问「不是只有 2 片
@@ -250,34 +269,45 @@ def base_filter_params():
     }
 
 
+# 档位预设键名 → 引擎参数名的映射：只有这两个是老写法（当时界面先有名字、
+# 引擎后加 enable_ 前缀），其余键名与引擎逐字相同。新加参数请直接用引擎名。
+_SCREEN_ALIAS = {"elong": "enable_elong", "trail": "enable_trail"}
+
+# 需要按整数送进引擎的项（预设里可能被写成 6.0 这类浮点文本）
+_SCREEN_INT_KEYS = ("min_stars", "min_star_area", "max_star_area",
+                    "trail_downsample", "trail_votes", "trail_max_gap")
+
+
 def filter_params_for_project(proc):
     """由项目 process 配置生成识别引擎参数（v3.0.24 后台执行器用）。
 
-    以 base_filter_params() 为底，用筛选三档预设（strict/balanced/coarse）
-    覆盖各项阈值；fwhm_max=None 的档位关闭上限判据；
-    trail / elong 两个布尔档位映射 enable_trail / enable_elong。
+    以 base_filter_params() 为底，用筛选三档预设（strict/balanced/coarse）逐项覆盖。
+    v3.0.76：改成**按参数表遍历**——预设里有什么就覆盖什么，不再逐项点名。这样
+    以后往 SCREEN_PARAM_SPECS 里加一行，后台执行器自动跟上，不会出现「界面能调、
+    引擎收不到」；三档扩到引擎全集也是靠这一条落地的。三处特例仍单独处理：
+
+    · fwhm_max = None → 关掉上限判据（老约定，「粗略」档内置默认就是关的）；
+    · max_elongated_ratio 留空 → 引擎里这一条判据没有独立开关（只有 enable_elong），
+      而占比 n_elongated/n_stars 数学上不可能 > 1.0，拿 1.0 当哨兵即可永不触发
+      ——不改引擎、也不与用户手动填 1.0 冲突；
+    · elong / trail → 引擎叫 enable_elong / enable_trail。
     """
     p = base_filter_params()
     preset = screen_params((proc or {}).get("screen", "balanced"))
-    for k in ("min_stars", "fwhm_min", "star_sigma", "sat_level",
-              "max_sat_ratio", "elongated_ratio", "small_elongated_ratio",
-              "trail_sig_frac"):
-        if preset.get(k) is not None:
-            p[k] = preset[k]
-    if preset.get("fwhm_max") is None:
-        p["enable_fwhm_max"] = False
-    else:
-        p["fwhm_max"] = preset["fwhm_max"]
-        p["enable_fwhm_max"] = True
-    # 「拉线占比上限」留空 = 不判占比。引擎里这一条判据没有独立开关（只有
-    # enable_elong），而占比 n_elongated/n_stars 数学上不可能 > 1.0，所以拿
-    # 1.0 当哨兵值即可永不触发——不改引擎、也不与用户手动填 1.0 冲突。
-    p["max_elongated_ratio"] = 1.0 \
-        if preset.get("max_elongated_ratio") is None \
-        else preset["max_elongated_ratio"]
-    p["enable_trail"] = bool(preset.get("trail", True))
-    p["enable_elong"] = bool(preset.get("elong", True))
-    for k in ("min_stars", "min_star_area", "max_star_area"):
+    for k, v in preset.items():
+        if k == "fwhm_max":
+            p["enable_fwhm_max"] = v is not None
+            if v is not None:
+                p["fwhm_max"] = float(v)
+            continue
+        if k == "max_elongated_ratio":
+            p[k] = 1.0 if v is None else float(v)
+            continue
+        name = _SCREEN_ALIAS.get(k, k)
+        if name not in p:            # 表里有、引擎不认的键：跳过，不塞脏键
+            continue
+        p[name] = bool(v) if name.startswith("enable_") else v
+    for k in _SCREEN_INT_KEYS:
         p[k] = int(p[k])
     return p
 
@@ -325,11 +355,15 @@ FILTER_PRESETS = ["L", "R", "G", "B", "Ha", "OIII", "SII", "Hβ", "LRGB",
 # 取值口径与识别引擎逐项一致；fwhm_max=None 表示关闭该上限。
 SCREEN_LEVELS = {"strict": "严格", "balanced": "适中", "coarse": "粗略"}
 
-# v3.0.34：下面这份是**内置默认值**（出厂基准）。用户在详情页齿轮弹框里改过的
-# 值存到 config_dir()/screen_presets.json，只存「与内置默认不同的项」，
-# 由 screen_params() 合并生效——所以内置默认后续可以继续演进，用户没动过的项
-# 会自动跟上，不会被一份全量快照锁死。
-SCREEN_PRESETS = {
+# v3.0.34：下面这份是**内置默认值**（出厂基准）。用户在「全局设置」页改过的值存到
+# config_dir()/screen_presets.json，只存「与内置默认不同的项」，由 screen_params()
+# 合并生效——所以内置默认后续可以继续演进，用户没动过的项会自动跟上，不会被一份
+# 全量快照锁死。
+#
+# v3.0.76：三档从 12 项扩到**引擎全集**（20 项数值 + 6 个判据开关）。新增项的内置
+# 默认一律取「与识别引擎基准值 base_filter_params() 相同的值」→ 扩表本身**不改变**
+# 任何档位现有的判定结果，只是把原先写死在代码里的旋钮交到用户手里。
+_SCREEN_TIER_BASE = {
     "strict":   {"min_stars": 80, "fwhm_min": 1.8, "fwhm_max": 3.5,
                  "star_sigma": 6.0, "sat_level": 0.90, "max_sat_ratio": 0.02,
                  "elong": True, "elongated_ratio": 1.8,
@@ -347,48 +381,109 @@ SCREEN_PRESETS = {
                  "trail": False, "trail_sig_frac": 0.35},
 }
 
+# v3.0.76 新增项：三档同值（＝识别引擎基准值）。想让三档真正拉开差距，由用户在
+# 全局设置页里按档改；内置默认不替用户做这个决定，免得悄悄改变已有项目的筛选结果。
+_SCREEN_EXTRA_COMMON = {
+    "star_percentile": 99.0, "min_star_area": 6, "max_star_area": 2000,
+    "trail_pix_sigma": 2.5, "trail_min_line_frac": 0.35, "trail_sig_mean": 1.2,
+    "trail_downsample": 2, "trail_votes": 100, "trail_max_gap": 60,
+    "max_sky_bg": 0.30,
+    "enable_min_stars": True, "enable_fwhm_min": True,
+    "enable_sat": True, "enable_sky": True,
+}
+
+SCREEN_PRESETS = dict(
+    (lv, dict(base, **_SCREEN_EXTRA_COMMON))
+    for lv, base in _SCREEN_TIER_BASE.items())
+
 # 内置默认的只读快照（「恢复默认」按钮与护栏断言引用它，避免把字面量 80/50/20
 # 散落到测试里——见 _selftest_3034_presets.py）。
 SCREEN_PRESETS_DEFAULT = copy.deepcopy(SCREEN_PRESETS)
 
-# 参数表：顺序 / 中文名（沿用识别页 PARAM_GROUPS 的措辞）/ 类型 / 是否允许留空。
-# 界面与校验**共用这一张表**，不要在弹框里另抄一份。
-#   「允许留空」目前两项：fwhm_max（留空 = 关闭上限判据 → None）、
-#   max_elongated_ratio（留空 = 不判拉线占比）；其余留空一律视为非法、保存时点名报错。
-#   elong 是拉线判据的总开关：关闭后该档三个拉线参数在弹框里隐藏、引擎侧判据整体不生效。
-SCREEN_PARAM_SPECS = (
-    # key                    中文名                    type      allow_blank
-    ("min_stars",            "最少星点数量",           "int",    False),
-    ("fwhm_min",             "FWHM 下限 (px)",         "float",  False),
-    ("fwhm_max",             "FWHM 上限 (px)",         "float",  True),
-    ("star_sigma",           "检出灵敏度 (σ)",         "float",  False),
-    ("sat_level",            "饱和判定线",             "float",  False),
-    ("max_sat_ratio",        "过曝占比上限",           "float",  False),
-    ("elong",                "拉线检出",               "bool",   False),
-    ("elongated_ratio",      "拉线形状比",             "float",  False),
-    ("small_elongated_ratio", "小星点拉线形状比",      "float",  False),
-    ("max_elongated_ratio",  "拉线占比上限",           "float",  True),
-    ("trail",                "轨迹检出",               "bool",   False),
-    ("trail_sig_frac",       "轨迹显著占比下限",       "float",  False),
+# 参数分组：**顺序即界面上的行顺序**。SCREEN_PARAM_SPECS 由它逐组展平而来——单一
+# 出处，不会出现「表里有、界面没画」或反过来的情况（下方 assert 把关）。
+# 组名与逐项中文名一律沿用识别页 PARAM_GROUPS 的措辞，不自创。
+SCREEN_PARAM_GROUPS = (
+    ("星点检测", ("min_stars", "fwhm_min", "fwhm_max", "star_sigma",
+                  "star_percentile", "min_star_area", "max_star_area")),
+    ("曝光与拉线", ("sat_level", "max_sat_ratio", "elongated_ratio",
+                    "small_elongated_ratio", "max_elongated_ratio")),
+    ("轨迹与天光", ("trail_pix_sigma", "trail_min_line_frac", "trail_sig_frac",
+                    "trail_sig_mean", "trail_downsample", "trail_votes",
+                    "trail_max_gap", "max_sky_bg")),
+    ("判据开关", ("enable_min_stars", "enable_fwhm_min", "enable_sat",
+                  "elong", "trail", "enable_sky")),
 )
 
-# 拉线判据：elong 开关控制的三个参数（关闭开关时这三格在弹框里隐藏）
+# key → (中文名, 类型, 是否允许留空)
+_SCREEN_SPEC_ATTR = {
+    "min_stars":             ("最少星点数量",             "int",   False),
+    "fwhm_min":              ("FWHM 下限 (px)",           "float", False),
+    "fwhm_max":              ("FWHM 上限 (px)",           "float", True),
+    "star_sigma":            ("检出灵敏度 (σ)",           "float", False),
+    "star_percentile":       ("背景百分位",               "float", False),
+    "min_star_area":         ("最小面积",                 "int",   False),
+    "max_star_area":         ("最大面积",                 "int",   False),
+    "sat_level":             ("饱和判定线",               "float", False),
+    "max_sat_ratio":         ("过曝占比上限",             "float", False),
+    "elongated_ratio":       ("拉线形状比",               "float", False),
+    "small_elongated_ratio": ("小星点拉线形状比",         "float", False),
+    "max_elongated_ratio":   ("拉线占比上限",             "float", True),
+    "trail_pix_sigma":       ("轨迹选点阈值 (σ)",         "float", False),
+    "trail_min_line_frac":   ("轨迹最短长度(对角比)",     "float", False),
+    "trail_sig_frac":        ("轨迹显著占比下限",         "float", False),
+    "trail_sig_mean":        ("轨迹沿线均值(σ)",          "float", False),
+    "trail_downsample":      ("轨迹降采样倍数",           "int",   False),
+    "trail_votes":           ("轨迹 Hough 票数",          "int",   False),
+    "trail_max_gap":         ("轨迹最大断裂 (px)",        "int",   False),
+    "max_sky_bg":            ("背景天光上限",             "float", False),
+    "enable_min_stars":      ("最少星点数量 · 启用",      "bool",  False),
+    "enable_fwhm_min":       ("FWHM 下限 · 启用",         "bool",  False),
+    "enable_sat":            ("过曝占比上限 · 启用",      "bool",  False),
+    "elong":                 ("拉线检出",                 "bool",  False),
+    "trail":                 ("轨迹检出",                 "bool",  False),
+    "enable_sky":            ("背景天光上限 · 启用",      "bool",  False),
+}
+
+assert set(_SCREEN_SPEC_ATTR) == set(
+    _k for _g, _ks in SCREEN_PARAM_GROUPS for _k in _ks), \
+    "SCREEN_PARAM_GROUPS 与 _SCREEN_SPEC_ATTR 的键集合必须一致"
+
+# 参数表：顺序 / 中文名 / 类型 / 是否允许留空。界面与校验**共用这一张表**，
+# 不要在页面里另抄一份。
+#   「允许留空」两项：fwhm_max（留空 = 关闭上限判据 → None）、
+#   max_elongated_ratio（留空 = 不判拉线占比）；其余留空一律视为非法、保存时点名报错。
+SCREEN_PARAM_SPECS = tuple(
+    (k,) + _SCREEN_SPEC_ATTR[k]
+    for _grp, _keys in SCREEN_PARAM_GROUPS for k in _keys)
+
+# 拉线判据：elong 开关控制的三个参数（仅用于说明归属，界面不再隐藏它们）
 ELONG_KEYS = ("elongated_ratio", "small_elongated_ratio", "max_elongated_ratio")
 
 # 数值合法区间（闭区间；用于 load 时的逐项校验收敛，UI 校验同一口径）。
-#   elong / trail 为 bool，不在此表。
+#   6 个判据开关为 bool，不在此表。
 #   形状比两项下限 1.0：1 = 正圆，小于 1 没有物理意义（长轴/短轴之比）。
 SCREEN_PARAM_RANGES = {
     "min_stars":            (0, 1000000),
     "fwhm_min":             (0.0, 100.0),
     "fwhm_max":             (0.0, 100.0),
     "star_sigma":           (0.1, 100.0),
+    "star_percentile":      (0.0, 100.0),
+    "min_star_area":        (0, 1000000),
+    "max_star_area":        (0, 1000000),
     "sat_level":            (0.01, 1.0),
     "max_sat_ratio":        (0.0, 1.0),
     "elongated_ratio":      (1.0, 10.0),
     "small_elongated_ratio": (1.0, 10.0),
     "max_elongated_ratio":  (0.0, 1.0),
+    "trail_pix_sigma":      (0.1, 100.0),
+    "trail_min_line_frac":  (0.0, 1.0),
     "trail_sig_frac":       (0.0, 1.0),
+    "trail_sig_mean":       (0.0, 100.0),
+    "trail_downsample":     (1, 1000),
+    "trail_votes":          (1, 1000000),
+    "trail_max_gap":        (0, 1000000),
+    "max_sky_bg":           (0.0, 10.0),
 }
 
 _SCREEN_DROP = object()      # 「非法，丢弃」哨兵：不能与合法的 None（关闭上限）混用
@@ -2302,6 +2397,28 @@ if __name__ == "__main__":   # 自检：默认模板可归一化、可存可读
     assert save_screen_presets(_eff)
     assert filter_params_for_project(
         {"screen": "strict"})["max_elongated_ratio"] == 1.0
+    assert reset_screen_presets()
+    # v3.0.76：三档扩到引擎全集。两条护栏——
+    # ① 新增项必须**一路透传到引擎**（填进预设但 filter_params 不覆盖 = 白改）；
+    # ② 新增项的内置默认必须与引擎基准一致（扩表本身不改任何档位的行为）。
+    assert len(SCREEN_PARAM_SPECS) == 26
+    _base = base_filter_params()
+    for _lv in SCREEN_LEVELS:
+        _pp = filter_params_for_project({"screen": _lv})
+        for _k in ("star_percentile", "min_star_area", "max_star_area",
+                   "trail_pix_sigma", "trail_min_line_frac", "trail_sig_mean",
+                   "trail_downsample", "trail_votes", "trail_max_gap",
+                   "max_sky_bg", "enable_min_stars", "enable_fwhm_min",
+                   "enable_sat", "enable_sky"):
+            assert _pp[_k] == _base[_k], (_lv, _k)
+    _eff = screen_presets_effective()
+    _eff["balanced"]["max_sky_bg"] = 0.55
+    _eff["balanced"]["enable_sky"] = False
+    _eff["balanced"]["trail_votes"] = 42
+    assert save_screen_presets(_eff)
+    _bp = filter_params_for_project({"screen": "balanced"})
+    assert _bp["max_sky_bg"] == 0.55 and _bp["enable_sky"] is False
+    assert _bp["trail_votes"] == 42 and isinstance(_bp["trail_votes"], int)
     assert reset_screen_presets()
     # v3.0.14：scan_frames 扫描 + 识别 + 分组（忽略已堆栈）
     import tempfile, shutil
