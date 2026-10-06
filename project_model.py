@@ -1177,6 +1177,13 @@ def default_project(name="新建项目"):
             "ref_frame": "",
             "kappa": "3",
             "kappa_iters": "3",
+            # v1.21：非对称剔除阈值（留空 = 与 kappa 对称，即旧行为）；高侧收紧清热像素、
+            # 低侧放宽保住无平场时边缘的暗弱信号
+            "kappa_low": "",
+            "kappa_high": "",
+            # v1.21：稳健 σ（默认关）——开=中位数起点 + 1.4826×MAD，压制固定图案热像素；
+            # 实测会把星翼当真离群裁掉（亮星测光暗约 3%），素材无孤立热点时保持关闭
+            "robust_sigma": False,
             # v3.0.57：默认改为**不分段：全部帧一起叠加**（用户要求）。
             # 判定「不分段」一律用末项 SEG_TEXTS[-1]（v3.0.51 起索引含义已变）。
             "seg": SEG_TEXTS[-1],
@@ -1186,6 +1193,7 @@ def default_project(name="新建项目"):
             "parallel": "balanced",
             "gpu": "auto",
             "sky_norm": True,        # v3.0.14：天光背景归一化默认开启
+            "sky_norm_mode": "add",  # v1.21：add=加性平移（默认，保通量）；mul=乘性缩放（拉平混滤镜透过率差）
             "out_custom": False,
             "out_dir": "",
         },
@@ -1289,6 +1297,12 @@ def normalize_project(proj):
         pr["screen"] = "balanced"
     if "sky_norm" not in pr:          # v3.0.14：缺省默认开启
         pr["sky_norm"] = True
+    # v1.21：新增键的就地补缺（旧库无这两项时给安全默认——留空/加性，与旧行为一致）
+    pr.setdefault("kappa_low", "")
+    pr.setdefault("kappa_high", "")
+    pr["robust_sigma"] = bool(pr.get("robust_sigma", False))
+    if pr.get("sky_norm_mode") not in ("add", "mul"):
+        pr["sky_norm_mode"] = "add"
     for s in p["sessions"]:
         if not isinstance(s, dict):
             continue

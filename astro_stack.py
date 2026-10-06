@@ -19,9 +19,13 @@
     ③ 画幅策略：min=全体帧公共交集（默认）；max=全体帧并集（画幅最大，边缘逐像素按
        实际覆盖到的帧合成，min_cover 可过滤覆盖过少的边缘）；cog=重心（在公共交集
        内取「每像素都被全部帧覆盖」的最大矩形，位置对准全体帧有效区重心）
-    ④ 对齐后按行带（内存预算内）分块堆栈：Kappa-Sigma 均值（默认）/ 均值 / 中位数
-    ④b 天光背景归一化（可选 sky_norm，默认关闭）：合成前逐帧估计天光水平并加性平移
-       到统一基准，消除大位移 / 多夜次 / 混滤镜造成的区域亮度台阶（只做加法，保通量）
+    ④ 对齐后按行带（内存预算内）分块堆栈：Kappa-Sigma 均值（默认）/ 均值 / 中位数；
+       Kappa 档默认用普通 σ（与旧版逐位一致），剔除阈值可分低 / 高侧
+       （kappa_low / kappa_high，留空=对称）；可选稳健 σ（robust_sigma，默认关，
+       1.4826×MAD，用于压制固定图案热像素）
+    ④b 天光背景归一化（可选 sky_norm，默认关闭）：合成前逐帧估计天光水平并归一化到统一
+       基准，消除大位移 / 多夜次 / 混滤镜造成的区域亮度台阶；sky_norm_mode=add（默认，
+       只做加法、保通量）/ mul（乘性缩放，连混滤镜透过率差一起拉平）
     ⑤ 输出 FITS（float32 保真）+ PNG 预览（百分位 + asinh 拉伸）+ 对齐报告
 
 设计约束（与项目红线一致）：
@@ -29,7 +33,7 @@
     - 堆栈阶段按行带用 np.memmap(mode='r') 只读映射源帧取像素，内存只驻留行带
     - 算法零外部依赖（不引入 scipy / scikit-image），全部由 numpy / cv2 实现
 
-版本：1.19.0（v1.0 随 AstroImageFilter v2.2 引入；v1.1 增加指向分段与逐段堆栈；
+版本：1.21.0（v1.0 随 AstroImageFilter v2.2 引入；v1.1 增加指向分段与逐段堆栈；
       v1.2 抽出 _prepare/_release；v1.3 修复「逐段全部输出」退化为重复堆同一段，
       并让逐段模式复用一次加载/星点/分段结果；v1.4 彩色堆栈：读帧后按 FITS 头部的
       BAYERPAT 去马赛克（warp 之前完成，避免 Bayer 域插值串色），星点检测走亮度图，
@@ -179,6 +183,28 @@
           √(总帧数 / 该像素覆盖帧数)，这是「只用真实覆盖帧」的正确代价。
       v1.19.2 默认 Kappa 倍数由 3.0 改为整数 3（语义不变，仅常数默认值；3 与 3.0 在
           Kappa-Sigma 迭代 `mu ± kappa*σ` 中结果一致）。CLI --kappa 默认值随之变为 3。
+      v1.21.0 剔除与归一化针对性增强：
+       ① Kappa-Sigma 两处改进（仅 stack_mode="kappa"；默认两处都不生效，输出与 v1.20.2
+          逐位一致）：
+          (a) 阈值可分侧：新增 kappa_low / kappa_high（留空=沿用 kappa，即原对称行为，
+              逐位不变），判据 μ − κ_low·σ ≤ x ≤ μ + κ_high·σ —— 高侧收紧清热像素 /
+              坏点 / 卫星轨迹，低侧放宽保住无平场时边缘的暗弱信号。新增 CLI
+              --kappa-low / --kappa-high 与 FITS 头 KAPLO / KAPHI（写实际生效值）。
+          (b) 稳健 σ：新增显式开关 robust_sigma（默认 False）。开时以中位数为起点、
+              按 1.4826×MAD（沿帧轴逐像素）估 σ，用于压制**固定图案热像素**（旧口径下
+              同一位点反复偏高会把均值与普通 σ 一起抬高，离群点反躲进 μ+κσ 里剔不掉；
+              实测 20 帧中 8 帧热像素时阈值被抬到 μ+3σ≈6610，4000 的热像素一个都剔不掉，
+              输出还偏高一倍）。**默认关**的原因：MAD 在星翼这种「带真实视宁度散布」的
+              非高斯分布上比普通 σ 系统性偏小，会把星翼当真离群裁掉 —— 孔径测光实测亮星
+              变暗约 2.8%（对称 κ=3）～ 7.5%（高侧 1.5），而素材里并无孤立热点可清，
+              净收益为负。新增 CLI --robust-sigma 与 FITS 头 ROBUST。
+          代价：仅开启 (b) 时每内存带多两次沿帧轴取中位（partition），单带耗时与峰值
+          内存上升。
+       ② 天光归一化新增**乘性档**（sky_norm_mode，默认 "add" 即 v1.19.0 行为逐位不变）：
+          "mul" 时改用「基准 / 本帧」的增益缩放（增益夹在 SKY_GAIN_MIN..MAX），用于拉平
+          **混滤镜**的透过率差（LP 帧天光与信号被整体压低，加性平移补不了）。代价：
+          会改变目标绝对亮度、并同步放大低信号区的噪声 —— 故默认关、只在混滤镜时开。
+          新增 CLI --sky-norm-mode 与 FITS 头 SKYNMODE；返回值新增 sky_norm_mode。
       v1.20.0 成品 FITS 头继承源帧天文卡（用户报「Siril 解析不成功」）：此前
           save_fits_stack / save_fits_stack16 是 fits.PrimaryHDU 从零新建头块，
           除 BZERO/BSCALE 与软件自己的处理参数外一无所有 —— 没有天体坐标
@@ -269,7 +295,7 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.20.2"
+__version__ = "1.21.0"
 
 
 # --------------------------------------------------------------------------- #
@@ -304,11 +330,21 @@ DEFAULTS = {
     "stack_mode": "kappa",        # kappa=Kappa-Sigma 均值（推荐）；mean=均值；median=中位数
     "kappa": 3,                   # Kappa 倍数（默认 3σ）
     "kappa_iters": 2,             # Kappa-Sigma 迭代轮数
+    # v1.21.0 非对称剔除阈值（可选，留空=沿用 kappa 的对称阈值）：
+    # 高侧收紧清掉热像素 / 坏点 / 卫星轨迹，低侧放宽保住无平场时边缘的暗弱信号
+    "kappa_low": None,            # 低侧倍数（None=用 kappa）；60s 无暗场建议 3.0
+    "kappa_high": None,           # 高侧倍数（None=用 kappa）；60s 无暗场建议 2.0
+    # v1.21.0 稳健 σ（默认关）：False=均值起点 + 普通 σ（与 v1.20.2 逐位一致）；
+    # True=中位数起点 + 1.4826×MAD，压制固定图案热像素。⚠️ 会把星翼当真离群裁掉
+    # （亮星测光暗约 3%），素材无孤立热点时不要开
+    "robust_sigma": False,
     # v1.19.0 天光背景归一化（默认关闭；关闭时与 v1.18.0 逐位一致）
     "sky_norm": False,            # True=合成前逐帧估计天光背景（中心窗口内 sigma-clipped
-                                  # 中位数）并加性平移到全体帧中位基准，消除大位移 /
-                                  # 多夜次 / 混滤镜造成的区域亮度台阶；只做加法、不做乘性
-                                  # 缩放，目标上的相对通量不变
+                                  # 中位数）并归一化到全体帧中位基准，消除大位移 /
+                                  # 多夜次 / 混滤镜造成的区域亮度台阶
+    # v1.21.0 归一化方式：add=加性平移（默认，保目标相对通量，与 v1.19.0 逐位一致）；
+    # mul=乘性缩放（连混滤镜透过率差一起拉平，代价是改变目标绝对亮度、放大低信号噪声）
+    "sky_norm_mode": "add",
     # v1.16：内存预算自助 —— 0 表示「启动时按本机可用物理内存自动推算」（预留 2GB、
     # 取可用量的 60%）；显式给正数则沿用原值（旧配置 / 手动压测兼容），范围 64..8192MB
     "mem_budget_mb": 0,           # 单带处理的内存预算（MB）；0=自动（探测可用物理内存）
@@ -370,7 +406,7 @@ _INT_KEYS = ("max_stars", "star_min_area", "star_max_area", "neighbor_stars",
              "seg_index", "min_cover", "parallel_workers")
 _FLOAT_KEYS = ("star_sigma", "match_tol", "ransac_px", "kappa", "scale_min", "scale_max",
                "max_rot_deg", "min_ncc", "png_asinh", "png_lo_pct", "png_hi_pct",
-               "png_lo_sigma",
+               "png_lo_sigma", "kappa_low", "kappa_high",
                "seg_min_frac", "fits16_scale", "png_gain")
 
 
@@ -400,6 +436,8 @@ def normalize_params(params):
         p["align_mode"] = "similarity"
     if p["stack_mode"] not in ("kappa", "mean", "median"):
         p["stack_mode"] = "kappa"
+    if p.get("sky_norm_mode") not in ("add", "mul"):
+        p["sky_norm_mode"] = "add"
     if p["ref_mode"] not in ("best", "cover", "first", "middle", "manual"):
         p["ref_mode"] = "best"
     p["ref_frame"] = str(p["ref_frame"] or "").strip().strip('"').strip("'")
@@ -426,6 +464,10 @@ def normalize_params(params):
     p["neighbor_stars"] = max(2, min(12, p["neighbor_stars"]))
     p["kappa"] = max(0.5, min(10.0, p["kappa"]))
     p["kappa_iters"] = max(1, min(5, p["kappa_iters"]))
+    # v1.21.0：非对称阈值（None=沿用 kappa，保持原对称行为）；给值则夹到与 kappa 同区间
+    for _k in ("kappa_low", "kappa_high"):
+        if p.get(_k) is not None:
+            p[_k] = max(0.5, min(10.0, float(p[_k])))
     # v1.16 性能自适应：内存预算（0=自动推算，正数=沿用原值并夹幅）、并行档位 / 进程数
     # 与 GPU 旁路。自动推算在 _prepare 启动时执行（那时才探测本机可用物理内存）。
     p["mem_budget_mb"] = 0 if p["mem_budget_mb"] <= 0 else max(
@@ -1790,13 +1832,25 @@ def valid_cols_in_band(M, ox, oy, ow, oh, W, H, slack=0.25):
     return np.maximum(xl, float(ox)), np.minimum(xr, float(ox + ow - 1))
 
 
-def combine_band(data, mode, kappa, iters):
+def combine_band(data, mode, kappa, iters, kappa_low=None, kappa_high=None,
+                 robust_sigma=False):
     """对一叠同尺寸切片做合成（data: (n, h, w) float32，无效像素为 NaN）。
 
     - mean   ：均值
     - median ：中位数
     - kappa  ：迭代 Kappa-Sigma 均值（默认），剔除离群像素后取均值
     全帧无效的像素返回 0。
+
+    v1.21.0 两项改进（都只作用于 kappa 档）：
+    ① 阈值**可分侧**（**需显式给值**）：kappa_low / kappa_high 留空则都沿用 kappa
+       （即对称阈值，与旧口径同形，默认输出与 v1.20.2 逐位一致）；给了值就是
+       μ − κ_low·σ ≤ x ≤ μ + κ_high·σ。
+    ② **稳健 σ**（robust_sigma，**默认关**）：关闭时与 v1.20.2 逐位一致（均值起点 +
+       普通 σ）；开启时起点改用中位数、首轮 σ 改用 1.4826×MAD（沿帧轴逐像素），
+       用于压制固定图案热像素（旧口径下同一位点反复偏高会把均值与 σ 一起抬高，
+       离群点反躲进 μ+κσ 里剔不掉）。⚠️ 实测：MAD 在星翼这种「带真实视宁度散布」的
+       非高斯分布上系统性偏小，会把星翼当真离群裁掉（亮星测光暗约 3%），故**默认关闭**
+       ——素材无孤立热点时不要开。
     """
     finite = np.isfinite(data)
     any_valid = finite.any(axis=0)
@@ -1808,20 +1862,48 @@ def combine_band(data, mode, kappa, iters):
         import warnings
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)   # 全 NaN 切片属正常情形
+            kl = float(kappa if kappa_low is None else kappa_low)
+            kh = float(kappa if kappa_high is None else kappa_high)
             masked = np.where(finite, data, np.nan)
-            mu = np.nanmean(masked, axis=0, dtype=np.float32)
-            for _ in range(int(iters)):
-                dev = data - mu
-                var = np.nanmean(np.where(finite & np.isfinite(dev), dev * dev, np.nan),
-                                 axis=0, dtype=np.float32)
-                sd = np.sqrt(var)
-                with np.errstate(invalid="ignore"):
-                    keep = finite & (data >= mu - kappa * sd) & (data <= mu + kappa * sd)
-                # 标准差为 0 或某像素全被剔除时，保留上一轮结果
-                cnt = keep.sum(axis=0)
-                good = cnt > 0
-                new_mu = np.nanmean(np.where(keep, data, np.nan), axis=0, dtype=np.float32)
-                mu = np.where(good & np.isfinite(new_mu), new_mu, mu)
+            if robust_sigma:
+                # v1.21.0（显式开关）：起点用中位数（稳健），首轮 σ 用 1.4826×MAD
+                # 均值会被固定图案的热像素抬偏，中位数不会；MAD 对离群点不敏感
+                mu = np.asarray(np.nanmedian(masked, axis=0), np.float32)
+                _mu0 = np.nanmean(masked, axis=0, dtype=np.float32)
+                mu = np.where(np.isfinite(mu), mu, _mu0)
+                sd = None
+                for _ in range(int(iters)):
+                    dev = np.where(finite, data - mu, np.nan)
+                    if sd is None:
+                        # 首轮 σ：稳健量 1.4826×MAD（沿帧轴逐像素）
+                        _dev_abs = np.abs(dev)
+                        sd = np.asarray(1.4826 * np.nanmedian(_dev_abs, axis=0), np.float32)
+                    else:
+                        # 起点已稳健、首轮已剔离群：之后用普通 σ 即可（快）
+                        sd = np.sqrt(np.nanmean(np.where(keep, dev * dev, np.nan),
+                                                axis=0, dtype=np.float32))
+                    with np.errstate(invalid="ignore"):
+                        keep = finite & (data >= mu - kl * sd) & (data <= mu + kh * sd)
+                    # σ 为 0 或某像素全被剔除时，保留上一轮结果
+                    cnt = keep.sum(axis=0)
+                    good = cnt > 0
+                    new_mu = np.nanmean(np.where(keep, data, np.nan), axis=0, dtype=np.float32)
+                    mu = np.where(good & np.isfinite(new_mu), new_mu, mu)
+            else:
+                # 默认口径：与 v1.20.2 逐位一致（均值起点 + 普通 σ；阈值可分侧）
+                mu = np.nanmean(masked, axis=0, dtype=np.float32)
+                for _ in range(int(iters)):
+                    dev = data - mu
+                    var = np.nanmean(np.where(finite & np.isfinite(dev), dev * dev, np.nan),
+                                     axis=0, dtype=np.float32)
+                    sd = np.sqrt(var)
+                    with np.errstate(invalid="ignore"):
+                        keep = finite & (data >= mu - kl * sd) & (data <= mu + kh * sd)
+                    # 标准差为 0 或某像素全被剔除时，保留上一轮结果
+                    cnt = keep.sum(axis=0)
+                    good = cnt > 0
+                    new_mu = np.nanmean(np.where(keep, data, np.nan), axis=0, dtype=np.float32)
+                    mu = np.where(good & np.isfinite(new_mu), new_mu, mu)
         out = mu
     out = np.asarray(out, np.float32)
     out = np.where(any_valid & np.isfinite(out), out, 0.0)
@@ -1852,6 +1934,8 @@ def _sky_robust_level(vals):
 
 
 SKY_NORM_WIN_ROWS = 256           # 天光估计窗口高度（取画幅中心，行）
+# v1.21.0：乘性档的增益夹幅——天光极低的帧若按 base/est 放大，低信号区噪声会同步炸开
+SKY_GAIN_MIN, SKY_GAIN_MAX = 0.5, 2.0
 
 
 def _estimate_sky_shifts(sources, aligns, x0, y0, cw, ch, W, H, C, p, log=None):
@@ -1890,6 +1974,11 @@ def _estimate_sky_shifts(sources, aligns, x0, y0, cw, ch, W, H, C, p, log=None):
     base = np.where(np.isfinite(base), base, 0.0)
     shift = np.where(np.isfinite(base[None, :] - est),
                      base[None, :] - est, 0.0).astype(np.float32)
+    # v1.21.0：乘性档用的逐帧增益 = 基准 / 本帧（无效帧给 1.0 = 不动），并夹幅防
+    # 天光极低的帧把整幅画面放大。add 档不使用它。
+    with np.errstate(invalid="ignore", divide="ignore"):
+        gain = np.where(np.isfinite(est) & (est > 0.0), base[None, :] / est, 1.0)
+    gain = np.clip(np.asarray(gain, np.float64), SKY_GAIN_MIN, SKY_GAIN_MAX).astype(np.float32)
     if log:
         n_ok = int(np.isfinite(est[:, 0]).sum())
         log("天光归一化：%d/%d 帧完成估计 ｜ 基准 %s ADU ｜ 逐通道平移量 %s .. %s"
@@ -1897,7 +1986,12 @@ def _estimate_sky_shifts(sources, aligns, x0, y0, cw, ch, W, H, C, p, log=None):
                " / ".join("%.1f" % b for b in base),
                " / ".join("%+.1f" % s for s in shift.min(axis=0)),
                " / ".join("%+.1f" % s for s in shift.max(axis=0))))
-    return shift, base
+        if str(p.get("sky_norm_mode") or "add") == "mul":
+            log("天光归一化（乘性）：逐通道增益 %s .. %s（已夹在 %.2f~%.2f）"
+                % (" / ".join("%.3f" % g for g in gain.min(axis=0)),
+                   " / ".join("%.3f" % g for g in gain.max(axis=0)),
+                   SKY_GAIN_MIN, SKY_GAIN_MAX))
+    return shift, base, gain
 
 
 def _band_height(n_frames, width, channels, budget_mb):
@@ -2140,7 +2234,7 @@ PROCESS_SUBDIR = "process_files"      # 过程文件子目录名（v1.13：默�
 def process_dir(p, files):
     """过程文件（星点缓存 / 对齐数据 / 对齐报告）的落点。
 
-    v1.13：默认落「源帧文件夹\process_files」子目录（不再散落在源帧根目录，便于
+    v1.13：默认落「源帧文件夹\\process_files」子目录（不再散落在源帧根目录，便于
     整目录打包 / 删除）；process_dir 参数填了就直接用该目录（不再套子目录）。
     一律不跟随 out_dir，二次运行就地命中（缓存复用 / 矩阵复用），不会散到别处。
     """
@@ -3274,9 +3368,9 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
         # v1.19.0 天光背景归一化（可选，默认关）：合成前为每帧估计一个标量天光水平，
         # 统一加性平移到全体帧的中位基准 —— 消除大位移 / 多夜次 / 混滤镜时「不同区域
         # 实际参与合成的帧子集不同」造成的亮度台阶。只做加法，目标相对通量不变。
-        sky_shift, sky_base = None, None
+        sky_shift, sky_base, sky_gain = None, None, None
         if bool(p.get("sky_norm")):
-            sky_shift, sky_base = _estimate_sky_shifts(
+            sky_shift, sky_base, sky_gain = _estimate_sky_shifts(
                 sources, aligns, x0, y0, cw, ch, W, H, C, p, log=_log)
 
         # 分带任务只用帧路径（子进程按路径重建只读来源，像素不回传）；keep_bands 是各带
@@ -3329,9 +3423,13 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                 if mask is not None:
                     sub = np.where(mask[:, :, None], sub, np.nan)
                 if sky_shift is not None and not failed:
-                    # v1.19.0：天光背景加性平移（NaN 保持 NaN，不新增无效像素；
+                    # v1.19.0：天光背景归一化（NaN 保持 NaN，不新增无效像素；
                     # warp 失败帧仍按原语义以零值参与，不平移到基准）
-                    sub = sub + sky_shift[k]
+                    # v1.21.0：add=加性平移（默认）；mul=乘性缩放（拉平混滤镜透过率差）
+                    if str(p.get("sky_norm_mode") or "add") == "mul":
+                        sub = sub * sky_gain[k]
+                    else:
+                        sub = sub + sky_shift[k]
                 band_buf[k, :hh, :, :] = sub
             done_frames += len(aligns)
             # v1.15.1 双维度口径 + v1.16「已完成帧数 / 总帧数」聚合（多进程不乱序）
@@ -3340,7 +3438,9 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                   % (len(aligns), bi + 1, total_bands, done_frames, n_total_frames))
             for c in range(C):
                 stack_out[yy0:yy1, :, c] = combine_band(
-                    band_buf[:, :hh, :, c], p["stack_mode"], p["kappa"], p["kappa_iters"])
+                    band_buf[:, :hh, :, c], p["stack_mode"], p["kappa"], p["kappa_iters"],
+                    p.get("kappa_low"), p.get("kappa_high"),        # v1.21：可分侧阈值
+                    bool(p.get("robust_sigma")))                    # v1.21：稳健 σ（默认关）
 
         if workers <= 1:
             # 串行：调用序与 v1.15.1 完全相同（逐带逐帧 warp_band → combine_band）
@@ -3410,6 +3510,10 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
             "COLORTYP": "RGB" if n_chan == 3 else "MONO",
             "OBJECT": "stack", "NCOMBINE": len(aligns), "STACKMOD": p["stack_mode"],
             "ALIGNMOD": p["align_mode"], "KAPPA": float(p["kappa"]),
+            # v1.21.0：非对称剔除阈值实际生效值（未设时 = kappa，即对称）
+            "KAPLO": float(p["kappa"] if p.get("kappa_low") is None else p["kappa_low"]),
+            "KAPHI": float(p["kappa"] if p.get("kappa_high") is None else p["kappa_high"]),
+            "ROBUST": int(bool(p.get("robust_sigma"))),   # v1.21.0：稳健 σ 是否启用
             # v1.17 对齐档位（chain=链式 / parallel=对齐全并行）与并行解算进程数
             "ALGNSTG": str(p["align_strategy"]),
             "ALGNWRK": int(res.get("align_workers", 1) or 1),
@@ -3431,6 +3535,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
             "PREVASIN": float(p["png_asinh"]), "PREVGAIN": float(p["png_gain"]),
             # v1.19.0 天光背景归一化：开关状态 + 本次采用的基准水平（ADU，逐通道）
             "SKYNORM": int(bool(p.get("sky_norm"))),
+            "SKYNMODE": str(p.get("sky_norm_mode") or "add"),
             "SKYBASE": ("NONE" if sky_base is None else
                         "/".join("%.2f" % b for b in sky_base)),
             "SOFTWARE": "AstroImageFilter AstroStack %s" % __version__,
@@ -3524,6 +3629,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                    stack_mode=p["stack_mode"], params=p,
                    # v1.19.0：天光归一化开关与本段采用的基准水平（未启用时为 None）
                    sky_norm=bool(p.get("sky_norm")),
+                   sky_norm_mode=str(p.get("sky_norm_mode") or "add"),
                    sky_base=(None if sky_base is None else
                              [float(b) for b in sky_base]),
                    process_dir=process_dir(p, files))
@@ -3681,10 +3787,22 @@ def cli_main(argv=None):
     ap.add_argument("--kappa", type=float, default=DEFAULTS["kappa"], help="Kappa 倍数（默认 3.0）")
     ap.add_argument("--kappa-iters", type=int, default=DEFAULTS["kappa_iters"],
                     help="Kappa-Sigma 迭代轮数（默认 2）")
+    ap.add_argument("--kappa-low", type=float, default=None, dest="kappa_low",
+                    help="Kappa-Sigma 低侧倍数（v1.21，默认空 = 沿用 --kappa）：放宽下侧，保住无平场时边缘的暗弱信号，建议 3.0")
+    ap.add_argument("--kappa-high", type=float, default=None, dest="kappa_high",
+                    help="Kappa-Sigma 高侧倍数（v1.21，默认空 = 沿用 --kappa）：收紧上侧，清掉热像素 / 坏点 / 卫星轨迹，建议 2.0")
+    ap.add_argument("--robust-sigma", action="store_true", dest="robust_sigma",
+                    help="稳健 σ（v1.21，默认关）：中位数起点 + 1.4826×MAD 估 σ，压制固定图案"
+                         "热像素；关闭时与 v1.20.2 逐位一致。⚠️ 会把星翼当真离群裁掉"
+                         "（亮星测光暗约 3 个百分点），素材无孤立热点时不要开")
     ap.add_argument("--sky-norm", action="store_true", dest="sky_norm",
-                    help="天光背景归一化（v1.19，默认关）：合成前逐帧估计天光水平并加性平移到"
+                    help="天光背景归一化（v1.19，默认关）：合成前逐帧估计天光水平并归一化到"
                          "全体帧中位基准，消除大位移 / 多夜次 / 混滤镜造成的区域亮度台阶；"
-                         "只做加法（保目标相对通量），关闭时与 v1.18.0 逐位一致")
+                         "关闭时与 v1.18.0 逐位一致")
+    ap.add_argument("--sky-norm-mode", default="add", choices=["add", "mul"],
+                    dest="sky_norm_mode",
+                    help="天光归一化方式（v1.21，默认 add）：add=加性平移（保目标相对通量）；"
+                         "mul=乘性缩放（连混滤镜透过率差一起拉平，会改变目标绝对亮度、放大低信号噪声）")
     ap.add_argument("--keep-failed", action="store_true", help="对齐失败的帧按原始位置参与堆栈")
     ap.add_argument("--no-crop", action="store_true", help="不自动裁掉无共同数据的边缘")
     ap.add_argument("--canvas", default="min", choices=["min", "max", "cog"],
@@ -3708,7 +3826,7 @@ def cli_main(argv=None):
                     help="拜耳图案（默认 auto=读 FITS 头 BAYERPAT）")
     ap.add_argument("--mem-mb", type=int, default=DEFAULTS["mem_budget_mb"],
                     help="分带堆栈内存预算 MB（默认 0=自动：探测可用物理内存，"
-                         "预留 2GB 后取 60%，夹到 64..8192；给正数则沿用原值）")
+                         "预留 2GB 后取 60%%，夹到 64..8192；给正数则沿用原值）")
     ap.add_argument("--parallel-level", default=DEFAULTS["parallel_level"],
                     choices=["eco", "balanced", "aggressive"],
                     help="并行档位（默认 balanced）：eco=省电（单进程）/ "
@@ -3771,7 +3889,10 @@ def cli_main(argv=None):
         "align_strategy": args.align_strategy,      # v1.17：chain / parallel
         "ref_frame": args.ref_frame,
         "kappa": args.kappa, "kappa_iters": args.kappa_iters,
+        "kappa_low": args.kappa_low, "kappa_high": args.kappa_high,   # v1.21.0：非对称阈值
+        "robust_sigma": args.robust_sigma,          # v1.21.0：稳健 σ（默认关）
         "sky_norm": args.sky_norm,                  # v1.19.0：天光背景归一化（默认关）
+        "sky_norm_mode": args.sky_norm_mode,        # v1.21.0：add（默认）/ mul
         "drop_failed": not args.keep_failed, "crop": not args.no_crop,
         "canvas_mode": args.canvas, "min_cover": args.min_cover,
         "seg_min_frac": args.seg_min_frac,

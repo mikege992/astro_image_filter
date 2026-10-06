@@ -120,6 +120,14 @@ def stack_params_for_project(proj):
     p["stack_mode"] = pr.get("stack") or "kappa"
     p["kappa"] = float(pm.norm_kappa(pr.get("kappa")))
     p["kappa_iters"] = int(float(pm.norm_kappa(pr.get("kappa_iters"))))
+    # v1.21：非对称剔除阈值——项目里存字符串（空=不设）；转成 float 或 None（None=与 kappa 对称）
+    for _k in ("kappa_low", "kappa_high"):
+        _t = str(pr.get(_k) or "").strip()
+        try:
+            p[_k] = float(_t) if _t else None
+        except (TypeError, ValueError):
+            p[_k] = None
+    p["robust_sigma"] = bool(pr.get("robust_sigma", False))   # v1.21：稳健 σ（默认关）
     p["ref_mode"] = pr.get("ref") or "best"
     p["ref_frame"] = (pr.get("ref_frame") or "").strip()
 
@@ -156,6 +164,8 @@ def stack_params_for_project(proj):
     p["parallel_workers"] = 0
     p["gpu_accel"] = pr.get("gpu") or "auto"
     p["sky_norm"] = bool(pr.get("sky_norm", True))
+    p["sky_norm_mode"] = ("mul" if str(pr.get("sky_norm_mode") or "add") == "mul"
+                          else "add")
     p["mem_budget_mb"] = 0
     p["process_dir"] = (out.get("process_dir") or "").strip()
     p["clean_process"] = not bool(out.get("keep_process", True))
