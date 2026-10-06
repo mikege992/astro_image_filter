@@ -8,7 +8,8 @@ AstroImageFilter GUI（Qt / WinUI-Fluent 版）—— 天文摄影照片识别�
     ① 筛选识别页
        - 输入目录 / 单张图片（收在左侧列，不占顶部整行）
        - 按判据分组的识别参数（滑动开关可启停判据，关闭即折叠其参数且不参与判定）
-       - 并行进程选择、跳过堆栈成品、恢复默认参数
+       - 并行进程选择、跳过堆栈成品
+       - 预设档位（全局三档）+ 本页微调；微调可「还原为本档」，默认不写回全局
        - ① 页运行区（开始 / 暂停 / 停止 + 进度条 + 状态）钉在左栏底部，不随参数滚动
        - 结果表格（全部指标 + 判定，斑马纹，点表头排序）
        - 单击行 → 右侧预览（灰度拉伸 + 星点标记：绿=正常、红=拉线）
@@ -19,6 +20,29 @@ AstroImageFilter GUI（Qt / WinUI-Fluent 版）—— 天文摄影照片识别�
 
 界面修订记录
 ------------
+v3.0.77 2026-10-06  识别页直接调用全局三档参数（用户：「既然全局设置中已定义三挡
+                   参数，手动筛选页是否应当直接调用这三挡参数，用户在手动筛选页的
+                   调整应作为微调而不覆盖全局参数……同时是否可提供一个选项，让用户
+                   自行决定微调是否覆盖全局设置中的参数」）。三档预设的合成与写回
+                   全在 project_model，本页只做「读进来 / 收上去 / 标出来」：
+                   ① 参数卡顶部新增「预设档位」下拉（严格 / 适中 / 粗略）：选中即
+                      按该档全局值**整片回填**；首次打开默认「适中」，之后记住上次
+                      选的（存 config.json 的 screen_level）。切换档位会清空微调，
+                      有微调时先问一次。
+                   ② 手改过的行标签前加 **•** 标记并给出「本档全局值为 X」的悬停
+                      说明，右上角摘要写「已微调 N 项（只影响本次识别）」，配一个
+                      「还原为本档」按钮（清空微调回到该档）。原来的「恢复默认参数」
+                      按钮已由它取代，从任务设置卡移到这里。
+                   ③ 新增复选框「开始识别时，把本次微调一并保存到全局该档」，
+                      **默认不勾**；勾了才在开始识别时写回（写前有警示提示，写后给
+                      成功/失败提示）。不勾时微调只作用于本次运行，一键执行完全不受
+                      影响 —— 一键执行仍按项目选的档位取值。
+                   ④ 参数值不再以「一份全量快照」形式落盘，改成「档位 + 相对该档的
+                      微调」；旧 config.json 的 params / judges 会自动迁移（只把与
+                      出厂基准不同的项当成微调），不会凭空多出一堆「已微调」标记。
+                   ⑤ 取参数改走 project_model.filter_params_for_screen()，与一键执行
+                      同一条合成链；参数值显示改用 qt_ui_kit.fmt_param_text()，与
+                      三档设置页**共用同一个格式化实现**（两页显示必须一致）。
 v3.0.74 2026-10-05  进度卡片文案补单位（用户：「叠加输出 后面的两个数字是什么意思？
                    没单位也看不懂代表了什么意思」）。实查：同一个「N/M」位置，前两段
                    （筛选识别 / 对齐）数的是**帧**，第三段数的是**内存分带** —— 叠加时
@@ -474,6 +498,12 @@ except Exception:                 # pragma: no cover
     settings_page_qt = None
     traceback.print_exc()
 
+try:                              # 数据层（v3.0.77：识别页直接用三档参数 + 微调合成）
+    import project_model as pm
+except Exception:                 # pragma: no cover
+    pm = None
+    traceback.print_exc()
+
 from PIL import Image, ImageDraw
 
 from PySide6.QtCore import (Qt, QTimer, QThread, Signal, QEvent, QRect, QRectF,
@@ -490,11 +520,13 @@ from PySide6.QtWidgets import (
 from qfluentwidgets import (
     FluentWindow, NavigationItemPosition, FluentIcon, Theme, setTheme,
     CardWidget, StrongBodyLabel, BodyLabel, CaptionLabel, ComboBox, LineEdit,
+    CheckBox,
     PushButton, PrimaryPushButton, SwitchButton, Slider,
     TableWidget, ProgressBar, ScrollArea, ToolTipFilter, ToolTipPosition,
     InfoBar, InfoBarPosition, SegmentedWidget, isDarkTheme, qconfig,
 )
 from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
+                       fmt_param_text,
                        apply_splitter_style, make_scroll_theme_aware,
                        make_scroll_area,
                        install_wheel_relay,
@@ -503,7 +535,7 @@ from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
 import applog               # v3.0.70：全项目唯一的日志出口（本文件只做薄调用）
 
-__version__ = "3.0.76"
+__version__ = "3.0.77"
 
 # ---------------------------------------------------------------- #
 # 配置持久化（与 Tkinter 版同名同位置同结构，直接复用已有 config.json）
@@ -762,6 +794,26 @@ def send_to_trash(path, plat=None):
 # ---------------------------------------------------------------- #
 # 识别参数分组（判据开关 + 参数行；与 Tkinter 版逐项一致）
 # ---------------------------------------------------------------- #
+# v3.0.77：识别页不再自带一套值，而是走「全局档位 + 本页微调」（合成见
+# project_model.screen_params_merged / filter_params_for_screen）。下面是配套的两件
+# 小事：需要整数形态的字段名单，以及「识别页判据名 → 三档参数表键名」的换算。
+
+INT_PARAM_KEYS = ("min_stars", "min_star_area", "max_star_area",
+                  "trail_downsample", "trail_votes", "trail_max_gap")
+
+
+def _preset_key_of(judge):
+    """识别页的判据名 → 三档参数表里的键名。
+
+    两者只差一对历史别名：识别页的「拉线检出 / 轨迹检出」在参数表里就叫
+    elong / trail（不带 enable_ 前缀），另外五个都是 enable_ + 判据名。
+    """
+    eng = "enable_" + str(judge)
+    if pm is not None and eng in pm.SCREEN_PARAM_KEYS:
+        return eng
+    return str(judge)
+
+
 PARAM_GROUPS = [
     ("星点检测", [
         dict(judge="min_stars", switch=True, pkey="min_stars",
@@ -1159,6 +1211,13 @@ class FilterPageQt(QWidget):
         self.judge_switches = {}
         self._group_rows = {}
         self._accent_labels = []    # v3.0.1：随主题取色的强调色标题
+        # v3.0.77：识别页直接调用全局三档参数 —— 页面上的值 = 该档全局值 + 本页微调。
+        self._screen_level = "balanced"   # 首次打开默认「适中」，之后记住上次选的
+        self._screen_overlay = {}         # 只放「与该档全局值不同」的项（含 enable_*）
+        self._row_by_key = {}             # 参数表键名 → (行控件, 标签)，画微调标记用
+        self._specs = (dict((s[0], s) for s in pm.SCREEN_PARAM_SPECS)
+                       if pm is not None else {})
+        self._filling = False             # 回填期间置位：别让 textChanged 白刷标记
         self._build()
 
     # ------------------------------------------------------------------ #
@@ -1382,13 +1441,13 @@ class FilterPageQt(QWidget):
         self.skip_stack_sw.setChecked(True)
         v.addWidget(self.skip_stack_sw)
 
-        self.btn_reset = PBtn("恢复默认参数")
-        self.btn_reset.clicked.connect(self._reset_params)
-        v.addWidget(self.btn_reset, 0, Qt.AlignLeft)
+        # v3.0.77：「恢复默认参数」按钮搬到识别参数卡顶部、与「预设档位」下拉放在
+        # 一起（还原的对象就是那一档的全局值），不再单独挂在任务设置里。
 
     # ---- 识别参数 ---- #
     def _build_params_card(self, parent):
         v = self._card(parent, "识别参数（开关可启停判据）")
+        self._build_level_head(v)
         for grp_name, spec_rows in self._param_groups:
             glb = Lbl(StrongBodyLabel, grp_name)
             glb.setStyleSheet("color:%s;" % accent_text_color())
@@ -1408,7 +1467,7 @@ class FilterPageQt(QWidget):
                 if is_switch_row:
                     sw = SwitchButton()
                     sw.setChecked(True)
-                    sw.checkedChanged.connect(lambda _b: self._apply_fold())
+                    sw.checkedChanged.connect(lambda _b: self._on_judge_toggled())
                     self.judge_switches[judge] = sw
                     fl.addWidget(sw, 0)
                 else:
@@ -1418,10 +1477,17 @@ class FilterPageQt(QWidget):
                 fl.addWidget(lbl, 0)
                 ent = None
                 if spec.get("pkey"):
-                    var = Edit(str(spec["default"]))
+                    pk = spec["pkey"]
+                    blank_ok = pm is not None and pk in pm.SCREEN_BLANK_KEYS
+                    # v3.0.77：初值留空、由 _reload_from_level() 按档位回填；数据层
+                    # 缺失（pm=None）时退回出厂默认，保持老行为。
+                    var = Edit("" if pm is not None else str(spec["default"]))
                     var.setMaximumWidth(96)
+                    if blank_ok:
+                        var.setPlaceholderText("留空＝不判")
+                    var.textChanged.connect(lambda _t: self._on_param_edited())
                     fl.addWidget(var, 0)
-                    self.params_vars[spec["pkey"]] = var
+                    self.params_vars[pk] = var
                     ent = var
                 fl.addStretch(1)
                 fr._judge_key = judge
@@ -1431,12 +1497,242 @@ class FilterPageQt(QWidget):
                 fr._switch = sw
                 v.addWidget(fr)
                 self._group_rows[grp_name].append(fr)
+                if judge:                       # 参数表键名（elong/trail 不带前缀）
+                    self._row_by_key[_preset_key_of(judge)] = (fr, lbl)
+                if spec.get("pkey"):
+                    self._row_by_key[spec["pkey"]] = (fr, lbl)
             if grp_name == "曝光与拉线":
                 note = Lbl(CaptionLabel, "拉线形状比：1=正圆，>1 即拉线，数值越大要求拉线越明显")
                 note.setWordWrap(True)
                 v.addWidget(note)
+        self._reload_from_level()
         self._apply_fold()
         self._sync_marks_state()
+
+    # ---- v3.0.77：预设档位 + 微调 ---- #
+    def _build_level_head(self, v):
+        """识别参数卡顶部：「预设档位」下拉 + 微调摘要 + 还原 + 「一并存回全局」勾选。
+
+        页面上的值 = 「该档全局值」+ 本页微调（三层里的后两层，合成见
+        project_model.screen_params_merged）。选档即整片回填；手改过的行标签前带
+        • 标记，点「还原为本档」清掉全部微调。改动**默认只作用于本次识别**，
+        不碰全局；只有勾了下面那个复选框才会在开始识别时写回该档。
+        """
+        if pm is None:              # 数据层缺失：退回老行为（页面自己一套值）
+            return
+        row = QHBoxLayout()
+        row.addWidget(Lbl(BodyLabel, "预设档位"))
+        self.level_box = ComboBox()
+        self.level_box.addItems([pm.SCREEN_LEVELS[k] for k in pm.SCREEN_LEVELS])
+        self.level_box.setMinimumWidth(96)
+        self.level_box.currentIndexChanged.connect(lambda _i: self._on_level_changed())
+        row.addWidget(self.level_box, 0)
+        self.btn_restore = PBtn("还原为本档")
+        self.btn_restore.setToolTip("清掉本页的全部微调，参数回到该档的全局值")
+        self.btn_restore.clicked.connect(self._restore_level)
+        row.addWidget(self.btn_restore, 0)
+        self.level_note = Lbl(CaptionLabel, "")
+        row.addWidget(self.level_note, 1)
+        v.addLayout(row)
+
+        self.wb_sw = CheckBox("开始识别时，把本次微调一并保存到全局该档")
+        self.wb_sw.setToolTip(
+            "默认不勾：微调只作用于本次识别，全局参数与「一键执行」都不受影响。\n"
+            "勾选后，开始识别时会把带 • 的项写进全局设置里对应的那一档 ——\n"
+            "⚠️ 所有选用该档的项目（含一键执行）都会跟着变。")
+        self.wb_sw.setChecked(False)
+        self.wb_sw.setEnabled(False)
+        v.addWidget(self.wb_sw)
+        self._sync_level_widgets()
+
+    def _sync_level_widgets(self):
+        """下拉框的位置同步到当前档位（blockSignals，避免触发 _on_level_changed）。"""
+        box = getattr(self, "level_box", None)
+        if box is None or pm is None:
+            return
+        keys = list(pm.SCREEN_LEVELS)
+        idx = keys.index(self._screen_level) if self._screen_level in keys else 0
+        if box.currentIndex() != idx:
+            box.blockSignals(True)
+            box.setCurrentIndex(idx)
+            box.blockSignals(False)
+
+    def _level_key_now(self):
+        """下拉框当前文本 → 档位键名。"""
+        box = getattr(self, "level_box", None)
+        if box is None or pm is None:
+            return self._screen_level
+        txt = box.currentText()
+        for k, name in pm.SCREEN_LEVELS.items():
+            if name == txt:
+                return k
+        return "balanced"
+
+    def _on_level_changed(self):
+        """换档：以该档全局值整片回填，并**清空微调**（微调是相对某一档的偏移）。"""
+        if pm is None:
+            return
+        new = self._level_key_now()
+        if new == self._screen_level:
+            return
+        n = len(self._collect_overlay()[0])
+        if n and not self._ask(
+                "切换预设档位",
+                "本页有 %d 项微调，切换档位会清空它们（那些格子会被新档的全局值\n"
+                "覆盖）。是否继续？" % n):
+            self._sync_level_widgets()          # 用户取消：下拉弹回原档
+            return
+        self._screen_level = new
+        self._screen_overlay = {}
+        self._reload_from_level()
+        self._save_config()
+        self.status_lb.setText("已切到「%s」档" % pm.SCREEN_LEVELS[new])
+
+    def _reload_from_level(self):
+        """用「当前档全局值 + 已有微调」整片回填界面。
+
+        回填后立刻把微调重新叠上去——否则切档或重载回来微调就丢了。
+        """
+        if pm is None:
+            return
+        merged = pm.screen_params_merged(self._screen_level, self._screen_overlay)
+        self._filling = True              # 回填期间别让 textChanged 触发标记刷新
+        try:
+            for key, w in self.params_vars.items():
+                spec = self._specs.get(key)
+                w.setText(fmt_param_text(merged.get(key),
+                                        spec[2] if spec else "float"))
+            for judge, sw in self.judge_switches.items():
+                sw.setChecked(bool(merged.get(_preset_key_of(judge), True)))
+        finally:
+            self._filling = False
+        self._sync_level_widgets()
+        self._apply_fold()
+        self._refresh_overlay_marks()
+
+    def _on_param_edited(self):
+        """数值格被改动：刷新微调标记与摘要（回填过程中跳过，免得白刷二十多行）。"""
+        if self._filling or pm is None:
+            return
+        self._refresh_overlay_marks()
+
+    def _on_judge_toggled(self):
+        """判据开关被拨动：先按开关折叠参数行，再刷新微调标记。"""
+        self._apply_fold()
+        self._on_param_edited()
+
+    def _collect_overlay(self):
+        """界面值与「该档全局值」逐项比对，返回 (微调字典, 非法的键列表)。
+
+        既是取本次运行参数的入口（get_params 用），也是「哪些行算微调」的判定。
+        留空：只有参数表登记过允许留空的项（FWHM 上限 / 拉线占比上限）留空 = None
+        （＝不判），其余项留空或非法一律进 bad。
+        """
+        base = pm.screen_params(self._screen_level)
+        overlay = {}
+        bad = []
+        for key, w in self.params_vars.items():
+            txt = w.text().strip()
+            if not txt and key in pm.SCREEN_BLANK_KEYS:
+                val = None
+            else:
+                try:
+                    val = float(txt)
+                except ValueError:
+                    bad.append(key)
+                    continue
+            if base.get(key) != val:            # 50 == 50.0，不会误判成微调
+                overlay[key] = val
+        for judge, sw in self.judge_switches.items():
+            key = _preset_key_of(judge)
+            if key not in pm.SCREEN_PARAM_KEYS:
+                continue
+            val = bool(sw.isChecked())
+            if bool(base.get(key)) != val:
+                overlay[key] = val
+        return overlay, bad
+
+    def _overlay_ui_keys(self):
+        """界面上当前算「微调」的键集合（不看合法性，纯标记用）。"""
+        base = pm.screen_params(self._screen_level)
+        keys = set()
+        for key, w in self.params_vars.items():
+            txt = w.text().strip()
+            try:
+                val = None if (not txt and key in pm.SCREEN_BLANK_KEYS) else float(txt)
+            except ValueError:
+                continue
+            if base.get(key) != val:
+                keys.add(key)
+        for judge, sw in self.judge_switches.items():
+            key = _preset_key_of(judge)
+            if key in pm.SCREEN_PARAM_KEYS and bool(base.get(key)) != bool(sw.isChecked()):
+                keys.add(key)
+        return keys
+
+    def _refresh_overlay_marks(self):
+        """给微调过的行加 • 标记 + 悬停说明，并刷新顶部摘要与勾选框可用性。"""
+        if pm is None:
+            return
+        base = pm.screen_params(self._screen_level)
+        tweaked = self._overlay_ui_keys()
+        for key, (_fr, lbl) in self._row_by_key.items():
+            txt = lbl.text().lstrip("• ").strip()
+            if key in tweaked:
+                lbl.setText("• " + txt)
+                spec = self._specs.get(key)
+                lbl.setToolTip("已微调：本档全局值为 %s"
+                               % (fmt_param_text(base.get(key),
+                                                 spec[2] if spec else "float") or "不判"))
+            else:
+                lbl.setText(txt)
+                lbl.setToolTip("")
+        n = len(tweaked)
+        name = pm.SCREEN_LEVELS.get(self._screen_level, self._screen_level)
+        self.level_note.setText("已微调 %d 项（只影响本次识别）" % n if n
+                                else "与「%s」档一致" % name)
+        wb = getattr(self, "wb_sw", None)
+        if wb is not None:
+            wb.setEnabled(n > 0 and not self.running)
+
+    def _restore_level(self):
+        """还原为本档：清掉全部微调，参数回到该档的全局值。"""
+        if pm is None:
+            return
+        name = pm.SCREEN_LEVELS.get(self._screen_level, self._screen_level)
+        n = len(self._overlay_ui_keys())
+        if not n:
+            self.status_lb.setText("本页与「%s」档一致，无需还原" % name)
+            return
+        if not self._ask("还原为本档",
+                         "将把 %d 项微调清除，全部参数回到「%s」档的全局值，\n"
+                         "是否继续？" % (n, name)):
+            return
+        self._screen_overlay = {}
+        self._reload_from_level()
+        self._save_config()
+        self.status_lb.setText("已还原为「%s」档" % name)
+
+    def _maybe_write_back_overlay(self, overlay):
+        """勾了「一并保存到全局」才把微调写回该档；返回 True 表示确实写回了。
+
+        默认不勾：微调只作用于本次运行，全局参数与「一键执行」都不受影响。
+        写回成功后就地清空微调并重刷界面（那些项现在与全局值一致，• 标记随之消失）。
+        """
+        wb = getattr(self, "wb_sw", None)
+        if pm is None or not overlay or wb is None or not wb.isChecked():
+            return False
+        ok, msg = pm.merge_screen_overlay_into_preset(self._screen_level, overlay)
+        cls = InfoBar.success if ok else InfoBar.warning
+        try:
+            cls("已写入全局参数" if ok else "未写入全局参数", msg,
+                duration=4200, position=InfoBarPosition.TOP, parent=self)
+        except Exception:
+            pass
+        if ok:
+            self._screen_overlay = {}
+            self._reload_from_level()
+        return ok
 
     # ---- 图例 ---- #
     def _build_legend_card(self, parent):
@@ -1522,23 +1818,37 @@ class FilterPageQt(QWidget):
     # 参数读取
     # ------------------------------------------------------------------ #
     def get_params(self):
-        """收集界面参数；非法数字弹窗并返回 None（与 Tk 版口径一致）。"""
-        params = {}
-        bad = []
-        for key, w in self.params_vars.items():
-            txt = w.text().strip()
-            try:
-                params[key] = float(txt)
-            except ValueError:
-                bad.append(key)
+        """取本次识别的引擎参数：**全局该档 + 本页微调**，交给数据层合成。
+
+        v3.0.77：本页不再自己拼参数字典 —— 合成链与「一键执行」是同一条
+        （project_model.filter_params_for_screen），所以「手动页按某一档跑」与
+        「一键执行同一档」口径必然一致。非法数字仍旧弹窗并返回 None（Tk 版口径）。
+        留空：只有参数表登记允许留空的项（FWHM 上限 / 拉线占比上限）留空＝不判。
+        """
+        if pm is None:              # 数据层缺失：退回老行为（只送界面上那几项）
+            params = {}
+            bad = []
+            for key, w in self.params_vars.items():
+                try:
+                    params[key] = float(w.text().strip())
+                except ValueError:
+                    bad.append(key)
+            if bad:
+                self._err("参数错误", "以下参数不是有效数字：\n" + "\n".join(bad))
+                return None
+            for key in ("min_stars", "min_star_area", "max_star_area"):
+                params[key] = int(params[key])
+            for key, sw in self.judge_switches.items():
+                params["enable_" + key] = bool(sw.isChecked())
+            return params
+        overlay, bad = self._collect_overlay()
         if bad:
-            self._err("参数错误", "以下参数不是有效数字：\n" + "\n".join(bad))
+            detail = "\n".join(
+                "%s（%s）" % (self._specs[k][1] if k in self._specs else k, k)
+                for k in bad)
+            self._err("参数错误", "以下参数不是有效数字：\n" + detail)
             return None
-        for key in ("min_stars", "min_star_area", "max_star_area"):
-            params[key] = int(params[key])
-        for key, sw in self.judge_switches.items():
-            params["enable_" + key] = bool(sw.isChecked())
-        return params
+        return pm.filter_params_for_screen(self._screen_level, overlay)
 
     def collect_files(self, quiet=False):
         inp = self.input_path()
@@ -1577,6 +1887,11 @@ class FilterPageQt(QWidget):
 
         self.files = files
         self.rows = []
+        # v3.0.77：本页的值 = 全局该档 + 微调。只有勾了「一并保存到全局」才把微调
+        # 写回该档；默认不写回 —— 识别页里的临时实验不该悄悄改变一键执行的结果
+        # （一键执行按项目选的档位取值，与这里无关）。
+        overlay, _unused = (self._collect_overlay() if pm is not None else ({}, []))
+        self._maybe_write_back_overlay(overlay)
         self._save_config()             # 开始识别即落盘，防止异常退出丢失参数
         self.table.setRowCount(0)
         self._preview_plain = None
@@ -1621,7 +1936,11 @@ class FilterPageQt(QWidget):
             self._runlog = applog.open_run(
                 applog.run_dir_of(self.input_path()), "筛选",
                 head=["输入：%s" % self.input_path(),
-                      "文件数：%d" % len(files)])
+                      "文件数：%d" % len(files),
+                      "预设档位：%s" % (pm.SCREEN_LEVELS.get(self._screen_level, "-")
+                                     if pm is not None else "（数据层不可用）"),
+                      "本页微调：%s" % json.dumps(overlay, ensure_ascii=False,
+                                                sort_keys=True, default=str)])
             if self._runlog:
                 self._runlog.write("[筛选参数] %s" % json.dumps(
                     params, ensure_ascii=False, sort_keys=True, default=str))
@@ -2189,36 +2508,74 @@ class FilterPageQt(QWidget):
     # ------------------------------------------------------------------ #
     # 配置：读 / 写 / 恢复默认
     # ------------------------------------------------------------------ #
-    def _param_defaults(self):
-        defaults = {}
-        for _grp, specs in self._param_groups:
-            for spec in specs:
-                if spec.get("pkey") and "default" in spec:
-                    defaults[spec["pkey"]] = spec["default"]
-        return defaults
+    def _legacy_overlay(self, cfg):
+        """旧配置（只有全量 params / judges）→ 微调字典。
 
-    def apply_config(self, cfg):
-        """启动时回填；缺失 / 损坏 / 非法项一律保持内置默认值"""
-        if not isinstance(cfg, dict):
-            return
-        saved_params = cfg.get("params")
-        if isinstance(saved_params, dict):
-            for key, w in self.params_vars.items():
-                if key not in saved_params:
+        旧版识别页的出厂默认就是 pm.base_filter_params()，所以只有**与基准不同**
+        的项才算「用户改过」；否则会把一整份默认值当成微调，页面上二十多行全带 •。
+        """
+        base = pm.base_filter_params() if pm is not None else {}
+        ov = {}
+        saved = cfg.get("params")
+        if isinstance(saved, dict):
+            for key, val in saved.items():
+                if key not in pm.SCREEN_PARAM_KEYS:
                     continue
                 try:
-                    w.setText(str(float(saved_params[key])))
+                    fv = float(val)
                 except (TypeError, ValueError):
-                    pass
+                    continue
+                if key in INT_PARAM_KEYS:
+                    fv = int(fv)
+                if base.get(key) != fv:
+                    ov[key] = fv
         saved_judges = cfg.get("judges")
         if isinstance(saved_judges, dict):
-            for key, sw in self.judge_switches.items():
-                if key in saved_judges:
+            for judge, val in saved_judges.items():
+                key = _preset_key_of(judge)
+                if key not in pm.SCREEN_PARAM_KEYS:
+                    continue
+                eng = pm.SCREEN_ALIAS.get(key, key)
+                if bool(base.get(eng)) != bool(val):
+                    ov[key] = bool(val)
+        return ov
+
+    def apply_config(self, cfg):
+        """启动时回填；缺失 / 损坏 / 非法项一律保持内置默认值。
+
+        v3.0.77：认两组键 —— 新的 `screen_level` / `screen_overlay`（档位 + 微调），
+        以及旧版的 `params` / `judges`（一份全量参数）。旧键会**迁移**成微调：只有
+        与出厂基准不同的项才算用户改过的，免得把一整份默认值当成微调。
+        """
+        if not isinstance(cfg, dict):
+            return
+        if pm is not None:
+            lv = cfg.get("screen_level")
+            self._screen_level = lv if lv in pm.SCREEN_LEVELS else "balanced"
+            ov = cfg.get("screen_overlay")
+            self._screen_overlay = (
+                dict((k, v) for k, v in ov.items() if k in pm.SCREEN_PARAM_KEYS)
+                if isinstance(ov, dict) else self._legacy_overlay(cfg))
+            self._reload_from_level()
+        else:
+            saved_params = cfg.get("params")
+            if isinstance(saved_params, dict):
+                for key, w in self.params_vars.items():
+                    if key not in saved_params:
+                        continue
                     try:
-                        sw.setChecked(bool(saved_judges[key]))
-                    except Exception:
+                        w.setText(str(float(saved_params[key])))
+                    except (TypeError, ValueError):
                         pass
-        self._apply_fold()
+            saved_judges = cfg.get("judges")
+            if isinstance(saved_judges, dict):
+                for key, sw in self.judge_switches.items():
+                    if key in saved_judges:
+                        try:
+                            sw.setChecked(bool(saved_judges[key]))
+                        except Exception:
+                            pass
+            self._apply_fold()
 
         saved_input = cfg.get("input_dir")
         if isinstance(saved_input, str) and saved_input.strip():
@@ -2243,15 +2600,16 @@ class FilterPageQt(QWidget):
                     self.table.setColumnWidth(i, width)
 
     def collect_config(self):
-        params = {}
-        for key, w in self.params_vars.items():
-            try:
-                params[key] = float(w.text().strip())
-            except ValueError:
-                continue                     # 非法输入不写盘，保留上次有效值
+        """落盘本页配置。
+
+        v3.0.77：不再存「一份全量参数」，改存「选了哪一档 + 相对该档的微调」——
+        这样用户在全局设置里改完某档，本页**没微调过的项会自动跟上**；此前是把
+        一份全量快照锁死，改完全局这边也纹丝不动（用户问的「相互覆盖 / 割裂」
+        就是这个）。
+        """
         cfg = {
-            "params": params,
-            "judges": {k: bool(sw.isChecked()) for k, sw in self.judge_switches.items()},
+            "screen_level": self._screen_level,
+            "screen_overlay": {},
             "input_dir": self.input_path(),
             "workers": self.worker_box.currentText(),
             "skip_stack": bool(self.skip_stack_sw.isChecked()),
@@ -2259,6 +2617,18 @@ class FilterPageQt(QWidget):
             "columns": {c: int(self.table.columnWidth(i))
                         for i, c in enumerate(TABLE_COLS)},
         }
+        if pm is not None:
+            cfg["screen_overlay"] = self._collect_overlay()[0] or {}
+        else:                                # 数据层缺失：退回存全量（老格式）
+            params = {}
+            for key, w in self.params_vars.items():
+                try:
+                    params[key] = float(w.text().strip())
+                except ValueError:
+                    continue                 # 非法输入不写盘，保留上次有效值
+            cfg["params"] = params
+            cfg["judges"] = {k: bool(sw.isChecked())
+                             for k, sw in self.judge_switches.items()}
         try:
             sizes = self._splitter.sizes()
             if sizes and sizes[0] > 100:
@@ -2269,21 +2639,6 @@ class FilterPageQt(QWidget):
 
     def _save_config(self):
         self.app.save_config_now()
-
-    def _reset_params(self):
-        if not self._ask("恢复默认参数",
-                         "将把全部识别参数与判据开关恢复为出厂默认值，\n"
-                         "当前的调整将丢失，是否继续？"):
-            return
-        defaults = self._param_defaults()
-        for key, w in self.params_vars.items():
-            if key in defaults:
-                w.setText(str(defaults[key]))
-        for sw in self.judge_switches.values():
-            sw.setChecked(True)
-        self._apply_fold()
-        self._save_config()
-        self.status_lb.setText("已恢复默认参数")
 
     # ------------------------------------------------------------------ #
     # 提示框（v3.0.66：实现已收进 qt_ui_kit，这里只做转发，取父窗口统一走 _win）

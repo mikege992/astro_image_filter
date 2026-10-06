@@ -20,6 +20,28 @@ Windows `%APPDATA%\\AstroImageFilter\\projects.json`，
 
 修订记录
 --------
+v3.0.77 2026-10-06  三档参数与识别页打通（用户：「既然全局设置中已定义三挡参数，
+                    手动筛选页是否应当直接调用这三挡参数……用户在手动筛选页的调整
+                    应作为微调而不覆盖全局参数」）。本文件负责「合成与写回」，界面
+                    只读结果、不自己拼参数：
+                    ① 参数表 +1（enable_fwhm_max，「FWHM 上限 · 启用」），26 → 27：
+                       此前三档只有 6 个判据开关、且「FWHM 上限」靠**留空**表达关闭，
+                       与识别页 7 个开关对不上。现补上，两边一一对应；留空仍表示不判，
+                       且留空时开关一律视为关（不留「开着开关却没有值」的矛盾态）。
+                       三档默认：严格/适中 True、粗略 False（与它 fwhm_max=None 一致）。
+                    ② 新增 SCREEN_PARAM_KEYS / SCREEN_BLANK_KEYS：微调与写回时过滤
+                       未知键、界面校验共用「哪几项允许留空」这一条口径。
+                    ③ 合成链拆成三段、单一出处：
+                       原 filter_params_for_project 里的翻译逻辑抽成 engine_filter_params
+                       （界面口径预设 → 引擎参数），叠层逻辑抽成 screen_params_merged
+                       （该档全局值 ← 微调）。新增 **filter_params_for_screen(level,
+                       overlay)** 供手动识别页调用——与一键执行**同一条链**，
+                       所以「手动页按某档跑」与「一键执行同档」口径必然一致；
+                       filter_params_for_project 退化成它的一层薄包装（多读一个
+                       process.screen_overlay，一键执行当前不写该键，行为一字未变）。
+                    ④ 新增 merge_screen_overlay_into_preset(level, overlay)：把微调
+                       写回全局某档（只写登记过的键）。仅当用户在识别页勾选「同时保存
+                       到全局」时才调用 —— 默认不写回，微调只作用于本次运行。
 v3.0.76 2026-10-06  三档筛选参数扩到**引擎全集**（用户：「把所有的参数都罗列出来」）：
                     ① 三档字典由 12 项扩到 26 项——20 项数值 + 6 个判据开关
                        （新增 enable_min_stars / enable_fwhm_min / enable_sat /
@@ -273,30 +295,52 @@ def base_filter_params():
 # 引擎后加 enable_ 前缀），其余键名与引擎逐字相同。新加参数请直接用引擎名。
 _SCREEN_ALIAS = {"elong": "enable_elong", "trail": "enable_trail"}
 
+# 对外只读一份（界面要拿它把「参数表键名」换成「引擎参数名」做比较，例如
+# 旧配置迁移时与 base_filter_params() 逐项比对）。
+SCREEN_ALIAS = dict(_SCREEN_ALIAS)
+
 # 需要按整数送进引擎的项（预设里可能被写成 6.0 这类浮点文本）
 _SCREEN_INT_KEYS = ("min_stars", "min_star_area", "max_star_area",
                     "trail_downsample", "trail_votes", "trail_max_gap")
 
 
-def filter_params_for_project(proc):
-    """由项目 process 配置生成识别引擎参数（v3.0.24 后台执行器用）。
+def screen_params_merged(level, overlay=None):
+    """某档的**界面口径**生效预设 = 该档全局值 ← 微调（overlay）。
 
-    以 base_filter_params() 为底，用筛选三档预设（strict/balanced/coarse）逐项覆盖。
+    overlay 只放「与全局值不同」的项（手动筛选页的微调），键名与参数表一致；
+    未知键一律丢弃。这就是「出厂基准 → 该档全局值 → 本次微调」三层里的后两层，
+    界面与一键执行共用同一条链，两边口径不会走偏。
+    """
+    merged = dict(screen_params(level))
+    if isinstance(overlay, dict):
+        for k, v in overlay.items():
+            if k in SCREEN_PARAM_KEYS:
+                merged[k] = v
+    return merged
+
+
+def engine_filter_params(preset):
+    """把「界面口径」的预设翻译成识别引擎参数（以 base_filter_params() 为底）。
+
     v3.0.76：改成**按参数表遍历**——预设里有什么就覆盖什么，不再逐项点名。这样
     以后往 SCREEN_PARAM_SPECS 里加一行，后台执行器自动跟上，不会出现「界面能调、
     引擎收不到」；三档扩到引擎全集也是靠这一条落地的。三处特例仍单独处理：
 
-    · fwhm_max = None → 关掉上限判据（老约定，「粗略」档内置默认就是关的）；
+    · fwhm_max = None → 关掉上限判据；有值时看 enable_fwhm_max 开关（v3.0.77 起
+      三档也有了这个开关，与识别页一一对应）。留空就一定判不了，所以留空时开关
+      一律视为关，避免出现「开关开着、值却是空的」这种自相矛盾的状态；
     · max_elongated_ratio 留空 → 引擎里这一条判据没有独立开关（只有 enable_elong），
       而占比 n_elongated/n_stars 数学上不可能 > 1.0，拿 1.0 当哨兵即可永不触发
       ——不改引擎、也不与用户手动填 1.0 冲突；
     · elong / trail → 引擎叫 enable_elong / enable_trail。
     """
     p = base_filter_params()
-    preset = screen_params((proc or {}).get("screen", "balanced"))
-    for k, v in preset.items():
+    for k, v in (preset or {}).items():
+        if k == "enable_fwhm_max":
+            continue                 # 由下面 fwhm_max 那一支统一决定
         if k == "fwhm_max":
-            p["enable_fwhm_max"] = v is not None
+            p["enable_fwhm_max"] = (v is not None) and bool(
+                preset.get("enable_fwhm_max", True))
             if v is not None:
                 p["fwhm_max"] = float(v)
             continue
@@ -310,6 +354,50 @@ def filter_params_for_project(proc):
     for k in _SCREEN_INT_KEYS:
         p[k] = int(p[k])
     return p
+
+
+def filter_params_for_screen(level, overlay=None):
+    """手动筛选页用：档位 + 微调 → 识别引擎参数。
+
+    与一键执行走**同一条合成链**（screen_params_merged → engine_filter_params），
+    所以「手动页按某一档跑出来的结果」和「一键执行同一档」口径完全一致。
+    """
+    return engine_filter_params(screen_params_merged(level, overlay))
+
+
+def filter_params_for_project(proc):
+    """由项目 process 配置生成识别引擎参数（v3.0.24 后台执行器用）。
+
+    三层叠加：base_filter_params()（出厂基准）→ 项目所选档位的全局值 →
+    process.screen_overlay（可选微调）。一键执行当前不写 screen_overlay 这个键，
+    即恒为空——手动页的微调默认不回写，所以自动流程的结果不受影响。
+    """
+    proc = proc or {}
+    return filter_params_for_screen(proc.get("screen", "balanced"),
+                                    proc.get("screen_overlay"))
+
+
+def merge_screen_overlay_into_preset(level, overlay):
+    """把微调**写回**全局「level」档（仅当用户勾选「同时保存到全局」时调）。
+
+    只写 overlay 里登记过的键，覆盖该档现有的全局值。返回 (ok, 说明文字)；
+    调用方拿它给用户提示——数据层不弹窗、不碰界面。
+    """
+    if level not in SCREEN_LEVELS:
+        return False, "未知档位：%s" % level
+    items = dict((k, v) for k, v in (overlay or {}).items()
+                 if k in SCREEN_PARAM_KEYS)
+    if not items:
+        return False, "没有需要保存的微调"
+    eff = screen_presets_effective()
+    tgt = dict(eff.get(level) or {})
+    tgt.update(items)
+    eff[level] = tgt
+    if not save_screen_presets(eff):
+        return False, "写入全局参数失败（配置目录不可写）"
+    return True, ("已把 %d 项微调写入全局「%s」档 —— 所有选用该档的项目"
+                  "（含一键执行）都会跟着变"
+                  % (len(items), SCREEN_LEVELS.get(level, level)))
 
 
 # --------------------------------------------------------------------------- #
@@ -368,17 +456,20 @@ _SCREEN_TIER_BASE = {
                  "star_sigma": 6.0, "sat_level": 0.90, "max_sat_ratio": 0.02,
                  "elong": True, "elongated_ratio": 1.8,
                  "small_elongated_ratio": 1.4, "max_elongated_ratio": 0.02,
-                 "trail": True, "trail_sig_frac": 0.60},
+                 "trail": True, "trail_sig_frac": 0.60,
+                 "enable_fwhm_max": True},
     "balanced": {"min_stars": 50, "fwhm_min": 1.2, "fwhm_max": 5.0,
                  "star_sigma": 5.0, "sat_level": 0.95, "max_sat_ratio": 0.05,
                  "elong": True, "elongated_ratio": 2.2,
                  "small_elongated_ratio": 1.6, "max_elongated_ratio": 0.05,
-                 "trail": True, "trail_sig_frac": 0.50},
+                 "trail": True, "trail_sig_frac": 0.50,
+                 "enable_fwhm_max": True},
     "coarse":   {"min_stars": 20, "fwhm_min": 0.5, "fwhm_max": None,
                  "star_sigma": 4.0, "sat_level": 0.98, "max_sat_ratio": 0.15,
                  "elong": False, "elongated_ratio": 2.8,
                  "small_elongated_ratio": 2.0, "max_elongated_ratio": 0.12,
-                 "trail": False, "trail_sig_frac": 0.35},
+                 "trail": False, "trail_sig_frac": 0.35,
+                 "enable_fwhm_max": False},
 }
 
 # v3.0.76 新增项：三档同值（＝识别引擎基准值）。想让三档真正拉开差距，由用户在
@@ -411,8 +502,8 @@ SCREEN_PARAM_GROUPS = (
     ("轨迹与天光", ("trail_pix_sigma", "trail_min_line_frac", "trail_sig_frac",
                     "trail_sig_mean", "trail_downsample", "trail_votes",
                     "trail_max_gap", "max_sky_bg")),
-    ("判据开关", ("enable_min_stars", "enable_fwhm_min", "enable_sat",
-                  "elong", "trail", "enable_sky")),
+    ("判据开关", ("enable_min_stars", "enable_fwhm_min", "enable_fwhm_max",
+                  "enable_sat", "elong", "trail", "enable_sky")),
 )
 
 # key → (中文名, 类型, 是否允许留空)
@@ -439,6 +530,7 @@ _SCREEN_SPEC_ATTR = {
     "max_sky_bg":            ("背景天光上限",             "float", False),
     "enable_min_stars":      ("最少星点数量 · 启用",      "bool",  False),
     "enable_fwhm_min":       ("FWHM 下限 · 启用",         "bool",  False),
+    "enable_fwhm_max":       ("FWHM 上限 · 启用",         "bool",  False),
     "enable_sat":            ("过曝占比上限 · 启用",      "bool",  False),
     "elong":                 ("拉线检出",                 "bool",  False),
     "trail":                 ("轨迹检出",                 "bool",  False),
@@ -456,6 +548,13 @@ assert set(_SCREEN_SPEC_ATTR) == set(
 SCREEN_PARAM_SPECS = tuple(
     (k,) + _SCREEN_SPEC_ATTR[k]
     for _grp, _keys in SCREEN_PARAM_GROUPS for k in _keys)
+
+# 参数键集合：微调（overlay）与写回时用来过滤未知键，出处同参数表。
+SCREEN_PARAM_KEYS = frozenset(
+    k for _grp, _ks in SCREEN_PARAM_GROUPS for k in _ks)
+# 允许留空的键（留空 = 不判该条）。界面校验与数据层清洗共用这一条口径。
+SCREEN_BLANK_KEYS = frozenset(
+    k for k, _n, _t, _b in SCREEN_PARAM_SPECS if _b)
 
 # 拉线判据：elong 开关控制的三个参数（仅用于说明归属，界面不再隐藏它们）
 ELONG_KEYS = ("elongated_ratio", "small_elongated_ratio", "max_elongated_ratio")
@@ -2401,7 +2500,7 @@ if __name__ == "__main__":   # 自检：默认模板可归一化、可存可读
     # v3.0.76：三档扩到引擎全集。两条护栏——
     # ① 新增项必须**一路透传到引擎**（填进预设但 filter_params 不覆盖 = 白改）；
     # ② 新增项的内置默认必须与引擎基准一致（扩表本身不改任何档位的行为）。
-    assert len(SCREEN_PARAM_SPECS) == 26
+    assert len(SCREEN_PARAM_SPECS) == 27      # v3.0.77 补「FWHM 上限」开关后 27
     _base = base_filter_params()
     for _lv in SCREEN_LEVELS:
         _pp = filter_params_for_project({"screen": _lv})
@@ -2419,6 +2518,40 @@ if __name__ == "__main__":   # 自检：默认模板可归一化、可存可读
     _bp = filter_params_for_project({"screen": "balanced"})
     assert _bp["max_sky_bg"] == 0.55 and _bp["enable_sky"] is False
     assert _bp["trail_votes"] == 42 and isinstance(_bp["trail_votes"], int)
+    assert reset_screen_presets()
+    # v3.0.77：三档参数与手动筛选页打通（用户：「手动筛选页是否应当直接调用这三挡
+    # 参数……调整应作为微调而不覆盖全局」）。护栏四条——
+    # ① 参数表补上「FWHM 上限 · 启用」开关，两边开关一一对应；
+    # ② 三层叠加：微调能盖过该档全局值，且**不落盘**（不污染一键执行）；
+    # ③ 一键执行与手动页走同一条合成链（filter_params_for_screen）；
+    # ④ 写回全局只在显式调用时发生，且只写登记过的键。
+    assert len(SCREEN_PARAM_SPECS) == 27
+    assert "enable_fwhm_max" in SCREEN_PARAM_KEYS
+    assert SCREEN_BLANK_KEYS == {"fwhm_max", "max_elongated_ratio"}
+    _ov = {"min_stars": 7, "max_sky_bg": 0.42, "enable_sky": False}
+    _fp = filter_params_for_screen("balanced", _ov)
+    assert _fp["min_stars"] == 7 and _fp["max_sky_bg"] == 0.42
+    assert _fp["enable_sky"] is False
+    assert _fp["fwhm_max"] == 5.0                     # 没动的项仍取该档值
+    assert _fp["enable_fwhm_max"] is True             # 「适中」档上限默认开着
+    assert screen_params("balanced")["min_stars"] == 50    # 微调不落盘
+    assert filter_params_for_project(
+        {"screen": "balanced", "screen_overlay": _ov})["min_stars"] == 7
+    assert filter_params_for_project({"screen": "balanced"})["min_stars"] == 50
+    # 「粗略」档 FWHM 上限内置就是关的（值为 None）；填上值 + 打开开关就应生效
+    assert filter_params_for_project({"screen": "coarse"})["enable_fwhm_max"] is False
+    _fc = filter_params_for_screen("coarse",
+                                   {"fwhm_max": 4.0, "enable_fwhm_max": True})
+    assert _fc["enable_fwhm_max"] is True and _fc["fwhm_max"] == 4.0
+    # 留空时开关一律视为关：不许出现「开着开关但没有值」
+    _fk = filter_params_for_screen("balanced",
+                                   {"fwhm_max": None, "enable_fwhm_max": True})
+    assert _fk["enable_fwhm_max"] is False
+    # 写回全局：只写登记过的键，未知键直接判失败
+    _ok, _msg = merge_screen_overlay_into_preset("coarse", {"min_stars": 11})
+    assert _ok and screen_params("coarse")["min_stars"] == 11
+    assert merge_screen_overlay_into_preset("coarse", {"nope": 1})[0] is False
+    assert merge_screen_overlay_into_preset("bogus", {"min_stars": 1})[0] is False
     assert reset_screen_presets()
     # v3.0.14：scan_frames 扫描 + 识别 + 分组（忽略已堆栈）
     import tempfile, shutil

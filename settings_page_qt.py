@@ -12,7 +12,7 @@ v3.0.76 起搬到顶部导航的「④ 全局设置」，项目详情里只留�
 本页内容
 --------
 · 「筛选参数 · 三档预设」卡：严格 / 适中 / 粗略三档并排，**引擎全部判据参数**
-  （20 项数值 + 6 个判据开关），逐档可改，保存后立即生效。
+  （20 项数值 + 7 个判据开关），逐档可改，保存后立即生效。
 
 组织方式
 --------
@@ -29,6 +29,10 @@ v3.0.76 起搬到顶部导航的「④ 全局设置」，项目详情里只留�
 修订记录：
   v3.0.76 首次加入：新增 GlobalSettingsPage + ScreenPresetCard（自 project_lib_qt
           的 ScreenPresetDialog 迁出并扩到引擎全集）。
+  v3.0.77 参数表 +1：补上「FWHM 上限 · 启用」开关（26 → 27 项，20 数值 + 7 判据
+          开关），与识别页的开关一一对应；本页是按数据层的参数表遍历渲染的，
+          所以只改数据层就自动多出这一行。数值格式化改调 qt_ui_kit.fmt_param_text，
+          与识别页共用一套（两页显示必须一致）。
 """
 
 from PySide6.QtCore import Qt
@@ -40,7 +44,8 @@ from qfluentwidgets import (CardWidget, StrongBodyLabel, BodyLabel, CaptionLabel
                             LineEdit, SwitchButton)
 
 import project_model as pm
-from qt_ui_kit import PBtn, Lbl, accent_text_color, make_scroll_area, install_wheel_relay
+from qt_ui_kit import (PBtn, Lbl, accent_text_color, fmt_param_text,
+                       make_scroll_area, install_wheel_relay)
 import ui_metrics as M
 
 # 与 project_lib_qt 的表单提示色保持一致（次级文字 / 校验错误）
@@ -74,14 +79,11 @@ class ScreenPresetCard(CardWidget):
     # ---------------- 数值格式化 ---------------- #
     @staticmethod
     def _fmt(value, kind):
-        """把值转成输入框里的文本：整数不带小数点；小数保留有效位、至少一位。
+        """把值转成输入框里的文本；实现收在 qt_ui_kit，与识别页共用同一套。
 
         6.0 → "6.0"（不是 "6"，看得出是浮点项）/ 0.9 → "0.9" / 0.0005 → "0.0005"。
         """
-        if kind == "int":
-            return str(int(value))
-        s = ("%.6f" % float(value)).rstrip("0").rstrip(".")
-        return s if "." in s else s + ".0"
+        return fmt_param_text(value, kind)
 
     # ---------------- 界面 ---------------- #
     def _build(self):

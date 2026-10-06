@@ -100,6 +100,27 @@ def Lbl(cls, text="", parent=None):
     return lb
 
 
+def fmt_param_text(value, kind="float"):
+    """参数值的显示文本（识别页与三档设置页**共用**，两处显示必须一模一样）。
+
+    整数项不带小数点；小数项保留有效位、至少一位 —— 6.0 要显示成 "6.0" 而不是
+    "6"，否则浮点项看起来像被程序悄悄改成了整数。value 为 None（留空＝不判）
+    或无法转换时返回空串。
+    """
+    if value is None:
+        return ""
+    if kind == "int":
+        try:
+            return str(int(float(value)))
+        except (TypeError, ValueError):
+            return str(value)
+    try:
+        s = ("%.6f" % float(value)).rstrip("0").rstrip(".")
+    except (TypeError, ValueError):
+        return str(value)
+    return s if "." in s else s + ".0"
+
+
 def HSlider(parent=None, minimum=0, maximum=100, value=0):
     """横向滑块。"""
     s = Slider(parent)

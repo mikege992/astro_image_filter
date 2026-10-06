@@ -6,7 +6,8 @@
 修改。v3.0.34 把它改成「内置默认 + 用户自定义」：处理卡下拉框右侧加一个灰色
 齿轮，点开弹出一张卡片，三档并排成三列可改可存，落盘到
 `config_dir()/screen_presets.json`。（v3.0.76 起入口搬到顶部「④ 全局设置」页，
-项目详情里只留「选哪一档」的下拉框；参数表也从 12 项扩到引擎全集 26 项。）
+项目详情里只留「选哪一档」的下拉框；参数表也从 12 项扩到引擎全集 27 项。
+v3.0.77 起识别页也直接调这三档：页面上的值 = 该档全局值 + 本页微调（第 8 节护栏）。）
 
 本护栏七节，越往下越接近真相：
   1. 数据层：内置默认 / 参数表 / 未自定义时等于内置；
@@ -15,9 +16,11 @@
   4. 交叉校验：fwhm_min > fwhm_max 时丢弃该档 fwhm_max 覆盖；
   5. 端到端：filter_params_for_project 真的读到自定义值（**这条最关键**——
      参数能改但引擎读不到＝白改）；v3.0.36 起含拉线三项透传；
-  6. 全局设置页的三档卡结构：4 列（参数名 + 三档）× 26 行 = 60 输入框 + 18 开关；
+  6. 全局设置页的三档卡结构：4 列（参数名 + 三档）× 27 行 = 60 输入框 + 21 开关；
      所有格子一律可见（v3.0.76 起不再「关掉开关就藏起来」）；
-  7. 入口：项目详情里**只剩**选档下拉框（齿轮已迁走），tooltip 指向全局设置页。
+  7. 入口：项目详情里**只剩**选档下拉框（齿轮已迁走），tooltip 指向全局设置页；
+  8. v3.0.77 识别页与三档参数的关系：档位下拉整片回填 / 微调只叠在本次运行上且
+     **不落盘** / 留空规则 / 落盘往返 / 旧配置迁移 / 换档清空微调 / 写回全局默认关。
 
 离屏运行：QT_QPA_PLATFORM=offscreen。
 """
@@ -86,8 +89,8 @@ def main():
     print("== 1. 内置默认 / 参数表 ==")
     chk("内置快照与 SCREEN_PRESETS 同源",
         pm.SCREEN_PRESETS_DEFAULT == pm.SCREEN_PRESETS)
-    chk("参数表 26 项（v3.0.76 扩到引擎全集）",
-        len(pm.SCREEN_PARAM_SPECS) == 26,
+    chk("参数表 27 项（v3.0.76 扩到引擎全集，v3.0.77 补 FWHM 上限开关）",
+        len(pm.SCREEN_PARAM_SPECS) == 27,
         "实测 %d" % len(pm.SCREEN_PARAM_SPECS))
     chk("分组键集合 == 参数表键集合（单一出处）",
         set(k for _g, _ks in pm.SCREEN_PARAM_GROUPS for k in _ks)
@@ -101,6 +104,17 @@ def main():
                       "trail_downsample", "trail_votes", "trail_max_gap",
                       "max_sky_bg", "enable_min_stars", "enable_fwhm_min",
                       "enable_sat", "enable_sky")))
+    # v3.0.77：三档与识别页的判据开关一一对应（7 个），且「FWHM 上限 · 启用」
+    # 必须与该项的值同步 —— 粗略档 fwhm_max 留空，开关就得是关的，不许自相矛盾。
+    chk("三档各含 7 个判据开关（与识别页一一对应）",
+        all(pm.SCREEN_PRESETS_DEFAULT[lv]["enable_fwhm_max"]
+            == (lv != "coarse") for lv in pm.SCREEN_LEVELS),
+        "实测 %r" % {lv: pm.SCREEN_PRESETS_DEFAULT[lv]["enable_fwhm_max"]
+                     for lv in pm.SCREEN_LEVELS})
+    chk("开关状态与该项的值一致（留空 ⇒ 开关为关）",
+        all((pm.SCREEN_PRESETS_DEFAULT[lv]["fwhm_max"] is None)
+            == (not pm.SCREEN_PRESETS_DEFAULT[lv]["enable_fwhm_max"])
+            for lv in pm.SCREEN_LEVELS))
     keys = [s[0] for s in pm.SCREEN_PARAM_SPECS]
     chk("参数表键名与内置默认逐项对应",
         all(set(pm.SCREEN_PRESETS_DEFAULT[lv]) == set(keys)
@@ -266,7 +280,7 @@ def main():
     cells = card.findChildren(LineEdit, "presetCell")
     chk("输入框 60 个（20 数值项 × 3 档）", len(cells) == 60, "实测 %d" % len(cells))
     sws = card.findChildren(SwitchButton)
-    chk("开关 18 个（6 个判据开关 × 3 档）", len(sws) == 18, "实测 %d" % len(sws))
+    chk("开关 21 个（7 个判据开关 × 3 档）", len(sws) == 21, "实测 %d" % len(sws))
     heads = [lb.text() for lb in card.findChildren(StrongBodyLabel, "presetLevelHead")]
     chk("列头是严格 / 适中 / 粗略三档",
         heads == ["严格", "适中", "粗略"], "实测 %r" % heads)
@@ -284,10 +298,11 @@ def main():
     new_num = ("star_percentile", "min_star_area", "max_star_area",
                "trail_pix_sigma", "trail_min_line_frac", "trail_sig_mean",
                "trail_downsample", "trail_votes", "trail_max_gap", "max_sky_bg")
-    new_sw = ("enable_min_stars", "enable_fwhm_min", "enable_sat", "enable_sky")
+    new_sw = ("enable_min_stars", "enable_fwhm_min", "enable_sat", "enable_sky",
+              "enable_fwhm_max")
     chk("新增的 10 个数值项都有输入格",
         all((k, lv) in card._cells for k in new_num for lv in pm.SCREEN_LEVELS))
-    chk("新增的 4 个判据开关都有开关格",
+    chk("新增的 5 个判据开关都有开关格",
         all((k, lv) in card._switches for k in new_sw for lv in pm.SCREEN_LEVELS))
     chk("所有格子一律可见（不再「关掉开关就藏起来」）",
         not any(e.isHidden() for e in card._cells.values()),
@@ -374,6 +389,139 @@ def main():
     # 主程序里真的挂上了第四页
     import astro_filter_gui_qt as gq
     chk("主程序导入得到全局设置页模块", gq.settings_page_qt is not None)
+
+    # ================= 8. 识别页：档位 + 微调（v3.0.77） ================= #
+    # 用户口径：识别页应当直接调用全局三档参数，页面上改的只算微调、不覆盖全局；
+    # 另给一个选项让用户自行决定要不要把微调写回全局。本节守住整条链。
+    print("== 8. 识别页直接调用三档参数 ==")
+
+    class _AppStub:
+        def geometry_str(self):
+            return "1440x900+0+0"
+
+        def save_config_now(self):
+            return True
+
+    def _new_page():
+        pg = gq.FilterPageQt(_AppStub())
+        pg._ask = lambda *a, **k: True      # 挡掉确认框（自动确认）
+        return pg
+
+    pm.reset_screen_presets()
+    fpg = _new_page()
+    chk("参数卡顶部有「预设档位」下拉，三档齐",
+        [fpg.level_box.itemText(i) for i in range(fpg.level_box.count())]
+        == ["严格", "适中", "粗略"])
+    chk("首次打开默认「适中」", fpg._screen_level == "balanced")
+    chk("数值格 20 个 / 判据开关 7 个，键名全在参数表里",
+        len(fpg.params_vars) == 20 and len(fpg.judge_switches) == 7
+        and set(fpg._row_by_key) <= pm.SCREEN_PARAM_KEYS,
+        "格 %d 开关 %d" % (len(fpg.params_vars), len(fpg.judge_switches)))
+    chk("按「适中」档整片回填（最少星点 30→50、FWHM 上限 6.0→5.0）",
+        fpg.params_vars["min_stars"].text() == "50"
+        and fpg.params_vars["fwhm_max"].text() == "5.0",
+        "实测 %r / %r" % (fpg.params_vars["min_stars"].text(),
+                          fpg.params_vars["fwhm_max"].text()))
+    chk("未微调时：摘要写「与…档一致」、勾选框不可用、微调为空",
+        fpg.level_note.text() == "与「适中」档一致" and not fpg.wb_sw.isEnabled()
+        and fpg._collect_overlay()[0] == {})
+    chk("与一键执行同一条合成链：识别页「适中」档 == 一键执行「适中」档",
+        fpg.get_params() == pm.filter_params_for_project({"screen": "balanced"}))
+
+    fpg.params_vars["min_stars"].setText("77")
+    fpg.judge_switches["trail"].setChecked(False)
+    ov, bad = fpg._collect_overlay()
+    chk("微调被逐项识别（最少星点 77、轨迹检出关）",
+        ov == {"min_stars": 77.0, "trail": False} and not bad,
+        "实测 %r %r" % (ov, bad))
+    chk("微调行带 • 标记、摘要报数、勾选框转为可用",
+        fpg._row_by_key["min_stars"][1].text().startswith("• ")
+        and "已微调 2 项" in fpg.level_note.text() and fpg.wb_sw.isEnabled(),
+        "实测 %r / %r" % (fpg._row_by_key["min_stars"][1].text(),
+                          fpg.level_note.text()))
+    _fp = fpg.get_params()
+    chk("微调盖过档位值，没动的项仍取档位值",
+        _fp["min_stars"] == 77 and _fp["enable_trail"] is False
+        and _fp["fwhm_max"] == 5.0, "实测 %r" % _fp)
+    chk("微调**不落盘**：全局「适中」档没被改动",
+        pm.screen_params("balanced")["min_stars"] == 50
+        and pm.screen_params("balanced")["trail"] is True)
+
+    fpg.params_vars["max_sky_bg"].setText("")
+    chk("不允许留空的项留空 → 计入非法（会弹窗拦下）",
+        fpg._collect_overlay()[1] == ["max_sky_bg"],
+        "实测 %r" % fpg._collect_overlay()[1])
+    fpg.params_vars["max_sky_bg"].setText("0.30")
+    fpg.params_vars["fwhm_max"].setText("")
+    _ov2, _bad2 = fpg._collect_overlay()
+    chk("允许留空的 FWHM 上限留空 → 微调为 None 且引擎关掉上限判据",
+        _ov2.get("fwhm_max", "缺失") is None and not _bad2
+        and fpg.get_params()["enable_fwhm_max"] is False,
+        "实测 %r %r" % (_ov2, _bad2))
+
+    _cfg = fpg.collect_config()
+    chk("落盘格式 = 档位 + 微调（不再存一份全量快照）",
+        _cfg["screen_level"] == "balanced" and "params" not in _cfg
+        and _cfg["screen_overlay"].get("min_stars") == 77.0,
+        "实测 %r" % _cfg.get("screen_overlay"))
+    _fpg2 = _new_page()
+    _fpg2.apply_config(_cfg)
+    chk("回填后微调原样恢复",
+        _fpg2.params_vars["min_stars"].text() == "77"
+        and _fpg2._collect_overlay()[0].get("trail") is False,
+        "实测 %r" % _fpg2._collect_overlay()[0])
+
+    _base2 = pm.base_filter_params()
+    _fpg3 = _new_page()
+    _fpg3.apply_config({"params": {k: float(_base2[k]) for k in _fpg3.params_vars},
+                        "judges": {j: bool(_base2["enable_" + j])
+                                   for j in _fpg3.judge_switches}})
+    chk("旧配置（全等于出厂基准）迁移后**没有**微调（不会满屏 • 标记）",
+        _fpg3._collect_overlay()[0] == {},
+        "实测 %r" % _fpg3._collect_overlay()[0])
+    _fpg4 = _new_page()
+    _fpg4.apply_config({"params": {"min_stars": 99}, "judges": {"trail": False}})
+    chk("旧配置里真正改过的两项被迁移成微调",
+        sorted(_fpg4._collect_overlay()[0]) == ["min_stars", "trail"],
+        "实测 %r" % sorted(_fpg4._collect_overlay()[0]))
+
+    _fpg4.level_box.setCurrentIndex(0)
+    chk("换到「严格」档：整片回填、微调清空",
+        _fpg4._screen_level == "strict"
+        and _fpg4.params_vars["min_stars"].text() == "80"
+        and _fpg4.params_vars["fwhm_max"].text() == "3.5"
+        and _fpg4._collect_overlay()[0] == {},
+        "实测 %s %r" % (_fpg4._screen_level, _fpg4._collect_overlay()[0]))
+    _fpg4.level_box.setCurrentIndex(2)
+    chk("换到「粗略」档：FWHM 上限留空且开关自动为关（该档内置就是关的）",
+        _fpg4._screen_level == "coarse" and _fpg4.params_vars["fwhm_max"].text() == ""
+        and _fpg4.judge_switches["fwhm_max"].isChecked() is False)
+    _g4 = _fpg4.get_params()
+    chk("粗略档引擎参数：上限 / 拉线 / 轨迹三条判据都关",
+        _g4["enable_fwhm_max"] is False and _g4["enable_trail"] is False
+        and _g4["enable_elong"] is False)
+
+    _fpg4.level_box.setCurrentIndex(1)
+    _fpg4.params_vars["min_stars"].setText("12")
+    _fpg4._restore_level()
+    chk("「还原为本档」：清空微调、参数回到该档全局值",
+        _fpg4.params_vars["min_stars"].text() == "50"
+        and _fpg4._collect_overlay()[0] == {})
+
+    _fpg4.wb_sw.setChecked(False)
+    chk("不勾「一并保存」→ 微调只作用于本次运行，全局纹丝不动",
+        _fpg4._maybe_write_back_overlay({"min_stars": 44}) is False
+        and pm.screen_params("balanced")["min_stars"] == 50)
+    _fpg4.params_vars["min_stars"].setText("33")
+    _fpg4.wb_sw.setChecked(True)
+    chk("勾了「一并保存」→ 写进全局该档，页面微调随之清空",
+        _fpg4._maybe_write_back_overlay(_fpg4._collect_overlay()[0]) is True
+        and pm.screen_params("balanced")["min_stars"] == 33
+        and _fpg4._collect_overlay()[0] == {},
+        "实测 %r" % pm.screen_params("balanced")["min_stars"])
+    chk("写回未知键直接失败（不许往全局塞脏键）",
+        pm.merge_screen_overlay_into_preset("balanced", {"nope": 1})[0] is False)
+    pm.reset_screen_presets()
 
     print()
     print("3034 presets: %d/%d" % (_ok, _all))
