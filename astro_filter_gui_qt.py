@@ -20,6 +20,21 @@ AstroImageFilter GUI（Qt / WinUI-Fluent 版）—— 天文摄影照片识别�
 
 界面修订记录
 ------------
+v3.0.82 2026-10-06  全局设置入口移到顶部导航条**最右端**，设置页改
+                    「左侧分类 + 右侧内容」（用户：「全局设置入口我希望能调整到
+                    新的位置」；「请一并设计其整体结构、分类方式、扩展机制与后续
+                    新增配置项的接入规范」）：
+  1. 「④ 全局设置」从导航组里摘出来 —— 设置不是工作流水线的一步，与①②③
+     并列会让导航语义变模糊。现单列一段 `nav_set`（同款 SegmentedWidget）放
+     最右端，与左侧三个之间留白。
+  2. 两段导航**互斥高亮**：在设置页时左侧不高亮、右侧高亮，反之相反。
+     qfluentwidgets 的 SegmentedWidget 没有「取消选中」接口，靠新增的模块级
+     `_seg_clear()` 清 `_currentRouteKey`（它的 paintEvent 在 currentItem()
+     为空时不画高亮）。
+  3. 页面形态与分类骨架在 settings_page_qt.py（左侧分类栏 + 右侧内容区，
+     分类清单 SETTINGS_SECTIONS 驱动，加分类只改那一份清单）。
+  4. `_goto_start_page()` 不再自己 setCurrentItem —— 高亮统一由 `_switch_page()`
+     收尾调 `_sync_nav_highlight(key)` 处理，免得两处各判一套。
 v3.0.81 2026-10-06  过程文件（含项目日志）统一落 `<素材目录>\\process_files`
                     （用户：「过程文件单独占一个子文件夹，包括项目日志」）：
   仅本文件一处逻辑改动 —— 识别页的运行流水落点改为 `<输入目录>\\process_files`
@@ -552,7 +567,7 @@ from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
 import applog               # v3.0.70：全项目唯一的日志出口（本文件只做薄调用）
 
-__version__ = "3.0.81"
+__version__ = "3.0.82"
 
 # ---------------------------------------------------------------- #
 # 配置持久化（与 Tkinter 版同名同位置同结构，直接复用已有 config.json）
@@ -3205,6 +3220,24 @@ class PipelineCard(QWidget):
             self.msg_lb.setText("正在停止…（当前断点处退出）")
 
 
+def _seg_clear(seg):
+    """取消一个 SegmentedWidget 的选中高亮（v3.0.82）。
+
+    qfluentwidgets 的 Pivot / SegmentedWidget **没有**公开的「取消选中」接口 ——
+    setCurrentItem() 只接受 items 里已有的 key，传别的值直接 return。但它的
+    paintEvent 第一句就是 `if not self.currentItem(): return`：**没有当前项就不画
+    高亮**。于是把 `_currentRouteKey` 置空、再把每一项 setSelected(False)，视觉上
+    就是「这段导航不高亮」。设置页独立成段后，靠它做两段互斥。
+    """
+    try:
+        for _k, item in getattr(seg, "items", {}).items():
+            item.setSelected(False)
+        seg._currentRouteKey = None
+        seg.update()
+    except Exception:
+        traceback.print_exc()
+
+
 # ====================================================================== #
 # 主窗口
 # ====================================================================== #
@@ -3466,17 +3499,23 @@ class MainWindow(FluentWindow):
                                  lambda: self._switch_page("library"))
         self.nav_seg.addItem("filter", "② 筛选识别", lambda: self._switch_page("filter"))
         self.nav_seg.addItem("stack", "③ 对齐堆栈", lambda: self._switch_page("stack"))
-        if self.settings_page is not None:
-            # v3.0.76：④ 全局设置（没有该页模块时不出现，导航自动退回三项）
-            self.nav_seg.addItem("settings", "④ 全局设置",
-                                 lambda: self._switch_page("settings"))
         self.nav_top = QWidget(self)
         top_lay = QHBoxLayout(self.nav_top)
         top_lay.setContentsMargins(M.GAP_LG, M.GAP_SM, M.GAP_LG, M.GAP_SM)
         top_lay.setSpacing(M.GAP_MD)
         top_lay.addWidget(self.nav_seg, 0, Qt.AlignVCenter)
         top_lay.addStretch(1)
-        # v3.0.8：原先挂在这里的「浅色 / 暗色切换」按钮已移除（只保留深色配色）
+        # v3.0.82：④ 全局设置从导航组里摘出来，单独放在**最右端**（用户要求）。
+        # 它是设置、不是工作流水线的一步，与①②③并列会让导航语义变模糊；右侧本来
+        # 就空着（v3.0.8 移除明暗切换按钮后一直留白）。两段的高亮互斥由
+        # _sync_nav_highlight() 统一处理。
+        self.nav_set = None
+        if self.settings_page is not None:
+            self.nav_set = SegmentedWidget(self)
+            self.nav_set.addItem("settings", "设置",
+                                 lambda: self._switch_page("settings"))
+            self.nav_set.setToolTip("全局设置（与所有项目共用的配置）")
+            top_lay.addWidget(self.nav_set, 0, Qt.AlignVCenter)
 
         # 2) 隐藏左栏，把 stackedWidget 取出，套上「顶部导航 + 页面堆栈」再放回 widgetLayout
         self.navigationInterface.hide()
@@ -3561,8 +3600,31 @@ class MainWindow(FluentWindow):
                 self.library_page.refresh()
             except Exception:
                 pass
+        # v3.0.82：两段导航互斥高亮（左侧①②③ / 右侧「设置」）——统一在这里收尾，
+        # 免得每加一个切页入口就多一处判法。
+        self._sync_nav_highlight(key)
         # v3.0.11：记住当前页，下次启动回到这里
         self._last_page = key
+
+    def _sync_nav_highlight(self, key):
+        """把「当前在哪一页」同步到顶部两段导航的高亮上（v3.0.82）。
+
+        设置页独立成段后，两段必须**互斥**：在设置页时左侧不高亮、右侧高亮；回到
+        工作页时相反。qfluentwidgets 的 SegmentedWidget 没有公开的「取消选中」接口，
+        用模块级 _seg_clear() 处理。
+        """
+        try:
+            if key == "settings":
+                _seg_clear(self.nav_seg)
+                if self.nav_set is not None:
+                    self.nav_set.setCurrentItem("settings")
+            else:
+                if self.nav_set is not None:
+                    _seg_clear(self.nav_set)
+                if key in getattr(self.nav_seg, "items", {}):
+                    self.nav_seg.setCurrentItem(key)
+        except Exception:
+            traceback.print_exc()
 
     # ------------------------------------------------------------------ #
     # v3.0.1 深色模式：原生容器调色板同步
@@ -3721,11 +3783,10 @@ class MainWindow(FluentWindow):
             key = "library" if self.library_page is not None else "filter"
         if key == "library" and self.library_page is None:
             key = "filter"
+        # v3.0.82：高亮统一由 _switch_page() 收尾的 _sync_nav_highlight() 负责，
+        # 这里不再重复设（此前对 "settings" 调 nav_seg.setCurrentItem 是空操作，
+        # 设置页启动时左侧会残留高亮）。
         self._switch_page(key)
-        try:
-            self.nav_seg.setCurrentItem(key)
-        except Exception:
-            pass
 
     def _set_sash(self, sash):
         try:

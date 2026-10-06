@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.0.81**（堆栈引擎 `astro_stack.py` 至 v1.20.2） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.0.82**（堆栈引擎 `astro_stack.py` 至 v1.20.2） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -80,6 +80,48 @@ Siril 做 plate solving 时找不到天体起点与像素尺度，解算直接�
 **实测（真实项目 5 帧）**：成品头新增 26 项天文卡，`RA=307.300005`
 `DEC=37.126667` `FOCALLEN=160.0` `XPIXSZ=2.9` `TELESCOP='S30 Pro_98a9e244'`
 `OBJECT='V2119 Cygni'`，与 Siril 参照帧**逐卡一致**。
+
+### GUI v3.0.82 — 2026-10-06 「全局设置入口移到顶部条最右端；设置页改「左分类 + 右内容」」
+
+用户需求两段：「全局设置入口我希望能调整到新的位置」；「全局设置未来还会扩展更多内容
+（例如无限画布相关第三方文件路径、本地星图路径等全局参数），请一并设计其整体结构、
+分类方式、扩展机制与后续新增配置项的接入规范」。经确认取四条推荐口径：入口放顶部条
+最右端、设置页用左分类 + 右内容、新配置项统一进 `settings.json`、本轮只做「挪入口 +
+搭分类骨架」。
+
+**入口位置**：原先「④ 全局设置」与①②③并列在导航组里。它是设置、不是工作流水线的一步，
+并列会让导航语义变模糊。现从导航组摘出，单列一段 `nav_set`（同款 SegmentedWidget）
+放在导航条**最右端**（右侧本来就空着 —— v3.0.8 移除明暗切换按钮后一直留白）。
+
+- **两段导航互斥高亮**：在设置页时左侧不高亮、右侧高亮，回到工作页时相反。
+  qfluentwidgets 的 `SegmentedWidget`（`Pivot`）**没有**公开的「取消选中」接口，
+  `setCurrentItem()` 只接受 items 里已有的 key。但它的 `paintEvent` 第一句是
+  `if not self.currentItem(): return` —— 没有当前项就不画高亮。于是新增模块级
+  `_seg_clear()`：逐项 `setSelected(False)` + 清 `_currentRouteKey`。
+- **高亮只有一个出处**：`_switch_page()` 收尾统一调 `_sync_nav_highlight(key)`；
+  `_goto_start_page()` 不再自己 `setCurrentItem`（此前对 `"settings"` 那一句是空操作，
+  设置页启动时左侧会残留高亮）。
+
+**页面形态**：由「一条竖着滚的卡片流」改为**左侧分类栏 + 右侧内容区**
+（`ListWidget` + `QStackedWidget`），每类各自滚动；分类多了也不会乱。
+
+**扩展机制（新增分类 / 新增配置项的接入规范）**：整页结构由 `settings_page_qt.py`
+顶部的 `SETTINGS_SECTIONS` 一份清单驱动 —— `(key, 标题, 一句话说明, 内容工厂)`，
+内容工厂是 `callable(parent) -> QWidget`。加一个分类 = 清单里加一行 + 给一个内容部件，
+左栏与右栏自动长出来。配置项本身：属于「筛选与判据」这类已由数据层驱动的分类，只改
+`project_model` 的参数表、本页零改动；新分类在该类内容部件里按 `ui_metrics` 的间距与
+`qt_ui_kit` 的部件写；取值一律走唯一读取口，落盘位置由所属分类声明（新项统一进
+`config_dir()/settings.json`，老的三档留在 `screen_presets.json`）。
+
+**分类（六类）**：筛选与判据（现有三档预设 27 项）· 文件与路径（siril-cli、GraXpert、
+本地星图 / 星表、默认目录）· 处理默认值 · 无限画布 · 界面与显示 · 高级与诊断。
+后五类本轮为占位卡（写清楚将来放什么），后续版本逐项接入。
+
+- `ui_metrics.py` 新增 `SETTINGS_NAV_W = UNIT * 20`（160）：左栏定宽，右侧内容区的
+  起始位置在任何窗口宽度下都一致。
+- `GlobalSettingsPage.preset_card` 属性保留（`_selftest_3034_presets.py` 直接取它）。
+- 左栏用 qfluentwidgets 的 `ListWidget`（自带 Fluent 细滚动条），故不触发
+  `_selftest_3067_consistency.py` 的 L 组（那条只管**原生** `QListWidget`）。
 
 ### GUI v3.0.81 — 2026-10-06 「过程文件（含项目日志）统一收进 <素材目录>\process_files 子文件夹」
 

@@ -5,6 +5,9 @@
 
 修订记录
 --------
+v3.0.82 (2026-10-06)  同步版本标识（本页无逻辑改动）：全局设置入口移到顶部导航
+  条最右端、设置页改「左侧分类 + 右侧内容」，改动在 astro_filter_gui_qt.py 与
+  settings_page_qt.py。本页功能与布局不变。
 v3.0.81 (2026-10-06)  运行流水落点改「过程文件目录」（用户：「过程文件单独占一个
   子文件夹，包括项目日志」）：引擎配置里已注入的 `process_dir` 优先，没有则按
   首个源帧文件夹的 `process_files` 兜底，再退到输出目录 —— 不再散在成品目录根。
@@ -359,7 +362,7 @@ try:
 except Exception:
     af = None
 
-__version__ = "3.0.81"
+__version__ = "3.0.82"
 
 EXTS = tuple(getattr(af, "SUPPORTED_EXTS", (
     ".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng", ".orf",

@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""AstroImageFilter · 「全局设置」页（v3.0.76）
+"""AstroImageFilter · 「全局设置」页（v3.0.76 新建 / v3.0.82 改版）
 
 为什么有这一页
 --------------
@@ -9,10 +9,22 @@
 v3.0.76 起搬到顶部导航的「④ 全局设置」，项目详情里只留「选哪一档」的下拉框
 （选档是按项目定的，不能一起搬走）。
 
+v3.0.82 改版（用户：「全局设置未来还会扩展更多内容……请一并设计其整体结构、
+分类方式、扩展机制与后续新增配置项的接入规范」）：
+  1. **入口位置**：从顶部导航的第 ④ 项摘出来，单独放到导航条**最右端**
+     （在 `astro_filter_gui_qt._setup_top_navigation` 里单列一段 `nav_set`）——
+     设置不是工作流水线的一步，与①②③并列会让导航的语义变模糊。
+  2. **页面形态**：由「一条竖着滚的卡片流」改为**左侧分类栏 + 右侧内容区**
+     （`ListWidget` + `QStackedWidget`）。以后分类加到十几个也不会乱。
+  3. **扩展机制**：整页结构由本文件顶部的 `SETTINGS_SECTIONS` 一份清单驱动 ——
+     加一个分类 = 清单里加一行 + 给一个内容部件，左栏与右栏都会自动长出来。
+
 本页内容
 --------
-· 「筛选参数 · 三档预设」卡：严格 / 适中 / 粗略三档并排，**引擎全部判据参数**
-  （20 项数值 + 7 个判据开关），逐档可改，保存后立即生效。
+· 「筛选与判据」：三档参数卡（`ScreenPresetCard`，严格 / 适中 / 粗略并排，
+  **引擎全部判据参数** —— 20 项数值 + 7 个判据开关，逐档可改，保存后立即生效）。
+· 其余分类（文件与路径 / 处理默认值 / 无限画布 / 界面与显示 / 高级与诊断）目前是
+  占位卡，写清楚将来放什么，后续版本逐项接入。
 
 组织方式
 --------
@@ -26,6 +38,18 @@ v3.0.76 起搬到顶部导航的「④ 全局设置」，项目详情里只留�
 藏起来正好相反。开关只表示该判据是否参与好坏判定，值照常可改可看（关掉时留着，
 重新打开即用）。
 
+新增分类 / 新增配置项的接入规范
+-------------------------------
+1. **加分类**：在 `SETTINGS_SECTIONS` 加一行 `(key, 标题, 一句话说明, 内容工厂)`。
+   内容工厂是 `callable(parent) -> QWidget`，返回该类的内容部件（滚动由本页统一包）。
+2. **加配置项**：先看它属于哪个分类。
+   · 属于「筛选与判据」这种已由数据层驱动的分类 → 只改 `project_model` 的参数表，
+     本页零改动（渲染是照表遍历的）；
+   · 属于新分类 → 在该类的内容部件里，按 `ui_metrics` 的间距常量与 `qt_ui_kit` 的
+     部件来写，别自己造尺寸、别直接 `setStyleSheet` qfluentwidgets 控件。
+3. **取值走唯一读取口**（不许各处自己去读配置文件）；落盘位置由所属分类声明 ——
+   新项统一进 `config_dir()/settings.json`，老的三档留在 `screen_presets.json`。
+
 修订记录：
   v3.0.76 首次加入：新增 GlobalSettingsPage + ScreenPresetCard（自 project_lib_qt
           的 ScreenPresetDialog 迁出并扩到引擎全集）。
@@ -33,15 +57,19 @@ v3.0.76 起搬到顶部导航的「④ 全局设置」，项目详情里只留�
           开关），与识别页的开关一一对应；本页是按数据层的参数表遍历渲染的，
           所以只改数据层就自动多出这一行。数值格式化改调 qt_ui_kit.fmt_param_text，
           与识别页共用一套（两页显示必须一致）。
+  v3.0.82 改版：入口从导航第④项移到顶部条最右端；本页改「左侧分类 + 右侧内容」，
+          分类清单 `SETTINGS_SECTIONS` 驱动，五个新分类先占位。
+          `GlobalSettingsPage.preset_card` 属性保留（`_selftest_3034_presets.py`
+          直接取它）。
 """
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QSize
 from PySide6.QtGui import QIntValidator, QDoubleValidator
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
-                               QLabel)
+                               QLabel, QStackedWidget, QListWidgetItem)
 
 from qfluentwidgets import (CardWidget, StrongBodyLabel, BodyLabel, CaptionLabel,
-                            LineEdit, SwitchButton)
+                            LineEdit, SwitchButton, ListWidget)
 
 import project_model as pm
 from qt_ui_kit import (PBtn, Lbl, accent_text_color, fmt_param_text,
@@ -307,36 +335,164 @@ class ScreenPresetCard(CardWidget):
         self._say("已保存，所有项目共用（重新扫描 / 一键执行时生效）", ok=True)
 
 
-class GlobalSettingsPage(QWidget):
-    """全局设置页：与具体项目无关的设置集中在这里。
+class _Placeholder(CardWidget):
+    """分类下暂时没有可改项时的占位卡：写清楚「将来放什么」。
 
-    目前只有「筛选参数三档预设」一张卡；以后 siril-cli / GraXpert 路径、默认输出
-    目录这类全局项也往这一页放。
+    留白比空白页好——用户点进一个还没做的分类，至少知道自己没点错地方。
+    接入真实内容时，把 `SETTINGS_SECTIONS` 里那一类的工厂换掉即可。
+    """
+
+    def __init__(self, title, note, bullets, parent=None):
+        super().__init__(parent)
+        self.setMaximumWidth(ScreenPresetCard.CARD_MAX_W)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(*M.PAD_CARD)
+        v.setSpacing(M.ROW_GAP)
+        v.addWidget(Lbl(StrongBodyLabel, title, self))
+
+        cap = Lbl(CaptionLabel, note, self)
+        cap.setWordWrap(True)
+        cap.setStyleSheet("color:%s;" % _HINT)
+        v.addWidget(cap)
+
+        for b in bullets:
+            lb = Lbl(BodyLabel, "· " + b, self)
+            lb.setStyleSheet("color:%s;" % _HINT)
+            v.addWidget(lb)
+
+        tail = Lbl(CaptionLabel, "以上各项将在后续版本里逐项接入。", self)
+        tail.setStyleSheet("color:%s;" % _HINT)
+        v.addWidget(tail)
+
+
+# ---------------------------------------------------------------------- #
+# 设置分类清单 —— 本页结构的唯一出处
+#
+# 每行 = (key, 标题, 一句话说明, 内容工厂)；内容工厂是 callable(parent) -> QWidget。
+# 左侧分类栏与右侧内容页都是照这份清单生成的：**加分类只改这里 + 给个部件**。
+# ---------------------------------------------------------------------- #
+def _placeholder(title, note, bullets):
+    """内容工厂：生成一个「该类暂无设置项」的占位部件。"""
+    def build(parent):
+        return _Placeholder(title, note, bullets, parent)
+    return build
+
+
+SETTINGS_SECTIONS = (
+    ("screen", "筛选与判据", "坏帧判据阈值与三档预设",
+     lambda parent: ScreenPresetCard(parent)),
+    ("paths", "文件与路径", "外部程序与星图 / 星表位置",
+     _placeholder("文件与路径", "这里集中放各类外部文件的位置，供对齐、解析与后期调用。",
+                  ("Siril 命令行（siril-cli）路径",
+                   "GraXpert 可执行文件路径",
+                   "本地星图 / 星表数据路径",
+                   "默认素材目录 / 输出目录 / 过程文件目录"))),
+    ("process", "处理默认值", "新建项目与一键执行的默认取值",
+     _placeholder("处理默认值", "新建项目、一键执行时如果没有特别指定，就用这里的值。",
+                  ("默认筛选档位（严格 / 适中 / 粗略）",
+                   "默认画幅策略、默认分段策略",
+                   "默认堆栈参数（对齐方式、叠加算法等）"))),
+    ("canvas", "无限画布", "画布用到的外部程序与资源路径",
+     _placeholder("无限画布", "无限画布调用到的外部程序与资源位置都记在这里。",
+                  ("画布相关第三方程序路径",
+                   "素材库 / 资源库所在位置",
+                   "画布缓存目录"))),
+    ("ui", "界面与显示", "外观与显示相关",
+     _placeholder("界面与显示", "外观相关的开关与尺寸。目前产品只保留深色配色。",
+                  ("启动页与窗口恢复方式",
+                   "封面缩略图尺寸与质量"))),
+    ("adv", "高级与诊断", "日志、缓存与配置的维护入口",
+     _placeholder("高级与诊断", "出问题时要看、要清、要备份的东西都在这一类。",
+                  ("日志目录（运行流水 / 错误日志）",
+                   "缓存占用与一键清理",
+                   "配置备份与恢复、恢复出厂设置"))),
+)
+
+
+class GlobalSettingsPage(QWidget):
+    """全局设置页：与具体项目无关的设置集中在这里（左侧分类 + 右侧内容）。
+
+    分类与内容全部由本文件顶部的 `SETTINGS_SECTIONS` 决定 —— 加一个分类只需在
+    那份清单里加一行、给一个内容部件，左栏与右栏都会自动长出来。
     """
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        outer = QVBoxLayout(self)
+
+        outer = QHBoxLayout(self)
         outer.setContentsMargins(*M.PAD_PAGE)
-        outer.setSpacing(M.FRAME_GAP)
+        outer.setSpacing(M.GAP_LG)
 
-        outer.addWidget(Lbl(StrongBodyLabel, "全局设置", self))
-        sub = Lbl(CaptionLabel, "这里的设置与具体项目无关，所有项目共用。", self)
+        # ---------------- 左：分类栏 ---------------- #
+        left = QWidget(self)
+        left.setFixedWidth(M.SETTINGS_NAV_W)
+        lv = QVBoxLayout(left)
+        lv.setContentsMargins(0, 0, 0, 0)
+        lv.setSpacing(M.GAP_SM)
+        lv.addWidget(Lbl(StrongBodyLabel, "全局设置", left))
+        sub = Lbl(CaptionLabel, "所有项目共用", left)
         sub.setStyleSheet("color:%s;" % _HINT)
-        outer.addWidget(sub)
+        lv.addWidget(sub)
 
-        body = QWidget()
-        bl = QVBoxLayout(body)
-        bl.setContentsMargins(0, 0, 0, 0)
-        bl.setSpacing(M.CARD_GAP)
-        self.preset_card = ScreenPresetCard(body)
-        bl.addWidget(self.preset_card)
-        bl.addStretch(1)
+        # 用 qfluentwidgets 的 ListWidget：它**自带** Fluent 细滚动条，所以不归
+        # qt_ui_kit.install_fluent_scrollbars 管（那条约定针对**原生** QListWidget）。
+        self.nav = ListWidget(left)
+        self.nav.setObjectName("settingsNav")
+        lv.addWidget(self.nav, 1)
 
-        self.scroll = make_scroll_area(self, body)
-        outer.addWidget(self.scroll, 1)
-        install_wheel_relay(self.scroll)
+        # ---------------- 右：内容区 ---------------- #
+        self.stack = QStackedWidget(self)
+
+        outer.addWidget(left, 0)
+        outer.addWidget(self.stack, 1)
+
+        self._bodies = {}
+        for key, title, note, build in SETTINGS_SECTIONS:
+            body = build(self)
+
+            item = QListWidgetItem(title)
+            item.setSizeHint(QSize(0, M.ROW_PITCH))
+            item.setToolTip(note)
+            self.nav.addItem(item)
+
+            # 每一类各自滚动（滚动框走唯一入口 make_scroll_area + 滚轮转发）
+            scroll = make_scroll_area(self, body)
+            install_wheel_relay(scroll)
+            self.stack.addWidget(scroll)
+
+            self._bodies[key] = body
+
+        # `_selftest_3034_presets.py` 直接取这个属性名，别改。
+        self.preset_card = self._bodies.get("screen")
+
+        self.nav.currentRowChanged.connect(self._on_nav)
+        self.nav.setCurrentRow(0)
+
+    def _on_nav(self, row):
+        if 0 <= row < self.stack.count():
+            self.stack.setCurrentIndex(row)
+
+    def showEvent(self, event):
+        """每次显示时按磁盘上的生效值重填一遍（别处可能刚改过）。"""
+        super().showEvent(event)
+        self.reload()
+
+    def reload(self):
+        """把各分类内容按磁盘上的生效值重填一遍。"""
+        for body in self._bodies.values():
+            fn = getattr(body, "reload", None)
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:
+                    pass
 
     def refresh_theme_colors(self):
         """主题切换后刷新页内自绘颜色（与其它页同一入口，由 MainWindow 调用）。"""
-        self.preset_card.refresh_theme_colors()
+        for body in self._bodies.values():
+            fn = getattr(body, "refresh_theme_colors", None)
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:
+                    pass
