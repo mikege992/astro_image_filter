@@ -160,7 +160,7 @@ def main():
 
     print("== 5. 行内按钮定宽（不被拉伸） ==")
     want = {"添加": pl.FORM_BTN_W_ADD,
-            "扫描": pl.FORM_BTN_W_SCAN, "删除选中": pl.FORM_BTN_W_DEL}
+            "扫描": pl.FORM_BTN_W_SCAN, "移除分组": pl.FORM_BTN_W_DEL}
     seen = set()
     for b in page.findChildren(PushButton):
         t = b.text()
@@ -207,8 +207,12 @@ def main():
                                                        pl.FORM_BTN_W_DEL]),
         str([(b.text(), b.width()) for b in row_btns]))
     chk("路径框与按钮同高", pb.height() == pl.FORM_CTRL_H)
-    chk("帧组树限高内嵌（<= 160）", page.tree.maximumHeight() <= 160,
-        page.tree.maximumHeight())
+    # v3.0.58：帧组树高度改为随分组数自适应（3~8 行），不再是死高。
+    # 上限对应 8 行 = 32(表头) + 28*8 + 4 = 272。
+    chk("帧组树限高 3~8 行内嵌（<= 272，实测 %d）" % page.tree.maximumHeight(),
+        page.tree.maximumHeight() <= 272, page.tree.maximumHeight())
+    chk("帧组树最小 3 行（<= 160）", page.tree.minimumHeight() <= 160,
+        page.tree.minimumHeight())
 
     print("== 9. 结构约束 ==")
     chk("项目名在页头只读显示（name 输入框已下线）",

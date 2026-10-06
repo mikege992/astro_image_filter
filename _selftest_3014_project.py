@@ -89,7 +89,8 @@ try:
                 and t.text(6) == "2026-09-20" and t.text(2) == "300.0"):
             found = t
     chk("夜1亮帧Ha300s 合并为一组 count=2", found is not None and found.text(3) == "2")
-    chk("该分组有 2 个逐帧子节点", found is not None and found.childCount() == 2)
+    # v3.0.58：树只列分组，不再挂逐帧子节点（明细已下线）
+    chk("该分组已无逐帧子节点（v3.0.58）", found is not None and found.childCount() == 0)
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 
@@ -97,12 +98,13 @@ finally:
 collected = dv._collect_sessions()
 total = sum(s["count"] for s in collected)
 chk("_collect_sessions 回读分组数=5", len(collected) == 5, len(collected))
+# v3.0.58：frames 改从分组行的数据源读（树不再有子层），总数仍应完整
 chk("_collect_sessions 总帧数=6", total == 6, total)
 
-# 选中第一个顶层分组并删除
+# 选中第一个顶层分组并移除（v3.0.58：只出项目清单，不删磁盘文件）
 dv.tree.setCurrentItem(dv.tree.topLevelItem(0))
 dv._delete_selected()
-chk("删除选中后分组数=4", dv.tree.topLevelItemCount() == 4, dv.tree.topLevelItemCount())
+chk("移除分组后分组数=4", dv.tree.topLevelItemCount() == 4, dv.tree.topLevelItemCount())
 dv._collect_sessions()
 chk("删除后 处理页继承摘要已刷新", dv._w["inherit_hint"] is not None)
 
