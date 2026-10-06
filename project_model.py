@@ -586,8 +586,56 @@ SCREEN_PARAM_KEYS = frozenset(
 SCREEN_BLANK_KEYS = frozenset(
     k for k, _n, _t, _b in SCREEN_PARAM_SPECS if _b)
 
-# 拉线判据：elong 开关控制的三个参数（仅用于说明归属，界面不再隐藏它们）
-ELONG_KEYS = ("elongated_ratio", "small_elongated_ratio", "max_elongated_ratio")
+# --------------------------------------------------------------------------- #
+# 判据卡片（v3.0.83）——「哪个开关管哪些参数」的唯一出处
+#
+# 全局设置页按这张表分卡：**一个判据一张卡**，开关与它管的参数在同一张卡里上下
+# 相邻（开关行 → 它控制的参数行）。某档的开关关掉 → 该档那些参数格变灰、不可改
+# （值照旧保留，重新打开即恢复）。界面不再把 7 个开关集中到最后一张「判据开关」
+# 卡里、跟它们管的参数隔着一整屏。取代了 v3.0.76 的孤儿常量 ELONG_KEYS（它当时
+# 只登记了拉线的 3 个参数，且没有任何使用点）。
+#
+#   (卡片名, ((开关键, (受该开关控制的参数键…)), …), …)
+#
+# 开关键用**参数表里的键名**（拉线 / 轨迹在表里就叫 elong / trail，引擎侧另由
+# SCREEN_ALIAS 翻成 enable_elong / enable_trail）。下面的 assert 锁死覆盖：卡里
+# 出现过的键 + 基础卡的键，必须**不重不漏**地等于参数表全集——以后往表里加一行
+# 却忘了挂到卡上，导入时就报错，不会再出现「表里有、页面没画」。
+# --------------------------------------------------------------------------- #
+SCREEN_JUDGE_CARDS = (
+    ("星点数量", (("enable_min_stars", ("min_stars",)),)),
+    ("星点尺寸 (FWHM)", (("enable_fwhm_min", ("fwhm_min",)),
+                        ("enable_fwhm_max", ("fwhm_max",)))),
+    ("过曝", (("enable_sat", ("sat_level", "max_sat_ratio")),)),
+    ("星点拉线", (("elong", ("elongated_ratio", "small_elongated_ratio",
+                             "max_elongated_ratio")),)),
+    ("轨迹线", (("trail", ("trail_pix_sigma", "trail_min_line_frac",
+                           "trail_sig_frac", "trail_sig_mean",
+                           "trail_downsample", "trail_votes",
+                           "trail_max_gap")),)),
+    ("背景天光", (("enable_sky", ("max_sky_bg",)),)),
+)
+
+# 没有判据开关可挂的**检测阈值**（决定「怎么算」，不决定「判不判」）：单独一张卡，
+# 卡内参数始终可改、不随任何开关变灰。例如「检出灵敏度」影响的是数出多少颗星，
+# 而不是「星点数量偏少」这条判据本身。
+SCREEN_BASE_CARD = ("星点检测基础",
+                    ("star_sigma", "star_percentile", "min_star_area",
+                     "max_star_area"))
+
+# 卡片表展平出来的键集合（供 assert 与界面遍历共用）。
+SCREEN_CARD_SWITCH_KEYS = frozenset(
+    _sw for _t, _sws in SCREEN_JUDGE_CARDS for _sw, _owns in _sws)
+SCREEN_CARD_PARAM_KEYS = frozenset(
+    _k for _t, _sws in SCREEN_JUDGE_CARDS for _sw, _owns in _sws for _k in _owns)
+SCREEN_BASE_KEYS = frozenset(SCREEN_BASE_CARD[1])
+
+assert SCREEN_CARD_SWITCH_KEYS | SCREEN_CARD_PARAM_KEYS | SCREEN_BASE_KEYS \
+    == SCREEN_PARAM_KEYS, "判据卡片表与参数表必须键集合一致（不重不漏）"
+assert not (SCREEN_CARD_PARAM_KEYS & SCREEN_BASE_KEYS), \
+    "同一个参数不能既挂在判据卡上、又出现在检测基础卡里"
+assert not (SCREEN_CARD_SWITCH_KEYS & SCREEN_CARD_PARAM_KEYS), \
+    "开关键与受控参数键不该重叠"
 
 # 数值合法区间（闭区间；用于 load 时的逐项校验收敛，UI 校验同一口径）。
 #   6 个判据开关为 bool，不在此表。

@@ -5,6 +5,9 @@
 
 修订记录
 --------
+v3.0.83 (2026-10-06)  同步版本标识（本页无逻辑改动）：全局设置页改「一个判据一张
+  卡」，开关与它管的参数同卡、判据关掉时参数变灰不可改，改动在 settings_page_qt.py
+  与 project_model.py。本页功能与布局不变。
 v3.0.82 (2026-10-06)  同步版本标识（本页无逻辑改动）：全局设置入口移到顶部导航
   条最右端、设置页改「左侧分类 + 右侧内容」，改动在 astro_filter_gui_qt.py 与
   settings_page_qt.py。本页功能与布局不变。
@@ -362,7 +365,7 @@ try:
 except Exception:
     af = None
 
-__version__ = "3.0.82"
+__version__ = "3.0.83"
 
 EXTS = tuple(getattr(af, "SUPPORTED_EXTS", (
     ".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng", ".orf",

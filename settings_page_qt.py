@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""AstroImageFilter · 「全局设置」页（v3.0.76 新建 / v3.0.82 改版）
+"""AstroImageFilter · 「全局设置」页（v3.0.76 新建 / v3.0.82 改版 / v3.0.83 判据卡片）
 
 为什么有这一页
 --------------
@@ -19,34 +19,46 @@ v3.0.82 改版（用户：「全局设置未来还会扩展更多内容……请
   3. **扩展机制**：整页结构由本文件顶部的 `SETTINGS_SECTIONS` 一份清单驱动 ——
      加一个分类 = 清单里加一行 + 给一个内容部件，左栏与右栏都会自动长出来。
 
+v3.0.83 改版（用户：「将每个判据开关与其所控制的相关参数合并到同一张卡片内展示，
+确保开关和对应参数不再分散到不同的卡片中……开关关闭时，其所对应的……相关参数就
+变灰不可更改」）：
+  1. **一个判据一张卡**（`ScreenPresetCard` 里的 `ScreenJudgeCard`）——卡片怎么分、
+     哪个开关管哪些参数，全部取自 `project_model.SCREEN_JUDGE_CARDS`。卡内是
+     「判据名 → 开关行 → 它控制的参数行」，三档并排。原先 7 个开关全挤在最后一张
+     「判据开关」卡里，跟它们管的参数隔着一整屏，改一处得上下两头跑。
+  2. **关掉的判据：参数变灰不可改**（不是隐藏）——用户要的是「把所有的参数都
+     罗列出来」，所以格子永远看得见，只是 `setEnabled(False)`：qfluentwidgets 自带
+     禁用态会把文字转灰、底线转淡（实测文字 #757575，与启用时差异明显），
+     不需要、也不许自己写样式。**值原样保留**，开关一开回来即可改。
+  3. **保存条整页一个**，固定在滚动区下方（卡片变多以后，一路滚到底才够得着
+     保存按钮的体验太差）。
+
 本页内容
 --------
-· 「筛选与判据」：三档参数卡（`ScreenPresetCard`，严格 / 适中 / 粗略并排，
-  **引擎全部判据参数** —— 20 项数值 + 7 个判据开关，逐档可改，保存后立即生效）。
+· 「筛选与判据」：六张判据卡 + 一张「星点检测基础」卡（没有开关可挂的检测阈值）。
 · 其余分类（文件与路径 / 处理默认值 / 无限画布 / 界面与显示 / 高级与诊断）目前是
   占位卡，写清楚将来放什么，后续版本逐项接入。
 
 组织方式
 --------
-参数名、分组、顺序、类型、是否允许留空、取值区间**全部取自 project_model**
-（`SCREEN_PARAM_GROUPS` / `SCREEN_PARAM_SPECS` / `SCREEN_PARAM_RANGES`）——界面
-不另抄一份表。以后往数据层加一行参数，本页自动多一行，不必改这里。
-
-刻意**不**做的事
-----------------
-不再「关掉某个判据就把它的参数隐藏起来」：用户的要求是「把所有的参数都罗列出来」，
-藏起来正好相反。开关只表示该判据是否参与好坏判定，值照常可改可看（关掉时留着，
-重新打开即用）。
+判据怎么分卡、哪个开关管哪些参数**取自 `project_model.SCREEN_JUDGE_CARDS` /
+`SCREEN_BASE_CARD`**；参数名、类型、是否允许留空取自 `SCREEN_PARAM_SPECS`，取值
+区间取自 `SCREEN_PARAM_RANGES` —— 界面不另抄一份表。以后往数据层加一行参数，
+本页自动多一行（`project_model` 里的 assert 会先把关：漏挂到卡上会在导入时直接
+报错，不会出现「表里有、页面没画」）。
 
 新增分类 / 新增配置项的接入规范
 -------------------------------
 1. **加分类**：在 `SETTINGS_SECTIONS` 加一行 `(key, 标题, 一句话说明, 内容工厂)`。
-   内容工厂是 `callable(parent) -> QWidget`，返回该类的内容部件（滚动由本页统一包）。
+   内容工厂是 `callable(parent) -> QWidget`。滚动默认由本页统一包（唯一入口
+   `qt_ui_kit.make_scroll_area`）；部件自带滚动时声明 `self_managed_scroll = True`，
+   本页就不再套一层。
 2. **加配置项**：先看它属于哪个分类。
-   · 属于「筛选与判据」这种已由数据层驱动的分类 → 只改 `project_model` 的参数表，
-     本页零改动（渲染是照表遍历的）；
+   · 属于「筛选与判据」这种已由数据层驱动的分类 → 只改 `project_model` 的参数表
+     与判据卡片表，本页零改动（渲染是照表遍历的）；
    · 属于新分类 → 在该类的内容部件里，按 `ui_metrics` 的间距常量与 `qt_ui_kit` 的
-     部件来写，别自己造尺寸、别直接 `setStyleSheet` qfluentwidgets 控件。
+     部件来写，别自己造尺寸、别直接 `setStyleSheet` qfluentwidgets 控件
+     （**要「变灰不可改」一律走 `setEnabled(False)`**，不要自定义灰样式）。
 3. **取值走唯一读取口**（不许各处自己去读配置文件）；落盘位置由所属分类声明 ——
    新项统一进 `config_dir()/settings.json`，老的三档留在 `screen_presets.json`。
 
@@ -61,6 +73,10 @@ v3.0.82 改版（用户：「全局设置未来还会扩展更多内容……请
           分类清单 `SETTINGS_SECTIONS` 驱动，五个新分类先占位。
           `GlobalSettingsPage.preset_card` 属性保留（`_selftest_3034_presets.py`
           直接取它）。
+  v3.0.83 改版：一个判据一张卡，开关与它管的参数同卡相邻；判据关掉时参数**变灰
+          不可改**（不隐藏、不清值）；保存条整页一个并固定在滚动区下方。
+          `preset_card._cells` / `._switches` / `LABEL_W` 与 `presetLevelHead`
+          列头等既有接口一律保留（老护栏 `_selftest_3034_presets.py` 直接取它们）。
 """
 
 from PySide6.QtCore import Qt, QSize
@@ -81,13 +97,72 @@ _HINT = "#9a9a9a"
 _ERR = "#ff7b72"
 
 
-class ScreenPresetCard(CardWidget):
-    """筛选参数三档预设卡：引擎全部判据参数 × 严格 / 适中 / 粗略。
+class ScreenJudgeCard(CardWidget):
+    """**一个判据一张卡**：卡头是判据名，卡体是「开关行 → 它控制的参数行」。
 
-    左起一列参数名，右起三列对应三档；判据开关单独成组，用胶囊开关表示。
-    校验口径与数据层完全一致（同一张 SCREEN_PARAM_SPECS / SCREEN_PARAM_RANGES）。
+    卡内三档并排（严格 / 适中 / 粗略），列头统一画在页面顶部（`ScreenPresetCard`
+    里），因此卡内不再重复档位名。开关行与参数行的**标签列宽一致**（`LABEL_W`），
+    档位列也一致，所以上下严格对齐。
+
+    该类只负责「画」，取值 / 校验 / 保存都归外层的 `ScreenPresetCard`（它持有
+    全局的 `_cells` / `_switches` 字典）——一处存储，避免两张表。
+
+    不隐藏、不收拢：判据关掉时它管的参数只是 `setEnabled(False)`（变灰不可改），
+    格子始终看得见、值始终保留。
     """
 
+    def __init__(self, title, note, parent=None):
+        super().__init__(parent)
+        self.setMaximumWidth(ScreenPresetCard.CARD_MAX_W)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(*M.PAD_CARD)
+        v.setSpacing(M.ROW_GAP)
+
+        self.head_label = Lbl(StrongBodyLabel, title, self)
+        v.addWidget(self.head_label)
+
+        # 说明：只有部分卡片需要（例如「星点检测基础」要交代为什么它不变灰）
+        self.note_label = None
+        if note:
+            lb = Lbl(CaptionLabel, note, self)
+            lb.setWordWrap(True)
+            lb.setStyleSheet("color:%s;" % _HINT)
+            v.addWidget(lb)
+            self.note_label = lb
+
+        self.grid = QGridLayout()
+        self.grid.setContentsMargins(0, M.TITLE_GAP, 0, 0)
+        self.grid.setHorizontalSpacing(M.LABEL_GAP)
+        self.grid.setVerticalSpacing(M.ROW_GAP)
+        self.grid.setColumnMinimumWidth(0, ScreenPresetCard.LABEL_W)
+        for i in range(len(ScreenPresetCard.LEVELS)):
+            self.grid.setColumnMinimumWidth(i + 1,
+                                            ScreenPresetCard.VALUE_COL_MIN_W)
+            self.grid.setColumnStretch(i + 1, 1)
+        v.addLayout(self.grid)
+
+        self.row = 0          # 下一个空行的行号（add_switch_row / add_param_row 递增）
+
+    def take_row(self):
+        """占一行，返回它的行号。"""
+        r = self.row
+        self.row += 1
+        return r
+
+
+class ScreenPresetCard(QWidget):
+    """「筛选与判据」分类的内容部件：六张判据卡 + 一张检测基础卡 + 整页保存条。
+
+    与具体项目无关（配置落在 `config_dir()/screen_presets.json`，所有项目共用一套）。
+
+    自带滚动（`self_managed_scroll = True`）：卡片流滚动、**保存条固定在下方**，
+    所以 `GlobalSettingsPage` 不再在外面套第二层滚动框。
+    """
+
+    # 外层 GlobalSettingsPage 见这个标记就不再套滚动框（避免双层滚动）
+    self_managed_scroll = True
+
+    LEVELS = tuple(pm.SCREEN_LEVELS.keys())        # ("strict", "balanced", "coarse")
     LABEL_W = 200           # 参数名列宽（最长名「轨迹最短长度(对角比)」约 150px）
     VALUE_COL_MIN_W = 150   # 单档值列最小宽（放得下 0.0005 / 1000000）
     CARD_MAX_W = 820        # 卡片最大宽：再宽输入框就拉得过长，不好看也不好点
@@ -96,11 +171,12 @@ class ScreenPresetCard(CardWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._levels = list(pm.SCREEN_LEVELS.keys())   # strict / balanced / coarse
-        self._cells = {}      # (key, level) -> LineEdit
-        self._switches = {}   # (key, level) -> SwitchButton
-        self._group_labels = []   # 组标题（主题切换要重上强调色）
-        self.setMaximumWidth(self.CARD_MAX_W)
+        self._levels = list(self.LEVELS)
+        self._cells = {}       # (key, level) -> LineEdit
+        self._switches = {}    # (key, level) -> SwitchButton
+        self._owns = []        # (开关键, 参数键)：某档开关关掉 → 该档这一格变灰
+        self._heads = []       # 卡头标签（主题切换要重上强调色）
+        self._filling = False  # 回填期间别让开关信号触发整片重刷
         self._build()
         self.reload()
 
@@ -116,110 +192,130 @@ class ScreenPresetCard(CardWidget):
     # ---------------- 界面 ---------------- #
     def _build(self):
         v = QVBoxLayout(self)
-        v.setContentsMargins(*M.PAD_CARD)
-        v.setSpacing(M.ROW_GAP)
-        v.addWidget(Lbl(StrongBodyLabel, "筛选参数 · 三档预设", self))
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(M.GAP_SM)
 
         cap = Lbl(CaptionLabel,
                   "识别引擎的全部坏帧剔除判据，按「严格 / 适中 / 粗略」三档分别取值。"
-                  "项目详情里选哪一档、这里定每档的具体阈值；改完点「保存」立即生效"
-                  "（重新扫描 / 一键执行时按所选档位取值），所有项目共用这一套。"
-                  "「FWHM 上限」「拉线占比上限」留空＝不判该条。", self)
+                  "项目详情里选哪一档、这里定每档的具体阈值；改完点最下方「保存」"
+                  "立即生效（重新扫描 / 一键执行时按所选档位取值），所有项目共用这"
+                  "一套。判据开关关掉后，它管的参数会变灰、不再参与剔除帧（值仍保留，"
+                  "重新打开即可用）；「FWHM 上限」「拉线占比上限」留空＝不判该条。",
+                  self)
         cap.setWordWrap(True)
         cap.setStyleSheet("color:%s;" % _HINT)
         v.addWidget(cap)
 
-        grid = QGridLayout()
-        grid.setContentsMargins(0, M.TITLE_GAP, 0, 0)
-        grid.setHorizontalSpacing(M.LABEL_GAP)
-        grid.setVerticalSpacing(M.ROW_GAP)
-        grid.setColumnMinimumWidth(0, self.LABEL_W)
+        # ---- 滚动区内容：档位列头 + 各判据卡 + 检测基础卡 ---- #
+        inner = QWidget(self)
+        iv = QVBoxLayout(inner)
+        iv.setContentsMargins(*M.PAD_PAGE)
+        iv.setSpacing(M.GAP_SM)
+
+        iv.addWidget(self._mk_head_row(inner))
+        for title, switch_pairs in pm.SCREEN_JUDGE_CARDS:
+            iv.addWidget(self._mk_judge_card(inner, title, switch_pairs))
+        iv.addWidget(self._mk_base_card(inner, pm.SCREEN_BASE_CARD))
+        iv.addStretch(1)
+
+        sc = make_scroll_area(self, inner)      # 唯一入口（Fluent 细条 + 主题适配）
+        install_wheel_relay(sc)
+        v.addWidget(sc, 1)
+
+        # ---- 保存条：固定在滚动区下方，不随卡片流滚走 ---- #
+        v.addWidget(self._mk_save_bar())
+
+    def _mk_head_row(self, parent):
+        """档位列头（严格 / 适中 / 粗略），与下面每张卡的列严格对齐。
+
+        只在这里出现一次——卡内不再重复档位名，否则 7 张卡会顶着一堆重复标签。
+        """
+        box = QWidget(parent)
+        box.setMaximumWidth(self.CARD_MAX_W)
+        g = QGridLayout(box)
+        # 左右留白与卡片内 padding 一致（PAD_CARD 左右为 12），列才对齐得上
+        g.setContentsMargins(M.PAD_CARD[0], 0, M.PAD_CARD[2], 0)
+        g.setHorizontalSpacing(M.LABEL_GAP)
+        g.setColumnMinimumWidth(0, self.LABEL_W)
         for i in range(len(self._levels)):
-            grid.setColumnMinimumWidth(i + 1, self.VALUE_COL_MIN_W)
-            grid.setColumnStretch(i + 1, 1)
-        v.addLayout(grid)
-
-        span = len(self._levels) + 1     # 参数名 + 三档
-
-        # 列头：三档档位名（居中）
+            g.setColumnMinimumWidth(i + 1, self.VALUE_COL_MIN_W)
+            g.setColumnStretch(i + 1, 1)
         for i, lv in enumerate(self._levels):
-            lb = Lbl(StrongBodyLabel, pm.SCREEN_LEVELS[lv], self)
+            lb = Lbl(StrongBodyLabel, pm.SCREEN_LEVELS[lv], box)
             lb.setObjectName("presetLevelHead")
             lb.setAlignment(Qt.AlignCenter)
             lb.setFixedHeight(M.GAP_XL)
-            grid.addWidget(lb, 0, i + 1)
+            g.addWidget(lb, 0, i + 1)
+        return box
 
-        r = 1
-        for gi, (grp, keys) in enumerate(pm.SCREEN_PARAM_GROUPS):
-            # 组标题：横跨整行；非首组上方留 8px 呼吸位（组与组之间属「并列内容」）
-            gh = QLabel(grp, self)
-            gh.setStyleSheet("color:%s;font-weight:600;background:transparent;"
-                             % accent_text_color())
-            self._group_labels.append(gh)
-            box = QWidget(self)
-            bl = QVBoxLayout(box)
-            bl.setContentsMargins(0, 0 if gi == 0 else M.GAP_SM, 0, 0)
-            bl.setSpacing(0)
-            bl.addWidget(gh)
-            grid.addWidget(box, r, 0, 1, span)
-            r += 1
+    def _mk_judge_card(self, parent, title, switch_pairs):
+        """一张判据卡：`switch_pairs` = ((开关键, (受它控制的参数键…)), …)。
 
-            for key in keys:
-                _key, name, kind, allow_blank = self._SPEC_BY_KEY[key]
-                lb = Lbl(BodyLabel, name, self)
-                lb.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-                lb.setFixedSize(self.LABEL_W, M.CTRL_H)
-                grid.addWidget(lb, r, 0)
+        行序就是「开关行 → 它管的参数行」，所以开关与参数永远在一起；关掉某档的
+        开关，只影响紧随它的那几行在该档的格子。
+        """
+        card = ScreenJudgeCard(title, "", parent)
+        self._heads.append(card.head_label)
 
-                if kind == "bool":
-                    for i, lv in enumerate(self._levels):
-                        grid.addWidget(self._mk_switch(key, lv), r, i + 1)
-                else:
-                    for i, lv in enumerate(self._levels):
-                        grid.addWidget(self._mk_cell(key, lv, kind, allow_blank),
-                                       r, i + 1)
-                r += 1
+        for sw_key, owned in switch_pairs:
+            self._add_switch_row(card, sw_key)
+            for pkey in owned:
+                self._add_param_row(card, pkey)
+                self._owns.append((sw_key, pkey))
+        return card
 
-        # 提示行：原生 QLabel + QSS（Fluent 的 Label 颜色会被全局样式表夺走）
-        self.lb_err = QLabel("", self)
-        self.lb_err.setObjectName("presetErr")
-        self.lb_err.setFixedHeight(M.GAP_XL)   # 常驻占位，出错时卡片高度不跳
-        self.lb_err.setWordWrap(True)
-        self.lb_err.setStyleSheet("color:%s;background:transparent;" % _ERR)
-        v.addWidget(self.lb_err)
+    def _mk_base_card(self, parent, spec):
+        """没有判据开关可挂的检测阈值卡：参数始终可改，不参与变灰。"""
+        title, keys = spec
+        card = ScreenJudgeCard(
+            title, "这些是决定「怎么算」的检测阈值（数出多少颗星、背景取到哪一档），"
+                   "不决定「判不判」，所以不受判据开关控制，始终可改。", parent)
+        self._heads.append(card.head_label)
+        for key in keys:
+            self._add_param_row(card, key)
+        return card
 
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(M.GAP_SM)
-        b_reset = PBtn("恢复默认", parent=self)
-        b_reset.setObjectName("btnPresetReset")
-        b_reset.setFixedHeight(M.CTRL_H)
-        b_reset.setToolTip("把三档全部填回内置默认值（还需点「保存」才写入）")
-        b_reset.clicked.connect(self._restore)
-        self.b_save = PBtn("保存", primary=True, parent=self)
-        self.b_save.setObjectName("btnPresetSave")
-        self.b_save.setFixedHeight(M.CTRL_H)
-        self.b_save.setToolTip("校验通过后写入配置，所有项目共用")
-        self.b_save.clicked.connect(self._save)
-        row.addWidget(b_reset)
-        row.addStretch(1)
-        row.addWidget(self.b_save)
-        v.addLayout(row)
+    def _add_switch_row(self, card, key):
+        """开关行：标签 + 三档开关（居中于各自的值列）。"""
+        _k, name, _kind, _blank = self._SPEC_BY_KEY[key]
+        lb = Lbl(BodyLabel, name, card)
+        lb.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        lb.setFixedSize(self.LABEL_W, M.CTRL_H)
+        card.grid.addWidget(lb, card.take_row(), 0)
 
-    def _mk_switch(self, key, lv):
+        r = card.row - 1
+        for i, lv in enumerate(self._levels):
+            card.grid.addWidget(self._mk_switch(card, key, lv), r, i + 1)
+
+    def _add_param_row(self, card, key):
+        """数值行：标签 + 三档输入框。"""
+        _k, name, kind, allow_blank = self._SPEC_BY_KEY[key]
+        lb = Lbl(BodyLabel, name, card)
+        lb.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        lb.setFixedSize(self.LABEL_W, M.CTRL_H)
+        card.grid.addWidget(lb, card.take_row(), 0)
+
+        r = card.row - 1
+        for i, lv in enumerate(self._levels):
+            card.grid.addWidget(self._mk_cell(card, key, lv, kind, allow_blank),
+                                r, i + 1)
+
+    def _mk_switch(self, parent, key, lv):
         """判据开关格：与上下行的输入框同列宽，开关居中。
 
         三处文本都要清空——qfluentwidgets 的 SwitchButton 默认带 On/Off 文案，
         不清空会在胶囊里右端裁字（v3.0.32 起的老规矩）。
         """
-        sw = SwitchButton(self)
+        sw = SwitchButton(parent)
         sw.setText("")
         sw.setOnText("")
         sw.setOffText("")
         sw.setFixedSize(M.SW_W, M.GAP_XL)
-        sw.setToolTip("「%s」档是否启用该项判据" % pm.SCREEN_LEVELS[lv])
+        sw.setToolTip("「%s」档是否启用该项判据；关掉后它管的参数变灰、不再剔帧"
+                      "（值仍保留）" % pm.SCREEN_LEVELS[lv])
+        sw.checkedChanged.connect(lambda _b: self._sync_enabled())
         self._switches[(key, lv)] = sw
-        box = QWidget(self)
+        box = QWidget(parent)
         box.setFixedHeight(M.CTRL_H)
         h = QHBoxLayout(box)
         h.setContentsMargins(0, 0, 0, 0)
@@ -228,13 +324,13 @@ class ScreenPresetCard(CardWidget):
         h.addStretch(1)
         return box
 
-    def _mk_cell(self, key, lv, kind, allow_blank):
+    def _mk_cell(self, parent, key, lv, kind, allow_blank):
         """数值格：右对齐输入框。
 
         校验器只拦「形状」（负号、字母），语义范围留给保存时统一报错——免得用户
         想输 0.85 时被中途吞掉按键。
         """
-        e = LineEdit(self)
+        e = LineEdit(parent)
         e.setObjectName("presetCell")
         e.setFixedHeight(M.CTRL_H)
         e.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -250,26 +346,88 @@ class ScreenPresetCard(CardWidget):
         self._cells[(key, lv)] = e
         return e
 
-    # ---------------- 取值 / 回填 ---------------- #
+    def _mk_save_bar(self):
+        """整页唯一的保存条：提示行 + 「恢复默认 / 保存」。"""
+        bar = QWidget(self)
+        v = QVBoxLayout(bar)
+        v.setContentsMargins(*M.PAD_PAGE)
+        v.setSpacing(M.ROW_GAP)
+
+        # 提示行：原生 QLabel + QSS（Fluent 的 Label 颜色会被全局样式表夺走）；
+        # 常驻占位，出错时卡片高度不跳
+        self.lb_err = QLabel("", bar)
+        self.lb_err.setObjectName("presetErr")
+        self.lb_err.setFixedHeight(M.GAP_XL)
+        self.lb_err.setWordWrap(True)
+        self.lb_err.setStyleSheet("color:%s;background:transparent;" % _ERR)
+        v.addWidget(self.lb_err)
+
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(M.GAP_SM)
+        b_reset = PBtn("恢复默认", parent=bar)
+        b_reset.setObjectName("btnPresetReset")
+        b_reset.setFixedHeight(M.CTRL_H)
+        b_reset.setToolTip("把三档全部填回内置默认值（还需点「保存」才写入）")
+        b_reset.clicked.connect(self._restore)
+        self.b_save = PBtn("保存", primary=True, parent=bar)
+        self.b_save.setObjectName("btnPresetSave")
+        self.b_save.setFixedHeight(M.CTRL_H)
+        self.b_save.setToolTip("校验通过后写入配置，所有项目共用")
+        self.b_save.clicked.connect(self._save)
+        row.addWidget(b_reset)
+        row.addStretch(1)
+        row.addWidget(self.b_save)
+        v.addLayout(row)
+        return bar
+
+    # ---------------- 开关 → 参数变灰 ---------------- #
+    def _sync_enabled(self):
+        """按各档开关状态，把「关掉的判据」对应的参数格变灰不可改。
+
+        用 `setEnabled` 而不是隐藏：用户要求「把所有的参数都罗列出来」，所以格子
+        永远看得见、值永远保留，只是关掉的那条判据不再剔帧、调了也不影响判定。
+        qfluentwidgets 自带禁用态（文字转灰、底线转淡），所以这里**不许**再写样式。
+        """
+        if self._filling:
+            return
+        for sw_key, pkey in self._owns:
+            for lv in self._levels:
+                sw = self._switches.get((sw_key, lv))
+                cell = self._cells.get((pkey, lv))
+                if sw is None or cell is None:
+                    continue
+                cell.setEnabled(bool(sw.isChecked()))
+
+    # ---------------- 主题 ---------------- #
     def refresh_theme_colors(self):
-        """主题切换后重上组标题的强调色（与其它页同一入口，由 MainWindow 调用）。"""
+        """主题切换后重上卡片标题的强调色（与其它页同一入口，由 MainWindow 调用）。"""
         color = accent_text_color()
-        for lb in self._group_labels:
+        for lb in self._heads:
             lb.setStyleSheet("color:%s;font-weight:600;background:transparent;"
                              % color)
 
+    # ---------------- 取值 / 回填 ---------------- #
     def reload(self):
         """从配置目录重新读一份生效值填进格子（切页 / 保存后调用）。"""
         self._fill(pm.screen_presets_effective())
 
     def _fill(self, data):
-        """把一份 {level: {key: value}} 写进所有格子（None → 空文本）。"""
-        for (key, lv), e in self._cells.items():
-            kind = self._SPEC_BY_KEY[key][2]
-            val = (data.get(lv) or {}).get(key)
-            e.setText("" if val is None else self._fmt(val, kind))
-        for (key, lv), sw in self._switches.items():
-            sw.setChecked(bool((data.get(lv) or {}).get(key, True)))
+        """把一份 {level: {key: value}} 写进所有格子（None → 空文本）。
+
+        回填期间置 `_filling`：`setChecked` 会触发开关信号，别让 21 个开关各刷一遍。
+        """
+        self._filling = True
+        try:
+            for (key, lv), e in self._cells.items():
+                kind = self._SPEC_BY_KEY[key][2]
+                val = (data.get(lv) or {}).get(key)
+                e.setText("" if val is None else self._fmt(val, kind))
+            for (key, lv), sw in self._switches.items():
+                sw.setChecked(bool((data.get(lv) or {}).get(key, True)))
+        finally:
+            self._filling = False
+        self._sync_enabled()
 
     def _restore(self):
         """恢复默认：只改格子里的值，不落盘（仍需点保存）。"""
@@ -283,7 +441,10 @@ class ScreenPresetCard(CardWidget):
 
     # ---------------- 校验 / 保存 ---------------- #
     def _collect(self):
-        """读出并校验全部格子。返回 (data, "") 或 (None, 错误文案)。"""
+        """读出并校验全部格子。返回 (data, "") 或 (None, 错误文案)。
+
+        变灰的格子照样读——值一直是有效的，关掉判据不等于清空取值。
+        """
         out = {}
         for lv in self._levels:
             name_lv = pm.SCREEN_LEVELS[lv]
@@ -455,10 +616,15 @@ class GlobalSettingsPage(QWidget):
             item.setToolTip(note)
             self.nav.addItem(item)
 
-            # 每一类各自滚动（滚动框走唯一入口 make_scroll_area + 滚轮转发）
-            scroll = make_scroll_area(self, body)
-            install_wheel_relay(scroll)
-            self.stack.addWidget(scroll)
+            if getattr(body, "self_managed_scroll", False):
+                # 部件自带滚动（如「筛选与判据」：卡片流滚动、保存条固定在下方）。
+                # 再套一层会出现双层滚动条，也够不着固定的保存条。
+                self.stack.addWidget(body)
+            else:
+                # 每一类各自滚动（滚动框走唯一入口 make_scroll_area + 滚轮转发）
+                scroll = make_scroll_area(self, body)
+                install_wheel_relay(scroll)
+                self.stack.addWidget(scroll)
 
             self._bodies[key] = body
 
