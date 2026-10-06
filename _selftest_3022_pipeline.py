@@ -87,10 +87,10 @@ chk("10 pipeline_queue 装配", type(w.pipeline_queue).__name__
     == "ProjectPipelineQueue")
 chk("11 pipeline_card 装配", type(w.pipeline_card).__name__ == "PipelineCard")
 chk("12 顶部 PipelineBar 已移除", not hasattr(w, "pipeline_bar"))
-chk("13 两页 _pipeline_hook 仍接 _on_pipeline（手动执行上报卡片）",
-    getattr(w.filter_page, "_pipeline_hook", None) == w._on_pipeline and
+chk("13 不再向进度卡片注入手动执行上报（v3.0.78：手动执行不进自动处理卡）",
+    getattr(w.filter_page, "_pipeline_hook", None) is None and
     (w.stack_page is None or
-     getattr(w.stack_page, "_pipeline_hook", None) == w._on_pipeline))
+     getattr(w.stack_page, "_pipeline_hook", None) is None))
 
 print("== 3. 入队校验（只认 raw_dir 最顶层地址） ==")
 bad = pm.default_project("无目录")
@@ -163,19 +163,19 @@ chk("26 阶段推进 → filter 节点 done",
 card.on_project_done("a", True, "完成：OK 8 / BAD 2")
 chk("27 完成 → 全节点 done", all(s == "done" for s in card.nodes._state.values()),
     card.nodes._state)
-card.manual_event("filter", "running")
-chk("28 手动执行行出现", "筛选识别" in card.manual_lb.text(),
-    card.manual_lb.text())
-card.manual_event("filter", "done")
-chk("29 手动执行行更新完成", "完成" in card.manual_lb.text(),
-    card.manual_lb.text())
+chk("28 卡片不再有「手动执行」行 / 事件入口（v3.0.78 整块撤除）",
+    not hasattr(card, "manual_lb") and not hasattr(card, "manual_event"))
+card.on_snapshot([])          # 队列跑空（模拟唯一项目跑完）
+chk("29 队列跑空后摘要改报「已完成：项目名」（不再被手动消息顶掉）",
+    "已完成" in card.summary_lb.text() and "M42" in card.summary_lb.text(),
+    card.summary_lb.text())
 
 print("== 7. 详情页单页布局 ==")
 d = L.ProjectDetailView()
 chk("30 无左导航/分页（nav/pages 属性已删）",
     not hasattr(d, "nav") and not hasattr(d, "pages"))
 chk("31 GroupNavWidget 类已移除", not hasattr(L, "GroupNavWidget"))
-chk("32 帧组树限高内嵌", d.tree.maximumHeight() <= 220, d.tree.maximumHeight())
+chk("32 帧组树限高内嵌（3~8 行）", d.tree.maximumHeight() <= 272, d.tree.maximumHeight())
 d.load_project(pm.default_project("布局"))
 # v3.0.26：状态控件已删（status 不再登记），关键字段改为校验现存字段
 # v3.0.30：name / camera_model / cover_hint 随三卡合并下线，改校验并入处理卡的字段

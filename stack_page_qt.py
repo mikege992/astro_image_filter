@@ -142,8 +142,8 @@ v3.0.25 (2026-10-01)
   同步版本标识（本页无逻辑改动）：详情页表单对齐修订在 project_lib_qt.py。
 v3.0.24 (2026-10-01)
   同步版本标识（本页无逻辑改动）：自动处理已迁到 pipeline_runner 独立后台
-  执行器，本页的手工执行事件仍经 _pipeline_hook 上报（现汇入左下角
-  PipelineCard 的「手动执行」行，顶部 PipelineBar 已移除）。
+  执行器。v3.0.78 起本页的手工执行事件**不再注入**左下角进度卡片
+  （卡片只呈现自动处理；手动执行状态就留在本页状态栏上，见 _on_batch_done）。
 v3.0.23 (2026-09-30)
   Kappa 清洗统一走数据层：_norm_kappa 改为委托 project_model.norm_kappa，
   唯一定义在数据层 normalize_project（读/存库时就地修正旧值），本页不再自持实现。
@@ -347,7 +347,7 @@ try:
 except Exception:
     af = None
 
-__version__ = "3.0.77"
+__version__ = "3.0.78"
 
 EXTS = tuple(getattr(af, "SUPPORTED_EXTS", (
     ".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng", ".orf",
@@ -1886,10 +1886,14 @@ class StackPageQt(QWidget):
     # 运行
     # ------------------------------------------------------------------ #
     def _fire_pipeline(self, key, state):
-        """v3.0.22：向主窗口状态条上报执行事件（hook 由 MainWindow 注入）。
+        """v3.0.22：向主窗口上报执行事件（hook 由 MainWindow 注入）。
 
         与 astro_filter_gui_qt.FilterPageQt._worker_done_hook 同一惯例：
         getattr 判断、异常吞掉，主窗口缺席时静默跳过。
+
+        v3.0.78：主窗口**不再注入** hook —— 手动执行不进「自动处理」浮层卡片
+        （用户反馈手动消息混进去、把项目信息顶掉）。本方法自然空转，保留是为了
+        以后若要接回一个真正的页面级上报口时不用再改调用点。
         """
         hook = getattr(self, "_pipeline_hook", None)
         if callable(hook):

@@ -535,7 +535,7 @@ from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
 import applog               # v3.0.70：全项目唯一的日志出口（本文件只做薄调用）
 
-__version__ = "3.0.77"
+__version__ = "3.0.78"
 
 # ---------------------------------------------------------------- #
 # 配置持久化（与 Tkinter 版同名同位置同结构，直接复用已有 config.json）
@@ -2673,7 +2673,9 @@ class PipelineCard(QWidget):
     页面不再被占用，进度由本卡片集中呈现：
       · 运行中项目：名称 + ●筛选识别 ●对齐 ●叠加输出 三节点 + 进度条 + 最近消息
       · 排队列表：后续项目 + 各自的「取消」按钮；运行中的项目可「停止」
-      · 手动执行：筛选/堆栈页手工启动的任务也在这里报一行状态（不占队列）
+    v3.0.78 起**不再**呈现手动执行状态 —— 此前手动筛选 / 手动堆栈的一行状态也混进
+    这张卡，既把「正在处理 / 已完成」的项目信息顶掉，又与卡片自身的自动进度互相
+    干扰。手动执行的状态留在筛选 / 堆栈页各自的状态栏上。
 
     定位：作为 MainWindow 的子控件绝对定位在左下角，随窗口 resize 重排
     （见 MainWindow.resizeEvent）。配色遵循 v3.0.21 教训：写死深色，不碰
@@ -2695,6 +2697,11 @@ class PipelineCard(QWidget):
        之外单发一发）。同时修掉一个连带毛病：第 2 片开始会回到「筛选识别」，而
        三个圆点还留着第 1 片的完成状态 —— 现在检测到**阶段回退**就先把圆点清空
        重来，不再自相矛盾。
+
+    v3.0.78（用户截图反馈三条：手动消息混入 / 项目信息被顶掉 / 停止按钮太大）：
+       ① 手动执行不再进本卡（连同 manual_event / manual_lb 一并撤除）；
+       ② 摘要行在队列跑空后改报「已完成：×××」，与主体里的结果数字配合；
+       ③ 停止按钮改 28×28 图标、收进标题行右侧，空闲即整颗隐藏、不再占位。
     """
 
     NODES = [("filter", "筛选识别"), ("align", "对齐"), ("stack", "叠加输出")]
@@ -2783,7 +2790,11 @@ class PipelineCard(QWidget):
         self._snap = []                 # 队列快照 [{"id","name","state"}...]
         self._pending_rows = []
         self._collapsed = False
-        self._manual_key = None         # 当前手动任务 key（filter/align/stack）
+        # v3.0.78：手动执行不再进本卡（用户：「会显示手动执行的消息，不需要显示」）。
+        # 这两个字段改记「最近一个自动项目」的名字与结果，供摘要行在队列跑空后继续
+        # 显示「已完成：×××」，而不是被手动消息顶掉或退回「暂无任务」。
+        self._done_name = ""
+        self._done_ok = None
         self._group = {}                # v3.0.72：当前片天区 {"seq","total","frames"}
         self._run_pid = None            # v3.0.72：当前运行的 pid（换项目要清片号）
         self._stage_idx = -1            # v3.0.72：上一阶段序号（用于检测「阶段回退」）
@@ -2808,6 +2819,16 @@ class PipelineCard(QWidget):
         title_lb.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         head.addWidget(title_lb)
         head.addStretch(1)
+        # v3.0.78：停止按钮从主体底部那颗宽扁的 PushButton 改成与收起/关闭同规格的
+        # 28×28 图标按钮，收进标题行右侧（用户：「停止当前项目的按钮太大了，位置也有
+        # 点不合理」）。只在有运行中的自动项目时出现，空闲时整颗隐藏、不占位。
+        self.btn_stop = TTBtn(FluentIcon.CANCEL.icon(), parent=self)
+        self.btn_stop.setToolTip("停止当前项目（当前断点处退出）")
+        self.btn_stop.installEventFilter(
+            ToolTipFilter(self.btn_stop, 300, ToolTipPosition.TOP))
+        self.btn_stop.clicked.connect(self._stop_running)
+        self.btn_stop.hide()
+        head.addWidget(self.btn_stop)
         self.btn_fold = TTBtn(FluentIcon.UP.icon(), parent=self)
         self.btn_fold.setToolTip("收起 / 展开")
         # v3.0.45：native setToolTip 在深色主题下弹系统浅色黄框，配色不对
@@ -2855,26 +2876,12 @@ class PipelineCard(QWidget):
         # v3.0.28：固定文本宽 = 卡片宽 - 左右内边距，折行高度与布局时序解耦
         self.msg_lb.setFixedWidth(self.CARD_W - 2 * M.FLOAT_PAD[0])
         bl.addWidget(self.msg_lb)
-        self.btn_stop = PBtn("停止当前项目", FluentIcon.CANCEL, parent=self.body)
-        # v3.0.45：紧凑化——PushButton 默认 33px 高 + 默认字号，在消息卡里
-        # 比例失衡（用户：「停止当前项目按钮太大了」）。28px（4pt 半格）+ 9pt 字。
-        self.btn_stop.setFixedHeight(28)
-        _bf = self.btn_stop.font()
-        _bf.setPointSize(9)
-        self.btn_stop.setFont(_bf)
-        self.btn_stop.clicked.connect(self._stop_running)
-        bl.addWidget(self.btn_stop, 0, Qt.AlignLeft)
         # 排队列表
         self.pend_box = QWidget(self.body)
         self.pend_lay = QVBoxLayout(self.pend_box)
         self.pend_lay.setContentsMargins(0, M.GAP_XS, 0, 0)
         self.pend_lay.setSpacing(M.ROW_GAP)   # 4：排队行之间
         bl.addWidget(self.pend_box)
-        # 手动执行行
-        self.manual_lb = Lbl(CaptionLabel, "", self.body)
-        self.manual_lb.setStyleSheet("color:#9a9a9a;")
-        self.manual_lb.hide()
-        bl.addWidget(self.manual_lb)
         root.addWidget(self.body)
 
         # 卡片底板（v3.0.28 改为 paintEvent 自绘）
@@ -3019,10 +3026,11 @@ class PipelineCard(QWidget):
         self._snap = items
         running = next((x for x in self._snap if x.get("state") == "running"), None)
         pend = [x for x in self._snap if x.get("state") == "pending"]
+        # v3.0.78：停止按钮只在真有条目在跑时出现（此前是「一直显示、空闲时置灰」，
+        # 一颗用不上的灰按钮占着卡片位置）。
+        self.btn_stop.setVisible(bool(running))
         if running:
-            self.btn_stop.setEnabled(True)
-        else:
-            self.btn_stop.setEnabled(False)
+            self._done_name = ""        # 有活干：清掉上一轮的「已完成：×××」
         # 重建排队行
         while self.pend_lay.count():
             it = self.pend_lay.takeAt(0)
@@ -3093,6 +3101,13 @@ class PipelineCard(QWidget):
             QTimer.singleShot(0, self._settle)
 
     def on_project_done(self, pid, ok, msg):
+        # v3.0.78：记下完成的项目名 —— 队列随即跑空（snapshot 变空），摘要行得靠它
+        # 继续报「已完成：×××」，否则用户只看到一条结果数字、看不到是哪个项目。
+        for _x in self._snap:
+            if _x.get("id") == pid:
+                self._done_name = _x.get("name") or ""
+                break
+        self._done_ok = bool(ok)
         if ok:
             for k, _t in self.NODES:
                 self.nodes.set_state(k, "done")
@@ -3105,31 +3120,9 @@ class PipelineCard(QWidget):
             self.nodes.set_state(cur, "error")
         self.prog.setValue(self.prog.maximum())
         self.msg_lb.setText(str(msg or ""))
-        self.btn_stop.setEnabled(False)
+        self.btn_stop.setVisible(False)
         self._refresh_summary()
         self.show_card()
-
-    # ---------------- 手动执行事件（筛选/堆栈页 _pipeline_hook） ---------------- #
-    def manual_event(self, key, state):
-        text_map = {"filter": "筛选识别", "align": "对齐", "stack": "叠加输出"}
-        state_map = {"running": "运行中…", "done": "已完成",
-                     "error": "失败", "idle": "待命"}
-        if state == "running":
-            self._manual_key = key
-        elif state in ("done", "error") and self._manual_key is None:
-            self._manual_key = key
-        if state == "idle":
-            self._manual_key = None
-        if self._manual_key:
-            self.manual_lb.setText("手动执行：%s %s" % (
-                text_map.get(self._manual_key, self._manual_key),
-                state_map.get(state, state)))
-            self.manual_lb.show()
-            if state == "running":
-                self.show_card()
-        else:
-            self.manual_lb.hide()
-        self._refresh_summary()
 
     # ---------------- 内部 ---------------- #
     def _refresh_summary(self):
@@ -3145,8 +3138,10 @@ class PipelineCard(QWidget):
             n = len(self._snap) - 1
             if n > 0:
                 txt += "（另 %d 个排队）" % n
-        elif self._manual_key:
-            txt = self.manual_lb.text()
+        elif self._done_name:
+            # v3.0.78：队列跑空后接住「最近一个项目」——收起卡片时也看得出是谁完成了
+            txt = "%s：%s" % ("已完成" if self._done_ok else "已中止",
+                             self._done_name)
         else:
             txt = self.msg_lb.text() or "暂无任务"
         self.summary_lb.setText(txt)
@@ -3172,6 +3167,8 @@ class PipelineCard(QWidget):
         self.msg_lb.setText("")
         self._group = {}
         self._stage_idx = -1
+        self._done_name = ""
+        self._done_ok = None
         self._refresh_group()
         self._refresh_summary()
 
@@ -3183,7 +3180,7 @@ class PipelineCard(QWidget):
     def _stop_running(self):
         if self._snap:
             self._cancel(self._snap[0].get("id"))
-            self.btn_stop.setEnabled(False)
+            self.btn_stop.setVisible(False)
             self.msg_lb.setText("正在停止…（当前断点处退出）")
 
 
@@ -3242,16 +3239,14 @@ class MainWindow(FluentWindow):
         # v3.0.1：页面切换导航从「左侧导航栏」改为「窗口顶部横向导航栏」
         self._setup_top_navigation()
 
-        # v3.0.22：把两页的执行事件接进全局状态条（沿用 _worker_done_hook 的
-        # 注入惯例：页面内只 getattr 调用，不知道主窗口存在）
-        if self.filter_page is not None:
-            self.filter_page._pipeline_hook = self._on_pipeline
-        if self.stack_page is not None:
-            self.stack_page._pipeline_hook = self._on_pipeline
+        # v3.0.78：手动筛选 / 手动堆栈的执行事件**不再注入**进度卡片
+        # （用户：「自动处理的悬浮框里，会显示手动执行的消息，不需要显示」）。
+        # 页面的 _fire_pipeline 是 getattr 调用，没有 hook 就静默跳过；手动执行的
+        # 状态本来就在各自页面的状态栏上（_on_batch_done → set_status）。
 
         # v3.0.24：后台自动处理队列 + 左下角进度浮层卡片。
         # 队列直接调引擎（pipeline_runner），不占筛选/堆栈页 worker；
-        # 卡片消费队列信号呈现进度，手动页执行经 _on_pipeline 也汇入卡片。
+        # 卡片只消费队列信号呈现**自动处理**进度。
         import pipeline_runner as plr
         self.pipeline_queue = plr.ProjectPipelineQueue(self)
         self.pipeline_card = PipelineCard(self)
@@ -3444,19 +3439,6 @@ class MainWindow(FluentWindow):
             stacked.setCurrentWidget(self.filter_page, False)
         except TypeError:
             stacked.setCurrentWidget(self.filter_page)
-
-    def _on_pipeline(self, key, state):
-        """筛选/堆栈页经 _pipeline_hook 上报执行事件 → 浮层卡片手动执行行。
-
-        v3.0.24：顶部 PipelineBar 已移除，手动页执行状态改由左下角
-        PipelineCard 的「手动执行」行呈现。
-        """
-        card = getattr(self, "pipeline_card", None)
-        if card is not None:
-            try:
-                card.manual_event(key, state)
-            except Exception:
-                pass
 
     def _switch_page(self, key):
         """顶部导航切换页面，后续接口直接走 stackedWidget，不依赖左栏导航记录。"""
