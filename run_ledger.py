@@ -8,7 +8,7 @@
 
 本模块管两件事（都是「给人看 / 供事后回溯」的产物，与 `applog.py` 的运行流水互补）：
 
-  ① **运行台账** `run_ledger.jsonl` —— 跟着项目输出目录走，每次运行**追加一行**。
+  ① **运行台账** `run_ledger.jsonl` —— 跟着**过程文件目录**走，每次运行**追加一行**。
      记的是**结果**：这次跑了什么、成了没有、出了哪些文件、对齐数据落在哪。
      与 `stack_result.json` 的分工（别再混淆）：
        · `stack_result.json` 是**累计快照**，会被后来的运行合并、**可能记着早已
@@ -25,8 +25,9 @@
 
 工程约定
 --------
-· 落点一律在**项目输出目录**（与 `stack_result.json` 同处），用户在同一个地方
-  就能找到「出了什么图 / 这次跑成没成 / 筛选结论」。
+· 落点一律在**过程文件目录**（`pm.process_dir_of()` ＝项目设的 `output.process_dir`，
+  没设则 `<素材目录>\\process_files`；v3.0.81 起不再散在素材目录根），与
+  `stack_result.json` / 对齐数据同处，用户在同一个地方就能找到这堆过程产物。
 · 写文件先落 `.tmp` 再 `os.replace`，或纯追加（jsonl），不留半个坏文件。
 · 文件名是固定名（覆盖式快照）或追加式流水，**不做任何通配删除**。
 """
@@ -66,15 +67,50 @@ def output_root(proj):
     return ""
 
 
-def ledger_path(proj):
-    """台账文件路径 = {输出目录}/run_ledger.jsonl；无输出目录返回 ""。"""
-    d = output_root(proj)
+PROCESS_SUBDIR = "process_files"      # 与 pm.PROCESS_SUBDIR / 引擎同名同义
+
+
+def process_root(proj):
+    """过程文件目录（台账 / 报告与其它过程文件同处）。
+
+    ⚠️ 口径**必须与 `pm.process_dir_of()` 一致**：项目 `output.process_dir` 优先，
+    没设则 `<素材目录>\\process_files`（素材目录 = `raw_dir`，缺则首个帧组目录）。
+    本模块按约定不 import 项目内其它模块（界面 / 数据层 / 引擎都要能安全调用），
+    所以这里是**等价实现** —— 改一边记得改另一边。调用方（pipeline_runner）通常
+    会把 `pm.process_dir_of()` 的结果通过 `proc_dir=` 传进来，那时本函数只是兜底。
+    """
+    o = proj if isinstance(proj, dict) else {}
+    d = str((o.get("output") or {}).get("process_dir") or "").strip()
+    if d:
+        return d
+    base = str(o.get("raw_dir") or "").strip()
+    if not base:
+        for s in (o.get("sessions") or []):
+            if not isinstance(s, dict):
+                continue
+            frames = s.get("frames") or []
+            if frames and isinstance(frames[0], dict) and frames[0].get("path"):
+                base = os.path.dirname(str(frames[0]["path"]))
+                break
+            if s.get("dir"):
+                base = str(s["dir"])
+                break
+    return os.path.join(base, PROCESS_SUBDIR) if base else ""
+
+
+def ledger_path(proj, root=None):
+    """台账文件路径 = {过程文件目录}/run_ledger.jsonl；算不出目录返回 ""。
+
+    `root` 是调用方算好的过程目录（首选，避免两份口径打架）；不给则用
+    `process_root(proj)` 兜底。
+    """
+    d = str(root or "").strip() or process_root(proj)
     return os.path.join(d, LEDGER_NAME) if d else ""
 
 
-def screen_report_path(proj):
-    """筛选报告路径 = {输出目录}/筛选报告.csv；无输出目录返回 ""。"""
-    d = output_root(proj)
+def screen_report_path(proj, root=None):
+    """筛选报告路径 = {过程文件目录}/筛选报告.csv；算不出目录返回 ""。"""
+    d = str(root or "").strip() or process_root(proj)
     return os.path.join(d, SCREEN_REPORT_NAME) if d else ""
 
 
@@ -146,13 +182,13 @@ def write_screen_report(rows, path, title="", params=None, when=None):
 # --------------------------------------------------------------------------- #
 # ② 运行台账
 # --------------------------------------------------------------------------- #
-def append_run(proj, entry):
+def append_run(proj, entry, root=None):
     """把一条运行记录**追加**到台账（jsonl，一行一条）。返回台账路径或 ""。
 
     追加式而非覆盖式：覆盖式快照会被后来的运行改写，正是 `stack_result.json`
     骗人的根源；追加式每次留下一条，谁也改不了谁。
     """
-    path = ledger_path(proj)
+    path = ledger_path(proj, root)
     if not path or not isinstance(entry, dict):
         return ""
     try:
@@ -215,18 +251,19 @@ def _collect_outputs(results):
 
 
 def finish_run(proj, kind, rows=None, results=None, ok=False, msg="",
-               reg_csv="", extra=None, when=None):
+               reg_csv="", extra=None, when=None, proc_dir=""):
     """一次运行的收尾记账：写筛选报告 + 追加台账。返回 (报告路径, 台账路径)。
 
     `kind` 是运行类型（「一键执行」/「筛选」/「堆栈」），会写进报告标题与台账。
     `extra` 是额外要记进台账的字段（如分组数 / 失败组），调用方按需给。
     """
     ts = when or time.strftime("%Y-%m-%d %H:%M:%S")
+    root = str(proc_dir or "").strip()
     outs, missing, reg = _collect_outputs(results)
     if not reg:
         reg = str(reg_csv or "")
 
-    rep = write_screen_report(rows, screen_report_path(proj),
+    rep = write_screen_report(rows, screen_report_path(proj, root),
                               title=kind, when=ts)
 
     n_rows = len([r for r in (rows or []) if isinstance(r, dict)])
@@ -242,5 +279,5 @@ def finish_run(proj, kind, rows=None, results=None, ok=False, msg="",
     }
     if isinstance(extra, dict):
         entry.update(extra)
-    led = append_run(proj, entry)
+    led = append_run(proj, entry, root=root)
     return rep, led

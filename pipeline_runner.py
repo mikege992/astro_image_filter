@@ -447,7 +447,7 @@ def default_reg_out(proj):
     if not d:
         d = (proj.get("process_dir") or "").strip()
     if not d:
-        d = pm.default_process_dir(proj)
+        d = pm.process_dir_of(proj)      # v3.0.81：唯一出口
     return os.path.join(d, "reg_data.csv") if d else ""
 
 
@@ -548,8 +548,12 @@ class _ProjectWorker(QThread):
         raw = (proj.get("raw_dir") or "").strip()
         # v3.0.70：开一份「运行流水」。落点＝本次成品目录；「叫什么名字 / 保留
         # 几份 / 一行长什么样」全在 applog 里，这里只递「放哪、算哪一类、头几行」。
+        # v3.0.81：落点改「过程文件目录」——日志与其它过程文件同处，不再散在
+        # 成品目录（＝素材目录）根。过程目录算不出来才退回老口径。
+        _logdir = pm.process_dir_of(proj) or applog.run_dir_of(
+            (proj.get("output") or {}).get("dir"), raw)
         self._runlog = applog.open_run(
-            applog.run_dir_of((proj.get("output") or {}).get("dir"), raw),
+            _logdir,
             "一键执行",
             head=["项目：%s（%s）" % (proj.get("name") or "-",
                                      proj.get("id") or "-"),
@@ -714,7 +718,8 @@ class _ProjectWorker(QThread):
             try:
                 run_ledger.finish_run(
                     proj, "一键执行", rows=self._screen_rows,
-                    results=self._done_results, ok=ok, msg=self._last_msg)
+                    results=self._done_results, ok=ok, msg=self._last_msg,
+                    proc_dir=pm.process_dir_of(proj))   # v3.0.81：与其它过程文件同处
             except Exception:
                 traceback.print_exc()
 

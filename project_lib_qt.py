@@ -14,6 +14,15 @@
 
 修订记录
 --------
+v3.0.81 2026-10-06  过程文件（含项目日志）统一落 `<素材目录>\\process_files`
+                    （用户：「过程文件单独占一个子文件夹，包括项目日志」）：
+  1. 新建项目：`output.process_dir` 由「素材目录本身」改为
+     `<素材目录>\\process_files` —— 素材目录里只剩素材与成品。
+     （v3.0.47 填的是素材目录本身，而引擎规矩是「填了就直接用、不再套子目录」
+     → 过程文件全散回素材目录根，本次改回子目录。）
+  2. 打开详情页时调 `pm.migrate_process_dir(proj)` 修正**旧自动值**（只改恰好
+     等于素材目录 / 输出目录 / 首帧目录的，用户手填的其它目录不碰），改了才落库。
+  3. 详情页「过程目录」框的提示改「留空＝素材目录下的 process_files」。
 v3.0.80 2026-10-06  封面下方摘要补「堆栈累计时间」（用户：「项目封面 下面 显示
                     简单摘要，只有素材累计的时间，没有一键堆栈之后的时间」）。
                     用户口径：**并列显示，堆栈过才多出那一项**；封面流 + 平铺都改。
@@ -780,7 +789,7 @@ import catalog as cat       # v3.0.50：天体分类自动判断（星表反查�
 # 注：catalog 也曾随「概览卡」一起下线（v3.0.30），v3.0.50 因信息行要自动判断
 # 天体分类重新引入——只用于 lookup_object 反查类型，不重建任何界面。
 
-__version__ = "3.0.80"
+__version__ = "3.0.81"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -2488,14 +2497,17 @@ class ProjectLibraryPage(QWidget):
         p = pm.default_project(d["name"])
         p["gear"]["telescope"] = d["telescope"]    # 拍摄设备名称（本页只读显示）
         p["raw_dir"] = d["raw_dir"]                # 素材存放位置 → 帧组卡自动扫描
-        # v3.0.47：输出 / 过程目录默认取**原始素材目录**——用户要的是“成品就放
-        # 在素材目录里”，不是留空让引擎按帧组首个亮帧目录兜底。只在新建时写
-        # 一次；之后界面上改了或清空了都以界面为准，不再自动回填。
+        # v3.0.47：输出目录默认取**原始素材目录**——用户要的是“成品就放在素材
+        # 目录里”，不是留空让引擎按帧组首个亮帧目录兜底。只在新建时写一次；
+        # 之后界面上改了或清空了都以界面为准，不再自动回填。
+        # v3.0.81：过程目录改为**素材目录下的 process_files 子目录**（不是素材
+        # 目录本身）——引擎的规矩是「填了就直接用该目录、不再套子目录」，填素材
+        # 目录会让星点缓存 / 对齐数据 / 运行日志 / 台账全散在素材目录根。
         _raw = (d.get("raw_dir") or "").strip()
         if _raw:
             o = p.setdefault("output", {})
             o["dir"] = _raw
-            o["process_dir"] = _raw
+            o["process_dir"] = os.path.join(_raw, pm.PROCESS_SUBDIR)
         self.projects.append(p)
         self._save()
         self.refresh(keep_index=False)
@@ -2556,6 +2568,14 @@ class ProjectLibraryPage(QWidget):
         if not (0 <= index < len(items)):
             return
         proj = items[index]
+        # v3.0.81：旧项目的过程目录修正 —— v3.0.47 曾把 output.process_dir 写成
+        # 素材目录本身（过程文件因此散在素材目录根）。只改能确定是旧自动值的，
+        # 用户手填的其它目录不碰；改了才落库（幂等，第二次进来就不会再改）。
+        try:
+            if pm.migrate_process_dir(proj)[0]:
+                self._save()
+        except Exception:
+            traceback.print_exc()
         self._detail_index = self._find_index(proj)
         # v3.0.52：记住进的是哪个项目（按 id），返回时用它把焦点定位回去
         self._detail_pid = proj.get("id") or ""
@@ -2828,6 +2848,12 @@ class ProjectLibraryPage(QWidget):
         if out:
             cfg["out_custom"] = True
             cfg["out_dir"] = out
+        # v3.0.81：过程文件目录也一并带过去 —— 与一键执行**同一口径**（唯一出口
+        # `pm.process_dir_of`）。不带的话栈页会按「源帧文件夹\process_files」另算
+        # 一个，同一个项目在两处跑出两个过程目录。
+        _proc = pm.process_dir_of(proj)
+        if _proc:
+            cfg["process_dir"] = _proc
         try:
             page = getattr(app, "stack_page", None)
             if page is not None:
@@ -3704,7 +3730,8 @@ class ProjectDetailView(QWidget):
 
     def _page_output(self, fg):
         """输出卡（底部右栏，v3.0.27 两列栅格）：目录 / 命名 + 四个开关。"""
-        # 输出 / 过程目录留空时默认用帧组首个亮帧所在文件夹（引擎空 out_dir 即此行为）
+        # 输出目录留空时默认用帧组首个亮帧所在文件夹（引擎空 out_dir 即此行为）；
+        # 过程目录留空时默认用**素材目录下的 process_files**（v3.0.81，见 pm.process_dir_of）
         tpl = self._edit("name_tpl", "{target}_{filter}_{exp}s")
         tpl.setToolTip("配置记录（当前未接入堆栈引擎输出命名）："
                        "{target} {filter} {exp} {date} {frames} {project}")
@@ -3724,7 +3751,7 @@ class ProjectDetailView(QWidget):
         fg.row([("对齐报告", rep, 1),
                 ("过程文件", kp, 1)])
         fg.row([("过程目录", self._dir_box(
-            "process_dir", "留空＝帧组文件夹下的 process_files（可手填覆盖）"), 1)])
+            "process_dir", "留空＝素材目录下的 process_files（自动，可手填覆盖）"), 1)])
 
     def _page_process(self, fg):
         """处理卡（v3.0.30 三段式）：分割线分成「堆栈参数 / 器材匹配 / 校准」。

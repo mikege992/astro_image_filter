@@ -20,6 +20,19 @@ Windows `%APPDATA%\\AstroImageFilter\\projects.json`，
 
 修订记录
 --------
+v3.0.81 2026-10-06  过程文件（含项目日志）统一落 `<素材目录>\\process_files`
+                    （用户：「过程文件单独占一个子文件夹，包括项目日志」）：
+  1. 新增 **唯一出口** `process_dir_of(proj)`：项目设了 `output.process_dir`
+     就用它，没设则 `<素材目录>\\process_files`（素材目录 = `raw_dir`，缺则
+     帧组首个亮帧所在文件夹 —— 与引擎空 `process_dir` 的兜底一致）。
+  2. `default_process_dir()` 降为它的旧名别名；`screen_cache_path()` /
+     `stack_result_path()` 一律改走它 —— 筛选缓存与堆栈结果不再散在素材目录根。
+  3. 新增 `migrate_process_dir(proj)`：v3.0.47 曾把 `output.process_dir` 写成
+     **素材目录本身**（引擎规矩是「填了就直接用、不再套子目录」→ 过程文件散在
+     素材目录根）。打开详情页时把这种「旧自动值」修正为 `<素材目录>\\process_files`，
+     **用户手填的其它目录一律不碰**。
+  4. 背景：引擎 `astro_stack` v1.13 起就默认落 `<源帧文件夹>\\process_files`，
+     是 v3.0.47 的自动填值把它顶掉了。
 v3.0.79 2026-10-06  自动封面更新（用户：「自动处理完成后自动为项目更新封面：从最新
                     的预览图中选取一张更新为项目封面」）。**判定只在本文件、出口只有
                     一个 `auto_cover_plan()`**，界面只照它执行：
@@ -1212,10 +1225,70 @@ def default_output_dir(proj):
     return first_frame_dir(proj)
 
 
+PROCESS_SUBDIR = "process_files"      # 过程文件子目录名
+#  ↑ 与引擎 `astro_stack.PROCESS_SUBDIR` 同名同义（两处必须一致）
+
+
+def process_dir_of(proj):
+    """**过程文件目录 —— 唯一出口（v3.0.81）**。
+
+    星点缓存 / 对齐数据 CSV / 运行流水 / 运行台账 / 筛选报告 / 筛选缓存 /
+    堆栈结果 —— 全部落这一个目录，素材目录里只剩素材与成品。
+
+    规则（顺序即优先级）：
+      ① 项目设了 `output.process_dir`（详情页「过程目录」框）→ 原样用它；
+      ② 没设 → `<素材目录>\\process_files`。素材目录取 `raw_dir`，没有则退到
+         「帧组首个亮帧所在文件夹」——与引擎 `process_dir` 为空时的兜底一致；
+      ③ 连基准目录都没有 → ""（由调用方决定退到哪）。
+
+    背景：引擎（astro_stack）v1.13 起就默认落 `<源帧文件夹>\\process_files`，
+    但 v3.0.47 新建项目时把本字段**显式填成了素材目录本身**，而引擎的规矩是
+    「填了就直接用该目录、不再套子目录」→ 过程文件又散回素材目录根。
+    v3.0.81 起新建填 `<素材目录>\\process_files`，旧值由 `migrate_process_dir()`
+    在打开详情页时修正。
+    """
+    o = proj if isinstance(proj, dict) else {}
+    d = str((o.get("output") or {}).get("process_dir") or "").strip()
+    if d:
+        return d
+    base = str(o.get("raw_dir") or "").strip() or first_frame_dir(o)
+    return os.path.join(base, PROCESS_SUBDIR) if base else ""
+
+
 def default_process_dir(proj):
-    """过程文件目录默认值：帧组首个亮帧所在文件夹下的 process_files。"""
-    d = first_frame_dir(proj)
-    return os.path.join(d, "process_files") if d else ""
+    """（旧名，等价 `process_dir_of`；保留给既有调用点，新代码请用后者）"""
+    return process_dir_of(proj)
+
+
+def migrate_process_dir(proj):
+    """把「过程目录被填成素材目录本身」的旧项目修正成 `<素材目录>\\process_files`。
+
+    v3.0.81：只改**能确定是旧自动值**的（值恰好等于素材目录 / 输出目录 /
+    帧组首个亮帧目录）；**用户手填的其它目录一律不碰**。
+    返回 `(changed, old, new)`：changed 为 True 时由调用方负责把 proj 落库。
+    """
+    if not isinstance(proj, dict):
+        return False, "", ""
+    out = proj.get("output")
+    if not isinstance(out, dict):
+        return False, "", ""
+    cur = str(out.get("process_dir") or "").strip()
+    if not cur:
+        return False, "", ""
+
+    def _norm(x):
+        try:
+            return os.path.normcase(os.path.abspath(str(x)))
+        except (OSError, ValueError, TypeError):
+            return ""
+
+    c = _norm(cur)
+    for x in (proj.get("raw_dir"), out.get("dir"), first_frame_dir(proj)):
+        if x and c == _norm(x):
+            new = os.path.join(cur, PROCESS_SUBDIR)
+            out["process_dir"] = new
+            return True, cur, new
+    return False, cur, cur
 
 
 def project_stats(proj):
@@ -2087,10 +2160,13 @@ _STACK_RESULT_CACHE = {}      # 路径(规范化) -> (mtime, data)
 
 
 def stack_result_path(proj):
-    """堆栈结果信息文件路径 = {输出目录}/stack_result.json；无输出目录返回 ""。"""
-    out = ((proj or {}).get("output") or {}).get("dir") or ""
-    out = str(out).strip()
-    return os.path.join(out, STACK_RESULT_NAME) if out else ""
+    """堆栈结果信息文件路径 = {过程文件目录}/stack_result.json（v3.0.81 前在输出目录）。
+
+    与其它过程文件（台账 / 报告 / 对齐数据）同处，素材目录里不再散落杂项；
+    无过程目录返回 ""。
+    """
+    d = process_dir_of(proj)
+    return os.path.join(d, STACK_RESULT_NAME) if d else ""
 
 
 def _frame_key(p):
@@ -2438,10 +2514,12 @@ SCREEN_CACHE_VERSION = 1
 
 
 def screen_cache_path(proj):
-    """筛选缓存路径 = {输出目录}/screen_cache.json；无输出目录返回 ""。"""
-    out = ((proj or {}).get("output") or {}).get("dir") or ""
-    out = str(out).strip()
-    return os.path.join(out, SCREEN_CACHE_NAME) if out else ""
+    """筛选缓存路径 = {过程文件目录}/screen_cache.json（v3.0.81 前在输出目录）。
+
+    无过程目录返回 ""（与 `stack_result_path` 同一口径）。
+    """
+    d = process_dir_of(proj)
+    return os.path.join(d, SCREEN_CACHE_NAME) if d else ""
 
 
 def _stat_sig(path):

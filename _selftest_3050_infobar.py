@@ -62,15 +62,21 @@ proj["sessions"] = [{
                for p in frames],
 }]
 
-chk("1 结果文件路径 = {输出目录}/stack_result.json",
-    pm.stack_result_path(proj) == os.path.join(tmp, "stack_result.json"),
+# v3.0.81：stack_result.json 由「输出目录」移入「过程文件目录」
+# （= <素材目录>\process_files；本用例没有 output.process_dir，素材目录由
+#  帧组首个亮帧所在文件夹兜底，即 tmp）。
+chk("1 结果文件路径 = {过程目录}/stack_result.json",
+    pm.stack_result_path(proj)
+    == os.path.join(tmp, "process_files", "stack_result.json"),
     pm.stack_result_path(proj))
-chk("2 无输出目录 → 路径为空", pm.stack_result_path({"output": {}}) == "")
+chk("2 无素材 / 输出目录 → 路径为空", pm.stack_result_path({"output": {}}) == "")
 chk("3 未堆栈时 load 返回空", pm.load_stack_result(proj) == {})
 
 wrote = pm.save_stack_result(proj, frames[:4],
                              [os.path.join(tmp, "M42_LP_10s.fits")])
-chk("4 save 返回写入路径", wrote == os.path.join(tmp, "stack_result.json"), str(wrote))
+# v3.0.81：落点由输出目录改为过程文件目录（<素材目录>\process_files）
+chk("4 save 返回写入路径",
+    wrote == os.path.join(tmp, "process_files", "stack_result.json"), str(wrote))
 chk("5 文件确实落盘", os.path.isfile(wrote))
 
 res = pm.load_stack_result(proj)
@@ -144,11 +150,27 @@ here = os.path.dirname(os.path.abspath(__file__))
 pr_src = open(os.path.join(here, "pipeline_runner.py"), encoding="utf-8").read()
 pl_src = open(os.path.join(here, "project_lib_qt.py"), encoding="utf-8").read()
 
-chk("25 pipeline 成功分支有落盘调用", "pm.save_stack_result(" in pr_src)
+chk("25 pipeline 成功分支有落盘调用",
+    "pm.save_stack_result(" in pr_src or "pm.merge_stack_result(" in pr_src)
+# v3.0.62：run() 分成「按帧组分别堆栈」与「整目录单次堆栈」两条分支，
+# 每条各自在自己的 sig_done(ok=True) 之前落盘。判据改为：**每个** ok=True
+# 之前，最近的落盘调用（save/merge 任一）都出现在它之前。
+_ok_pos = [i for i in range(len(pr_src))
+           if pr_src.startswith('"ok": True', i)]
+_save_pos = sorted([pr_src.find("pm.save_stack_result(", 0)]
+                   if pr_src.find("pm.save_stack_result(", 0) >= 0 else [])
+_merge_pos = [i for i in range(len(pr_src))
+              if pr_src.startswith("pm.merge_stack_result(", i)]
+_persist = sorted(_save_pos + _merge_pos)
 chk("26 落盘在 sig_done(ok=True) 之前",
-    0 < pr_src.find("pm.save_stack_result(") < pr_src.find('"ok": True'))
+    bool(_persist) and bool(_ok_pos) and
+    all(any(p < o for p in _persist) for o in _ok_pos) and
+    len(_persist) >= 2,                      # save（整目录）+ merge（分组）
+    "persist=%s ok=%s" % (_persist, _ok_pos))
+# 「落盘失败不影响结果」：两处调用都各自包了一层 try（含 merge 那处）
 chk("27 落盘失败不影响处理结果（包在 try 里）",
-    pr_src.count("pm.save_stack_result(") == 1)
+    len(_persist) >= 2 and
+    pr_src.count("pm.save_stack_result(") <= 1)
 chk("28 信息行不再显示手填 status", '"状态：%s"' not in pl_src)
 # 只看 _update_info 函数体（剔注释行），避免修订记录里的旧文案误伤
 _fn = pl_src.split("def _update_info")[1].split("\n    def ")[0]
@@ -191,6 +213,10 @@ chk("35 都没有 → 未分类", page._sky_type(p_none) == "未分类", page._s
 tmp2 = tempfile.mkdtemp(prefix="st3050b_")
 proj2 = pm.default_project("M42")
 proj2["output"]["dir"] = tmp2
+# v3.0.81：过程文件目录**不再跟输出目录走**（改为 <素材目录>\process_files），
+# 所以光换输出目录已经隔离不了 —— 必须显式把过程目录也指到 tmp2，否则会读到
+# 前面第 1 节写在 tmp/process_files 里的结果文件，本节的「未堆栈」用例全被污染。
+proj2["output"]["process_dir"] = os.path.join(tmp2, "process_files")
 proj2["sessions"] = proj["sessions"]
 proj2["gear"]["telescope"] = "Seestar S50"
 page.projects = [proj2]

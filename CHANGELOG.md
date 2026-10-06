@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.0.80**（堆栈引擎 `astro_stack.py` 至 v1.20.2） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.0.81**（堆栈引擎 `astro_stack.py` 至 v1.20.2） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -80,6 +80,35 @@ Siril 做 plate solving 时找不到天体起点与像素尺度，解算直接�
 **实测（真实项目 5 帧）**：成品头新增 26 项天文卡，`RA=307.300005`
 `DEC=37.126667` `FOCALLEN=160.0` `XPIXSZ=2.9` `TELESCOP='S30 Pro_98a9e244'`
 `OBJECT='V2119 Cygni'`，与 Siril 参照帧**逐卡一致**。
+
+### GUI v3.0.81 — 2026-10-06 「过程文件（含项目日志）统一收进 <素材目录>\process_files 子文件夹」
+
+用户需求：「过程文件单独占一个子文件夹，包括项目日志」。用户口径：子文件夹用
+`素材目录\process_files`；项目日志含**运行流水 + 台账 + 筛选报告 + 筛选缓存 + 堆栈结果**；
+成品（FITS / PNG）仍留素材目录；存量项目的配置值一并修正，散落的旧文件另行迁移。
+
+**根因：引擎本来就放子文件夹，是 v3.0.47 的自动填值把它顶掉了。** `astro_stack` 自
+v1.13 起，`process_dir` 为空时默认落 `<源帧文件夹>\process_files`；而 v3.0.47 按当时
+要求把 `output.process_dir` 显式填成了**素材目录本身**，引擎规矩是「填了就直接用该目录、
+不再套子目录」→ 星点缓存 / 对齐数据散回素材目录根；运行流水（`applog.open_run`）、台账
+（`run_ledger`）、筛选缓存、堆栈结果也都按「输出目录＝素材目录」落，一并在根上。
+
+- **过程目录收成唯一出口**：新增 `pm.process_dir_of(proj)` —— 项目设了
+  `output.process_dir` 用它，没设则 `<素材目录>\process_files`（素材目录取 `raw_dir`，
+  缺则帧组首个亮帧所在文件夹）；`default_process_dir()` 降为旧名别名。
+- **落点全部改口径**：`stack_result_path()` / `screen_cache_path()` 改走它；
+  `run_ledger` 新增同口径的 `process_root()`（本模块按约定不 import 项目模块，故为等价
+  实现，注释里互相指向），`ledger_path` / `screen_report_path` / `append_run` / `finish_run`
+  支持调用方传入 `proc_dir`/`root`，实际生效值只由 `pm.process_dir_of()` 提供一份。
+- **三处运行流水落点**：一键执行（`pipeline_runner`）→ 过程目录；栈页手动堆栈 → 引擎配置里
+  已注入的 `process_dir`，缺则 `<首帧文件夹>\process_files`；识别页（不绑项目）→
+  `<输入目录>\process_files`。`applog.run_dir_of()` 只挑「已存在」的目录，故这三处直接传
+  子目录路径、由 `open_run` 建目录，避免它回退到父目录。
+- **新建项目**填 `<素材目录>\process_files`（原来填素材目录本身）。
+- **旧项目自动修正**：新增 `pm.migrate_process_dir(proj)`，打开详情页时把**恰好等于**
+  素材目录 / 输出目录 / 帧组首个亮帧目录的旧值改成子目录（只认旧自动值，用户手填的
+  其它目录一律不碰），改了就落库，幂等。
+- 未做（用户确认后另行处理）：已散落在素材目录里的旧文件**迁移**需要先出清单再动手。
 
 ### GUI v3.0.80 — 2026-10-06 「项目库封面下方的摘要补上「堆栈累计时间」」
 

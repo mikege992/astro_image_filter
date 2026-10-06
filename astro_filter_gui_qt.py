@@ -20,6 +20,11 @@ AstroImageFilter GUI（Qt / WinUI-Fluent 版）—— 天文摄影照片识别�
 
 界面修订记录
 ------------
+v3.0.81 2026-10-06  过程文件（含项目日志）统一落 `<素材目录>\\process_files`
+                    （用户：「过程文件单独占一个子文件夹，包括项目日志」）：
+  仅本文件一处逻辑改动 —— 识别页的运行流水落点改为 `<输入目录>\\process_files`
+  （不再直接散在输入目录里）。过程目录的**唯一出口** `pm.process_dir_of()`、
+  台账落点（run_ledger）、详情页与新建项目的填值都在各自模块里。
 v3.0.80 2026-10-06  同步版本标识（本文件无逻辑改动）：项目库封面下方的摘要补
   「堆栈累计时间」（用户：「项目封面 下面 显示 简单摘要，只有素材累计的时间，
   没有一键堆栈之后的时间」）。文案与预取逻辑全在 project_lib_qt.py
@@ -547,7 +552,7 @@ from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
 import applog               # v3.0.70：全项目唯一的日志出口（本文件只做薄调用）
 
-__version__ = "3.0.80"
+__version__ = "3.0.81"
 
 # ---------------------------------------------------------------- #
 # 配置持久化（与 Tkinter 版同名同位置同结构，直接复用已有 config.json）
@@ -1945,8 +1950,12 @@ class FilterPageQt(QWidget):
         # 所以这里记的是「参数 + 起止 + 结果」三段 —— 足够回答「当时怎么设的、
         # 跑完什么结果」，格式与留存一律交给 applog。
         try:
+            # v3.0.81：落点改「输入目录\\process_files」（过程文件子目录，与项目
+            # 口径一致），不再直接散在输入目录里；输入目录算不出来才退回老口径。
+            _in = self.input_path()
+            _proc = os.path.join(_in, "process_files") if _in else ""
             self._runlog = applog.open_run(
-                applog.run_dir_of(self.input_path()), "筛选",
+                _proc or applog.run_dir_of(_in), "筛选",
                 head=["输入：%s" % self.input_path(),
                       "文件数：%d" % len(files),
                       "预设档位：%s" % (pm.SCREEN_LEVELS.get(self._screen_level, "-")

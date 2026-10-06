@@ -5,6 +5,10 @@
 
 修订记录
 --------
+v3.0.81 (2026-10-06)  运行流水落点改「过程文件目录」（用户：「过程文件单独占一个
+  子文件夹，包括项目日志」）：引擎配置里已注入的 `process_dir` 优先，没有则按
+  首个源帧文件夹的 `process_files` 兜底，再退到输出目录 —— 不再散在成品目录根。
+  本页仍只给「放哪、算哪一类」，格式与留存一律在 applog。
 v3.0.80 (2026-10-06)  同步版本标识（本页无逻辑改动）：项目库封面下方的摘要补
   「堆栈累计时间」，落在 project_lib_qt.py（`_cover_note` / `_reload_stack_hours`）。
   本页只随发布同步 __version__。
@@ -355,7 +359,7 @@ try:
 except Exception:
     af = None
 
-__version__ = "3.0.80"
+__version__ = "3.0.81"
 
 EXTS = tuple(getattr(af, "SUPPORTED_EXTS", (
     ".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng", ".orf",
@@ -1962,9 +1966,16 @@ class StackPageQt(QWidget):
         # v3.0.70：开一份「运行流水」——出问题时把这份文件拿出来即可定位。
         # 落点＝本次输出目录（没设输出目录时退到过程目录 / 首帧所在文件夹）；
         # 格式、保留份数、超限处理一律在 applog 里，本页只给「放哪、算哪一类」。
+        # v3.0.81：落点改「过程文件目录」（与其它过程文件同处）——栈页不认识项目，
+        # 就用引擎配置里已注入的 process_dir；没有则按首个源帧文件夹的
+        # process_files 兜底，再退到输出目录。
+        _proc = str(p.get("process_dir") or "").strip()
+        if not _proc and files:
+            _proc = os.path.join(os.path.dirname(os.path.abspath(files[0])),
+                                 "process_files")
         self._runlog = applog.open_run(
-            applog.run_dir_of(p.get("out_dir"), p.get("process_dir"),
-                              files[0] if files else ""),
+            _proc or applog.run_dir_of(p.get("out_dir"),
+                                       files[0] if files else ""),
             "堆栈",
             head=["帧数：%d" % len(files),
                   "输出目录：%s" % (p.get("out_dir") or "（源帧所在文件夹）")])

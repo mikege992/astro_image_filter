@@ -1,14 +1,18 @@
 # -*- coding: utf-8 -*-
 """_selftest_3047_outdir.py —— v3.0.47「输出 / 过程目录 = 原始素材目录」护栏（离屏 Qt）。
 
-用户：新建项目之后，项目详情页输出卡里的「输出目录」「过程目录」都用原始素材
-目录的位置。拍板口径（本护栏的判据）：
-  1. 输出目录 = **素材目录本身**（不是它下面的子目录）；
-  2. 过程目录 = **素材目录本身**（跟输出目录同一个位置）；
-  3. **只在新建项目时写入一次**——旧项目不动，界面上手填 / 清空后不再回填。
+用户（v3.0.47）：新建项目之后，项目详情页输出卡里的「输出目录」「过程目录」都用原始
+素材目录的位置。**v3.0.81 用户改口径**：「过程文件单独占一个子文件夹，包括项目日志」
+——故本护栏判据更新为：
+  1. 输出目录 = **素材目录本身**（成品仍留在素材目录，这条不变）；
+  2. 过程目录 = **素材目录下的 `process_files` 子目录**（原为素材目录本身；引擎的规矩
+     是「填了就直接用该目录、不再套子目录」，填素材目录会让过程文件散在素材目录根）；
+  3. **只在新建项目时写入一次**——旧项目不动，界面上手填 / 清空后不再回填；旧项目里
+     「恰好等于素材目录」的旧自动值由 `pm.migrate_process_dir()` 打开详情页时修正，
+     **手填的其它目录一律不碰**。
 
 因此要守住的不只是「填对了」，还有「别越界」：
-  · 新建 → output.dir / output.process_dir == raw_dir（端到端，走 new_project）；
+  · 新建 → output.dir == raw_dir、output.process_dir == raw_dir\process_files；
   · 存 / 取不丢（normalize_project 之后仍在同一位置）；
   · 旧项目（两个框留空）载入详情页**不会**被自动填上——旧语义「留空＝引擎按
     帧组首个亮帧目录兜底」必须保留；
@@ -116,7 +120,9 @@ def main():
         p = lib.projects[0] if lib.projects else {}
         o = p.get("output") or {}
         chk("输出目录 = 素材目录", o.get("dir") == raw, repr(o.get("dir")))
-        chk("过程目录 = 素材目录", o.get("process_dir") == raw,
+        # v3.0.81：过程目录改填素材目录下的 process_files 子目录
+        chk("过程目录 = 素材目录\\process_files",
+            o.get("process_dir") == os.path.join(raw, "process_files"),
             repr(o.get("process_dir")))
         chk("素材目录本身也写对了", p.get("raw_dir") == raw, repr(p.get("raw_dir")))
         chk("设备名不受影响", (p.get("gear") or {}).get("telescope")
@@ -152,12 +158,13 @@ def main():
     p3 = pm.default_project("M42")
     p3["raw_dir"] = raw
     p3["output"]["dir"] = raw
-    p3["output"]["process_dir"] = raw
+    p3["output"]["process_dir"] = os.path.join(raw, "process_files")   # v3.0.81 新口径
     dv = pl.ProjectDetailView(None)
     dv.load_project(p3)
     chk("输出目录框显示素材目录", dv._w["out_dir"].text() == raw,
         repr(dv._w["out_dir"].text()))
-    chk("过程目录框显示素材目录", dv._w["process_dir"].text() == raw,
+    chk("过程目录框显示 <素材目录>\\process_files",
+        dv._w["process_dir"].text() == os.path.join(raw, "process_files"),
         repr(dv._w["process_dir"].text()))
 
     # ================= 4. 不越界：旧项目 / 手动清空都不回填 ================ #
@@ -187,6 +194,32 @@ def main():
     dv.collect_to_project(tgt2)
     chk("手填覆盖照常生效",
         (tgt2.get("output") or {}).get("dir") == os.path.join(tmp, "别处"))
+
+    # ================= 5. v3.0.81 旧值修正（migrate_process_dir） ========== #
+    print("== 5. v3.0.81 旧项目「过程目录 = 素材目录」修正 ==")
+    old3 = pm.default_project("旧口径项目")
+    old3["raw_dir"] = raw
+    old3["output"]["dir"] = raw
+    old3["output"]["process_dir"] = raw          # v3.0.47 的旧自动值
+    ch, _was, _now = pm.migrate_process_dir(old3)
+    chk("旧自动值（= 素材目录）修正为 <素材目录>\\process_files",
+        ch and old3["output"]["process_dir"] == os.path.join(raw, "process_files"),
+        repr(old3["output"]["process_dir"]))
+    chk("修正幂等（第二次不动）", pm.migrate_process_dir(old3)[0] is False)
+    chk("修正后 process_dir_of 返回子目录",
+        pm.process_dir_of(old3) == os.path.join(raw, "process_files"))
+
+    hand = pm.default_project("手填项目")
+    hand["raw_dir"] = raw
+    hand["output"]["process_dir"] = os.path.join(tmp, "我自己的过程目录")
+    chk("手填的其它目录不碰", pm.migrate_process_dir(hand)[0] is False)
+    chk("process_dir_of 尊重手填值",
+        pm.process_dir_of(hand) == os.path.join(tmp, "我自己的过程目录"))
+    blank = pm.default_project("留空项目")
+    blank["raw_dir"] = raw
+    chk("留空不改、process_dir_of 给默认子目录",
+        pm.migrate_process_dir(blank)[0] is False
+        and pm.process_dir_of(blank) == os.path.join(raw, "process_files"))
 
     print("\n==== 3047 汇总：%d/%d 通过 ====" % (_ok, _all))
     return 0 if _ok == _all else 1
