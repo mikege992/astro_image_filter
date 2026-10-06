@@ -39,7 +39,7 @@
 - 摘要唯一出口 `project_lib_qt._cover_note(proj, stack_hours, with_filters)`：`帧数 · 素材 x.xh [· 堆栈 y.yh] [· 滤镜]`，堆栈过才出现「堆栈」。绘制里不能读盘 → `_reload_stack_hours` 预取。
 - 封面后台异步（`_CoverWorker`）。**后台回写项目字段要考虑对 `is_dirty()` 的影响**（写完若本来干净要重设 `_baseline`）。
 
-## 6. 全局设置页（v3.0.76 / v3.0.77 / v3.0.82 / v3.0.83）
+## 6. 全局设置页（v3.0.76 / 77 / 82 / 83 / 84）
 - **入口 = 顶部导航条最右端独立一段**（v3.0.82；此前是与①②③并列的第④项）。两段导航
   **互斥高亮**，靠模块级 `_seg_clear()`（清 `_currentRouteKey` —— qfw 的 SegmentedWidget
   没有「取消选中」接口，但它的 paintEvent 在 `currentItem()` 为空时不画高亮）。
@@ -58,14 +58,32 @@
   过曝 / 星点拉线 / 轨迹线 / 背景天光）+ `SCREEN_BASE_CARD`（无开关的 4 项检测阈值）。
   27 项 = 7 开关 + 16 受控数值 + 4 检测阈值，**三条 assert 锁死覆盖**（漏挂卡即报错）。
   开关关掉 = `setEnabled(False)` **变灰、不隐藏不清值**；**三档各判各的**（只灰该档那格）。
-  ⚠️ **用户明确否掉折叠 / 收拢**。保存条整页一个且在滚动区外 →
+  保存条整页一个且在滚动区外 →
   `ScreenPresetCard.self_managed_scroll = True`（外层别再套第二层滚动框）。
+- **三区（v3.0.84）**：六张判据卡 + 检测基础卡按「看什么」归**三区**（星点形态 4 /
+  画面整体 2 / 检测基础 1），划分唯一出处 `project_model.SCREEN_JUDGE_SECTIONS`。
+  卡片表每项**第一位是稳定键**（stars / fwhm / sat / elong / trail / sky，基础卡 basic），
+  分区**按键引用卡片**而不是按标题（标题是给人看的文案）。两条 assert 锁「不重不漏」。
+- **三级留白**（全部走 `ui_metrics`，禁写字面量）：页边距 16 <
+  **区之间 `SETTINGS_GROUP_GAP` 32** > 卡之间 8 > 卡内行间 4 —— 32>8>4 的落差才让
+  「块」看得出来（原来整页只有一种间距，故「平铺铺满、没层次」）。
+  区头高 = `SETTINGS_GROUP_HEAD_H` 32。
+- ⚠️ **「折叠」的两件事别混**：v3.0.83 用户**否掉**的是「开关关掉就把参数收起来」
+  （仍然不做，参数永远看得见）；v3.0.84 用户**主动要**的「分区可折叠」是**点区头收整区**。
+  收起只留区头（仍显「N 项」），**默认全展开**，收起的区记 `settings.json`。
+  收起用 `body.setVisible(False)` → **卡内控件的 `isHidden()` 不变**
+  （3034 那条「所有格子一律可见」在任何折叠态下都成立）。
+- **档位列头在滚动区外**（卡片滚它不滚）。两层结构：外层 `PAD_PAGE` + 内层限宽
+  `CARD_MAX_W` 且左右 `PAD_CARD` —— 列头与滚动区内容的宽度算法一致，窄窗口一起缩。
+- 卡头右侧有**状态摘要**（三档都开 / 严格 · 适中 / 三档都关；基础卡「始终可调」）。
 - **新增全局配置项的规范**：① 已由数据层驱动的类（如筛选判据）→ 只改 `project_model`
   参数表，页面零改动；② 新类 → 在该类内容部件里按 `ui_metrics` 间距与 `qt_ui_kit`
   部件写；③ 取值走**唯一读取口**，落盘位置由所属分类声明 —— 新项统一进
-  `config_dir()/settings.json`（**尚未建**，加第一个真实项时再建），老的三档留
-  `screen_presets.json`。⚠️ 别用 `QListWidget`（原生）配左栏 —— 用 qfw 的 `ListWidget`，
-  否则触发 3067 的 L 组（原生视图必须 `install_fluent_scrollbars`）。
+  `config_dir()/settings.json`（**v3.0.84 已建**：`settings_path()` / `load_settings()` /
+  `save_settings()` / `get_ui_state()` / `set_ui_state()`；**取值只走这几个函数**，
+  别处不许自己 open），老的三档留 `screen_presets.json`。⚠️ 别用 `QListWidget`（原生）
+  配左栏 —— 用 qfw 的 `ListWidget`，否则触发 3067 的 L 组（原生视图必须
+  `install_fluent_scrollbars`）。
 - 项目详情只剩「选哪一档」下拉；旧齿轮 `ScreenPresetDialog` / `_gear_*` 已删。
 - 数据层唯一出处 `project_model.py`：`SCREEN_PARAM_GROUPS` → `SCREEN_PARAM_SPECS`（**27 项** = 20 数值 + 7 开关）；`SCREEN_PARAM_RANGES`；`_SCREEN_TIER_BASE` + `_SCREEN_EXTRA_COMMON` → `SCREEN_PRESETS`。**界面不另抄表**。
 - 唯一链：`screen_params_merged(level, overlay)` → `engine_filter_params(preset)` → `filter_params_for_screen(level, overlay)`；`filter_params_for_project(proc)` 是薄包装。优先级三层：出厂基准 → 该档全局值 → 本次微调（默认不写回）。
