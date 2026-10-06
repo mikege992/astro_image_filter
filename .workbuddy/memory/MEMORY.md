@@ -97,6 +97,21 @@
 - **对齐报告 = 对齐数据 = 同一份 CSV**（引擎 v1.20.2）：`clean_process_files()` 不再删 `out_reg` / `out_report`。⚠️ 栈页不设 `reg_out` → 不留对齐数据、无法复用。
 
 ## 8. 已知「不用再查」
+- **Qt 会给「选中项」的图标染色**：`QStyleOptionViewItem` 带 `State_Selected` 时，
+  Qt 按 `QIcon::Selected` 重绘图标 —— 纯色封面被掺进约六成中灰（实测
+  `(192,96,48)` → `(148,109,93)`）。要去掉就覆写 `initStyleOption` 摘掉该标志
+  （`QStyledItemDelegate.paint` 内部会自己 copy option 并再调一次
+  `initStyleOption`，所以在 `paint` 里改 `option` 无效）。摘掉后样式表
+  `:selected` 也不再命中，文字色得改由 `option.palette` 给（QSS 写了 `color`
+  会盖过调色板）。
+- **平铺视图选中高亮 = `project_lib_qt.TileItemDelegate`（v3.0.85 唯一出口）**：
+  底色放空（QSS `:selected{background-color:transparent}`，**刻意不写 color**）
+  + 自绘 1.5px 圆角描边（强调蓝 `TILE_ACCENT`、常态字色 `TILE_TEXT`）。
+  ⚠️ 两个色值**必须写死**，不许用 `accent_text_color()` —— 本页样式是一次性
+  应用的，那个函数按 `isDarkTheme()` 分支，主题生效前会取到浅色版 `#005fb8`。
+  描边**不要**改用 QSS `border`：会进 Qt 盒模型（撑大格子、挤窄文字行）。
+  ⚠️ `_apply_tree_theme`（项目详情页帧组树）里也有 `rgba(96,205,255,0.22)`，
+  那是**另一处**、按用户口径未动，别误删。
 - **qfw 禁用态**：`LineEdit.setEnabled(False)` 真的会变灰（文字 #757575、底线转淡，
   离屏截图比像素可验）。「变灰不可改」用它即可，**不许写样式**（禁止给 qfw 控件
   setStyleSheet）。`parent.hide()` **不会**让子控件 `isHidden()` 变 True（只变
