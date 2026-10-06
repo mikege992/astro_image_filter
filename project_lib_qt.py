@@ -14,6 +14,18 @@
 
 修订记录
 --------
+v3.0.80 2026-10-06  封面下方摘要补「堆栈累计时间」（用户：「项目封面 下面 显示
+                    简单摘要，只有素材累计的时间，没有一键堆栈之后的时间」）。
+                    用户口径：**并列显示，堆栈过才多出那一项**；封面流 + 平铺都改。
+  1. 摘要文案收成**唯一出口** `_cover_note(proj, stack_hours, with_filters)` ——
+     封面流（paintEvent 自绘小字）与平铺（QListWidget 三行文本）此前各拼各的，
+     一个多带滤镜、一个不带，正是「同一个东西两个做法」的老毛病。
+  2. 口径与库首页信息条一致：读输出目录 `stack_result.json` 的 `stack_seconds`
+     折小时；**堆栈过才出现「堆栈 x.xh」**，没堆栈保持老样子（挂个 0.00h 只是噪音）。
+  3. 绘制路径不能读盘 → 新增 `_reload_stack_hours()`：刷新 / 封面重建时一次性
+     预取成 `{项目id: 小时}` 放内存，封面流用 `set_stack_hours()` 收下，画的时候直接查。
+  4. `_on_cover_file_ready` 收尾顺带刷新该项目的时间并重画（平铺可见时一并重建）——
+     一键执行刚写完 stack_result.json，停在库页也能立刻看到摘要多出一项，不必等切页重刷。
 v3.0.79 2026-10-06  自动封面更新（用户：「自动处理完成后自动为项目更新封面：从最新
                     的预览图中选取一张更新为项目封面，并明确处理与自定义封面的优先级
                     关系」）：
@@ -768,7 +780,7 @@ import catalog as cat       # v3.0.50：天体分类自动判断（星表反查�
 # 注：catalog 也曾随「概览卡」一起下线（v3.0.30），v3.0.50 因信息行要自动判断
 # 天体分类重新引入——只用于 lookup_object 反查类型，不重建任何界面。
 
-__version__ = "3.0.79"
+__version__ = "3.0.80"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -866,6 +878,26 @@ SIDE_STEP = 132        # 相邻封面水平间距（透视后递减）
 # ===================================================================== #
 # 封面
 # ===================================================================== #
+def _cover_note(proj, stack_hours=0.0, with_filters=True):
+    """封面下方那行摘要 —— 封面流与平铺的**唯一**出处（v3.0.80）。
+
+    格式：`帧数 · 素材 x.xh [· 堆栈 y.yh] [· 滤镜]`。
+    没堆栈过（stack_hours ≤ 0）时**不出现**「堆栈」项，保持老样子——挂一个
+    「堆栈 0.00h」只是噪音。堆栈过的口径与库首页信息条**同一份数据**
+    （输出目录 stack_result.json 的 stack_seconds 折小时）。
+
+    `with_filters`：封面流那行在标题带下方铺得开，带滤镜；平铺格子窄，不带。
+    """
+    st = (proj or {}).get("stats", {}) or {}
+    bits = ["%d 帧" % st.get("light_frames", 0),
+            "素材 %.1fh" % st.get("light_hours", 0.0)]
+    if float(stack_hours or 0.0) > 0:
+        bits.append("堆栈 %.1fh" % float(stack_hours))
+    if with_filters:
+        bits.append("/".join(st.get("filters", [])[:4]) or "无滤镜")
+    return " · ".join(bits)
+
+
 def _placeholder_image(seed_text, w=COVER_W, h=COVER_H):
     """程序化生成星空占位封面（**QImage 版**，v3.0.49：可在后台线程里直接落盘）。
 
@@ -1435,6 +1467,9 @@ class CoverFlowView(QWidget):
         self._timer.timeout.connect(self._tick)
         self._hover = -1
         self._covers = {}            # id -> QPixmap 缓存
+        # v3.0.80：封面摘要要用的「堆栈累计时间」表（{项目 id: 小时}）——
+        # 由库页刷新 / 封面重建时预取（绘制路径**不读盘**），set_stack_hours 收下
+        self._stack_hours = {}
         # v3.0.42：登记到封面后台生成的通知名单（弱引用，视图销毁自动摘除）
         try:
             _COVER_VIEWS.add(self)
@@ -1447,6 +1482,15 @@ class CoverFlowView(QWidget):
         self.setMouseTracking(True)
 
     # ---------------- 数据 ---------------- #
+    def set_stack_hours(self, hours):
+        """收到「堆栈累计时间」表并重画（v3.0.80，见模块级 `_cover_note`）。
+
+        单独一个入口是为了「只刷新时间、不换项目列表」的场景（封面重建完
+        顺手更新那一项），免得为了一个数把整排封面重建一遍。
+        """
+        self._stack_hours = dict(hours or {})
+        self.update()
+
     def set_projects(self, projects):
         self._items = list(projects or [])
         # v3.0.31：不再整体清空封面缓存。旧版每次 set_projects 都清空 → refresh
@@ -1789,9 +1833,10 @@ class CoverFlowView(QWidget):
                     f2.setLetterSpacing(QFont.AbsoluteSpacing, 1.5)
                     p.setFont(f2)
                     p.setPen(QColor(160, 160, 165) if dark else QColor(110, 110, 115))
-                    sub = "%d 帧 · %.1f h · %s" % (
-                        st.get("light_frames", 0), st.get("light_hours", 0.0),
-                        "/".join(st.get("filters", [])[:4]) or "无滤镜")
+                    # v3.0.80：文案走 `_cover_note`（与平铺同一出口）——堆栈过的
+                    # 项目多一项「堆栈 x.xh」，没堆栈的保持老样子
+                    sub = _cover_note(
+                        proj, self._stack_hours.get(proj.get("id") or ""), True)
                     p.drawText(QRectF(brct.left() - 20, tr.bottom() + 2,
                                       brct.width() + 40, STATS_BAND_H),
                                Qt.AlignHCenter | Qt.AlignTop, sub.upper())
@@ -2175,6 +2220,8 @@ class ProjectLibraryPage(QWidget):
                     break
         for p in self.projects:
             pm.project_stats(p)
+        # v3.0.80：封面摘要要带「堆栈累计时间」——绘制时不能读盘，先一次性预取
+        self._reload_stack_hours(self.projects)
         self.flow.set_projects(items)
         n = len(self.flow.projects())
         if n:
@@ -2203,6 +2250,38 @@ class ProjectLibraryPage(QWidget):
 
     def _save(self):
         return pm.save_library(self.projects)
+
+    # 封面摘要的「堆栈累计时间」（v3.0.80） ---------------------------- #
+    @staticmethod
+    def _stack_hours_of(proj):
+        """该项目参与堆栈的帧曝光总和（小时）——与库首页信息条**同一口径**。
+
+        出自输出目录 `stack_result.json`（`pm.load_stack_result` 自带 mtime 缓存，
+        翻页不重复读盘）；没堆栈 / 读坏一律 0.0。
+        """
+        try:
+            res = pm.load_stack_result(proj) or {}
+            return float(res.get("stack_seconds") or 0.0) / 3600.0
+        except Exception:
+            return 0.0
+
+    def _reload_stack_hours(self, items):
+        """预取封面摘要要用的「堆栈累计时间」表（v3.0.80）。
+
+        封面流那行是**绘制时现画**的，绘制里不能读盘 → 刷新 / 封面重建时算好放
+        内存（`self._stack_hours`），封面流通过 `set_stack_hours()` 收下。平铺视图
+        直接从 `self._stack_hours` 取 —— 两处**同一份数**，不会一个有一处没有。
+        """
+        m = {}
+        for p in (items or []):
+            pid = (p or {}).get("id")
+            if pid:
+                m[pid] = self._stack_hours_of(p)
+        self._stack_hours = m
+        try:
+            self.flow.set_stack_hours(m)
+        except Exception:
+            pass
 
     @staticmethod
     def _sky_type(p):
@@ -2297,10 +2376,12 @@ class ProjectLibraryPage(QWidget):
                 pix = QPixmap(COVER_W, COVER_H)
                 pix.fill(QColor(40, 40, 40))
             tg = p.get("target", {}) or {}
-            st = p.get("stats", {}) or {}
             name = p.get("name") or "未命名"
             sub = tg.get("name") or ""
-            meta = "%d 帧 · %.1f h" % (st.get("light_frames", 0), st.get("light_hours", 0.0))
+            # v3.0.80：与封面流同一出口（`_cover_note`）——堆栈过的项目多一项
+            # 「堆栈 x.xh」；平铺格子窄，不带滤镜
+            meta = _cover_note(
+                p, getattr(self, "_stack_hours", {}).get(p.get("id") or ""), False)
             it = QListWidgetItem(QIcon(pix), "%s\n%s\n%s" % (name, sub, meta))
             it.setData(Qt.UserRole, idx)
             self.tiles.addItem(it)
@@ -2686,6 +2767,20 @@ class ProjectLibraryPage(QWidget):
                     self.detail._refresh_cover_hint()
         except Exception:
             pass
+        # v3.0.80：顺手刷新该项目的「堆栈累计时间」——一键执行刚写完
+        # stack_result.json，停在库页也能立刻看到摘要多出「堆栈 x.xh」一项。
+        try:
+            hours = dict(getattr(self, "_stack_hours", {}) or {})
+            hours[pid] = self._stack_hours_of(hit)
+            self._stack_hours = hours
+            self.flow.set_stack_hours(hours)
+        except Exception:
+            traceback.print_exc()
+        if self.view_stack.currentIndex() == 1:
+            try:
+                self._build_tiles()
+            except Exception:
+                traceback.print_exc()
         if _same and not _was_dirty:
             # 本来干净 → 把「补了封面」这件事排除在未保存修改之外
             try:

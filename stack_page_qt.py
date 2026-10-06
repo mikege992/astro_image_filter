@@ -5,6 +5,9 @@
 
 修订记录
 --------
+v3.0.80 (2026-10-06)  同步版本标识（本页无逻辑改动）：项目库封面下方的摘要补
+  「堆栈累计时间」，落在 project_lib_qt.py（`_cover_note` / `_reload_stack_hours`）。
+  本页只随发布同步 __version__。
 v3.0.79 (2026-10-06)  自动封面更新（本页只负责「喊一声」，判定与执行不在本页）：
   新增 `_cover_hook`（主窗口注入）+ `_fire_cover_hook()` —— 堆栈**成功出片**后把
   成品所在目录回调给主窗口，由它按输出目录反查项目并刷新封面。目录取自引擎结果里
@@ -352,7 +355,7 @@ try:
 except Exception:
     af = None
 
-__version__ = "3.0.79"
+__version__ = "3.0.80"
 
 EXTS = tuple(getattr(af, "SUPPORTED_EXTS", (
     ".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng", ".orf",

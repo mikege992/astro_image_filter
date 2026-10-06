@@ -20,6 +20,10 @@ AstroImageFilter GUI（Qt / WinUI-Fluent 版）—— 天文摄影照片识别�
 
 界面修订记录
 ------------
+v3.0.80 2026-10-06  同步版本标识（本文件无逻辑改动）：项目库封面下方的摘要补
+  「堆栈累计时间」（用户：「项目封面 下面 显示 简单摘要，只有素材累计的时间，
+  没有一键堆栈之后的时间」）。文案与预取逻辑全在 project_lib_qt.py
+  （`_cover_note` / `_reload_stack_hours`），本文件只随发布同步 __version__。
 v3.0.79 2026-10-06  自动封面更新（用户：「自动处理完成后自动为项目更新封面」）：
   1. 主窗口只做**转发** —— 判定与执行分别在 `project_model.auto_cover_plan()`
      与 `ProjectLibraryPage.refresh_auto_cover*()`，本文件不重复条件判断。
@@ -543,7 +547,7 @@ from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
 import applog               # v3.0.70：全项目唯一的日志出口（本文件只做薄调用）
 
-__version__ = "3.0.79"
+__version__ = "3.0.80"
 
 # ---------------------------------------------------------------- #
 # 配置持久化（与 Tkinter 版同名同位置同结构，直接复用已有 config.json）
