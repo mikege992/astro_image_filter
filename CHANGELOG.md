@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.0.74**（堆栈引擎 `astro_stack.py` 至 v1.20.2） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.0.75**（堆栈引擎 `astro_stack.py` 至 v1.20.2） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -80,6 +80,26 @@ Siril 做 plate solving 时找不到天体起点与像素尺度，解算直接�
 **实测（真实项目 5 帧）**：成品头新增 26 项天文卡，`RA=307.300005`
 `DEC=37.126667` `FOCALLEN=160.0` `XPIXSZ=2.9` `TELESCOP='S30 Pro_98a9e244'`
 `OBJECT='V2119 Cygni'`，与 Siril 参照帧**逐卡一致**。
+
+### GUI v3.0.75 — 2026-10-06 「修预览面板崩溃：缩放倍数取错」
+
+用户反馈：`error.log` 里从 10-05 22:55 起连续十余次
+`TypeError: 'float' object is not callable`。
+
+**根因**：单帧预览的缩放读法写错。`PvView.zoom` 是**只读属性**（`@property`，返回
+`self._zoom`），预览面板两处却写成 `self.view.zoom()` —— 多了一对括号当成方法调用，
+等价于「调用一个浮点数」，于是**每次渲染预览都抛异常**（点开一帧、切彩色/黑白、
+开关键记、点缩放按钮都会触发）。
+
+程序里另外那份兜底 `PvView`（`stack_page_qt` 导入失败时才用）当年把 `zoom` 写成了普通
+方法，那两处调用就是照它写的；正常路径走的是 `stack_page_qt.PvView`（属性），所以必崩。
+此前一直没记录，是因为整套崩溃兜底是 v3.0.70 才装的 —— 一装上就把它抓了出来。
+
+**改法**（`astro_filter_gui_qt.py`，2 处调用 + 1 处兜底类）：
+`self.view.zoom()` → `self.view.zoom`；兜底 `PvView.zoom` 补 `@property`，
+与 `stack_page_qt.PvView` 同形，两条路径口径一致。
+
+**纯界面读取修复，不碰算法与出图**。
 
 ### GUI v3.0.74 — 2026-10-05 「进度卡片补单位：帧 / 帧 / 条带」
 

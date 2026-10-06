@@ -497,7 +497,7 @@ from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
 import applog               # v3.0.70：全项目唯一的日志出口（本文件只做薄调用）
 
-__version__ = "3.0.74"
+__version__ = "3.0.75"
 
 # ---------------------------------------------------------------- #
 # 配置持久化（与 Tkinter 版同名同位置同结构，直接复用已有 config.json）
@@ -910,6 +910,7 @@ else:                                        # 兜底：极简预览（仅显示
         def has_image(self):
             return self._pix is not None
 
+        @property                    # v3.0.75：与 stack_page_qt.PvView 同形（属性）
         def zoom(self):
             return self._zoom
 
@@ -2115,7 +2116,9 @@ class FilterPageQt(QWidget):
         if reset:
             self.view.clear()
         self.view.set_pil(pil, reset_view=reset)
-        self.zoom_lb.setText("%d%%" % int(round(self.view.zoom() * 100)))
+        # v3.0.75：`zoom` 是 PvView 的**只读属性**（@property），此前多写了一对
+        # 括号当成方法调用 → `'float' object is not callable`，预览一渲染就抛异常。
+        self.zoom_lb.setText("%d%%" % int(round(self.view.zoom * 100)))
 
     def _cur_preview(self):
         """按「标记开关 + 彩色/黑白」取当前应显示的 PIL。"""
@@ -2167,7 +2170,9 @@ class FilterPageQt(QWidget):
         if not self.view.has_image():
             return
         self.view.zoom_by(ratio)
-        self.zoom_lb.setText("%d%%" % int(round(self.view.zoom() * 100)))
+        # v3.0.75：`zoom` 是 PvView 的**只读属性**（@property），此前多写了一对
+        # 括号当成方法调用 → `'float' object is not callable`，预览一渲染就抛异常。
+        self.zoom_lb.setText("%d%%" % int(round(self.view.zoom * 100)))
 
     def fit_preview(self):
         if not self.view.has_image():
