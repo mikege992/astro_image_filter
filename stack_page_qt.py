@@ -5,6 +5,8 @@
 
 修订记录
 --------
+v3.0.84 (2026-10-06)  同步版本标识（本页无逻辑改动）：全局设置页「筛选与判据」改
+                      三区 + 三级留白 + 分区可折叠（折叠态落 settings.json）。
 v3.0.83 (2026-10-06)  同步版本标识（本页无逻辑改动）：全局设置页改「一个判据一张
   卡」，开关与它管的参数同卡、判据关掉时参数变灰不可改，改动在 settings_page_qt.py
   与 project_model.py。本页功能与布局不变。
@@ -365,7 +367,7 @@ try:
 except Exception:
     af = None
 
-__version__ = "3.0.83"
+__version__ = "3.0.84"
 
 EXTS = tuple(getattr(af, "SUPPORTED_EXTS", (
     ".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng", ".orf",

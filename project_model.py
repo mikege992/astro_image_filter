@@ -20,6 +20,20 @@ Windows `%APPDATA%\\AstroImageFilter\\projects.json`，
 
 修订记录
 --------
+v3.0.84 2026-10-06  判据卡片**分区**（用户：「全局设置界面展开后，不要将全部内容平铺铺满
+                    整个页面……采用分区、折叠、分组或渐进式展示等方式控制信息密度」）：
+  1. 新增 `SCREEN_JUDGE_SECTIONS`：六张判据卡 + 检测基础卡按「看什么」归到**三区**
+     （星点形态 / 画面整体 / 检测基础）。界面照它分区渲染，**分区只在这一处定义**。
+  2. `SCREEN_JUDGE_CARDS` 每项前面补一个**稳定卡片键**（stars / fwhm / sat / elong /
+     trail / sky），`SCREEN_BASE_CARD` 补 `basic` —— 分区表按键引用卡片，不按标题
+     （标题是给人看的文案，随时可能改）。
+  3. 新增两条 assert：分区表展平的键集合必须与卡片表**不重不漏**（漏挂一张卡、
+     或同一张卡挂进两个区，都会在导入时直接报错）。
+  4. 新增**全局设置文件** `settings.json` 的读写口：`settings_path()` /
+     `load_settings()` / `save_settings()` / `get_ui_state()` / `set_ui_state()`。
+     与 `screen_presets.json` 分开——那个只装三档筛选参数、且用「只落与出厂默认
+     不同的项」的差异写法，不适合塞普通键值。**取值只走这几个函数**，别处不许
+     自己 open 配置文件。现有第一个使用方：设置页记住「哪些分区被用户收起了」。
 v3.0.81 2026-10-06  过程文件（含项目日志）统一落 `<素材目录>\\process_files`
                     （用户：「过程文件单独占一个子文件夹，包括项目日志」）：
   1. 新增 **唯一出口** `process_dir_of(proj)`：项目设了 `output.process_dir`
@@ -603,32 +617,34 @@ SCREEN_BLANK_KEYS = frozenset(
 # 却忘了挂到卡上，导入时就报错，不会再出现「表里有、页面没画」。
 # --------------------------------------------------------------------------- #
 SCREEN_JUDGE_CARDS = (
-    ("星点数量", (("enable_min_stars", ("min_stars",)),)),
-    ("星点尺寸 (FWHM)", (("enable_fwhm_min", ("fwhm_min",)),
-                        ("enable_fwhm_max", ("fwhm_max",)))),
-    ("过曝", (("enable_sat", ("sat_level", "max_sat_ratio")),)),
-    ("星点拉线", (("elong", ("elongated_ratio", "small_elongated_ratio",
-                             "max_elongated_ratio")),)),
-    ("轨迹线", (("trail", ("trail_pix_sigma", "trail_min_line_frac",
-                           "trail_sig_frac", "trail_sig_mean",
-                           "trail_downsample", "trail_votes",
-                           "trail_max_gap")),)),
-    ("背景天光", (("enable_sky", ("max_sky_bg",)),)),
+    ("stars", "星点数量", (("enable_min_stars", ("min_stars",)),)),
+    ("fwhm", "星点尺寸 (FWHM)", (("enable_fwhm_min", ("fwhm_min",)),
+                                 ("enable_fwhm_max", ("fwhm_max",)))),
+    ("sat", "过曝", (("enable_sat", ("sat_level", "max_sat_ratio")),)),
+    ("elong", "星点拉线", (("elong", ("elongated_ratio", "small_elongated_ratio",
+                                      "max_elongated_ratio")),)),
+    ("trail", "轨迹线", (("trail", ("trail_pix_sigma", "trail_min_line_frac",
+                                    "trail_sig_frac", "trail_sig_mean",
+                                    "trail_downsample", "trail_votes",
+                                    "trail_max_gap")),)),
+    ("sky", "背景天光", (("enable_sky", ("max_sky_bg",)),)),
 )
 
 # 没有判据开关可挂的**检测阈值**（决定「怎么算」，不决定「判不判」）：单独一张卡，
 # 卡内参数始终可改、不随任何开关变灰。例如「检出灵敏度」影响的是数出多少颗星，
 # 而不是「星点数量偏少」这条判据本身。
-SCREEN_BASE_CARD = ("星点检测基础",
+SCREEN_BASE_CARD = ("basic", "星点检测基础",
                     ("star_sigma", "star_percentile", "min_star_area",
                      "max_star_area"))
 
 # 卡片表展平出来的键集合（供 assert 与界面遍历共用）。
 SCREEN_CARD_SWITCH_KEYS = frozenset(
-    _sw for _t, _sws in SCREEN_JUDGE_CARDS for _sw, _owns in _sws)
+    _sw for _k, _t, _sws in SCREEN_JUDGE_CARDS for _sw, _owns in _sws)
 SCREEN_CARD_PARAM_KEYS = frozenset(
-    _k for _t, _sws in SCREEN_JUDGE_CARDS for _sw, _owns in _sws for _k in _owns)
-SCREEN_BASE_KEYS = frozenset(SCREEN_BASE_CARD[1])
+    _k for _c, _t, _sws in SCREEN_JUDGE_CARDS for _sw, _owns in _sws for _k in _owns)
+SCREEN_BASE_KEYS = frozenset(SCREEN_BASE_CARD[2])
+SCREEN_CARD_KEYS = frozenset(
+    [_c for _c, _t, _sws in SCREEN_JUDGE_CARDS] + [SCREEN_BASE_CARD[0]])
 
 assert SCREEN_CARD_SWITCH_KEYS | SCREEN_CARD_PARAM_KEYS | SCREEN_BASE_KEYS \
     == SCREEN_PARAM_KEYS, "判据卡片表与参数表必须键集合一致（不重不漏）"
@@ -636,6 +652,21 @@ assert not (SCREEN_CARD_PARAM_KEYS & SCREEN_BASE_KEYS), \
     "同一个参数不能既挂在判据卡上、又出现在检测基础卡里"
 assert not (SCREEN_CARD_SWITCH_KEYS & SCREEN_CARD_PARAM_KEYS), \
     "开关键与受控参数键不该重叠"
+
+# 页面上的**分区**（v3.0.84）：把上面这些卡按「看什么」归组，界面照它分区渲染。
+# 用户口径——「不要平铺铺满整个页面」，靠分区 + 留白节奏做出层次。
+# 每行 = (分区键, 区名, 一句话说明, 该区装的卡片键…)。
+SCREEN_JUDGE_SECTIONS = (
+    ("shape", "星点形态", "星点有多少、多大、圆不圆、有没有拉线",
+     ("stars", "fwhm", "elong", "trail")),
+    ("frame", "画面整体", "整幅画面的曝光与背景", ("sat", "sky")),
+    ("basic", "检测基础", "数星星用的阈值，不决定「判不判」", ("basic",)),
+)
+_SECTION_CARD_KEYS = [_k for _s, _t, _n, _ks in SCREEN_JUDGE_SECTIONS for _k in _ks]
+assert frozenset(_SECTION_CARD_KEYS) == SCREEN_CARD_KEYS, \
+    "分区表与判据卡片表必须键集合一致（有一张卡没归区，或有卡键写错）"
+assert len(_SECTION_CARD_KEYS) == len(SCREEN_CARD_KEYS), \
+    "同一张卡只能出现在一个分区里（有卡被挂了两次）"
 
 # 数值合法区间（闭区间；用于 load 时的逐项校验收敛，UI 校验同一口径）。
 #   6 个判据开关为 bool，不在此表。
@@ -979,6 +1010,71 @@ def reset_screen_presets():
         return True
     except Exception:
         return False
+
+
+# --------------------------------------------------------------------------- #
+# 全局设置文件 settings.json（v3.0.84）
+#
+# 与 screen_presets.json 分开：那个只装「三档筛选参数」，而且用「只落与出厂默认
+# 不同的项」的差异写法——拿它装界面偏好之类的普通键值会把两套规则搅在一起。
+# 以后**新增的全局配置项统一进这里**；老的三档留在原文件不动（零迁移风险）。
+#
+# ⚠️ 取值**只走本节的几个函数**，别处不许自己 open 配置文件——这个项目在
+#    「同一个值两处各读一份、各算一套」上反复吃过亏。
+# --------------------------------------------------------------------------- #
+SETTINGS_FILENAME = "settings.json"
+
+
+def settings_path():
+    """全局设置文件路径（`config_dir()/settings.json`）。"""
+    return os.path.join(config_dir(), SETTINGS_FILENAME)
+
+
+def load_settings():
+    """读全局设置。文件不存在 / 读坏 / 顶层不是对象 → 一律 `{}`（口径同 R4）。"""
+    try:
+        with open(settings_path(), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def save_settings(data):
+    """原子写全局设置（先写 .tmp 再 os.replace，写坏不留半个 JSON）。"""
+    try:
+        os.makedirs(config_dir(), exist_ok=True)
+        path = settings_path()
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+        return True
+    except Exception:
+        return False
+
+
+def get_ui_state(key, default=None):
+    """读一项**界面状态**（`ui` 段）：记住用户上次的手势、展开态这类偏好。"""
+    ui = load_settings().get("ui")
+    return ui.get(key, default) if isinstance(ui, dict) else default
+
+
+def set_ui_state(key, value):
+    """写一项界面状态。value 传 `None` 表示删掉这一项（不留垃圾键）。"""
+    data = load_settings()
+    ui = data.get("ui")
+    if not isinstance(ui, dict):
+        ui = {}
+    if value is None:
+        ui.pop(key, None)
+    else:
+        ui[key] = value
+    if ui:
+        data["ui"] = ui
+    else:
+        data.pop("ui", None)
+    return save_settings(data)
 
 
 def _now_str():

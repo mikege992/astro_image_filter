@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""AstroImageFilter · 「全局设置」页（v3.0.76 新建 / v3.0.82 改版 / v3.0.83 判据卡片）
+"""AstroImageFilter · 「全局设置」页
+（v3.0.76 新建 / v3.0.82 改版 / v3.0.83 判据卡片 / v3.0.84 分区 + 层次）
 
 为什么有这一页
 --------------
@@ -19,33 +20,48 @@ v3.0.82 改版（用户：「全局设置未来还会扩展更多内容……请
   3. **扩展机制**：整页结构由本文件顶部的 `SETTINGS_SECTIONS` 一份清单驱动 ——
      加一个分类 = 清单里加一行 + 给一个内容部件，左栏与右栏都会自动长出来。
 
-v3.0.83 改版（用户：「将每个判据开关与其所控制的相关参数合并到同一张卡片内展示，
-确保开关和对应参数不再分散到不同的卡片中……开关关闭时，其所对应的……相关参数就
-变灰不可更改」）：
-  1. **一个判据一张卡**（`ScreenPresetCard` 里的 `ScreenJudgeCard`）——卡片怎么分、
-     哪个开关管哪些参数，全部取自 `project_model.SCREEN_JUDGE_CARDS`。卡内是
-     「判据名 → 开关行 → 它控制的参数行」，三档并排。原先 7 个开关全挤在最后一张
-     「判据开关」卡里，跟它们管的参数隔着一整屏，改一处得上下两头跑。
-  2. **关掉的判据：参数变灰不可改**（不是隐藏）——用户要的是「把所有的参数都
-     罗列出来」，所以格子永远看得见，只是 `setEnabled(False)`：qfluentwidgets 自带
-     禁用态会把文字转灰、底线转淡（实测文字 #757575，与启用时差异明显），
-     不需要、也不许自己写样式。**值原样保留**，开关一开回来即可改。
-  3. **保存条整页一个**，固定在滚动区下方（卡片变多以后，一路滚到底才够得着
-     保存按钮的体验太差）。
+v3.0.83（用户：「将每个判据开关与其所控制的相关参数合并到同一张卡片内展示……
+开关关闭时，其所对应的……相关参数就变灰不可更改」）：
+  1. **一个判据一张卡**（`ScreenJudgeCard`）——卡片怎么分、哪个开关管哪些参数，
+     全部取自 `project_model.SCREEN_JUDGE_CARDS`。卡内是「判据名 → 开关行 →
+     它控制的参数行」，三档并排。
+  2. **关掉的判据：参数变灰不可改**（不隐藏）——格子永远看得见、值永远保留，
+     只是 `setEnabled(False)`：qfluentwidgets 自带禁用态会把文字转灰、底线转淡，
+     不需要、也不许自己写样式。
+  3. **保存条整页一个**，固定在滚动区下方。
+
+v3.0.84 改版（用户：「全局设置界面展开后，不要将全部内容平铺铺满整个页面，
+避免显得缺乏设计感和层次感……采用分区、折叠、分组或渐进式展示等方式控制信息密度，
+突出重点选项，留出合理的留白与视觉层级」）：
+  1. **分区**：六张判据卡 + 检测基础卡按「看什么」归到**三区**
+     （星点形态 / 画面整体 / 检测基础），分区表取自 `project_model.SCREEN_JUDGE_SECTIONS`。
+     区头条 = 区名（强调色、大一号）+ 一句话说明 + 右侧「N 项」。原来 7 张同构卡片
+     从顶排到底，没有「块」的概念，所以看着像一张数据表而不是分层的信息。
+  2. **留白节奏（三级，全部走 `ui_metrics`）**：页边距 `PAD_PAGE` 16 /
+     **区之间 `SETTINGS_GROUP_GAP` 32** / 卡之间 `GAP_SM` 8 / 卡内行间 `ROW_GAP` 4。
+     32 > 8 > 4 三级落差，分组一眼看得出来 —— 之前整页只有一种间距。
+  3. **分区可折叠**（用户主动点，**不是**开关驱动）：点区头任意位置收起本区，收起后
+     只留区头那一行（仍显示「N 项」）。**默认全展开**（不违背「把所有的参数都罗列
+     出来」）；用户收起过哪些区记在 `settings.json`，下次进来保持。
+     ⚠️ 与 v3.0.83 否掉的「开关关掉就把参数收起来」是两回事：那个不做，参数永远看得见。
+  4. **档位列头移出滚动区**：卡片滚它不滚，滚到第十屏也知道哪一列是严格 / 适中 / 粗略。
+  5. **卡头状态摘要**：每张判据卡卡头右侧显示这条判据在哪些档开着（「三档都开」/
+     「严格 · 适中」/「三档都关」），不展开也一眼看得出状态。
+  6. 页头那一大段说明拆进各区的一句话里，页头只留两行。
 
 本页内容
 --------
-· 「筛选与判据」：六张判据卡 + 一张「星点检测基础」卡（没有开关可挂的检测阈值）。
+· 「筛选与判据」：三区（星点形态 4 卡 / 画面整体 2 卡 / 检测基础 1 卡）。
 · 其余分类（文件与路径 / 处理默认值 / 无限画布 / 界面与显示 / 高级与诊断）目前是
   占位卡，写清楚将来放什么，后续版本逐项接入。
 
 组织方式
 --------
-判据怎么分卡、哪个开关管哪些参数**取自 `project_model.SCREEN_JUDGE_CARDS` /
-`SCREEN_BASE_CARD`**；参数名、类型、是否允许留空取自 `SCREEN_PARAM_SPECS`，取值
-区间取自 `SCREEN_PARAM_RANGES` —— 界面不另抄一份表。以后往数据层加一行参数，
-本页自动多一行（`project_model` 里的 assert 会先把关：漏挂到卡上会在导入时直接
-报错，不会出现「表里有、页面没画」）。
+判据怎么分卡、哪个开关管哪些参数取自 `project_model.SCREEN_JUDGE_CARDS` /
+`SCREEN_BASE_CARD`；卡怎么分区取自 `SCREEN_JUDGE_SECTIONS`；参数名、类型、是否
+允许留空取自 `SCREEN_PARAM_SPECS`，取值区间取自 `SCREEN_PARAM_RANGES` ——
+**界面不另抄一份表**。以后往数据层加一行参数 / 一张卡 / 一个区，本页自动长出来
+（`project_model` 里的 assert 会先把关：漏挂到卡上或漏归到区里，导入时直接报错）。
 
 新增分类 / 新增配置项的接入规范
 -------------------------------
@@ -54,13 +70,15 @@ v3.0.83 改版（用户：「将每个判据开关与其所控制的相关参数
    `qt_ui_kit.make_scroll_area`）；部件自带滚动时声明 `self_managed_scroll = True`，
    本页就不再套一层。
 2. **加配置项**：先看它属于哪个分类。
-   · 属于「筛选与判据」这种已由数据层驱动的分类 → 只改 `project_model` 的参数表
-     与判据卡片表，本页零改动（渲染是照表遍历的）；
+   · 属于「筛选与判据」这种已由数据层驱动的分类 → 只改 `project_model` 的参数表与
+     判据卡片表，本页零改动（渲染是照表遍历的）；
    · 属于新分类 → 在该类的内容部件里，按 `ui_metrics` 的间距常量与 `qt_ui_kit` 的
      部件来写，别自己造尺寸、别直接 `setStyleSheet` qfluentwidgets 控件
      （**要「变灰不可改」一律走 `setEnabled(False)`**，不要自定义灰样式）。
-3. **取值走唯一读取口**（不许各处自己去读配置文件）；落盘位置由所属分类声明 ——
-   新项统一进 `config_dir()/settings.json`，老的三档留在 `screen_presets.json`。
+3. **取值走唯一读取口**：普通全局配置项走 `project_model.load_settings()` /
+   `get_ui_state()`，界面偏好走 `set_ui_state()` —— 别处不许自己 open 配置文件。
+   落盘位置由所属分类声明：新项统一进 `config_dir()/settings.json`，
+   老的三档留在 `screen_presets.json`。
 
 修订记录：
   v3.0.76 首次加入：新增 GlobalSettingsPage + ScreenPresetCard（自 project_lib_qt
@@ -77,6 +95,11 @@ v3.0.83 改版（用户：「将每个判据开关与其所控制的相关参数
           不可改**（不隐藏、不清值）；保存条整页一个并固定在滚动区下方。
           `preset_card._cells` / `._switches` / `LABEL_W` 与 `presetLevelHead`
           列头等既有接口一律保留（老护栏 `_selftest_3034_presets.py` 直接取它们）。
+  v3.0.84 改版：三区 + 三级留白节奏 + 分区可折叠（默认全展开、记住用户收起的）+
+          档位列头移出滚动区（不随卡片滚走）+ 卡头状态摘要。折叠态落
+          `settings.json`（`pm.get_ui_state` / `set_ui_state`，本页是这条链路的
+          第一个使用方）。`_cells` / `_switches` / `LABEL_W` / `presetLevelCard`
+          等接口与列头的 objectName 全部保留。
 """
 
 from PySide6.QtCore import Qt, QSize
@@ -85,20 +108,116 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
                                QLabel, QStackedWidget, QListWidgetItem)
 
 from qfluentwidgets import (CardWidget, StrongBodyLabel, BodyLabel, CaptionLabel,
-                            LineEdit, SwitchButton, ListWidget)
+                            LineEdit, SwitchButton, ListWidget, FluentIcon)
 
 import project_model as pm
-from qt_ui_kit import (PBtn, Lbl, accent_text_color, fmt_param_text,
+from qt_ui_kit import (PBtn, TTBtn, Lbl, accent_text_color, fmt_param_text,
                        make_scroll_area, install_wheel_relay)
 import ui_metrics as M
 
 # 与 project_lib_qt 的表单提示色保持一致（次级文字 / 校验错误）
 _HINT = "#9a9a9a"
 _ERR = "#ff7b72"
+_DIM = "#6f6f6f"        # 比 _HINT 更淡：「这条判据三档都关着」这类「没在用」的说明
+
+# 记住「哪些分区被用户收起了」的键（落 settings.json 的 ui 段）
+UI_KEY_COLLAPSED = "judge_collapsed_sections"
+
+
+class _ClickRow(QWidget):
+    """整行可点的容器（分区头条用）。
+
+    行里的 QLabel 一律设 `WA_TransparentForMouseEvents`，点标签时事件才会冒泡到
+    这一层；右侧箭头是个真按钮，`clicked` 连到同一个回调 —— 整行和箭头都能收展。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.on_click = None
+
+    def mouseReleaseEvent(self, event):
+        if event.button() == Qt.LeftButton and callable(self.on_click):
+            self.on_click()
+        super().mouseReleaseEvent(event)
+
+
+class ScreenSection(QWidget):
+    """一个**分区**：可点收展的区头条 + 卡体。
+
+    收起时只把**卡体**隐藏，区头（含「N 项」）始终留着 —— 不然收起来就再也打不开。
+    用 `setVisible` 而不是给卡内控件 `hide()`：格子自己的隐藏标志不变，所以
+    `_selftest_3034_presets.py` 那条「所有格子一律可见」的判据在任何折叠态下都成立。
+    """
+
+    def __init__(self, key, title, note, parent=None):
+        super().__init__(parent)
+        self.key = key
+        self._collapsed = False
+        self._on_toggle = None
+
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(M.GAP_MD)      # 区头 ↔ 本区首卡：12（比卡间 8 紧一点点，成组）
+
+        # ---------------- 区头条 ---------------- #
+        self.head = _ClickRow(self)
+        self.head.setMaximumWidth(ScreenPresetCard.CARD_MAX_W)
+        self.head.setFixedHeight(M.SETTINGS_GROUP_HEAD_H)
+        self.head.setCursor(Qt.PointingHandCursor)
+        self.head.setToolTip("点这一行展开 / 收起「%s」" % title)
+        self.head.on_click = self.toggle
+
+        h = QHBoxLayout(self.head)
+        h.setContentsMargins(M.PAD_CARD[0], 0, M.PAD_CARD[2], 0)
+        h.setSpacing(M.GAP_SM)
+
+        self.lb_title = Lbl(StrongBodyLabel, title, self.head)
+        self.lb_note = Lbl(CaptionLabel, note, self.head)
+        self.lb_count = Lbl(CaptionLabel, "", self.head)
+        for lb in (self.lb_title, self.lb_note, self.lb_count):
+            lb.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.lb_note.setStyleSheet("color:%s;" % _HINT)
+        self.lb_count.setStyleSheet("color:%s;" % _DIM)
+
+        self.btn_fold = TTBtn(FluentIcon.CHEVRON_DOWN_MED, self.head)
+        self.btn_fold.setToolTip("展开 / 收起本区")
+        self.btn_fold.clicked.connect(self.toggle)
+
+        h.addWidget(self.lb_title)
+        h.addWidget(self.lb_note)
+        h.addStretch(1)
+        h.addWidget(self.lb_count)
+        h.addWidget(self.btn_fold)
+
+        # ---------------- 卡体 ---------------- #
+        self.body = QWidget(self)
+        self.body_layout = QVBoxLayout(self.body)
+        self.body_layout.setContentsMargins(0, 0, 0, 0)
+        self.body_layout.setSpacing(M.GAP_SM)      # 卡之间：8
+
+        v.addWidget(self.head)
+        v.addWidget(self.body)
+
+    def set_count(self, n):
+        self.lb_count.setText("%d 项" % n)
+
+    def is_collapsed(self):
+        return self._collapsed
+
+    def toggle(self):
+        self.set_collapsed(not self._collapsed)
+
+    def set_collapsed(self, on, notify=True):
+        self._collapsed = bool(on)
+        self.body.setVisible(not self._collapsed)
+        self.btn_fold.setIcon(FluentIcon.CHEVRON_RIGHT_MED if self._collapsed
+                              else FluentIcon.CHEVRON_DOWN_MED)
+        if notify and callable(self._on_toggle):
+            self._on_toggle()
 
 
 class ScreenJudgeCard(CardWidget):
-    """**一个判据一张卡**：卡头是判据名，卡体是「开关行 → 它控制的参数行」。
+    """**一个判据一张卡**：卡头是判据名 + 状态摘要，卡体是「开关行 → 它控制的参数行」。
 
     卡内三档并排（严格 / 适中 / 粗略），列头统一画在页面顶部（`ScreenPresetCard`
     里），因此卡内不再重复档位名。开关行与参数行的**标签列宽一致**（`LABEL_W`），
@@ -118,8 +237,18 @@ class ScreenJudgeCard(CardWidget):
         v.setContentsMargins(*M.PAD_CARD)
         v.setSpacing(M.ROW_GAP)
 
-        self.head_label = Lbl(StrongBodyLabel, title, self)
-        v.addWidget(self.head_label)
+        # 卡头：判据名在左、状态摘要在右（都在同一行上，卡片本身也有层级）
+        head = QWidget(self)
+        h = QHBoxLayout(head)
+        h.setContentsMargins(0, 0, 0, 0)
+        h.setSpacing(M.GAP_SM)
+        self.head_label = Lbl(StrongBodyLabel, title, head)
+        self.sum_label = Lbl(CaptionLabel, "", head)
+        self.sum_label.setStyleSheet("color:%s;" % _HINT)
+        h.addWidget(self.head_label)
+        h.addStretch(1)
+        h.addWidget(self.sum_label)
+        v.addWidget(head)
 
         # 说明：只有部分卡片需要（例如「星点检测基础」要交代为什么它不变灰）
         self.note_label = None
@@ -151,12 +280,13 @@ class ScreenJudgeCard(CardWidget):
 
 
 class ScreenPresetCard(QWidget):
-    """「筛选与判据」分类的内容部件：六张判据卡 + 一张检测基础卡 + 整页保存条。
+    """「筛选与判据」分类的内容部件：三区（七个卡）+ 固定列头 + 整页保存条。
 
     与具体项目无关（配置落在 `config_dir()/screen_presets.json`，所有项目共用一套）。
 
-    自带滚动（`self_managed_scroll = True`）：卡片流滚动、**保存条固定在下方**，
-    所以 `GlobalSettingsPage` 不再在外面套第二层滚动框。
+    自带滚动（`self_managed_scroll = True`）：卡片流滚动、**档位列头与保存条固定在
+    滚动区之外**（滚卡片时它们不动），所以 `GlobalSettingsPage` 不再在外面套第二层
+    滚动框。
     """
 
     # 外层 GlobalSettingsPage 见这个标记就不再套滚动框（避免双层滚动）
@@ -168,6 +298,7 @@ class ScreenPresetCard(QWidget):
     CARD_MAX_W = 820        # 卡片最大宽：再宽输入框就拉得过长，不好看也不好点
 
     _SPEC_BY_KEY = dict((s[0], s) for s in pm.SCREEN_PARAM_SPECS)
+    _JUDGE_BY_KEY = dict((c, (t, sws)) for c, t, sws in pm.SCREEN_JUDGE_CARDS)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -176,9 +307,12 @@ class ScreenPresetCard(QWidget):
         self._switches = {}    # (key, level) -> SwitchButton
         self._owns = []        # (开关键, 参数键)：某档开关关掉 → 该档这一格变灰
         self._heads = []       # 卡头标签（主题切换要重上强调色）
+        self._summaries = []   # (卡头摘要标签, (该卡的开关键…))
+        self._sections = []    # ScreenSection
         self._filling = False  # 回填期间别让开关信号触发整片重刷
         self._build()
         self.reload()
+        self.refresh_theme_colors()
 
     # ---------------- 数值格式化 ---------------- #
     @staticmethod
@@ -193,29 +327,39 @@ class ScreenPresetCard(QWidget):
     def _build(self):
         v = QVBoxLayout(self)
         v.setContentsMargins(0, 0, 0, 0)
-        v.setSpacing(M.GAP_SM)
+        v.setSpacing(M.GAP_MD)
 
         cap = Lbl(CaptionLabel,
-                  "识别引擎的全部坏帧剔除判据，按「严格 / 适中 / 粗略」三档分别取值。"
-                  "项目详情里选哪一档、这里定每档的具体阈值；改完点最下方「保存」"
-                  "立即生效（重新扫描 / 一键执行时按所选档位取值），所有项目共用这"
-                  "一套。判据开关关掉后，它管的参数会变灰、不再参与剔除帧（值仍保留，"
-                  "重新打开即可用）；「FWHM 上限」「拉线占比上限」留空＝不判该条。",
+                  "坏帧剔除判据的三档阈值，所有项目共用。项目详情里选哪一档，这里就定"
+                  "每档的具体值，改完点最下方「保存」。开关关掉 → 它管的参数变灰不可改"
+                  "（值保留）；「FWHM 上限」「拉线占比上限」留空＝不判该条。",
                   self)
         cap.setWordWrap(True)
         cap.setStyleSheet("color:%s;" % _HINT)
         v.addWidget(cap)
 
-        # ---- 滚动区内容：档位列头 + 各判据卡 + 检测基础卡 ---- #
+        # 档位列头：放在滚动区**外面**，卡片滚它不滚。
+        # 也就是说滚到第十屏也知道哪一列是严格 / 适中 / 粗略 —— 以前它跟着滚走，
+        # 往下翻两屏就只能靠记住了。
+        v.addWidget(self._mk_head_row(self))
+
+        # ---- 滚动区内容：三个分区 ---- #
         inner = QWidget(self)
         iv = QVBoxLayout(inner)
         iv.setContentsMargins(*M.PAD_PAGE)
-        iv.setSpacing(M.GAP_SM)
+        iv.setSpacing(M.SETTINGS_GROUP_GAP)     # 分区之间：32（×卡间 8 的四倍）
 
-        iv.addWidget(self._mk_head_row(inner))
-        for title, switch_pairs in pm.SCREEN_JUDGE_CARDS:
-            iv.addWidget(self._mk_judge_card(inner, title, switch_pairs))
-        iv.addWidget(self._mk_base_card(inner, pm.SCREEN_BASE_CARD))
+        collapsed = self._load_collapsed()
+        for skey, title, note, card_keys in pm.SCREEN_JUDGE_SECTIONS:
+            sec = ScreenSection(skey, title, note, inner)
+            sec._on_toggle = self._save_collapsed
+            for ckey in card_keys:
+                sec.body_layout.addWidget(self._mk_card(sec.body, ckey))
+            sec.set_count(len(card_keys))
+            # 默认全展开；只有用户自己收起过的分区才进收起态（不通知，别回写一遍）
+            sec.set_collapsed(skey in collapsed, notify=False)
+            self._sections.append(sec)
+            iv.addWidget(sec)
         iv.addStretch(1)
 
         sc = make_scroll_area(self, inner)      # 唯一入口（Fluent 细条 + 主题适配）
@@ -228,51 +372,62 @@ class ScreenPresetCard(QWidget):
     def _mk_head_row(self, parent):
         """档位列头（严格 / 适中 / 粗略），与下面每张卡的列严格对齐。
 
+        两层结构是为了**宽度算法与滚动区内容完全一致**：外层用 `PAD_PAGE` 左右
+        内边距、内层限宽 `CARD_MAX_W` 且左右各留 `PAD_CARD` —— 这样列头的内容区
+        与卡片内的网格同宽同起点，窄窗口下也跟着一起缩，不会各算一套。
+
         只在这里出现一次——卡内不再重复档位名，否则 7 张卡会顶着一堆重复标签。
         """
-        box = QWidget(parent)
+        wrap = QWidget(parent)
+        wv = QVBoxLayout(wrap)
+        wv.setContentsMargins(*M.PAD_PAGE)
+        wv.setSpacing(0)
+
+        box = QWidget(wrap)
         box.setMaximumWidth(self.CARD_MAX_W)
         g = QGridLayout(box)
-        # 左右留白与卡片内 padding 一致（PAD_CARD 左右为 12），列才对齐得上
         g.setContentsMargins(M.PAD_CARD[0], 0, M.PAD_CARD[2], 0)
         g.setHorizontalSpacing(M.LABEL_GAP)
         g.setColumnMinimumWidth(0, self.LABEL_W)
         for i in range(len(self._levels)):
             g.setColumnMinimumWidth(i + 1, self.VALUE_COL_MIN_W)
             g.setColumnStretch(i + 1, 1)
+        self._head_labels = []
         for i, lv in enumerate(self._levels):
             lb = Lbl(StrongBodyLabel, pm.SCREEN_LEVELS[lv], box)
             lb.setObjectName("presetLevelHead")
             lb.setAlignment(Qt.AlignCenter)
             lb.setFixedHeight(M.GAP_XL)
             g.addWidget(lb, 0, i + 1)
-        return box
+            self._head_labels.append(lb)
+        wv.addWidget(box)       # QVBoxLayout 里限宽 → 左对齐（不是居中）
+        return wrap
 
-    def _mk_judge_card(self, parent, title, switch_pairs):
-        """一张判据卡：`switch_pairs` = ((开关键, (受它控制的参数键…)), …)。
+    def _mk_card(self, parent, ckey):
+        """按卡片键建一张卡。卡片键的稳定定义在 `project_model.SCREEN_JUDGE_CARDS`。"""
+        if ckey == pm.SCREEN_BASE_CARD[0]:
+            _k, title, keys = pm.SCREEN_BASE_CARD
+            card = ScreenJudgeCard(
+                title,
+                "这些是决定「怎么算」的检测阈值（数出多少颗星、背景取到哪一档），"
+                "不决定「判不判」，所以不受判据开关控制，始终可改。", parent)
+            self._heads.append(card.head_label)
+            card.sum_label.setText("始终可调")
+            card.sum_label.setStyleSheet("color:%s;" % _DIM)
+            for key in keys:
+                self._add_param_row(card, key)
+            return card
 
-        行序就是「开关行 → 它管的参数行」，所以开关与参数永远在一起；关掉某档的
-        开关，只影响紧随它的那几行在该档的格子。
-        """
+        title, switch_pairs = self._JUDGE_BY_KEY[ckey]
         card = ScreenJudgeCard(title, "", parent)
         self._heads.append(card.head_label)
-
         for sw_key, owned in switch_pairs:
             self._add_switch_row(card, sw_key)
             for pkey in owned:
                 self._add_param_row(card, pkey)
                 self._owns.append((sw_key, pkey))
-        return card
-
-    def _mk_base_card(self, parent, spec):
-        """没有判据开关可挂的检测阈值卡：参数始终可改，不参与变灰。"""
-        title, keys = spec
-        card = ScreenJudgeCard(
-            title, "这些是决定「怎么算」的检测阈值（数出多少颗星、背景取到哪一档），"
-                   "不决定「判不判」，所以不受判据开关控制，始终可改。", parent)
-        self._heads.append(card.head_label)
-        for key in keys:
-            self._add_param_row(card, key)
+        self._summaries.append(
+            (card.sum_label, tuple(sw for sw, _owns in switch_pairs)))
         return card
 
     def _add_switch_row(self, card, key):
@@ -381,9 +536,9 @@ class ScreenPresetCard(QWidget):
         v.addLayout(row)
         return bar
 
-    # ---------------- 开关 → 参数变灰 ---------------- #
+    # ---------------- 开关 → 参数变灰 + 卡头摘要 ---------------- #
     def _sync_enabled(self):
-        """按各档开关状态，把「关掉的判据」对应的参数格变灰不可改。
+        """按各档开关状态，把「关掉的判据」对应的参数格变灰不可改，并刷新卡头摘要。
 
         用 `setEnabled` 而不是隐藏：用户要求「把所有的参数都罗列出来」，所以格子
         永远看得见、值永远保留，只是关掉的那条判据不再剔帧、调了也不影响判定。
@@ -398,14 +553,51 @@ class ScreenPresetCard(QWidget):
                 if sw is None or cell is None:
                     continue
                 cell.setEnabled(bool(sw.isChecked()))
+        self._refresh_summaries()
+
+    def _refresh_summaries(self):
+        """卡头右侧状态摘要：这条判据在哪些档开着（不展开也一眼看得出）。"""
+        names = [pm.SCREEN_LEVELS[lv] for lv in self._levels]
+        for lb, sw_keys in self._summaries:
+            on = []
+            for i, lv in enumerate(self._levels):
+                if any(self._switches[(k, lv)].isChecked() for k in sw_keys):
+                    on.append(names[i])
+            if not on:
+                lb.setText("三档都关")
+                lb.setStyleSheet("color:%s;" % _DIM)
+            elif len(on) == len(names):
+                lb.setText("三档都开")
+                lb.setStyleSheet("color:%s;" % _HINT)
+            else:
+                lb.setText(" · ".join(on))
+                lb.setStyleSheet("color:%s;" % _HINT)
+
+    # ---------------- 分区折叠状态（落 settings.json） ---------------- #
+    @staticmethod
+    def _load_collapsed():
+        val = pm.get_ui_state(UI_KEY_COLLAPSED, None)
+        if isinstance(val, (list, tuple)):
+            return set(k for k in val if isinstance(k, str))
+        return set()
+
+    def _save_collapsed(self):
+        """用户收起 / 展开后记一笔。全展开（＝没收起任何区）时删掉这个键。"""
+        keys = [s.key for s in self._sections if s.is_collapsed()]
+        pm.set_ui_state(UI_KEY_COLLAPSED, keys or None)
 
     # ---------------- 主题 ---------------- #
     def refresh_theme_colors(self):
-        """主题切换后重上卡片标题的强调色（与其它页同一入口，由 MainWindow 调用）。"""
+        """主题切换后重上卡片标题与分区名的强调色（由 MainWindow 统一调用）。"""
         color = accent_text_color()
+        qss = "color:%s;font-weight:600;background:transparent;" % color
         for lb in self._heads:
-            lb.setStyleSheet("color:%s;font-weight:600;background:transparent;"
-                             % color)
+            lb.setStyleSheet(qss)
+        # 分区名是页面里最大的一级：同色但字号再大一号，配合 32 的分区留白拉开层次
+        sec_qss = "color:%s;font-weight:600;font-size:16px;background:transparent;" \
+            % color
+        for sec in self._sections:
+            sec.lb_title.setStyleSheet(sec_qss)
 
     # ---------------- 取值 / 回填 ---------------- #
     def reload(self):
@@ -617,8 +809,8 @@ class GlobalSettingsPage(QWidget):
             self.nav.addItem(item)
 
             if getattr(body, "self_managed_scroll", False):
-                # 部件自带滚动（如「筛选与判据」：卡片流滚动、保存条固定在下方）。
-                # 再套一层会出现双层滚动条，也够不着固定的保存条。
+                # 部件自带滚动（如「筛选与判据」：卡片流滚动、列头与保存条在滚动区外）。
+                # 再套一层会出现双层滚动条，也够不着那些固定不动的条。
                 self.stack.addWidget(body)
             else:
                 # 每一类各自滚动（滚动框走唯一入口 make_scroll_area + 滚轮转发）
