@@ -20,6 +20,23 @@ Windows `%APPDATA%\\AstroImageFilter\\projects.json`，
 
 修订记录
 --------
+v3.0.79 2026-10-06  自动封面更新（用户：「自动处理完成后自动为项目更新封面：从最新
+                    的预览图中选取一张更新为项目封面」）。**判定只在本文件、出口只有
+                    一个 `auto_cover_plan()`**，界面只照它执行：
+                    ① 新增 `STACK_PRODUCT_RE` / `is_stack_product_file()`——「哪些文件
+                       是引擎产出的成品」靠引擎命名规则认（`<前缀>_<N>frames_<时间戳>`，
+                       分段多 `_seg<k>`、FITS16 多 `_16bit`），不看扩展名、不看目录，
+                       于是同目录里的素材原帧（`Light_xxx.fit`）永远不会被误认；
+                    ② 新增 `latest_stack_preview(proj)`：输出目录里最新的**成品位图**
+                       （png/jpg/tif/bmp/webp，**不含 FITS**——封面要能直接看）；
+                    ③ 新增 `cover_from_project_output(proj)`：判断「自定义封面」能不能
+                       被自动更新。用户口径——**若自定义封面本来就是本项目堆栈出的图
+                       （在输出目录里且符合成品命名）就跟随更新；从别处挑的一律保留**；
+                       封面文件已丢失也算失效、交给自动接管；
+                    ④ 新增 `auto_cover_plan(proj)` → (action, path, reason)，action 取
+                       keep（保留自定义封面）/ skip（没有新预览图）/ update（换封面）。
+                       `auto_cover()` 本身**一行未改**（优先级仍是「自定义封面 > 输出
+                       目录最新位图 > 最新 FITS > 星空占位」）。
 v3.0.77 2026-10-06  三档参数与识别页打通（用户：「既然全局设置中已定义三挡参数，
                     手动筛选页是否应当直接调用这三挡参数……用户在手动筛选页的调整
                     应作为微调而不覆盖全局参数」）。本文件负责「合成与写回」，界面
@@ -1871,6 +1888,156 @@ def auto_cover(proj):
     if fits_path:
         return fits_path, "堆栈成品"
     return "", ""
+
+
+# --------------------------------------------------------------------------- #
+# 自动封面更新（v3.0.79）
+# --------------------------------------------------------------------------- #
+# 用户需求：一键执行 / 手动堆栈**成功出片**后，把项目封面自动换成最新的堆栈预览图；
+# 但**用户从别处挑的自定义封面要保留**（不能被自动流程盖掉）。用户补充口径：
+# 「如果用户设置的自定义封面其实就是前一轮堆栈的预览图，那就直接更新成最新的；
+#   如果用户自定义的封面是其他的则默认不改动。」
+#
+# 判定收在 `auto_cover_plan()` **一个出口**里 —— 界面只照它执行，不自己拼条件
+# （与「同一个东西只能有一个入口」同一条纪律）。公开函数一律不抛异常：封面是
+# 次要功能，绝不能反过来影响出图主流程。
+
+# 引擎成品命名（与 `astro_stack.py` 写文件的 base 构造逐字对应）：
+#   `<out_prefix>_<N>frames_<YYYYmmdd_HHMMSS>.ext`，分段时 `<prefix>_seg<k>_<N>frames_...`，
+#   16 位 FITS 是 `<base>_16bit.fits`。**只匹配「结尾一段」**，前缀怎么起都行。
+STACK_PRODUCT_RE = re.compile(
+    r"_\d+frames_\d{8}_\d{6}(_16bit)?\.(png|jpe?g|tiff?|bmp|webp|fits?|fts)$",
+    re.IGNORECASE)
+
+# 封面可用的位图扩展名（封面要能直接看，FITS 不算）
+COVER_BITMAP_EXTS = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp")
+
+COVER_ACTION_KEEP = "keep"        # 保留现有封面（自定义封面来自项目之外）
+COVER_ACTION_SKIP = "skip"        # 不动（没有可用的新预览图）
+COVER_ACTION_UPDATE = "update"    # 用最新预览图更新封面
+
+
+def is_stack_product_file(path):
+    """文件名是否符合引擎成品命名规则（v3.0.79）。
+
+    Args:
+        path: 文件名或完整路径。
+
+    Returns:
+        bool：符合 `_<N>frames_<时间戳>` 结尾（允许 `_seg<k>` / `_16bit`）→ True。
+    """
+    try:
+        return bool(STACK_PRODUCT_RE.search(os.path.basename(str(path or ""))))
+    except Exception:
+        return False
+
+
+def stack_product_dir(proj):
+    """堆栈成品的落点目录 = 项目输出目录（未设置时返回 ""）。
+
+    ⚠️ 为什么不拿素材目录兜底：引擎在 `out_dir` 为空时会把成品写回**源帧文件夹**，
+    那里全是素材原帧——只靠命名规则过滤虽然安全，但「找最新一张」要遍历整个素材库，
+    代价不划算；而本项目所有项目都设了输出目录。**未设输出目录的项目不自动更新封面**，
+    属已知边界（要支持得先定「成品到底写去哪」这个口径）。
+    """
+    if not isinstance(proj, dict):
+        return ""
+    return str(((proj.get("output") or {}).get("dir")) or "").strip()
+
+
+def latest_stack_preview(proj):
+    """输出目录里最新的**堆栈成品位图**（v3.0.79）。
+
+    只认引擎命名规则（`is_stack_product_file`）且扩展名是可看的位图，**不含 FITS**。
+
+    Args:
+        proj: 项目 dict。
+
+    Returns:
+        (path, mtime)：没有可用预览图时返回 ("", -1.0)。不抛异常。
+    """
+    d = stack_product_dir(proj)
+    if not d or not os.path.isdir(d):
+        return "", -1.0
+    best, best_mt = "", -1.0
+    try:
+        for fn in os.listdir(d):
+            if os.path.splitext(fn)[1].lower() not in COVER_BITMAP_EXTS:
+                continue
+            if not is_stack_product_file(fn):
+                continue
+            fp = os.path.join(d, fn)
+            if not os.path.isfile(fp):
+                continue
+            try:
+                mt = os.path.getmtime(fp)
+            except OSError:
+                continue
+            if mt > best_mt:
+                best, best_mt = fp, mt
+    except OSError:
+        pass
+    return best, best_mt
+
+
+def cover_from_project_output(proj):
+    """当前「自定义封面」是否**允许被自动更新接管**（v3.0.79）。
+
+    用户口径分三类：
+      ① 没设自定义封面（`cover` 为空）        → 允许（True）；
+      ② 设了但那张图已经不在                   → 允许（True），视为失效；
+      ③ 设的图**就在本项目输出目录里、且是引擎成品命名** → 允许（True）——它本来就是
+         上一轮堆栈出的图，理应跟着更新；
+      ④ 其余（用户从别处挑的图）               → 不允许（False），保留不动。
+
+    Returns:
+        bool：True = 自动封面更新可以接管。
+    """
+    manual = str((proj or {}).get("cover") or "").strip()
+    if not manual:
+        return True
+    if not os.path.isfile(manual):
+        return True
+    d = stack_product_dir(proj)
+    if not d:
+        return False
+    try:
+        same = (os.path.normcase(os.path.abspath(os.path.dirname(manual)))
+                == os.path.normcase(os.path.abspath(d)))
+    except Exception:
+        same = False
+    if not same:
+        return False
+    return is_stack_product_file(manual)
+
+
+def auto_cover_plan(proj):
+    """**自动封面更新的唯一判定出口**（v3.0.79）。
+
+    调用时机：一键执行 / 手动堆栈**成功出片**之后（失败、中止一律不调用）。
+    界面拿到结果后照做即可 —— 条件判断一行都不在界面里。
+
+    Returns:
+        (action, path, reason)：
+          · `COVER_ACTION_KEEP`   —— 保留现有封面（自定义封面来自项目之外）；
+          · `COVER_ACTION_SKIP`   —— 不动（输出目录里没有可用的新图）；
+          · `COVER_ACTION_UPDATE` —— 用 `path` 更新封面（path 非空）。
+        `reason` 是给日志/提示用的中文说明。**任何异常都降级成 SKIP**。
+    """
+    try:
+        if not cover_from_project_output(proj):
+            return (COVER_ACTION_KEEP, "", "自定义封面来自项目之外，保留不动")
+        path, _mt = latest_stack_preview(proj)
+        if path:
+            return (COVER_ACTION_UPDATE, path, "用最新堆栈预览图更新封面")
+        # 没有引擎命名的预览图时，退一步看输出目录里是否有更新的成片位图
+        # （用户自己后期导出的图，auto_cover 的第 2 级本来就认它）。
+        auto, origin = auto_cover(proj)
+        if auto and origin == "成片导出":
+            return (COVER_ACTION_UPDATE, auto, "用输出目录最新成片更新封面")
+        return (COVER_ACTION_SKIP, "", "输出目录里没有可用的新预览图")
+    except Exception:
+        return (COVER_ACTION_SKIP, "", "封面判定异常，保持原封面")
 
 
 # --------------------------------------------------------------------------- #

@@ -5,6 +5,11 @@
 
 修订记录
 --------
+v3.0.79 (2026-10-06)  自动封面更新（本页只负责「喊一声」，判定与执行不在本页）：
+  新增 `_cover_hook`（主窗口注入）+ `_fire_cover_hook()` —— 堆栈**成功出片**后把
+  成品所在目录回调给主窗口，由它按输出目录反查项目并刷新封面。目录取自引擎结果里
+  的 `out_png/out_fits` 真实路径（比读界面输入框准：留空时引擎会写回源帧文件夹）。
+  失败 / 用户中止**不回调**。与 v3.0.78 停用的 `_pipeline_hook` 无关（不复用）。
 v3.0.74 (2026-10-05)  同步版本标识（本页无逻辑改动）：进度卡片进度文案补单位
   （帧 / 帧 / 条带，在 astro_filter_gui_qt.py 的 PipelineCard）。本页自 v1.15.1
   起「堆栈」段就直接显示引擎下发的整句（参与叠加 N 帧 ｜ 内存分带 x/y），不受影响。
@@ -347,7 +352,7 @@ try:
 except Exception:
     af = None
 
-__version__ = "3.0.78"
+__version__ = "3.0.79"
 
 EXTS = tuple(getattr(af, "SUPPORTED_EXTS", (
     ".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng", ".orf",
@@ -769,6 +774,7 @@ class StackPageQt(QWidget):
         self._results = []
         self._worker = None
         self._runlog = None        # v3.0.70：本次堆栈的运行流水（见 applog）
+        self._cover_hook = None    # v3.0.79：主窗口注入；成功后按输出目录刷新项目封面
         self._list_files = []
         self._pv_job = None
         self._stack_pil = None
@@ -1885,6 +1891,32 @@ class StackPageQt(QWidget):
     # ------------------------------------------------------------------ #
     # 运行
     # ------------------------------------------------------------------ #
+    def _fire_cover_hook(self):
+        """v3.0.79：堆栈成功出片后，把成品所在目录交给主窗口（刷新项目封面）。
+
+        与 `_fire_pipeline` 同一惯例：本页不知道主窗口存在，没注入 hook 就静默跳过。
+        目录取自**引擎结果里的真实输出路径**——比读界面上的输入框准：用户可能留空，
+        那时引擎会把成品写回源帧文件夹。
+        """
+        hook = getattr(self, "_cover_hook", None)
+        if not callable(hook):
+            return
+        out_dir = ""
+        for r in (self._results or []):
+            if not isinstance(r, dict) or not r.get("ok"):
+                continue
+            p = (r.get("out_png") or r.get("out_fits")
+                 or r.get("out_fits16") or "")
+            if p:
+                out_dir = os.path.dirname(str(p))
+                break
+        if not out_dir:
+            return
+        try:
+            hook(out_dir)
+        except Exception:
+            traceback.print_exc()
+
     def _fire_pipeline(self, key, state):
         """v3.0.22：向主窗口上报执行事件（hook 由 MainWindow 注入）。
 
@@ -2022,6 +2054,8 @@ class StackPageQt(QWidget):
         else:
             self._fire_pipeline("align", "done")
             self._fire_pipeline("stack", "done")
+            # v3.0.79：成功出片后才通知主窗口刷新项目封面（中止 / 失败都不动）
+            self._fire_cover_hook()
 
         ok = [r for r in self._results if r and r.get("ok")]
         stopped = any(r and r.get("stopped") for r in self._results)

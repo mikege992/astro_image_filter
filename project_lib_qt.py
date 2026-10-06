@@ -14,6 +14,19 @@
 
 修订记录
 --------
+v3.0.79 2026-10-06  自动封面更新（用户：「自动处理完成后自动为项目更新封面：从最新
+                    的预览图中选取一张更新为项目封面，并明确处理与自定义封面的优先级
+                    关系」）：
+  1. **判定全在数据层**（`pm.auto_cover_plan`），本文件只负责「照做」——新增
+     `refresh_auto_cover(proj, src)`：拿到 UPDATE 就当 `cover_file_forget` +
+     `cover_file_request` 走既有后台队列重建缩略图，生成完仍由
+     `_on_cover_file_ready` 回写项目记录并让封面流重画（一条链路，不另起炉灶）。
+  2. 两个便捷入口 + 一个公共查找口：`refresh_auto_cover_for_project(pid)`
+     （一键执行按项目 id）、`refresh_auto_cover_for_out_dir(out_dir)`
+     （**栈页不认识项目**，按输出目录反查）、`_find_project(pid, out_dir)`。
+  3. 用户口径（数据层 `pm.cover_from_project_output()` 实现）：**自定义封面若
+     本来就是本项目堆栈出的图就跟随更新；从别处挑的一律保留**。
+  4. 本次**不加**「清除自定义封面 / 恢复自动」入口（用户明确说本次不补）。
 v3.0.76 2026-10-06  筛选参数入口改全局（用户：「把这个入口调整为全局，并且把
   所有的参数都罗列出来」）：
   1. 删除本页的 ScreenPresetDialog（三档自定义悬浮卡片）与齿轮入口 `_gear_btn` /
@@ -755,7 +768,7 @@ import catalog as cat       # v3.0.50：天体分类自动判断（星表反查�
 # 注：catalog 也曾随「概览卡」一起下线（v3.0.30），v3.0.50 因信息行要自动判断
 # 天体分类重新引入——只用于 lookup_object 反查类型，不重建任何界面。
 
-__version__ = "3.0.78"
+__version__ = "3.0.79"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -2545,6 +2558,69 @@ class ProjectLibraryPage(QWidget):
                             position=InfoBarPosition.TOP, parent=self)
         except Exception:
             pass
+
+    # ---------------- v3.0.79：自动封面更新（一键执行 / 手动堆栈成功后） ---------------- #
+    def refresh_auto_cover(self, proj, src=""):
+        """按 `pm.auto_cover_plan` 决定是否把封面换成最新堆栈预览图（v3.0.79）。
+
+        判定全在数据层，这里只负责「照做」——重建封面缩略图走既有的后台队列
+        （`cover_file_forget` → `cover_file_request`），生成完由
+        `_on_cover_file_ready` 回写项目记录并让界面重画。
+
+        Args:
+            proj: 项目 dict —— 必须是 self.projects 里的**真对象**，回写才生效。
+            src: 触发来源，仅用于排查（"一键执行" / "手动堆栈"）。
+
+        Returns:
+            (done, reason)：done=True 表示已排队重建封面。
+        """
+        if not isinstance(proj, dict):
+            return False, "项目对象无效"
+        try:
+            action, _path, reason = pm.auto_cover_plan(proj)
+        except Exception:
+            traceback.print_exc()
+            return False, "封面判定异常"
+        if action != pm.COVER_ACTION_UPDATE:
+            return False, reason
+        try:
+            cover_file_forget(proj)      # 允许再排队一次（否则同一项目只会生成一次）
+            cover_file_request(proj)
+        except Exception:
+            traceback.print_exc()
+            return False, "封面重建排队失败"
+        return True, reason
+
+    def _find_project(self, pid=None, out_dir=""):
+        """按项目 id 或输出目录找项目真对象（v3.0.79，两个入口的公共查找口）。"""
+        if pid:
+            for p in self.projects:
+                if (p.get("id") or "") == pid:
+                    return p
+            return None
+        if out_dir:
+            try:
+                tgt = os.path.normcase(os.path.abspath(out_dir))
+            except Exception:
+                return None
+            for p in self.projects:
+                d = ((p.get("output") or {}).get("dir") or "").strip()
+                if not d:
+                    continue
+                try:
+                    if os.path.normcase(os.path.abspath(d)) == tgt:
+                        return p
+                except Exception:
+                    continue
+        return None
+
+    def refresh_auto_cover_for_project(self, pid):
+        """一键执行成功后调用：按项目 id 更新封面（v3.0.79）。"""
+        return self.refresh_auto_cover(self._find_project(pid=pid), "一键执行")
+
+    def refresh_auto_cover_for_out_dir(self, out_dir, src="手动堆栈"):
+        """手动堆栈成功后调用：栈页不认识项目，按**输出目录**反查（v3.0.79）。"""
+        return self.refresh_auto_cover(self._find_project(out_dir=out_dir), src)
 
     def _maybe_rebuild_cover(self, proj):
         """详情页保存后按需重建封面（v3.0.49）。

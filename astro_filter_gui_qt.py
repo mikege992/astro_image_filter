@@ -20,6 +20,14 @@ AstroImageFilter GUI（Qt / WinUI-Fluent 版）—— 天文摄影照片识别�
 
 界面修订记录
 ------------
+v3.0.79 2026-10-06  自动封面更新（用户：「自动处理完成后自动为项目更新封面」）：
+  1. 主窗口只做**转发** —— 判定与执行分别在 `project_model.auto_cover_plan()`
+     与 `ProjectLibraryPage.refresh_auto_cover*()`，本文件不重复条件判断。
+  2. 一键执行：给 `ProjectPipelineQueue.sig_project_done` 多接一个槽
+     `_on_pipeline_project_done`，**ok 才**转 `refresh_auto_cover_for_project(pid)`。
+  3. 手动堆栈：给栈页注入 `_cover_hook`（新名字，**不复用** v3.0.78 已停用的
+     `_pipeline_hook`），栈页成功出片后把成品目录回调过来 → 按输出目录反查项目。
+  4. 失败 / 用户中止一律不更新封面。
 v3.0.77 2026-10-06  识别页直接调用全局三档参数（用户：「既然全局设置中已定义三挡
                    参数，手动筛选页是否应当直接调用这三挡参数，用户在手动筛选页的
                    调整应作为微调而不覆盖全局参数……同时是否可提供一个选项，让用户
@@ -535,7 +543,7 @@ from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
 import applog               # v3.0.70：全项目唯一的日志出口（本文件只做薄调用）
 
-__version__ = "3.0.78"
+__version__ = "3.0.79"
 
 # ---------------------------------------------------------------- #
 # 配置持久化（与 Tkinter 版同名同位置同结构，直接复用已有 config.json）
@@ -3244,6 +3252,15 @@ class MainWindow(FluentWindow):
         # 页面的 _fire_pipeline 是 getattr 调用，没有 hook 就静默跳过；手动执行的
         # 状态本来就在各自页面的状态栏上（_on_batch_done → set_status）。
 
+        # v3.0.79：栈页手动堆栈**成功出片**后，把成品目录回调回来刷新项目封面。
+        # 这是**新的**独立 hook（`_cover_hook`），与被停用的 `_pipeline_hook` 无关：
+        # 它不碰进度卡片，只做「按输出目录找项目 → 更新封面」一件事。
+        if self.stack_page is not None:
+            try:
+                self.stack_page._cover_hook = self._on_manual_stack_done
+            except Exception:
+                traceback.print_exc()
+
         # v3.0.24：后台自动处理队列 + 左下角进度浮层卡片。
         # 队列直接调引擎（pipeline_runner），不占筛选/堆栈页 worker；
         # 卡片只消费队列信号呈现**自动处理**进度。
@@ -3256,6 +3273,9 @@ class MainWindow(FluentWindow):
         self.pipeline_queue.sig_group.connect(self.pipeline_card.on_group)
         self.pipeline_queue.sig_project_done.connect(
             self.pipeline_card.on_project_done)
+        # v3.0.79：队列里某个项目跑完后，按规则自动更新它的封面（只在成功时）。
+        self.pipeline_queue.sig_project_done.connect(
+            self._on_pipeline_project_done)
 
         # v3.0.8：产品只保留深色配色方案，浅色分支与切换入口一并移除
         self._theme = "dark"
@@ -3312,6 +3332,41 @@ class MainWindow(FluentWindow):
                 self.stack_page.refresh_source_info()
             except Exception:
                 pass
+
+    # ------------------------------------------------------------------ #
+    # v3.0.79 自动封面更新（一键执行 / 手动堆栈成功后）
+    # ------------------------------------------------------------------ #
+    def _on_pipeline_project_done(self, pid, ok, msg):
+        """一键执行队列里某个项目结束（`sig_project_done`）→ 成功才更新封面。
+
+        **判定与执行都不在本文件**：`library_page.refresh_auto_cover_for_project`
+        内部走 `pm.auto_cover_plan()`（保留自定义封面 / 跳过 / 更新三选一）。
+        """
+        if not ok:
+            return
+        fn = getattr(self.library_page, "refresh_auto_cover_for_project", None)
+        if not callable(fn):
+            return
+        try:
+            fn(pid)
+        except Exception:
+            traceback.print_exc()
+
+    def _on_manual_stack_done(self, out_dir):
+        """栈页手动堆栈成功出片 → 按**输出目录**反查项目并更新封面。
+
+        栈页是独立页面、不知道"当前项目"是谁，所以只能按成品落点反查
+        （`refresh_auto_cover_for_out_dir`）。找不到匹配项目就什么都不做。
+        """
+        if not out_dir:
+            return
+        fn = getattr(self.library_page, "refresh_auto_cover_for_out_dir", None)
+        if not callable(fn):
+            return
+        try:
+            fn(out_dir)
+        except Exception:
+            traceback.print_exc()
 
     def run_project_from_library(self, proj):
         """v3.0.24：一键执行本项目 → 后台队列执行（不跳页、不占页面 worker）。
