@@ -5,6 +5,8 @@
 
 修订记录
 --------
+v3.0.89 (2026-10-06)  同步版本标识（本页无逻辑改动）：项目库与封面流的封面圆角收小并改为四角全圆，改动在 project_lib_qt.py / ui_metrics.py。
+v3.0.88 (2026-10-06)  同步版本标识（本页无逻辑改动）：项目库平铺卡片圆角与文字层级重做，改动在 project_lib_qt.py / ui_metrics.py。
 v3.0.86 (2026-10-06)  堆栈参数新增「Kappa 低侧 / Kappa 高侧」两格（留空＝同 Kappa，
                       非法值拦下并提示）、「稳健 σ」开关（默认关：清热像素；实测会把
                       星翼当真离群裁掉、亮星测光暗约 3%，故默认关）与「天光方式」下拉
@@ -376,7 +378,7 @@ try:
 except Exception:
     af = None
 
-__version__ = "3.0.87"
+__version__ = "3.0.94"
 
 EXTS = tuple(getattr(af, "SUPPORTED_EXTS", (
     ".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng", ".orf",

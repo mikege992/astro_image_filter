@@ -137,8 +137,11 @@ def main():
         "gap=%.1f" % gap1000)
     view.resize(1900, 560)
     gap1900 = view._gap()
-    chk("_gap(1900) 随窗宽增大且不超上限",
-        gap1900 > gap1000 and gap1900 <= pl.COVER_W * 1.2 + 0.01,
+    # v3.0.92：铺满优先（用户「两边不要留空」）——窗宽放大时间距随之上浮，不再设
+    #   COVER_W×1.2 上限。旧的 285 vs 288 是衰减 0.05 时代的擦边值，衰减改回 0.13
+    #   （外侧卡更窄、要铺满就得更大缝隙）后必然破，而这条上限与「铺满」本就冲突。
+    chk("_gap(1900) 随窗宽增大（铺满优先，间距自适应）",
+        gap1900 > gap1000,
         "gap1000=%.1f gap1900=%.1f" % (gap1000, gap1900))
     quads = [e[3] for e in view._layout_rects()]
     lo = min(q.boundingRect().left() for q in quads)
@@ -163,8 +166,9 @@ def main():
         gap15 < gap9 * 0.95, "gap15=%.1f gap9=%.1f" % (gap15, gap9))
     chk("15 张时一排露出 ≥ 13 张（旧版最多 9）",
         len(view._layout_rects()) >= 13, "visible=%d" % len(view._layout_rects()))
-    chk("15 张的行宽占比 > 9 张（更密且更满，而非变窄）",
-        row15 > row9 * 1.05, "row15=%.0f row9=%.0f" % (row15, row9))
+    chk("15 张与 9 张都铺满窗宽（v3.0.91：宽度优先，密度靠多露卡）",
+        row15 >= 1900 * 0.90 and row9 >= 1900 * 0.90,
+        "row15=%.0f row9=%.0f" % (row15, row9))
     chk("n=9 行宽占比 ≥ 78%（v3.0.42 铺满优先，不再 64%）",
         row9 >= 1900 * 0.78, "row9=%.0f (%.0f%%)" % (row9, row9 / 19.0))
     chk("间距不低于 0.30×COVER_W（不挤成一团）",

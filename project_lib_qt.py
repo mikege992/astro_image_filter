@@ -14,6 +14,42 @@
 
 修订记录
 --------
+v3.0.90 2026-10-06  平铺选中高亮按用户反馈改「每格都有卡片底」（方案 A，用户拍板）：
+                    用户报「平铺的高亮把封面遮住了」。先测量再定案 —— 同一批封面、
+                    同一视口，选中态与未选中态逐像素比对，**封面区域 0 像素差异**，
+                    底板一直画在封面之下，没有遮。真正的病根是**底板只在选中那格
+                    出现**：封面四边内缩 4px，那圈提亮就露在照片外面，看着像凭空多出
+                    一个框套住封面。改为**每一格常态就画一块极淡的卡片底**
+                    （`TILE_CARD_FILL` 4% 白 ≈ #333），选中只把它提亮一档
+                    （`TILE_SEL_FILL` 26→32、高光边 36→30）—— 选中是「同一张卡
+                    变亮」，不再凭空生出一圈东西（Apple 的 App Store / 照片网格即此
+                    模型：卡片本身是表面，焦点只改表面）。封面四周 4px 内缩按用户
+                    口径**保留**；绘制仍在原生内容之下，封面与三行文字零改动。
+v3.0.89 2026-10-06  封面圆角按用户反馈再收一轮（承接 v3.0.88 未提交的那批）：
+                    ① 半径 6 → **3**（封面流中卡 9.6 → 4.8，同一血缘自动跟随），平铺
+                    卡片圆角随之 10 → **7**（= 3 + 内边距 4；同心规则反过来推：先定
+                    封面半径，外框跟着算）。② 封面**四个角一律圆角** —— v3.0.88 只圆
+                    上方两角，用户「下缘两个直角也一并改为圆角，四个角统一自然」。
+                    ③ 封面流**倒影也拿同一条圆角路径裁** —— 倒影是封面的上下镜像，
+                    四角对称的路径直接复用，圆角天然对上，读起来是「一张浮起的
+                    圆角卡片 + 它的影」。
+v3.0.88 2026-10-06  平铺卡片按用户反馈做「设计一致性」四改：① **圆角统一成同心** ——
+                    卡片 10（悬停底色与选中底板同值）、封面 6 = 10 − 内边距 4，且封面
+                    只圆上方两角（半包）；改前一个格子上有 0 / 6 / 10 三个半径。
+                    ② **去掉文字外的虚线焦点框**（摘 `State_HasFocus`）。
+                    ③ **三行文字分档**：项目名 13px/中等/主色，目标名与摘要
+                    11px/常规/次级色（原生委托只认一个字体，故文字改为自绘）；
+                    顺带修掉目标名为空时留空档。④ **封面流对齐**：名称与统计行改用
+                    共享色令牌，统计行不再强制大写（原来同一份数据在封面流是
+                    `0/32.5H`、平铺是 `0/32.5h`）。⑤ **封面流封面裁圆角** ——
+                    用户圈出「每个卡的直角」与「侧卡外面一圈灰线框」：圆角改在
+                    **变换空间里裁**（`cover_round_path()` 建在源图坐标系、
+                    跟着同一个透视矩阵一起倾斜，侧卡是「斜着看一张圆角卡片」而
+                    非把变形后的圆角硬贴上去）；裁切与描边**共用同一条路径**
+                    （一份几何、两处用途），半径 = 显示宽度 × `M.COVER_RADIUS_RATIO`
+                    （与平铺同血缘）；一并删掉侧卡那圈 1px 中灰描边 —— 层次改由
+                    已有的暗化渐变 + 倒影表达（经典 Cover Flow 本就无描边）。
+                    卡片尺寸改由委托 `sizeHint` 定，不再依赖字体度量。
 v3.0.87 2026-10-06  项目库两处按用户反馈重做：① **平铺选中高亮**改「整格底板提亮 +
                     一道极淡高光边」——v3.0.85 那版「蓝框 + 名称/摘要变蓝」被用户
                     否掉（淡蓝色边框 / 高亮项目名 / 高亮摘要文字都不好看）；
@@ -795,7 +831,7 @@ from PySide6.QtCore import (Qt, QTimer, QRect, QRectF, QPoint, QPointF, QSize,
                             QThread, QEvent)
 from PySide6.QtGui import (QPainter, QPixmap, QColor, QPalette, QLinearGradient,
                            QFont,
-                           QPen, QBrush, QRadialGradient, QImage, QTransform,
+                           QPen, QBrush, QRadialGradient, QImage, QTransform, QPainterPath,
                            QPolygonF, QIcon, QIntValidator, QDoubleValidator,
                            QImageReader, QFontMetricsF, QCursor)
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
@@ -804,7 +840,8 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
                                QHeaderView, QTableWidgetItem, QSplitter,
                                QTreeWidget, QTreeWidgetItem, QListWidget,
                                QListWidgetItem, QDialog, QProgressBar,
-                               QStyledItemDelegate, QStyle)
+                               QStyledItemDelegate, QStyle,
+                               QStyleOptionViewItem)
 from qfluentwidgets import (CardWidget, StrongBodyLabel, BodyLabel, CaptionLabel,
                             ComboBox, LineEdit, SpinBox, DoubleSpinBox,
                             SwitchButton, PushButton, PrimaryPushButton,
@@ -823,7 +860,7 @@ import catalog as cat       # v3.0.50：天体分类自动判断（星表反查�
 # 注：catalog 也曾随「概览卡」一起下线（v3.0.30），v3.0.50 因信息行要自动判断
 # 天体分类重新引入——只用于 lookup_object 反查类型，不重建任何界面。
 
-__version__ = "3.0.87"
+__version__ = "3.0.94"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -895,16 +932,46 @@ DIVIDER_COLOR = "#4a4a4a"  # 区块分割线
 ERR_COLOR = "#ff7b72"    # 表单校验错误提示
 HINT_COLOR = "#9a9a9a"   # 次级文字（页头设备名 / 弹框说明 / 齿轮图标）
 
-# 平铺视图的选中态（v3.0.87：v3.0.85 那版「蓝框 + 文字变蓝」被用户否掉后重做）。
-#   口径：**选中靠「表面」表达，绝不靠文字颜色** —— 选中项整块底板提亮，封面与
-#   三行文字一个字不动（Apple 深色界面的做法）。见 `TileItemDelegate`。
+# 平铺视图的选中态（v3.0.90 定稿：每格都有卡片底，选中只提亮一档）。
+#   口径：**选中靠「表面」表达，绝不靠文字颜色** —— 封面与三行文字一个字不动
+#   （Apple 深色界面的做法）。见 `TileItemDelegate`。
+#   ⚠️ v3.0.87~89 只在选中那格画底板 → 选中时「凭空多出一圈亮框」套在封面四周
+#   （封面内缩 4px，那圈提亮露在照片外面），用户读成「高亮把封面遮住了」。改成
+#   常态有底之后，选中只是同一张卡变亮，不会生成新的一圈东西。
 #   ⚠️ 色值一律**写死深色值**、不走 `accent_text_color()`：本页样式是一次性应用的，
 #   而那个函数按 `isDarkTheme()` 分支取色 —— 若在主题设置之前调用会拿到浅色版，
 #   在深底上几乎看不见。与本页其余写死值（底 #2b2b2b / 字 #e6e6e6）同一口径。
-TILE_TEXT = "#e6e6e6"                        # 平铺三行文字的常态色（选中也不变）
-TILE_SEL_FILL = QColor(255, 255, 255, 26)    # 选中底板：10% 白（叠在 #2b2b2b ≈ #3c3c3c）
-TILE_SEL_EDGE = QColor(255, 255, 255, 36)    # 底板那一道极淡高光边：14% 白
-COVER_W = 240          # 中间封面宽（**布局基准**：卡间距 / 透视焦距 / minHeight 全按它算）
+# 卡片文字令牌（v3.0.88）：平铺与封面流**共用同一套颜色**（字重也一致，字号按各自
+#   卡片尺寸各取一档）。层级靠「字号 + 颜色」两个手段**一起**建立 —— 只动一个
+#   （比如只把摘要调小、颜色不变）层级会弱到看不出来，这是用户反馈的原话。
+CARD_NAME_COLOR = "#f5f5f7"   # 项目名（第一档：主色）
+CARD_SUB_COLOR = "#a0a0a8"    # 目标名（第二档：次级）
+CARD_META_COLOR = "#8e8e93"   # 摘要  （第三档：三级 —— 数据、计数、单位都归这档）
+TILE_NAME_PX = 13             # 平铺项目名字号（px）
+TILE_SMALL_PX = 11            # 平铺目标名 / 摘要字号（px）
+TILE_TEXT = CARD_NAME_COLOR   # 旧名保留（底色选择器那边还在引用）
+TILE_CARD_FILL = QColor(255, 255, 255, 10)   # 常态卡片底：4% 白（叠在页面底 #2b2b2b ≈ #333）
+TILE_SEL_FILL = QColor(255, 255, 255, 32)    # 选中：在卡片底上再提亮一档（≈ #46）
+TILE_SEL_EDGE = QColor(255, 255, 255, 30)    # 只给选中那道极淡高光边：12% 白
+COVER_W = 240          # 中间封面宽（**透视焦距 / minHeight** 按它算）
+FLOW_SEAM = 16.0       # v3.0.93：中卡两侧的**净空隙**，**定死**（窗宽再宽也不摊大）
+FLOW_OVERLAP_MIN = 0.20   # v3.0.93：外侧卡被紧邻内侧那张压住的比例（第 1↔2 环起）
+FLOW_OVERLAP_MAX = 0.50   # v3.0.93：遮盖比例上限（再往外到头就是压掉一半）
+FLOW_OVERLAP_RAMP = 4     # v3.0.93：从第 2 环起再往外 4 环到达上限
+# v3.0.94：遮盖**强度**（Ctrl+滚轮实时可调）。上面 MIN/MAX 是**基准值**
+#   （强度 1.0 时的比例），实际遮盖 = 基准 × 强度。
+#   0 = 完全不压（卡片排开）；1.5 = 30%→75%（外侧压成一片）。
+FLOW_OVERLAP_SCALE = 1.0        # 默认强度（= 基准观感，一个字不变）
+FLOW_OVERLAP_SCALE_LO = 0.0     # 可调下限
+FLOW_OVERLAP_SCALE_HI = 1.5     # 可调上限（再往外侧卡就被吞没了）
+FLOW_OVERLAP_SCALE_STEP = 0.05  # Ctrl+滚轮一格 = ±5%
+OV_SCALE_KEY = "cover_overlap_scale"   # 存 settings.json（ui 段）的键名
+OV_HUD_SEC = 1.5                       # 数值浮标停留秒数
+FLOW_SC_DECAY = 0.13   # v3.0.92：侧卡宽度衰减（0.05 → 0.13）——外侧卡恢复「快速变小」。
+                       #   v3.0.91 曾收到 0.05 把外侧卡加宽（57→85px）来填满窗宽，
+                       #   代价是整排「一片片铺到窗边」（用户否掉）；现改为「多露几张」填满
+FLOW_EDGE = 0.015      # v3.0.91：整排两侧各留的边距（占窗宽比例；越小越贴边越紧凑）
+REFLECT_ALPHA = 0.22   # v3.0.91：倒影最浓处（贴着卡片底缘）的不透明度
 COVER_H = 320          # 中间封面高
 # v3.0.49：封面缩略图落盘参数（尺寸 / 格式与数据层同一口径，避免两处打架）
 # v3.0.54：封面**图源 / 缓存**的目标尺寸——与布局基准**分开**。中心卡实际显示是
@@ -1498,6 +1565,41 @@ def cover_file_forget(proj):
 # ===================================================================== #
 # Cover Flow 浏览控件
 # ===================================================================== #
+# ===================================================================== #
+# 封面圆角路径（v3.0.88）
+# ===================================================================== #
+_COVER_RPATH_CACHE = {}
+
+
+def cover_round_path(pix):
+    """封面圆角路径 —— **裁切 / 描边 / 倒影三处共用的唯一几何**（v3.0.88/89）。
+
+    两条规则：
+    ① 半径 = 封面显示宽度 × `M.COVER_RADIUS_RATIO`（与平铺卡同一血缘）—— 平铺
+       封面 150px → 3px、封面流中心卡 240px → 4.8px，两个视图观感一致；越远的
+       侧卡按自己的显示宽度自动变小；
+    ② **四个角一律圆角**（v3.0.89）：v3.0.88 那版只圆上方两角、下缘直角，用户
+       要求「下缘两个直角也一并改为圆角，四个角统一自然」。四角对称还顺带
+       解决了一件事 —— 倒影是**上下镜像**的，同一条路径拿来裁倒影即可，圆角
+       天然对上，不必再写第二条镜像几何。
+
+    路径建在**源图坐标系**里。调用方在 `setTransform()` 之后 `setClipPath()`，
+    圆角便随同一个透视矩阵一起倾斜 —— 得到的是「一张圆角卡片被斜着看」，
+    而不是把一个已经变形的圆角硬贴上去。描边则用 `t.map(path)` 投到设备空间
+    再描，线宽不受缩放影响（侧卡缩得再小，悬停边也还是 1.5px）。
+    """
+    key = (pix.width(), pix.height())
+    path = _COVER_RPATH_CACHE.get(key)
+    if path is not None:
+        return path
+    w, h = float(pix.width()), float(pix.height())
+    r = min(max(1.0, M.COVER_RADIUS_RATIO * w), w / 2.0, h / 2.0)
+    path = QPainterPath()
+    path.addRoundedRect(QRectF(0.0, 0.0, w, h), r, r)      # 四个角一律圆
+    _COVER_RPATH_CACHE[key] = path
+    return path
+
+
 class CoverFlowView(QWidget):
     """iPod Cover Flow：中间封面正面放大，两侧按距离缩小 + 暗化 + 倒影。
 
@@ -1521,6 +1623,9 @@ class CoverFlowView(QWidget):
         self._timer.timeout.connect(self._tick)
         self._hover = -1
         self._covers = {}            # id -> QPixmap 缓存
+        # v3.0.91：间距累积表 / 倒影位图缓存（都不跨帧重算）
+        self._xtab = {}
+        self._refl_cache = {}
         # v3.0.80：封面摘要要用的「堆栈累计时间」表（{项目 id: 小时}）——
         # 由库页刷新 / 封面重建时预取（绘制路径**不读盘**），set_stack_hours 收下
         self._stack_hours = {}
@@ -1534,6 +1639,79 @@ class CoverFlowView(QWidget):
         self._anim_t0 = 0.0
         self._anim_dur = 0.34
         self.setMouseTracking(True)
+        # v3.0.94：遮盖强度（Ctrl+滚轮实时可调）。
+        #   None = 跟随模块常量 FLOW_OVERLAP_SCALE —— 这样「patch 模块常量」
+        #   的老写法（_dev/ 下的探针脚本）仍然有效，不受本字段影响。
+        self._ov_scale = self._load_ov_scale()
+        self._ov_acc = 0.0        # 滚轮累积量（触控板给小增量，攒够一格才动）
+        self._ov_hud_until = 0.0  # 数值浮标显示到什么时候（perf_counter）
+        # 两个一次性定时器都挂在 self 下：视图销毁时自动断开，不会回调到死对象
+        self._ov_hud_timer = QTimer(self)
+        self._ov_hud_timer.setSingleShot(True)
+        self._ov_hud_timer.timeout.connect(self.update)
+        self._ov_save_timer = QTimer(self)      # 停手 0.5s 才写盘
+        self._ov_save_timer.setSingleShot(True)
+        self._ov_save_timer.timeout.connect(self._save_ov_scale)
+
+    # ---------------- 遮盖强度（v3.0.94） ---------------- #
+    def _load_ov_scale(self):
+        """从配置读回上次调过的强度（读不到 / 读坏 → None，即用默认）。"""
+        try:
+            v = pm.get_ui_state(OV_SCALE_KEY, None)
+            if v is None:
+                return None
+            return max(FLOW_OVERLAP_SCALE_LO,
+                       min(FLOW_OVERLAP_SCALE_HI, float(v)))
+        except Exception:
+            return None
+
+    def _save_ov_scale(self):
+        """把当前强度写进配置；等于默认值就删掉该键（不留垃圾键）。"""
+        try:
+            v = self._ov_scale
+            keep = None if v is None else round(float(v), 3)
+            if keep is not None and abs(keep - FLOW_OVERLAP_SCALE) < 1e-9:
+                keep = None
+            pm.set_ui_state(OV_SCALE_KEY, keep)
+        except Exception:
+            pass
+
+    def overlap_scale(self):
+        """当前遮盖强度（`None` → 默认值）。"""
+        s = self._ov_scale
+        return FLOW_OVERLAP_SCALE if s is None else float(s)
+
+    def set_overlap_scale(self, scale, save=True):
+        """设置遮盖强度并立即重排（v3.0.94）。
+
+        Args:
+            scale: 0.0~1.5 的强度；传 `None` 表示恢复默认。超出区间的值会被
+                夹到边界（不报错、不回弹）。
+            save: 是否安排写盘。滚轮途中保持 True 即可——写盘自带 0.5s 节流，
+                不会每格都擦一次配置。
+        """
+        if scale is None:
+            self._ov_scale = None
+        else:
+            self._ov_scale = max(FLOW_OVERLAP_SCALE_LO,
+                                 min(FLOW_OVERLAP_SCALE_HI, float(scale)))
+        # 位置累积表按「环数 + 缝」做键、不含强度 → 必须显式清掉，否则画面不动
+        self._xtab.clear()
+        self._ov_hud_until = time.perf_counter() + OV_HUD_SEC
+        self._ov_hud_timer.start(int(OV_HUD_SEC * 1000) + 120)
+        if save:
+            self._ov_save_timer.start(500)
+        self.update()
+
+    def _wheel_overlap(self, dy):
+        """Ctrl+滚轮改强度：按**累积量**走（触控板的小增量攒够一格才算），上滚减弱。"""
+        self._ov_acc += float(dy)
+        steps = int(self._ov_acc / 120.0)          # 一格 = 120；int() 向零取整
+        if steps == 0:
+            return
+        self._ov_acc -= steps * 120.0
+        self.set_overlap_scale(
+            self.overlap_scale() - FLOW_OVERLAP_SCALE_STEP * steps)
 
     # ---------------- 数据 ---------------- #
     def set_stack_hours(self, hours):
@@ -1606,48 +1784,142 @@ class CoverFlowView(QWidget):
     # v3.0.36：真 3D 透视焦距 = COVER_W × 该倍数（探针 _probe_flow3d.py 实测
     # 2.4 的梯形张角最接近 iPod 实机观感；越小透视越猛）
     _FOCAL_MUL = 2.4
+    # v3.0.40：侧卡最大倾角 60°→68°；v3.0.91 提成常量，测量与布局共用
+    _MAX_TILT = 1.19
 
     def _max_ad(self):
-        """v3.0.41：可见环数——项目多时放宽（4.2 → 至多 7.0），多露卡。
+        """可见环数——项目多时放宽（4.2 → 至多 7.0），但**还要装得进窗宽**。
 
-        ≤9 张维持 4.2（旧观感）；更多时允许到 (n-1)//2 环（封顶 7.0），
-        多出来的项目以「更密的走廊」呈现而不是被裁掉。
-        """
-        n = len(self._items)
-        if n <= 9:
-            return 4.2
-        return min(7.0, float(max(1, (n - 1) // 2)))
-
-    def _gap(self):
-        """v3.0.42：基础间距——由「宽度预算」反解，铺满优先。
-
-        用户三次强调「最大化后两边留白太多」（v3.0.36 铺开、v3.0.41 自适应、
-        本次截图再提）。v3.0.41 用旧基准（COVER_W×0.55×_spread()）封顶，导致
-        项目 ≤9 个时行宽只有 64~69%——防过散的封顶压过了铺满的需求。本版反转
-        优先级：gap 直接取宽度预算反解值（最远可见卡的中心贴到 R=窗宽/2-
-        0.35·COVER_W），只保留防夸张上限 1.2×COVER_W 与防挤成一团下限
-        0.30×COVER_W。项目越多 → 参与定宽的环数 dmax 越多 → gap 自动收紧。
+        ≤9 张维持 4.2（旧观感）；更多时允许到 (n-1)//2 环（**v3.0.92 起不再封顶 7.0**）。
+        v3.0.91 两条：① 上限同时受「环绕后能**对称**露出的环数」(n-1)//2 约束
+        ——旧版 `_gap()` 按 (n-1)//2、`_max_ad()` 按固定 4.2，两处口径不同，
+        项目数为偶数时最外那环只出现在一侧、整排会整体偏右；② 间距改「净空隙
+        恒定」后不再靠压缩间距去强塞——窗宽装不下就少露几张（卡片尺寸优先）。
         """
         n = len(self._items)
         if n <= 0:
-            return COVER_W * 0.55
-        k = self._k()                      # v3.0.44：边界随卡片一起缩放
-        R = self.width() / 2.0 - COVER_W * 0.35 * k
-        dmax = max(1, min(7, (n - 1) // 2))
-        gap_fill = (R - 6.0 * (dmax - 1)) / (0.5 + 0.5 * dmax)
-        return max(COVER_W * 0.30 * k, min(COVER_W * 1.2 * k, gap_fill))
+            return 4.2
+        nd = max(1, (n - 1) // 2)          # 环绕后能**对称**露出的最大环数
+        # v3.0.92：不再硬封顶 7 环 —— 衰减回到 0.13 后外侧卡只有 ~56px，只露 7 环
+        #   （15 张）仅占 ~77% 窗宽，「两边留白」就是这么来的。环数改由下面
+        #   「装得进窗宽」的循环决定：项目多就一路排到窗边（最外那张会被窗口
+        #   裁掉一角，即经典 Cover Flow 的样子）；项目少时仍受 (n-1)//2 限制，
+        #   那时才是真的「项目少、填不满」。
+        amax = 4.2 if n <= 9 else float(nd)
+        limit = max(1, min(int(math.floor(amax)), nd))
+        k = self._k()
+        avail = self._avail_half()
+        tab = self._x_table(limit + 1, FLOW_SEAM, k)
+        d = 0
+        while d < limit:
+            if tab[d + 1] + self._ring_proj_w(d + 1, k) / 2.0 > avail:
+                break
+            d += 1
+        if d >= limit and limit >= int(math.floor(amax)):
+            return amax                    # 宽度装得下全部环 → 保持原口径
+        return float(d)
+
+    def _avail_half(self):
+        """整排可用的半宽（两侧各留 FLOW_EDGE×窗宽 + 6px 边距，卡片不贴窗口边）。"""
+        return self.width() * (0.5 - FLOW_EDGE) - 6.0
+
+    def _ring_geom(self, ad, k=None):
+        """第 `ad` 环的（宽, 高, 倾角, 方向符号）—— 布局与测量共用同一份几何。"""
+        kk = self._k() if k is None else float(k)
+        ang = min(ad, 1.0) * self._MAX_TILT
+        sc = max(0.45, 1.0 - FLOW_SC_DECAY * min(ad, 3.5))
+        return COVER_W * sc * kk, COVER_H * sc * kk, ang, (1.0 if ad > 0 else 0.0)
+
+    def _ring_proj_w(self, ad, k=None):
+        """第 `ad` 环卡片在屏幕上的**投影宽度**（透视后的水平包围宽）。
+
+        v3.0.91：间距改「净空隙恒定」后，位置必须由卡片实际宽度推出来，
+        所以投影宽提成一个独立出口——与 `_layout_rects` 共用 `_ring_geom`，
+        两处不会再各算一份。
+        """
+        W, H, ang, d = self._ring_geom(ad, k)
+        return self._persp_quad(0.0, 0.0, W, H, ang, d).boundingRect().width()
+
+    def _overlap(self, ad):
+        """第 `ad` 环被**紧邻内侧那张**压住的比例（v3.0.93）。
+
+        「越往外压得越多」：第 2 环 20% → 第 3 环 ~33% → 第 4 环 ~43% →
+        第 5 环 ~48% → 再往外 50%（到顶）。曲线取 ease-out（起点变化快、
+        末段收敛）：外侧立刻看得出层次，再往外几环挤成一片。
+        第 1 环与中卡之间**不压**——那是 `FLOW_SEAM` 那道缝，中卡要独立站着。
+
+        v3.0.94：上面那串比例是**强度 1.0（默认）**下的值；实际再乘当前强度
+        （`overlap_scale()`，Ctrl+滚轮实时可调，0~1.5）。曲线形状不变，
+        只整体浓淡——强度 1.0 时逐位等于旧行为。
+        """
+        t = min(1.0, max(0.0, (float(ad) - 2.0) / float(FLOW_OVERLAP_RAMP)))
+        s = self.overlap_scale()
+        lo, hi = FLOW_OVERLAP_MIN * s, FLOW_OVERLAP_MAX * s
+        return lo + (hi - lo) * (1.0 - (1.0 - t) ** 2)
+
+    def _x_table(self, upto, seam, k=None):
+        """累积表：`tab[i]` = 第 i 环卡片中心相对中线的偏移。
+
+        v3.0.93 分两段——
+        ① **中卡 ↔ 第 1 环**：留 `seam`（`FLOW_SEAM` 16px）的**净空隙**，
+           中卡独立站着（iTunes 的口径：中间那张谁也不碰它）；
+        ② **第 1 环往外**：不再留缝，改由 `_overlap()` 决定外侧卡被内侧卡
+           **压住**多少（越往外越多），整排从「排开」变成「叠起来」。
+        """
+        kk = self._k() if k is None else float(k)
+        key = (round(kk, 3), int(upto), round(float(seam), 2))
+        tab = self._xtab.get(key)
+        if tab is None:
+            tab = [0.0]
+            for i in range(1, int(upto) + 1):
+                step = 0.5 * (self._ring_proj_w(i - 1, kk)
+                              + self._ring_proj_w(i, kk))
+                if i == 1:
+                    step += float(seam)                    # 中卡两侧：留缝
+                else:
+                    step -= self._ring_proj_w(i, kk) * self._overlap(i)
+                tab.append(tab[-1] + step)
+            if len(self._xtab) > 64:
+                self._xtab.clear()
+            self._xtab[key] = tab
+        return tab
+
+    def _seam(self):
+        """中卡两侧的净空隙（v3.0.93：**定死** `FLOW_SEAM`）。
+
+        旧版把窗宽富余摊到每一道缝上（实测被撑到 17~19px），那是「铺满」的
+        手段；v3.0.93 起铺满改由**多露几张**（`_max_ad`）承担，缝只管中卡那一道。
+        """
+        return FLOW_SEAM
+
+    def _pos_at(self, ad, k=None):
+        """第 `ad` 环（可为小数，翻页动画中间态）中心相对中线的偏移。"""
+        ad = abs(float(ad))
+        if ad <= 1e-9:
+            return 0.0
+        n = int(math.floor(ad))
+        frac = ad - n
+        tab = self._x_table(n + 1, self._seam(), k)
+        return tab[n] + (tab[n + 1] - tab[n]) * frac
+
+    def _step_to(self, ad):
+        """紧邻第 `ad` 环与前一环之间的**中心距**（标题槽宽按它定）。
+
+        v3.0.93：改为读 `_x_table` 的实际落点——加了遮盖后中心距不再是
+        「两个半宽 + 缝」，外侧几环会明显小于内侧（标题槽跟着变窄）。
+        """
+        i = max(1, int(round(abs(float(ad)))))
+        tab = self._x_table(i, FLOW_SEAM)
+        return abs(tab[i] - tab[i - 1])
+
+    def _gap(self):
+        """紧邻两卡的中心距（v3.0.91：旧版是「宽度预算反解的基础间距」，
+        现在只是 `_step_to(1)` 的别名，供既有检查脚本继续量同一个量）。"""
+        return self._step_to(1.0)
 
     def _x_for_delta(self, d):
-        """相邻封面中心相对中线的水平偏移（带透视：近处密、远处疏）。"""
-        ad = abs(d)
-        sign = 1.0 if d >= 0 else -1.0
-        # v3.0.40：间距 0.62→0.55、步进 0.6→0.5——侧卡倾角加大后投影变窄，
-        # 收紧才排得出经典 Cover Flow 那种「密排、互相掖着」的一排
-        # v3.0.41：基础间距改由 `_gap()` 按项目数+窗宽反解
-        gap = self._gap()
-        if ad <= 1.0:
-            return sign * gap * ad
-        return sign * (gap + (ad - 1.0) * (gap * 0.5 + 6.0))
+        """封面中心相对中线的水平偏移（v3.0.91：净空隙恒定，见 `_x_table`）。"""
+        return (1.0 if d >= 0 else -1.0) * self._pos_at(abs(d))
 
     def _k(self):
         """v3.0.44：整块等比缩放系数——封面随视图高度放大，不再写死 240×320。
@@ -1703,14 +1975,15 @@ class CoverFlowView(QWidget):
 
         v3.0.36：侧封从「宽 × cos 倾角的平面横向压缩（矩形）」升级为真 3D 透视
         （`_persp_quad`：绕竖轴旋转 + 透视除法 → 梯形），与 iPod Cover Flow 一致。
-        间距由 `_gap()` 按窗宽+项目数反解（v3.0.42：铺满优先）。
+        间距由 `_seam()` + `_overlap()` + `_x_table()` 给出（v3.0.93）：中卡两侧
+        留 `FLOW_SEAM` 的缝，第 1 环往外逐环加重遮盖（20% → 50%）。
         """
         n = len(self._items)
         if n == 0:
             return []
         cx = self.width() / 2.0
         cy = self._block_top() + COVER_H * self._k() / 2.0   # v3.0.40：卡带垂直居中
-        max_tilt = 1.19                      # v3.0.40：60°→68°，侧卡更侧立（经典观感）
+        max_tilt = self._MAX_TILT            # v3.0.40：60°→68°，侧卡更侧立（经典观感）
         floor = self._floor_y()
         out = []
         for i in range(n):
@@ -1723,11 +1996,8 @@ class CoverFlowView(QWidget):
             ad = abs(d)
             if ad > self._max_ad():       # v3.0.41：可见环数随项目数放宽
                 continue
-            ang = min(ad, 1.0) * max_tilt
-            sc = max(0.45, 1.0 - 0.13 * min(ad, 3.5))
-            k = self._k()                # v3.0.44：整块随视图高度等比缩放
-            W = COVER_W * sc * k
-            H = COVER_H * sc * k
+            # v3.0.91：环宽 / 环角与 `_ring_proj_w` 共用 `_ring_geom`（唯一出处）
+            W, H, ang, _dirn = self._ring_geom(ad)
             x = cx + self._x_for_delta(d)
             quad = self._persp_quad(x, cy, W, H, ang, d)
             # v3.0.40：底缘共地线——整卡下移，使最低的下角落在地面线上
@@ -1795,8 +2065,16 @@ class CoverFlowView(QWidget):
             p.save()
             p.setOpacity(max(0.3, 1.0 - 0.20 * min(ad, 3.0)))
             t = QTransform()
+            rpath_dev = None
             if QTransform.quadToQuad(QRectF(pix.rect()), quad, t):
                 p.setTransform(t, False)
+                # v3.0.88：封面**自己被裁成圆角**，而不是给外框画圆角 —— 这是
+                #   「框圆了、图没圆」的根治办法（Apple 的做法：图片从不自己定
+                #   圆角，而是被容器裁掉）。路径建在源图坐标系、跟着同一个 t 走，
+                #   所以侧卡的圆角是「斜着看一张圆角卡片」，不会被拉变形。
+                rpath = cover_round_path(pix)
+                rpath_dev = t.map(rpath)
+                p.setClipPath(rpath)
                 p.drawPixmap(0, 0, pix)
                 if ad >= 0.5:
                     pw, ph = pix.width(), pix.height()
@@ -1815,31 +2093,24 @@ class CoverFlowView(QWidget):
                     p.setPen(Qt.NoPen)
                     p.drawRect(0, 0, pw, ph)
             p.restore()
-            # 边框（中心卡保持圆角矩形；侧卡沿梯形四边描）
+            # 边框：**与裁切共用同一条圆角路径**（一份几何、两处用途）——
+            #   「框和图不一致」从根上不可能再发生，而不是靠两处数值手工对齐。
             # v3.0.46：中卡不再常驻 3px 亮蓝（#60cdff）硬描边——用户「太突兀」。
-            #   改为**悬停**才显形，且降为 1.5px、accent 透明度 35%（alpha 90）的
-            #   淡细边；平时中卡不描边（靠尺寸 + 无暗化当焦点），侧卡仍是中性 1px
-            #   细边（保持暗斜板的轮廓）。
+            #   改为**悬停**才显形，且降为 1.5px、accent 透明度 35%（alpha 90）的淡细边。
             # v3.0.55：删掉「翻转动画进行中中卡也显形」——`_timer` 是翻页动画的
             #   16ms 定时器，滚动 / 翻页的 0.34s 里 `isActive()` 恒为真，等于一滚
-            #   中心卡就无条件亮框，与鼠标位置无关（v3.0.46 注释写「悬停或动画
-            #   中」，后者把前者架空）。现规则：**动画期间一律不画**，停下才按
-            #   鼠标真实位置画（位置由 `_tick` 结束时 `_refresh_hover()` 重算）。
+            #   中心卡就无条件亮框，与鼠标位置无关。现规则：**动画期间一律不画**，
+            #   停下才按鼠标真实位置画（位置由 `_tick` 结束时 `_refresh_hover()` 重算）。
+            # v3.0.88：**删掉侧卡那圈 1px 中灰描边**（用户「像线框」）—— 侧卡的层次
+            #   改由已有的暗化渐变 + 倒影表达（经典 Cover Flow 本就无描边）。描边用
+            #   `t.map()` 投到设备空间再描：线宽不被透视缩放，侧卡缩得再小也还是 1.5px。
             hot = (i == self._hover) and not self._timer.isActive()
-            if hot:
+            if rpath_dev is not None and hot:
                 edge = QColor(accent)
                 edge.setAlpha(90)
                 p.setPen(QPen(edge, 1.5))
-            elif ad < 0.5:
-                p.setPen(Qt.NoPen)
-            else:
-                p.setPen(QPen(QColor(90, 90, 90) if dark else QColor(200, 200, 200), 1))
-            p.setBrush(Qt.NoBrush)
-            if hot or ad >= 0.5:
-                if ad < 0.5:
-                    p.drawRoundedRect(quad.boundingRect(), 6, 6)
-                else:
-                    p.drawPolygon(quad)
+                p.setBrush(Qt.NoBrush)
+                p.drawPath(rpath_dev)
 
             # 倒影（v3.0.40：只画中卡与紧邻，远处的倒影会连成一片暗 smear）
             if ad < 1.5:
@@ -1851,9 +2122,11 @@ class CoverFlowView(QWidget):
             #   「标注」风格且更淡；侧卡 9pt 细字、不透明度降到 0.30 随距离衰减。
             # v3.0.42：标题只画中卡与紧邻（ad<1.5，与倒影同界）——密排后 d=±2
             # 的淡标题会与 d=±1 互相叠字，且远端淡字本就是噪音。
-            if ad < 1.5:
+            # v3.0.91：名字与摘要一起画到 ±2（旧版名字只到 ±1、摘要只有中卡），
+            #   渐隐按**水平距离**连续衰减——用户「越靠近边缘文字越淡」
+            if ad < 2.5:
                 p.save()
-                p.setOpacity(1.0 if ad < 0.5 else max(0.30, 0.55 - 0.18 * ad))
+                p.setOpacity(1.0 if ad < 0.5 else max(0.34, 1.0 - 0.34 * ad))
                 f = QFont()
                 # v3.0.44：字号随 k 温和放大（封顶 1.35，避免字比卡涨得还快）
                 fk = min(self._k(), 1.35)
@@ -1861,15 +2134,23 @@ class CoverFlowView(QWidget):
                 f.setBold(False)                     # 极简风：一律不用粗体
                 f.setLetterSpacing(QFont.AbsoluteSpacing, 2.0 if ad < 0.5 else 1.0)
                 p.setFont(f)
-                p.setPen(QColor(242, 242, 242) if dark else QColor(28, 28, 30))
+                p.setPen(QColor(CARD_NAME_COLOR) if dark else QColor(28, 28, 30))
                 name = proj.get("name") or "未命名"
                 tgt = (proj.get("target", {}) or {}).get("name") or ""
                 txt = name if not tgt else "%s · %s" % (name, tgt)
                 brct = quad.boundingRect()
                 # v3.0.42：标题槽位——侧卡钳到相邻间距内（密排后卡距 ~105px，
                 # 旧的 brct+40=280px 会让相邻标题互相叠字）
-                slot = brct.width() + 40 if ad < 0.5 else min(
-                    brct.width() + 40, self._gap() * 0.92)
+                # v3.0.91：侧卡槽宽按**相邻中心距**定（紧邻那张给到 ~190px，
+                #   摘要能整行放下；再往外随中心距收窄，超出即省略号）
+                if ad < 0.5:
+                    slot = brct.width() + 40
+                else:
+                    # v3.0.92：槽宽不得超过**与更近那个邻居**的距离 —— 只按「到
+                    #   内侧邻」定宽时，±1 的槽会伸进 ±2 的槽里，两行摘要互相
+                    #   压住（用户截图里 `0/10.9h` 后面直接接了 `51 帧`）。
+                    d_near = min(self._step_to(ad), self._step_to(ad + 1.0))
+                    slot = min(brct.width() + 96, d_near * 0.96)
                 tr = QRectF(brct.center().x() - slot / 2.0, self._title_y(),
                             slot, TITLE_BAND_H)
                 # v3.0.42：超长目标名（如 GAIA J7948…）单行省略号截断，
@@ -1878,32 +2159,75 @@ class CoverFlowView(QWidget):
                 txt = fm.elidedText(txt, Qt.ElideRight, tr.width() * 0.96)
                 p.drawText(tr, Qt.AlignHCenter | Qt.AlignTop | Qt.TextSingleLine, txt)
                 st = proj.get("stats", {}) or {}
-                if ad < 0.5 and st:
-                    # 统计：全大写 + 1.5px 字距的「标注」小字，比标题淡一档
-                    p.setOpacity(0.48)
+                if st:                         # v3.0.91：侧卡也画摘要
+                    # 统计行：v3.0.88 起与平铺共用同一套颜色令牌 —— 不再额外压
+                    #   不透明度（这档颜色本身就是「三级」），也不再 `.upper()`：
+                    #   原来封面流显示 `0/32.5H`、平铺显示 `0/32.5h`，同一份数据两个
+                    #   大小写。1.5px 字距的「标注」风格保留（那是封面流的特色）。
+                    
                     f2 = QFont()
                     f2.setPointSize(max(8, int(round(8 * min(self._k(), 1.35)))))
                     f2.setBold(False)
                     f2.setLetterSpacing(QFont.AbsoluteSpacing, 1.5)
                     p.setFont(f2)
-                    p.setPen(QColor(160, 160, 165) if dark else QColor(110, 110, 115))
+                    p.setPen(QColor(CARD_META_COLOR) if dark else QColor(110, 110, 115))
                     # v3.0.80：文案走 `_cover_note`（与平铺同一出口）——堆栈过的
                     # 项目多一项「堆栈 x.xh」，没堆栈的保持老样子
+                    # v3.0.91：侧卡摘要不带滤镜后缀（槽窄，去掉「· LP」正好整行
+                    #   放下）；槽宽与名字同一份 `tr`，两行天然对齐
                     sub = _cover_note(
-                        proj, self._stack_hours.get(proj.get("id") or ""), True)
-                    p.drawText(QRectF(brct.left() - 20, tr.bottom() + 2,
-                                      brct.width() + 40, STATS_BAND_H),
-                               Qt.AlignHCenter | Qt.AlignTop, sub.upper())
+                        proj, self._stack_hours.get(proj.get("id") or ""),
+                        ad < 0.5)
+                    # v3.0.92：摘要也要按槽宽省略 —— 侧卡槽比摘要窄时，居中绘制
+                    #   会溢出到邻居（用户截图里 `0/4.96h` 后面直接接了 `961 帧`）。
+                    sub = QFontMetricsF(f2).elidedText(
+                        sub, Qt.ElideRight, tr.width() * 0.96)
+                    p.drawText(QRectF(tr.left(), tr.bottom() + 2,
+                                      tr.width(), STATS_BAND_H),
+                               Qt.AlignHCenter | Qt.AlignTop, sub)
                 p.restore()
+        self._draw_ov_hud(p)      # v3.0.94：遮盖强度浮标（OV_HUD_SEC 后自行消失）
         p.end()
 
-    def _draw_reflection(self, p, pix, quad):
-        """v3.0.36：封面下方倒影（透视版）；v3.0.40 收敛。
+    def _draw_ov_hud(self, p):
+        """右下角的遮盖强度浮标（v3.0.94）。
 
-        倒影四角由卡片梯形直接镜像而来：上缘 = 卡片下缘（随梯形倾斜），每侧向下
-        延伸该侧边高的 35%（v3.0.40：40%→35%，封顶 90→60px）。渐隐由 6 段改
-        **3 段且衰减更快**（0.22-0.035k → 0.20-0.06k）——经典 Cover Flow 的倒影
-        是克制的短影，不是铺满下半屏的暗块。
+        只在刚调过的那几秒显示——没有它，用户滚了半天不知道调到了多少。
+        纯自绘、不新增控件；配色写死深色值（本项目只保留深色主题）。
+        """
+        if time.perf_counter() >= self._ov_hud_until:
+            return
+        txt = "遮盖 %d%%" % int(round(self.overlap_scale() * 100))
+        f = QFont()
+        f.setPointSize(11)
+        fm = QFontMetricsF(f)
+        bw = fm.horizontalAdvance(txt) + 30.0
+        bh = 34.0
+        x = self.width() - bw - 18.0
+        y = self.height() - bh - 16.0
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(0, 0, 0, 180))
+        p.drawRoundedRect(QRectF(x, y, bw, bh), bh / 2.0, bh / 2.0)
+        p.setPen(QColor(240, 240, 245))
+        p.setFont(f)
+        p.drawText(QRectF(x, y, bw, bh), Qt.AlignCenter, txt)
+        p.restore()
+
+    def _draw_reflection(self, p, pix, quad):
+        """封面下方倒影（v3.0.91：**连续渐隐**，不再分段）。
+
+        旧版把倒影切成 3 段、每段一个固定不透明度（0.20/0.14/0.08），段与段之间
+        是硬边界——用户看到的那几条横带（「阶梯感 / 分层 / 色带」）就是它。
+        现在：翻转封面 → 裁出倒影带 → 缩到 1/3 再放大（自然虚化，倒影本就不该
+        和封面一样清楚）→ 用一条 `DestinationIn` 的线性 alpha 渐变整体罩一次
+        （贴着卡片处 `REFLECT_ALPHA`，到倒影末端 0）→ 一次性投影贴出。
+        渐变是连续的，阶梯从原理上不可能再出现。
+
+        倒影四角仍由卡片梯形镜像而来：上缘 = 卡片下缘（随梯形倾斜），每侧向下
+        延伸该侧边高的 35%、封顶 `REFLECT_DRAW`；裁切仍复用
+        `cover_round_path(pix)`（四角对称，上下镜像通用）。
         """
         tl, trc, brc, bl = quad[0], quad[1], quad[2], quad[3]
         e_l = bl.y() - tl.y()          # 左侧边高（屏幕像素）
@@ -1917,34 +2241,51 @@ class CoverFlowView(QWidget):
         top_r = QPointF(brc.x(), brc.y() + 2)
         bot_l = QPointF(bl.x(), bl.y() + 2 + h_l)
         bot_r = QPointF(brc.x(), brc.y() + 2 + h_r)
+        fw, fh = pix.width(), pix.height()
+        band_h = max(1, min(fh, int(round((h_l / e_l) * fh))))
+        ref = self._reflection_bitmap(pix, band_h)
+        if ref is None:
+            return
+        t = QTransform()
+        src = QRectF(0.0, 0.0, float(fw), float(band_h))
+        if not QTransform.quadToQuad(
+                src, QPolygonF([top_l, top_r, bot_r, bot_l]), t):
+            return
+        p.save()
+        p.setTransform(t, False)
+        # 倒影跟着封面圆角（同一条路径 —— 四角对称，上下镜像通用）
+        p.setClipPath(cover_round_path(pix))
+        p.drawPixmap(0, 0, ref)
+        p.restore()
+
+    def _reflection_bitmap(self, pix, band_h):
+        """倒影位图：翻转 + 虚化 + 连续渐隐（按 (封面, 带高) 缓存，不跨帧重算）。"""
+        key = (pix.cacheKey(), int(band_h))
+        ref = self._refl_cache.get(key)
+        if ref is not None:
+            return ref
+        fw = pix.width()
         flip = pix.transformed(QTransform().scale(1, -1))
-        fw, fh = flip.width(), flip.height()
-        fr = h_l / e_l                 # 倒影覆盖翻转图顶部比例（左右差异可忽略）
-        segs = 3
-        for k in range(segs):
-            f0, f1 = k / segs, (k + 1) / segs
-            # 子四边形：左右两条边各自线性插值
-            la = QPointF(top_l.x() + (bot_l.x() - top_l.x()) * f0,
-                         top_l.y() + (bot_l.y() - top_l.y()) * f0)
-            ra = QPointF(top_r.x() + (bot_r.x() - top_r.x()) * f0,
-                         top_r.y() + (bot_r.y() - top_r.y()) * f0)
-            rb = QPointF(top_r.x() + (bot_r.x() - top_r.x()) * f1,
-                         top_r.y() + (bot_r.y() - top_r.y()) * f1)
-            lb = QPointF(top_l.x() + (bot_l.x() - top_l.x()) * f1,
-                         top_l.y() + (bot_l.y() - top_l.y()) * f1)
-            t = QTransform()
-            src = QRectF(0.0, f0 * fr * fh, float(fw), (f1 - f0) * fr * fh)
-            if not QTransform.quadToQuad(src, QPolygonF([la, ra, rb, lb]), t):
-                continue
-            p.save()
-            p.setOpacity(max(0.0, 0.20 - 0.06 * k))
-            p.setTransform(t, False)
-            # v3.0.40 修幽灵长影：只画该段的源条带（旧版 drawPixmap(0,0,flip)
-            # 把**整张翻转图**经变换投出去——变换只保证 src 条带落在段四边形里，
-            # 其余部分被投到段外，3 段叠成 ~140px 的暗色长影，正是用户红圈圈的
-            # 「倒影糊成一片」的根因）
-            p.drawPixmap(QPointF(0.0, f0 * fr * fh), flip, src)
-            p.restore()
+        band = flip.copy(0, 0, fw, int(band_h))
+        fuzz = band.scaled(max(1, int(fw / 3.0)), max(1, int(band.height() / 3.0)),
+                           Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        fuzz = fuzz.scaled(fw, band.height(),
+                           Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        ref = QPixmap(fw, band.height())
+        ref.fill(Qt.transparent)
+        pr = QPainter(ref)
+        pr.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        pr.drawPixmap(0, 0, fuzz)
+        pr.setCompositionMode(QPainter.CompositionMode_DestinationIn)
+        g = QLinearGradient(0.0, 0.0, 0.0, float(ref.height()))
+        g.setColorAt(0.0, QColor(255, 255, 255, int(round(255 * REFLECT_ALPHA))))
+        g.setColorAt(1.0, QColor(255, 255, 255, 0))
+        pr.fillRect(ref.rect(), g)
+        pr.end()
+        if len(self._refl_cache) > 24:
+            self._refl_cache.clear()
+        self._refl_cache[key] = ref
+        return ref
 
     # ---------------- 交互 ---------------- #
     def _tick(self):
@@ -1966,12 +2307,20 @@ class CoverFlowView(QWidget):
         dy = ev.angleDelta().y()
         if dy == 0:
             return
+        # v3.0.94：Ctrl + 滚轮 = 实时调遮盖强度（普通滚轮仍是翻页，一个字不变）
+        if ev.modifiers() & Qt.ControlModifier:
+            self._wheel_overlap(dy)
+            return
         step = 1 if dy < 0 else -1
         # v3.0.56：一次只翻相邻一页 → 用短时长（跟手）
         self.set_current_index(int(round(self._target)) + step,
                                dur=ANIM_DUR_NEAR)
 
     def keyPressEvent(self, ev):
+        # v3.0.94：Ctrl+0 → 遮盖强度恢复默认
+        if ev.key() == Qt.Key_0 and (ev.modifiers() & Qt.ControlModifier):
+            self.set_overlap_scale(None)
+            return
         if ev.key() == Qt.Key_Left:
             self.set_current_index(int(round(self._target)) - 1,
                                    dur=ANIM_DUR_NEAR)
@@ -2066,48 +2415,162 @@ class CoverFlowView(QWidget):
 # 项目库页（工具条 + Cover Flow + 信息条 + 详情视图切换）
 # ===================================================================== #
 class TileItemDelegate(QStyledItemDelegate):
-    """平铺格子的选中高亮（v3.0.87）：整格底板提亮，封面与文字一个字不动。
+    """平铺格子的**全部**外观（v3.0.90 定稿）：卡片表面 + 圆角封面 + 三档文字。
 
-    v3.0.85 那版是「外圈一道强调蓝细边 + 名称/摘要变蓝」，用户否掉（「淡蓝色边框
-    不好看，高亮项目名也不好看，高亮项目摘要文字也不好看」）。三条病根：
-      · 蓝框套在**整格**外面、离封面很远，读起来是「一个选择框」，不是「这张
-        封面被选中」；
-      · 用**颜色**编码选中，把字号 / 明度辛苦建立的层级一把盖掉 —— Apple 的深色
-        界面里文字颜色只表达层级，选中一律靠**表面**表达；
-      · 边框与封面之间留了一圈空底，视觉上裂成两块。
+    这里是平铺卡片样式的唯一出口 —— 卡片底、圆角、封面裁切、三行文字的字号/
+    字重/颜色全在里面；`_apply_tiles_theme` 只管**页面**底色与悬停，不再碰任何形状。
 
-    现方案（用户拍板）：选中项整格底板提亮 10% 白 + 一道 14% 白的极淡高光边，
-    封面、项目名、摘要全部原样。底板画在 `super().paint()` **之前** —— 是「托着」
-    内容，不是「盖着」内容；自绘也不参与 Qt 盒模型，卡片尺寸 / 间距 / 滚动条不动。
+    v3.0.90（方案 A，用户拍板）：**每一格都画卡片底**，选中只是把它提亮一档。
+      v3.0.87~89 只有选中那格画底板 → 选中时「凭空多出一圈亮框」套在封面四周
+      （封面内缩 4px，那圈提亮露在照片外面），用户读作「高亮把封面遮住了」。
+      改成常态有底之后，选中不再生成新的一圈东西，只是同一张卡变亮。
 
-    ⚠️ 仍需摘掉「已选中」标志：Qt 画选中项的图标时会按选中态重绘（一张纯色封面
-    被掺进约六成中灰，(192,96,48) → (148,109,93)），那同样是「盖住封面」。摘掉后
-    原生就按原样画图标；副作用是样式表的 `:selected` 不再命中，故底色与文字色
-    全部由这里给（样式表那边刻意留 transparent、刻意不写 color）。
+    v3.0.88 按用户反馈改三件事（方案经用户拍板）：
+
+    ① **圆角统一成同心**（原来一个格子上有三个值：封面 0、悬停 6、选中底板 10）——
+       封面圆角 `M.TILE_COVER_RADIUS`(3)，卡片圆角 `M.TILE_CARD_RADIUS`(7)
+       = 3 + 内边距 4，严格同心。封面**四个角都圆**（v3.0.89；v3.0.88 那版只圆
+       上方两角）：封面本就四边各内缩 4px 才到卡缘，四角全圆才是「相框里的
+       一张照片」，也和封面流那边（同样四角全圆）同一个口径。
+    ② **去掉文字外的虚线焦点框**：那是 Qt 原生给「当前项 + 视图有焦点」画的
+       `PE_FrameFocusRect`；选中已经由底板提亮表达，再套一道虚线是重复信号。
+    ③ **三行文字建立层级**：原生委托一次只认一个字体，所以文字改由这里自绘 ——
+       项目名 13px/中等/主色，目标名与摘要 11px/常规/次级色。顺带修掉「目标名为空
+       时仍占一行」留下的空档（卡片高度不变，三行一律顶部对齐）。
+
+    ⚠️ 仍要摘掉 `State_Selected`：Qt 画选中项的图标时会按选中态重绘（一张纯色
+    封面被掺进约六成中灰，(192,96,48) → (148,109,93)），那同样是「盖住封面」。
     """
 
-    RADIUS = 10         # 底板圆角：比格子自身的 6 更圆一档，像一张浮起来的卡片
-    EDGE_W = 1.0        # 高光边粗细
+    PAD = M.TILE_PAD                #  4  封面与卡缘的间距（也是封面的同心偏移量）
+    COVER_GAP = 4                   #  4  封面下缘 ↔ 文字首行
+    LINE_GAP = 3                    #  3  行距
+    RADIUS = M.TILE_CARD_RADIUS     #  7  卡片圆角（常态卡片底 / 悬停 / 选中，三处同值）
+    EDGE_W = 1.0                    # 1px 选中底板的高光边
 
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._cache = {}            # 圆角封面缓存（paint 是热路径）
+        self._f_name = QFont()
+        self._f_name.setPixelSize(TILE_NAME_PX)
+        self._f_name.setWeight(QFont.Weight.Medium)
+        self._f_small = QFont()
+        self._f_small.setPixelSize(TILE_SMALL_PX)
+
+    # ---------------- 尺寸 ---------------- #
+    def _icon_size(self):
+        """封面显示尺寸 = 视图的 iconSize（唯一出处，不由本类另立一套）。"""
+        sz = self.parent().iconSize() if self.parent() is not None else QSize()
+        return sz if sz.isValid() else QSize(150, 200)
+
+    def _text_block_h(self):
+        return int(round(QFontMetricsF(self._f_name).height()
+                         + QFontMetricsF(self._f_small).height() * 2
+                         + self.LINE_GAP * 2))
+
+    def sizeHint(self, option, index):
+        """卡片尺寸由这里定 —— 不再依赖原生按字体度量算出来的高度。"""
+        iw, ih = self._icon_size().toTuple()
+        return QSize(iw + self.PAD * 2,
+                     ih + self.PAD * 2 + self.COVER_GAP + self._text_block_h())
+
+    # ---------------- 绘制 ---------------- #
     def initStyleOption(self, option, index):
-        """摘掉「已选中」标志 + 文字色写死常态色（选中不再变蓝，见类注释）。"""
+        """摘掉两个状态标志 + 清掉原生要画的图标与文字（这两样改由本类画）。"""
         super().initStyleOption(option, index)
-        option.state &= ~QStyle.State_Selected
-        txt = QColor(TILE_TEXT)
-        option.palette.setColor(QPalette.Text, txt)
-        option.palette.setColor(QPalette.HighlightedText, txt)
+        option.state &= ~(QStyle.State_Selected | QStyle.State_HasFocus)
+        option.icon = QIcon()
+        option.text = ""
+
+    def _rounded_cover(self, icon, w, h):
+        """封面裁成四角圆角，结果按图标缓存（paint 是热路径）。"""
+        key = (icon.cacheKey(), w, h)
+        got = self._cache.get(key)
+        if got is not None:
+            return got
+        src = icon.pixmap(QSize(w, h))
+        if src.isNull():
+            src = QPixmap(w, h)
+            src.fill(QColor(40, 40, 40))
+        elif src.size() != QSize(w, h):
+            src = src.scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+        out = QPixmap(w, h)
+        out.fill(Qt.transparent)
+        r = M.TILE_COVER_RADIUS
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(0, 0, w, h), r, r)     # 四角全圆（与封面流同口径）
+        pt = QPainter(out)
+        pt.setRenderHint(QPainter.Antialiasing, True)
+        pt.setClipPath(path)
+        pt.drawPixmap(0, 0, src)
+        pt.end()
+        if len(self._cache) > 256:      # 换一批项目后键本就会变，别让字典无限长
+            self._cache.clear()
+        self._cache[key] = out
+        return out
 
     def paint(self, painter, option, index):
-        if option.state & QStyle.State_Selected:
-            painter.save()
-            painter.setRenderHint(QPainter.Antialiasing, True)
-            # 半个像素的内缩：1px 笔迹正好压在格子边缘内侧，不外溢也不糊
-            r = QRectF(option.rect).adjusted(0.5, 0.5, -0.5, -0.5)
+        rect = option.rect
+        sel = bool(option.state & QStyle.State_Selected)
+
+        # ① 卡片表面：**每一格都画**（v3.0.90 方案 A），画在原生内容**之下** ——
+        #    是「托着」内容，不是「盖着」内容。
+        #    旧版只在选中时才画这一层，于是选中看着像「凭空多出一圈亮框」套在封面
+        #    四周（封面内缩 4px，那圈提亮就露在照片外面）。现在常态就有底、选中只
+        #    提亮一档：选中 = 同一张卡变亮，不生成新的一圈东西。
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        r = QRectF(rect).adjusted(0.5, 0.5, -0.5, -0.5)   # 1px 笔迹压在格子边缘内侧
+        if sel:
             painter.setPen(QPen(QColor(TILE_SEL_EDGE), self.EDGE_W))
             painter.setBrush(QColor(TILE_SEL_FILL))
-            painter.drawRoundedRect(r, self.RADIUS, self.RADIUS)
-            painter.restore()
-        super().paint(painter, option, index)      # 原生：封面 + 三行文字
+        else:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(QColor(TILE_CARD_FILL))
+        painter.drawRoundedRect(r, self.RADIUS, self.RADIUS)
+        painter.restore()
+
+        # ② 原生：只剩「格子面板」（悬停底色由样式表给；图标与文字已在
+        #    initStyleOption 里清空，原生不会再画）
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        super().paint(painter, opt, index)
+
+        iw, ih = self._icon_size().toTuple()
+        x = rect.left() + self.PAD
+        y = rect.top() + self.PAD
+
+        # ③ 封面（四角同心圆角）
+        ic = index.data(Qt.DecorationRole)
+        if isinstance(ic, QIcon):
+            painter.drawPixmap(QPointF(x, y), self._rounded_cover(ic, iw, ih))
+
+        # ④ 三行文字：项目名 / 目标名（可无）/ 摘要。空行直接跳过，不再留空档。
+        raw = index.data(Qt.DisplayRole) or ""
+        parts = [s.strip() for s in str(raw).split("\n")]
+        while len(parts) < 3:
+            parts.append("")
+        lines = ((parts[0], self._f_name, CARD_NAME_COLOR),
+                 (parts[1], self._f_small, CARD_SUB_COLOR),
+                 (parts[2], self._f_small, CARD_META_COLOR))
+        fms = {}
+        ty = y + ih + self.COVER_GAP
+        painter.save()
+        for txt, font, color in lines:
+            if not txt:
+                continue
+            fm = fms.get(font.pixelSize())
+            if fm is None:
+                fm = QFontMetricsF(font)
+                fms[font.pixelSize()] = fm
+            h = int(round(fm.height()))
+            painter.setFont(font)
+            painter.setPen(QColor(color))
+            painter.drawText(QRectF(x, ty, iw, h),
+                             Qt.AlignHCenter | Qt.AlignTop,
+                             fm.elidedText(txt, Qt.ElideRight, iw))
+            ty += h + self.LINE_GAP
+        painter.restore()
 
 
 class ProjectLibraryPage(QWidget):
@@ -2203,7 +2666,7 @@ class ProjectLibraryPage(QWidget):
         self.tiles.setResizeMode(QListWidget.Adjust)
         self.tiles.setSpacing(M.CARD_GAP)   # 16：平铺项之间 = 卡片间距，同级
         self.tiles.setMovement(QListWidget.Static)
-        self.tiles.setIconSize(QSize(150, 200))
+        self.tiles.setIconSize(QSize(M.TILE_COVER_W, M.TILE_COVER_H))
         self.tiles.itemActivated.connect(self._on_tile_activated)
         # v3.0.52：平铺选中 → 同步给封面流。旧版只有双击（itemActivated）才带索引，
         # 单击选中根本没同步，于是「删除」删的是封面流当前项，不是点中的那个。
@@ -2978,17 +3441,22 @@ class ProjectLibraryPage(QWidget):
         """
         bg = "#2b2b2b"
         hover = "rgba(255,255,255,0.07)"
-        # v3.0.87：选中态由 `TileItemDelegate` 自绘「整格底板提亮」——底板画在原生
-        # 内容**之下**，所以这里必须把格子底色放空，否则样式表底色会盖掉那块底板。
+        # v3.0.90：卡片底（常态那一块）与选中提亮都由 `TileItemDelegate` 自绘 ——
+        # 它们画在原生内容**之下**，所以这里必须把格子底色放空，否则样式表底色会
+        # 盖掉那两块底。
         # ⚠️ **刻意不写 color**：文字色由自绘器的调色板给（常态 TILE_TEXT，选中不变）。
         # ⚠️ 悬停那条一字未动（用户 v3.0.85 口径）。悬停 + 选中并存时 = 7% 白叠在
         # 10% 白的底板上，仍读得清「这格被选中、鼠标正停在上面」。
+        # v3.0.88：圆角统一成一个值（`M.TILE_CARD_RADIUS`）—— 悬停底色与
+        # `TileItemDelegate` 自绘的选中底板必须同半径，否则又回到「圆角混用」。
+        # ⚠️ 撤掉 `padding`：内边距现在由委托的 `sizeHint` 自己算（`M.TILE_PAD`），
+        #    样式表再留一份会与自绘位置打架。
         self.tiles.setStyleSheet(
-            "#tileList{background-color:%s;border:none;border-radius:6px;}"
-            "#tileList::item{background-color:transparent;border-radius:6px;padding:4px;}"
+            "#tileList{background-color:%s;border:none;border-radius:%dpx;}"
+            "#tileList::item{background-color:transparent;border-radius:%dpx;}"
             "#tileList::item:hover{background-color:%s;}"
             "#tileList::item:selected{background-color:transparent;}"
-            % (bg, hover))
+            % (bg, M.TILE_CARD_RADIUS, M.TILE_CARD_RADIUS, hover))
 
 
 # ===================================================================== #
