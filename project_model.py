@@ -1125,6 +1125,17 @@ def default_project(name="新建项目"):
         # v3.0.65：天区分组门槛（偏移超过「视场 × 该百分比」就算换片）。
         # 默认 50 = 半个视场；每项目可调（详情页帧组卡有入口）。
         "pointing_tol_pct": DEFAULT_POINTING_TOL_PCT,
+        # v3.1.3：**上次扫描留下的原始素材清单**（筛掉成品/中间文件之后的帧路径
+        # 集合，排序后存）。用途 = 下次点「扫描」时比对素材有没有增减：
+        #   · 一样 → 分组不动（除非用户改过门槛值）；
+        #   · 增加 / 减少 → 按三级规则完整重跑一遍。
+        # ⚠️ 它必须记**扫描那一刻**的清单，不能拿 `sessions` 反推——用户按过
+        # 「重新分组」后 `sessions` 已是三级分组结果，反推出来的清单会失真。
+        "scan_manifest": [],
+        # v3.1.4：上次扫描/重新分组时**实际生效**的门槛值（用来判断用户有没有改过
+        # 门槛框）。与 `pointing_tol_pct` 分开：后者是「当前在用值」，
+        # 这个是「上次算分组时用的值」，两者不等 = 用户改过 → 需要重算第三层。
+        "group_tol_pct": 0.0,
         "cover": "",              # 封面图路径（空=用默认星空占位）
         # v3.0.49：封面缩略图**落盘**。`cover` 是**源图**（用户选的那张大图），
         # `cover_file` 才是界面显示用的小缩略图——二者不要混用。
@@ -1945,6 +1956,88 @@ def pointing_tol_of(proj):
                                  if isinstance(proj, dict) else None)
     r = pct / 100.0
     return r, r
+
+
+# --------------------------------------------------------------------------- #
+# 素材增减比对 / 门槛改动判断（v3.1.3）——「扫描」与「重新分组」两个按钮的判据
+# --------------------------------------------------------------------------- #
+def scan_manifest(sessions):
+    """从扫描结果里取「原始素材清单」→ 排序后的帧路径列表。
+
+    ⚠️ 用户口径（2026-10-09）：**要按完整路径严格比对每一帧**，
+    不能只比数量（A 删 5 帧 B 加 5 帧，数量一样但其实换了素材），
+    也不能只比文件名（不同子文件夹里的同名文件是两帧）。
+
+    入参是 `scan_frames()` 的产物（已经筛掉了成品与孤立尺寸中间文件），
+    所以这里存下来的清单天然就是「筛完之后」的。
+    """
+    out = set()
+    for s in (sessions or []):
+        if not isinstance(s, dict):
+            continue
+        for f in (s.get("frames") or []):
+            p = (f or {}).get("path") if isinstance(f, dict) else f
+            if p:
+                out.add(_frame_key(p))
+    return sorted(out)
+
+
+def compare_manifest(old, new):
+    """比对新旧素材清单 → `(delta, added, removed)`（v3.1.3）。
+
+    `delta` = `"same"` / `"add"` / `"del"` / `"mix"`（同时有增有减）；
+    `added` / `removed` 是**路径键列表**，供界面报「增减了多少帧」。
+    用 `_frame_key`（normcase + abspath）比对，大小写与分隔符差异不算变化。
+    """
+    o = set(old or [])
+    n = set(new or [])
+    added = sorted(n - o)
+    removed = sorted(o - n)
+    if not added and not removed:
+        return "same", [], []
+    if added and removed:
+        return "mix", added, removed
+    return ("add", added, []) if added else ("del", [], removed)
+
+
+def manifest_delta(sessions_old, sessions_new, old_manifest=None):
+    """便捷出口：拿「上次清单」和「新扫描结果」比一下（v3.1.3）。
+
+    `old_manifest` 为 None / 空 → 视为**首次扫描**（返回 `("first", 全部, [])`）。
+    """
+    old = list(old_manifest or [])
+    new = scan_manifest(sessions_new)
+    if not old:
+        return "first", new, []
+    return compare_manifest(old, new)
+
+
+def group_tol_pct_of(proj):
+    """取「上次算分组时实际用的门槛值」→ float（v3.1.4）。
+
+    没记过（老项目 / 首次）→ 回 `pointing_tol_pct`，再兜默认值 —— 这样首次
+    不会误判成「用户改过门槛」。
+    """
+    if not isinstance(proj, dict):
+        return DEFAULT_POINTING_TOL_PCT
+    raw = proj.get("group_tol_pct")
+    if raw in (None, "", 0, 0.0):
+        return normalize_pointing_tol(proj.get("pointing_tol_pct"))
+    return normalize_pointing_tol(raw)
+
+
+def tol_changed(proj, cur_pct):
+    """当前门槛框的值与「上次算分组用的值」不同 → True（v3.1.4）。
+
+    用户口径（2026-10-09）：只有这个数值**有改动**才会有新的划分方式。
+    容差 1e-6，避免 `50` 与 `50.0` 这种表示差异被当成改动。
+    """
+    try:
+        a = normalize_pointing_tol(cur_pct)
+        b = group_tol_pct_of(proj)
+        return abs(a - b) > 1e-6
+    except Exception:
+        return False
 
 
 def _fov_from_cards(cards, w=0, h=0):

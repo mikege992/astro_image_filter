@@ -880,7 +880,7 @@ import catalog as cat       # v3.0.50：天体分类自动判断（星表反查�
 # 注：catalog 也曾随「概览卡」一起下线（v3.0.30），v3.0.50 因信息行要自动判断
 # 天体分类重新引入——只用于 lookup_object 反查类型，不重建任何界面。
 
-__version__ = "3.1.2"
+__version__ = "3.1.3"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -4716,30 +4716,59 @@ class ProjectDetailView(QWidget):
             pass
 
     def _on_scan_done(self, sessions):
-        """扫描完成（v3.1.2：每次都是从素材文件夹**重新读盘**的结果）。
+        """扫描完成 —— 按「素材有没有增减」分三种情况处理（v3.1.3 重写）。
 
-        用户口径（第 2 条 + 第 5 条）：
-          · 点扫描一律**从素材文件夹重新读 FITS 头**，不看项目里原来的分组
-            —— 所以这里直接拿 worker 返回的新 sessions 覆盖旧 `proj["sessions"]`，
-            不再参考旧数据（`_ScanWorker` 走 `pm.scan_frames`，每次现读头卡）；
-          · 门槛不用旧值：如果**有新素材进来**（帧清单变了）或**新建项目首次扫描**，
-            先按 C1 断崖法自适应算一个建议值，**填进门槛框**，让用户知道现在是按
-            哪个标准分的；没有新素材时重新扫描不触发重新分组（保留框里的值）。
+        用户口径（2026-10-09）：
+          · 扫描一律**从素材文件夹重新读 FITS 头**（`_ScanWorker` → `pm.scan_frames`），
+            不看项目里原来的分组；
+          · 拿新扫描的**原始素材清单**（筛掉成品 / 孤立尺寸中间文件之后的帧路径集合）
+            与「上次扫描留下的清单」比对，**按完整路径严格比每一帧**（不能只比数量，
+            也不能只比文件名）；
+          · **没变化** → 分组**一律不动**；只有当门槛框的数值**被改过**时，
+            才只重算第三层（位移），变了才变；提示「已重新扫描，无增减，分组不变」；
+          · **增加 / 减少** → 按三级规则**完整重跑一遍**，位移门槛取**门槛框里的值**，
+            并告诉用户增减了多少帧。
         """
         self._scan_end()
-        old_frames = self._frame_paths_of(self.proj)
-        self._fill_sessions(sessions)
+        if self.proj is None:
+            self._fill_sessions(sessions)
+            return
+
+        # 上次扫描留下的清单（老项目没有这个字段 → 视为首次扫描）
+        old_manifest = self.proj.get("scan_manifest") or []
+        new_manifest = pm.scan_manifest(sessions)
+        delta, added, removed = pm.manifest_delta(None, sessions, old_manifest)
         total = sum(s.get("count", 0) for s in sessions)
-        new_frames = self._frame_paths_of({"sessions": sessions})
+        cur_pct = self._tol_pct()
+        tol_moved = pm.tol_changed(self.proj, cur_pct)
 
-        # 判断「有没有新素材」：帧清单（路径集合）变了就算有
-        has_new = (new_frames != old_frames)
-        do_adaptive = bool(self._auto_tol) or has_new
-        self._auto_tol = False
+        # 「素材有增减」= 清单多了 / 少了帧（含同时有增有减）
+        has_change = delta in ("add", "del", "mix")
+        is_first = (delta == "first")
 
-        # ★ 自适应门槛（C1 断崖法）：算出来**填进门槛框**，并回报依据
+        # ① 素材没变化，且门槛也没改 → 分组一动不动，直接收工
+        if not has_change and not is_first and not tol_moved:
+            self._fill_sessions(self.proj.get("sessions") or [])
+            self.proj["scan_manifest"] = new_manifest
+            self._info("已重新扫描", "无增减，分组不变", 3000)
+            self._refresh_stat()
+            self._refresh_inherit_hint()
+            return
+
+        # ② 素材没变化，但用户改过门槛 → **只重算第三层（位移）**
+        if not has_change and not is_first and tol_moved:
+            self._fill_sessions(self.proj.get("sessions") or [])
+            self.proj["scan_manifest"] = new_manifest
+            self._resplit_by_tol(cur_pct, why="扫描：素材无增减，门槛值有改动")
+            self._refresh_stat()
+            self._refresh_inherit_hint()
+            return
+
+        # ③ 素材有增减（或首次扫描）→ 按三级规则完整重跑
+        #    · 首次扫描：先按 C1 断崖法自适应给个门槛建议，**填入门槛框**
+        #    · 有增减：门槛取**门槛框里的值**
         sug = None
-        if do_adaptive and self.proj is not None:
+        if is_first or self._auto_tol:
             all_f = [f for s in sessions for f in (s.get("frames") or [])
                      if isinstance(f, dict) and f.get("path")]
             try:
@@ -4751,31 +4780,108 @@ class ProjectDetailView(QWidget):
                     self.tol_edit.setText("%g" % sug)
                 except Exception:
                     pass
+        self._auto_tol = False
+        use_pct = sug if sug is not None else cur_pct
 
-        try:
-            txt = ("扫描完成",
-                   "识别 %d 个分组、共 %d 帧原始帧" % (len(sessions), total))
+        self._fill_sessions(sessions)
+        self.proj["sessions"] = sessions
+        self.proj["scan_manifest"] = new_manifest
+        self.proj["pointing_tol_pct"] = use_pct
+        self.proj["group_tol_pct"] = use_pct
+        # v3.0.57：新建项目首次扫描后按帧组自动定「使用暗平」（一次性）
+        if self._auto_calib:
+            self._auto_calib = False
+            self._apply_auto_flat_dark()
+        self._refresh_stat()
+        self._refresh_inherit_hint()
+
+        # 提示文案：说清楚是首次 / 增加了多少 / 减少了多少
+        if is_first:
+            msg = "识别 %d 个分组、共 %d 帧原始帧" % (len(sessions), total)
             if sug is not None:
-                txt = ("扫描完成",
-                       "识别 %d 个分组、共 %d 帧原始帧。位移门槛已按素材自动建议为 "
-                       "视场 %g%%" % (len(sessions), total, sug))
-            InfoBar.success(txt[0], txt[1], duration=3500 if sug else 2500,
+                msg += "。位移门槛已按素材自动建议为视场 %g%%" % sug
+        else:
+            bits = []
+            if added:
+                bits.append("增加 %d 帧" % len(added))
+            if removed:
+                bits.append("减少 %d 帧" % len(removed))
+            msg = ("素材%s（现共 %d 帧、%d 个分组）→ 已按"
+                   "「尺寸 → 滤镜 → 位移」重新分组，门槛取门槛框里的 %g%%"
+                   % ("，".join(bits) or "有变化", total, len(sessions), use_pct))
+        self._success("扫描完成", msg, 4200 if sug is not None else 3500)
+
+        # v3.0.61 / v3.1.2：扫完检查「按三级规则会分成几组」——有就弹窗问是否重组
+        QTimer.singleShot(300, self._check_pointing_split)
+
+    def _resplit_by_tol(self, pct, why=""):
+        """★ 只按新门槛**重算第三层（位移）** → 分组变了才落盘（v3.1.3）。
+
+        为什么只重算第三层：尺寸 / 滤镜这两层跟门槛值无关，重算结果必然一样；
+        门槛只影响「同一 (尺寸, 滤镜) 桶内怎么按坐标聚簇」。效果上等价于重算
+        三级分组，但省掉大量重复读数。
+
+        返回 True 表示分组**真的变了**并已落盘。
+        """
+        sessions = (self.proj or {}).get("sessions") or []
+        if not sessions:
+            return False
+        try:
+            new = pm.split_sessions_by_pointing(sessions, tol_pct=pct)
+        except Exception:
+            return False
+        changed = self._groups_differ(sessions, new)
+        # 无论变没变，都把「本次用的门槛」记下来（下次判断「改没改」以它为准）
+        self.proj["group_tol_pct"] = pct
+        self.proj["pointing_tol_pct"] = pct
+        if not changed:
+            self._info("分组不变",
+                       "%s：按视场 %g%% 重算，分组结果没有变化" % (why or "门槛", pct),
+                       3000)
+            return False
+        self.proj["sessions"] = new
+        self._fill_sessions(new)
+        self._refresh_stat()
+        self._refresh_inherit_hint()
+        self._success("已重新分组（尺寸 → 滤镜 → 位移）",
+                      "%d 个帧组 → %d 组（位移门槛：视场 %g%%)"
+                      % (len(sessions), len(new), pct), 4000)
+        return True
+
+    @staticmethod
+    def _groups_differ(a, b):
+        """两组 sessions 的**分组结果**是否不同（只比「哪些帧在哪一组」）。"""
+        def sig(sess):
+            out = []
+            for s in (sess or []):
+                if not isinstance(s, dict):
+                    continue
+                fr = s.get("frames") or []
+                keys = sorted(pm._frame_key((f or {}).get("path")
+                                            if isinstance(f, dict) else f)
+                              for f in fr)
+                out.append(tuple(k for k in keys if k))
+            out.sort()
+            return out
+        try:
+            return sig(a) != sig(b)
+        except Exception:
+            return True
+
+    def _info(self, title, content, ms=2500):
+        """弹一条 InfoBar 提示（统一出口，失败静默）。"""
+        try:
+            InfoBar.info(title, content, duration=ms,
+                         position=InfoBarPosition.TOP, parent=self)
+        except Exception:
+            pass
+
+    def _success(self, title, content, ms=3000):
+        try:
+            InfoBar.success(title, content, duration=ms,
                             position=InfoBarPosition.TOP, parent=self)
         except Exception:
             pass
-        if self.proj is not None:
-            # v3.1.2：新结果**直接覆盖**旧分组（用户第 2 条：不考虑已分好的数据）
-            self.proj["sessions"] = sessions
-            if sug is not None:
-                self.proj["pointing_tol_pct"] = sug
-            # v3.0.57：新建项目首次扫描后按帧组自动定「使用暗平」（一次性）
-            if self._auto_calib:
-                self._auto_calib = False
-                self._apply_auto_flat_dark()
-            self._refresh_stat()
-            self._refresh_inherit_hint()
-        # v3.0.61 / v3.1.2：扫完检查「按三级规则会分成几组」——有就弹窗问是否重组
-        QTimer.singleShot(300, self._check_pointing_split)
 
     def _frame_paths_of(self, proj):
         """取项目里所有帧的路径集合（用于判断「有没有新素材」）。"""
@@ -4837,52 +4943,34 @@ class ProjectDetailView(QWidget):
             return pm.DEFAULT_POINTING_TOL_PCT
 
     def _resplit_pointing(self):
-        """按当前门槛重新检测并分组（v3.0.65，**不重新读盘**）。
+        """「重新分组」按钮 —— **只做门槛改动判断**（v3.1.3 重写）。
 
-        用户口径：门槛是每项目可调的参数，改完要能立刻看到新的分组结果。
-        这里直接用项目里已有的帧（frames[].path），只重算坐标聚簇，不重新读 FITS 头。
+        用户口径（2026-10-09）：
+          · 比门槛框里的数值**有没有改过**（与「上次算分组时用的值」比）；
+          · **改过** → 重算第三层（位移）分组，**变了才变**；
+          · **没改** → 什么都不做，提示「门槛未改动，分组不变」。
+
+        不重新读盘（素材增减该走「扫描」这条路）。
         """
         if self.proj is None:
             return
-        pct = self._tol_pct()
-        try:
-            self.tol_edit.setText("%g" % pct)
-        except Exception:
-            pass
-        self.proj["pointing_tol_pct"] = pct
         sessions = self.proj.get("sessions") or []
         if not sessions:
-            try:
-                InfoBar.info("还没扫描", "请先点「扫描」读取帧组",
-                             duration=2000, position=InfoBarPosition.TOP,
-                             parent=self)
-            except Exception:
-                pass
+            self._info("还没扫描", "请先点「扫描」读取帧组", 2000)
             return
-        new = pm.split_sessions_by_pointing(sessions, tol_pct=pct)
-        if len(new) == len(sessions):
-            try:
-                InfoBar.info("无需分组",
-                             "按「尺寸 → 滤镜 → 位移」三级规则，"
-                             "所有帧都算同一组（位移门槛：视场 %g%%）" % pct,
-                             duration=2500,
-                             position=InfoBarPosition.TOP, parent=self)
-            except Exception:
-                pass
-            self._fill_sessions(sessions)
-            return
-        self.proj["sessions"] = new
-        self._fill_sessions(new)
-        self._refresh_stat()
-        self._refresh_inherit_hint()
+        cur_pct = self._tol_pct()
+        # 把框里的写法规格化（'50' → '50'，'50.0' → '50'），避免光标位置歧义
         try:
-            InfoBar.success(
-                "已重新分组（尺寸 → 滤镜 → 位移）",
-                "%d 个帧组 → %d 组（位移门槛：视场 %g%%）。一键执行会为每组各出一张成品。"
-                % (len(sessions), len(new), pct),
-                duration=4000, position=InfoBarPosition.TOP, parent=self)
+            self.tol_edit.setText("%g" % cur_pct)
         except Exception:
             pass
+        if not pm.tol_changed(self.proj, cur_pct):
+            self._info("门槛未改动",
+                       "门槛框还是上次算分组用的视场 %g%%，分组保持不变" % cur_pct,
+                       3000)
+            return
+        self._resplit_by_tol(cur_pct, why="门槛已从视场 %g%% 改为 %g%%"
+                             % (pm.group_tol_pct_of(self.proj), cur_pct))
 
     def _check_pointing_split(self):
         """扫描结束后检查「按三级规则会分成几组」—— 不止 1 组就弹窗提醒（v3.1.2）。
@@ -4957,29 +5045,25 @@ class ProjectDetailView(QWidget):
         if self.proj is None:
             return
         sessions = self.proj.get("sessions") or []
-        new = pm.split_sessions_by_pointing(sessions, tol_pct=self._tol_pct())
-        if len(new) == len(sessions):
-            try:
-                InfoBar.info("无需重组",
-                             "按「尺寸 → 滤镜 → 位移」三级规则，所有帧都算同一组",
-                             duration=2000, position=InfoBarPosition.TOP,
-                             parent=self)
-            except Exception:
-                pass
+        pct = self._tol_pct()
+        new = pm.split_sessions_by_pointing(sessions, tol_pct=pct)
+        # v3.1.3：重组完把「本次用的门槛」记下来 —— 下次「重新分组」按钮据此判断
+        # 用户有没有再改过门槛框。
+        self.proj["group_tol_pct"] = pct
+        self.proj["pointing_tol_pct"] = pct
+        if not self._groups_differ(sessions, new):
+            self._info("无需重组",
+                       "按「尺寸 → 滤镜 → 位移」三级规则，分组结果没有变化", 2500)
             return
         self.proj["sessions"] = new
         self._fill_sessions(new)
         self._refresh_stat()
         self._refresh_inherit_hint()
-        try:
-            InfoBar.success(
-                "已按三级口径重组",
-                "%d 个帧组 → %d 组（尺寸 → 滤镜 → 位移；硬盘上的原始素材没有动）。\n"
-                "一键执行会为每组各出一张成品。"
-                % (len(sessions), len(new)),
-                duration=5000, position=InfoBarPosition.TOP, parent=self)
-        except Exception:
-            pass
+        self._success(
+            "已按三级口径重组",
+            "%d 个帧组 → %d 组（尺寸 → 滤镜 → 位移；硬盘上的原始素材没有动）。\n"
+            "一键执行会为每组各出一张成品。"
+            % (len(sessions), len(new)), 5000)
 
     def _split_on_disk(self, session):
         """方案②：在硬盘上把该分组的帧按指向分到 pointing_1 / pointing_2 子文件夹。
