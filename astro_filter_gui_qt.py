@@ -20,6 +20,8 @@ AstroImageFilter GUI（Qt / WinUI-Fluent 版）—— 天文摄影照片识别�
 
 界面修订记录
 ------------
+v3.0.98 2026-10-08  同步版本标识（本文件无逻辑改动）：统一「段内交集门限」默认值为 0.80，
+                    改动在 stack_page_qt.py 与 astro_stack.py（引擎 v1.23.0）。本文件导航、切页与主题一字未改。
 v3.0.97 2026-10-08  按用户要求彻底修「启动先白一下、要最小化再还原才变深色」：① 造窗口**之前**
                     先 setTheme(DARK)（控件库出厂是浅色，晚了会先按浅色画一轮）；② 造好窗口立刻
                     关掉 Win11 mica（开着时窗口自己不涂底色、整块交给系统画，Win7/10/11 从此一条路）；
@@ -589,7 +591,7 @@ from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
 import applog               # v3.0.70：全项目唯一的日志出口（本文件只做薄调用）
 
-__version__ = "3.0.97"
+__version__ = "3.0.98"
 
 # ---------------------------------------------------------------- #
 # 配置持久化（与 Tkinter 版同名同位置同结构，直接复用已有 config.json）

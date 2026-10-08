@@ -5,6 +5,11 @@
 
 修订记录
 --------
+v3.0.98 (2026-10-08)  统一「段内交集门限」默认值：界面控件 0.5 -> 0.8，配合项目默认 /
+                      引擎 DEFAULTS（1.23.0）/ CLI 四处一致，预设项补进 0.8；顺带修掉
+                      apply_config() 的一处静默失效 —— 该项目值原样套进 EditableComboBox
+                      时，"0.80" 与预设 "0.8" 精确匹配不上会静默回落到 0，改为按数值
+                      规格化后再填。判定逻辑未动。
 v3.0.89 (2026-10-06)  同步版本标识（本页无逻辑改动）：项目库与封面流的封面圆角收小并改为四角全圆，改动在 project_lib_qt.py / ui_metrics.py。
 v3.0.88 (2026-10-06)  同步版本标识（本页无逻辑改动）：项目库平铺卡片圆角与文字层级重做，改动在 project_lib_qt.py / ui_metrics.py。
 v3.0.86 (2026-10-06)  堆栈参数新增「Kappa 低侧 / Kappa 高侧」两格（留空＝同 Kappa，
@@ -378,7 +383,7 @@ try:
 except Exception:
     af = None
 
-__version__ = "3.0.97"
+__version__ = "3.0.98"
 
 EXTS = tuple(getattr(af, "SUPPORTED_EXTS", (
     ".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng", ".orf",
@@ -1219,8 +1224,10 @@ class StackPageQt(QWidget):
 
         # v3.0.5：原「段号 + 段内交集门限 + ×原图」一行控件总宽超出左栏，拆为两行
         self.segminf_box = EditableComboBox()
-        self.segminf_box.addItems(["0", "0.35", "0.5", "0.7", "0.9"])
-        self.segminf_box.setCurrentText("0.5")
+        # v3.0.98：默认值 0.5 -> 0.80，与项目默认 / 引擎 DEFAULTS / CLI 统一；
+        # 预设里补进 0.8（原先没有，用户改过再切回来对不上默认值）
+        self.segminf_box.addItems(["0", "0.35", "0.5", "0.7", "0.8", "0.9"])
+        self.segminf_box.setCurrentText("0.8")
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(CTRL_GAP)
@@ -2515,8 +2522,16 @@ class StackPageQt(QWidget):
             v = d.get("seg_min_frac")
             if isinstance(v, str) and v.strip():
                 try:
-                    if 0.0 <= float(v) <= 0.95:
-                        self.segminf_box.setCurrentText(v.strip())
+                    # v3.0.98：EditableComboBox 是**字符串精确匹配**，项目里存的 "0.80"
+                    # 与预设项 "0.8" 对不上会静默回落到第 0 项（=0），用户看到的默认值
+                    # 一直是错的。这里改成「先按数值规格化为 %g 再填」，兼容 0.8 / 0.80 /
+                    # 0.800 等历史写法；规格化后仍不在预设里才追加进去（保留自定义值）。
+                    fv = float(v)
+                    if 0.0 <= fv <= 0.95:
+                        s = "%g" % fv
+                        if self.segminf_box.findText(s) < 0:
+                            self.segminf_box.addItem(s)
+                        self.segminf_box.setCurrentText(s)
                 except ValueError:
                     pass
             v = d.get("canvas")
