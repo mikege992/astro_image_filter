@@ -15,6 +15,14 @@
     queue.sig_log(pid, line)
     queue.sig_project_done(pid, ok, msg)
 
+v3.0.99：**`sig_project_done` 载荷补「耗时」，给完成提示用**。
+背景：多个项目排队时，界面上只有左下角卡片一个「完成」状态位，每完成一个就被
+下一个覆盖 —— 前几个的完成用户根本看不到。修法是每个项目完成弹一条 InfoBar
+（多通道，天然逐条排队），而提示里要报「耗时」，故在本队列记入队 / 开跑两个时刻。
+新增 `_t_enqueue` / `_t_start` 两个 dict（按 pid）；`_finish()` 算出秒数并入载荷 ——
+**信号签名由 `(pid, ok, msg)` 改为 `(pid, ok, msg, extra)`**，`extra` 是 dict
+（当前只有 `secs`）。旧槽只收三个参数会直接报错，故调用方两个槽一并同步改。
+
 v3.0.72：**新增 `sig_group` 信号，把「第几片天区 / 共几片 / 本片多少帧」送到进度卡片**
 （用户反馈：跑的 IC 4996 分成两个小任务，卡片上只显示项目名，看不出在跑哪一片）。
 `_ProjectWorker` 在按坐标分组的循环里、每片开跑前发一发，队列原样转发给卡片。
@@ -789,19 +797,26 @@ class ProjectPipelineQueue(QObject):
     sig_stage = Signal(str, str, int, int)              # pid, stage, i, total
     sig_log = Signal(str, str)                          # pid, line
     sig_group = Signal(str, object)                     # pid, {"seq","total","frames"}
-    sig_project_done = Signal(str, bool, str)           # pid, ok, msg
+    # v3.0.99：末位加 extra（dict，当前含 secs=本次耗时秒）；完成提示要用
+    sig_project_done = Signal(str, bool, str, object)   # pid, ok, msg, extra
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self._pending = []        # proj 快照（排队中）
         self._current = None      # proj 快照（运行中）
         self._worker = None
+        # v3.0.99：完成提示要报「耗时」——记入队与开跑两个时刻（按 pid）
+        self._t_enqueue = {}
+        self._t_start = {}
 
     # ------------------------------------------------------------------ #
     def enqueue(self, proj):
         """项目快照入队（深拷贝，执行期间用户改配置不影响本次运行）。"""
         snap = copy.deepcopy(proj)
         self._pending.append(snap)
+        # v3.0.99：记入队时刻（耗时从入队算起，含排队等待）
+        if snap.get("id"):
+            self._t_enqueue[str(snap.get("id"))] = time.time()
         self._emit_snapshot()
         self._kick()
         return self.position_of(snap.get("id"))
@@ -811,6 +826,9 @@ class ProjectPipelineQueue(QObject):
         for i, p in enumerate(self._pending):
             if p.get("id") == proj_id:
                 self._pending.pop(i)
+                # v3.0.99：取消的排队项不会再有完成提示，清掉记的时刻
+                self._t_enqueue.pop(str(proj_id), None)
+                self._t_start.pop(str(proj_id), None)
                 self._emit_snapshot()
                 return "removed"
         if self._current and self._current.get("id") == proj_id \
@@ -849,6 +867,9 @@ class ProjectPipelineQueue(QObject):
             return
         self._current = self._pending.pop(0)
         pid = self._current.get("id")
+        # v3.0.99：记开跑时刻（参考用；对外报的耗时以入队时刻为准）
+        if pid:
+            self._t_start[str(pid)] = time.time()
         w = _ProjectWorker(self._current, self)
         w.sig_stage.connect(
             lambda s, i, t, _pid=pid: self.sig_stage.emit(_pid, s, i, t))
@@ -874,9 +895,16 @@ class ProjectPipelineQueue(QObject):
         w, self._worker = self._worker, None
         self._current = None
         if w is not None:
-            w.wait(5000)              # sig_done/sig_error 均在 run() 末尾发出
+            w.wait(5000)              # sig_done/sig_error 均在 run() 末尾取（已发出）
             w.deleteLater()
-        self.sig_project_done.emit(pid, ok, msg)
+        # v3.0.99：算本项目耗时（秒）。落在入队时刻上，含排队等待 —— 用户
+        # 关心的是「这批活儿从交出去到出结果等了多久」，不只是纯跑的时间。
+        # 键缺失（老路径 / 手工触发）时给 None，提示里就不报耗时。
+        _k = str(pid) if pid else ""
+        _t0 = self._t_enqueue.pop(_k, None)
+        self._t_start.pop(_k, None)
+        secs = (time.time() - _t0) if _t0 else None
+        self.sig_project_done.emit(pid, ok, msg, {"secs": secs})
         self._emit_snapshot()
         self._kick()                  # 自动开始下一个排队项目
 

@@ -20,6 +20,14 @@ AstroImageFilter GUI（Qt / WinUI-Fluent 版）—— 天文摄影照片识别�
 
 界面修订记录
 ------------
+v3.0.99 2026-10-08  自动处理「完成提示」改为逐条弹出（用户反馈：多个项目排队时只看到最后一个）。
+                    原因：队列完成信息原本只有一个状态位（PipelineCard._done_name 单值覆盖），
+                    且队列非空时摘要行优先显示「正在处理」，前几个的完成直接被顶掉、无从看见。
+                    改为：① 每个项目结束弹一条 InfoBar（成功/中止/失败三态，多通道天然逐条排队），
+                    不再互相覆盖；② 同一批全部跑完后另弹一条汇总（N 成功 / N 中止）；
+                    ③ 排队被取消的项目不计入本批统计。卡片本身（运行中进度）行为不变。
+                    配套 pipeline_runner（v3.0.99）：sig_project_done 载荷补 extra={"secs": 耗时}，
+                    队列记入队/开跑时刻；两个既有槽的签名一并加 extra 参数。
 v3.0.98 2026-10-08  同步版本标识（本文件无逻辑改动）：统一「段内交集门限」默认值为 0.80，
                     改动在 stack_page_qt.py 与 astro_stack.py（引擎 v1.23.0）。本文件导航、切页与主题一字未改。
 v3.0.97 2026-10-08  按用户要求彻底修「启动先白一下、要最小化再还原才变深色」：① 造窗口**之前**
@@ -591,7 +599,7 @@ from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
 import applog               # v3.0.70：全项目唯一的日志出口（本文件只做薄调用）
 
-__version__ = "3.0.98"
+__version__ = "3.0.99"
 
 # ---------------------------------------------------------------- #
 # 配置持久化（与 Tkinter 版同名同位置同结构，直接复用已有 config.json）
@@ -3160,7 +3168,8 @@ class PipelineCard(QWidget):
         if self.isVisible():
             QTimer.singleShot(0, self._settle)
 
-    def on_project_done(self, pid, ok, msg):
+    def on_project_done(self, pid, ok, msg, extra=None):
+        # v3.0.99：末位 extra（dict，含 secs 耗时）只为对齐队列新签名，本卡不用它
         # v3.0.78：记下完成的项目名 —— 队列随即跑空（snapshot 变空），摘要行得靠它
         # 继续报「已完成：×××」，否则用户只看到一条结果数字、看不到是哪个项目。
         for _x in self._snap:
@@ -3427,6 +3436,9 @@ class MainWindow(FluentWindow):
         # v3.0.79：队列里某个项目跑完后，按规则自动更新它的封面（只在成功时）。
         self.pipeline_queue.sig_project_done.connect(
             self._on_pipeline_project_done)
+        # v3.0.99：每个项目结束弹一条完成提示（多通道，逐条排队，不再互相覆盖）
+        self.pipeline_queue.sig_project_done.connect(
+            self._on_pipeline_done_toast)
 
         # v3.0.8：产品只保留深色配色方案，浅色分支与切换入口一并移除
         self._theme = "dark"
@@ -3487,7 +3499,107 @@ class MainWindow(FluentWindow):
     # ------------------------------------------------------------------ #
     # v3.0.79 自动封面更新（一键执行 / 手动堆栈成功后）
     # ------------------------------------------------------------------ #
-    def _on_pipeline_project_done(self, pid, ok, msg):
+    # ------------------------------------------------------------------ #
+    # v3.0.99 完成提示（逐条 InfoBar + 批次汇总）
+    # ------------------------------------------------------------------ #
+    def _batch_reset_toast_tally(self):
+        """开新一批前的统计复位：本批成功 / 中止（含失败）各几个、已通知几个。"""
+        self._toast_batch_total = 0
+        self._toast_batch_ok = 0
+        self._toast_batch_bad = 0
+        self._toast_batch_active = True    # 本批是否还在进行（最后一项未完成时不清零）
+
+    def _pipeline_name_of(self, pid):
+        """按 pid 从队列快照里取项目名；快照里没有（刚跑完就出队）时退回缓存。"""
+        try:
+            for _x in self.pipeline_queue.snapshot():
+                if _x.get("id") == pid:
+                    return _x.get("name") or ""
+        except Exception:
+            pass
+        return (getattr(self, "_toast_name_cache", None) or {}).get(str(pid), "")
+
+    def _on_pipeline_done_toast(self, pid, ok, msg, extra=None):
+        """队列里一个项目结束 → 弹一条 InfoBar；本批全部跑完再补一条汇总。
+
+        与卡片摘要行的分工：**卡片报「当前在跑什么」（状态位，会被覆盖），
+        本槽报「谁完成了」（事件流，逐条不丢）**。此前只有前者，多个项目排队时
+        前几个的完成根本看不到（用户反馈）。
+        """
+        if not hasattr(self, "_toast_batch_active"):
+            self._batch_reset_toast_tally()
+
+        # 名字：先用快照，快照里已出队就靠缓存（完成瞬间 _finish 已 _emit_snapshot，
+        # 所以这里多半取不到，缓存由 ② 的 enqueue 侧在提交时就写好）
+        name = self._pipeline_name_of(pid) or "未命名项目"
+
+        # 耗时（队列 v3.0.99 起给；缺失就不报）
+        secs = None
+        try:
+            secs = (extra or {}).get("secs")
+        except Exception:
+            secs = None
+        dur = ""
+        if isinstance(secs, (int, float)) and secs >= 0:
+            _m = int(round(secs / 60.0))
+            dur = ("　耗时 %d 分" % _m) if _m >= 1 else ("　耗时 %d 秒" % int(round(secs)))
+
+        # 三态：成功 / 已中止 / 失败。stopped 与 ok=False 都走 warning 档，
+        # 但文案区分开 —— 「中止」是用户主动停的，「失败」是有错。
+        _low = str(msg or "")
+        stopped = ("中止" in _low) or ("停止" in _low)
+        if ok:
+            title = "✓ %s 已完成" % name
+            body = (_low or "处理完成") + dur
+            cls, pos = InfoBar.success, InfoBarPosition.TOP
+        elif stopped:
+            title = "■ %s 已中止" % name
+            body = (_low or "已中止") + dur
+            cls, pos = InfoBar.warning, InfoBarPosition.TOP
+        else:
+            title = "✗ %s 失败" % name
+            body = (_low or "处理失败") + dur
+            cls, pos = InfoBar.error, InfoBarPosition.TOP
+
+        try:
+            cls(title, body, duration=6000, position=pos, parent=self)
+        except Exception:
+            pass
+
+        # 批次统计
+        self._toast_batch_total += 1
+        if ok:
+            self._toast_batch_ok += 1
+        else:
+            self._toast_batch_bad += 1
+
+        # 本批最后一项：队列已空 → 补一条汇总，然后复位统计。
+        # 判据用「队列里还有没有活」而不是计数，因为同一批可能被中途加塞。
+        try:
+            still_busy = bool(self.pipeline_queue.busy())
+        except Exception:
+            still_busy = False
+        n_pend = 0
+        try:
+            n_pend = len([x for x in self.pipeline_queue.snapshot()
+                          if x.get("state") == "pending"])
+        except Exception:
+            n_pend = 0
+        if not still_busy and n_pend == 0 and self._toast_batch_total > 0:
+            # 只在「本批不止一个」时才汇总，单项目完成不必再重复报一次
+            if self._toast_batch_total > 1:
+                t = "本批 %d 个项目已完成" % self._toast_batch_total
+                if self._toast_batch_bad:
+                    t += "（%d 成功 / %d 中止或失败）" % (
+                        self._toast_batch_ok, self._toast_batch_bad)
+                try:
+                    InfoBar.info("本批处理结束", t, duration=5200,
+                                 position=InfoBarPosition.TOP, parent=self)
+                except Exception:
+                    pass
+            self._toast_batch_active = False
+
+    def _on_pipeline_project_done(self, pid, ok, msg, extra=None):
         """一键执行队列里某个项目结束（`sig_project_done`）→ 成功才更新封面。
 
         **判定与执行都不在本文件**：`library_page.refresh_auto_cover_for_project`
@@ -3543,6 +3655,14 @@ class MainWindow(FluentWindow):
                 pass
             return
         name = proj.get("name") or "未命名"
+        # v3.0.99：本批统计复位 + 缓存项目名 —— 完成瞬间该项目已出队，
+        # 快照里取不到名字，只能提交时就记下来。队列每次真的跑空即视作新一批。
+        if not getattr(self, "_toast_batch_active", False):
+            self._batch_reset_toast_tally()
+        if not hasattr(self, "_toast_name_cache"):
+            self._toast_name_cache = {}
+        if proj.get("id"):
+            self._toast_name_cache[str(proj.get("id"))] = name
         pos = self.pipeline_queue.enqueue(proj)
         self.pipeline_card.reset_progress()
         self.pipeline_card.show_card()
