@@ -880,7 +880,7 @@ import catalog as cat       # v3.0.50：天体分类自动判断（星表反查�
 # 注：catalog 也曾随「概览卡」一起下线（v3.0.30），v3.0.50 因信息行要自动判断
 # 天体分类重新引入——只用于 lookup_object 反查类型，不重建任何界面。
 
-__version__ = "3.1.0"
+__version__ = "3.1.1"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -4608,7 +4608,9 @@ class ProjectDetailView(QWidget):
         dl.addWidget(b_del)
         lay.addWidget(dir_box)
         # ② 分组树：一行 = 一个分组（v3.0.58 起不再展开逐帧明细）
-        cols = ["类型", "滤镜", "曝光 s", "帧数", "增益", "温度 ℃",
+        # v3.1.0：加「画幅」列，插在「滤镜」后 —— 与分组优先级
+        # 「尺寸 → 滤镜 → 位移」同序，表格里一眼看得出哪片什么尺寸。
+        cols = ["类型", "画幅", "滤镜", "曝光 s", "帧数", "增益", "温度 ℃",
                 "拍摄日期", "目录 / 文件", "备注"]
         self.tree = QTreeWidget(self)
         self.tree.setObjectName("frameTree")   # v3.0.18：id 选择器提高优先级，杜绝被覆盖
@@ -4649,10 +4651,12 @@ class ProjectDetailView(QWidget):
         try:
             hdr = self.tree.header()
             hdr.setSectionResizeMode(QHeaderView.Interactive)
-            for i, wd in enumerate((116, 64, 78, 62, 68, 80, 100)):
+            # v3.1.0：10 列 —— 类型 / **画幅** / 滤镜 / 曝光 / 帧数 / 增益 /
+            # 温度 / 日期 / 目录(拉伸) / 备注
+            for i, wd in enumerate((104, 96, 64, 78, 62, 68, 80, 100)):
                 self.tree.setColumnWidth(i, wd)
-            hdr.setSectionResizeMode(7, QHeaderView.Stretch)
-            self.tree.setColumnWidth(8, 110)
+            hdr.setSectionResizeMode(8, QHeaderView.Stretch)
+            self.tree.setColumnWidth(9, 150)
         except Exception:
             pass
         lay.addWidget(self.tree, 1)
@@ -4994,14 +4998,59 @@ class ProjectDetailView(QWidget):
         except Exception:
             traceback.print_exc()
 
+    def _size_text_of(self, s):
+        """一行（分组 / 单帧）的画幅文字 → `2160×3840` / `2 种尺寸` / `""`（v3.1.0）。
+
+        取值优先级：
+          ① 分组行已填好的 `size_text`（`split_sessions_by_pointing` 三级分组时写入）；
+          ② 逐帧读 `NAXIS1/NAXIS2` 统计 —— 只有一种尺寸就显示它，多种显示
+             `N 种尺寸`（这种行说明它是旧数据 / 未按三级重分组的组）；
+          ③ 都读不到 → 空串。
+        """
+        txt = str((s or {}).get("size_text") or "").strip()
+        if txt:
+            return txt
+        # 单帧 dict 可能自带 w/h；否则退回读头
+        frames = (s or {}).get("frames")
+        targets = frames if isinstance(frames, list) else [s]
+        sizes = []
+        for f in targets:
+            if not isinstance(f, dict):
+                continue
+            w = int(f.get("naxis1") or f.get("width") or 0)
+            h = int(f.get("naxis2") or f.get("height") or 0)
+            if w <= 0 or h <= 0:
+                p = f.get("path")
+                if p:
+                    try:
+                        c = pm.read_fits_cards(p)
+                        w = int(float((c.get("NAXIS1") or "0").split("/")[0]))
+                        h = int(float((c.get("NAXIS2") or "0").split("/")[0]))
+                    except (TypeError, ValueError):
+                        w = h = 0
+            if w > 0 and h > 0:
+                k = "%d×%d" % (w, h)
+                if k not in sizes:
+                    sizes.append(k)
+        if len(sizes) == 1:
+            return sizes[0]
+        if len(sizes) > 1:
+            return "%d 种尺寸" % len(sizes)
+        return ""
+
     def _set_group_item(self, item, s):
         item.setText(0, pm.FRAME_KINDS.get(s.get("kind"), s.get("kind") or "light"))
-        item.setText(1, str(s.get("filter") or ""))
-        item.setText(2, str(s.get("exposure") or 0))
-        item.setText(3, str(s.get("count") or len(s.get("frames", []))))
-        item.setText(4, str(s.get("gain") or 0))
-        item.setText(5, str(s.get("temp") or 0))
-        item.setText(6, str(s.get("date") or ""))
+        # v3.1.0：第 1 列「画幅」= 三级分组的**第一级**。分组行直接取
+        # `size_text`（split_sessions_by_pointing 填好）；老数据 / 未分组行
+        # 没有这个字段 → 退回逐帧尺寸统计（同尺寸显示 `2160×3840`，
+        # 多尺寸显示 `N 种尺寸`），保证任何行都不会空着。
+        item.setText(1, self._size_text_of(s))
+        item.setText(2, str(s.get("filter") or ""))
+        item.setText(3, str(s.get("exposure") or 0))
+        item.setText(4, str(s.get("count") or len(s.get("frames", []))))
+        item.setText(5, str(s.get("gain") or 0))
+        item.setText(6, str(s.get("temp") or 0))
+        item.setText(7, str(s.get("date") or ""))
         # v3.0.59：目录列显示相对「原始素材目录」的短写法
         #（根目录本身 = `..\`，子文件夹 = `..\名字`），不再铺一长串绝对路径把
         #  后面的列全挤掉。完整路径仍存在 UserRole 里，右键「打开文件夹」用它。
@@ -5012,8 +5061,8 @@ class ProjectDetailView(QWidget):
             shown = dirv
         else:
             shown = self._dir_display(dirv)
-        item.setText(7, shown)
-        item.setText(8, str(s.get("note") or ""))
+        item.setText(8, shown)
+        item.setText(9, str(s.get("note") or ""))
         item.setData(0, Qt.UserRole, dict(s))
 
     def _source_root(self):
@@ -5029,14 +5078,15 @@ class ProjectDetailView(QWidget):
 
     def _set_frame_item(self, item, fr):
         item.setText(0, pm.FRAME_KINDS.get(fr.get("kind"), fr.get("kind") or "light"))
-        item.setText(1, str(fr.get("filter") or ""))
-        item.setText(2, str(fr.get("exposure") or 0))
-        item.setText(3, "")
-        item.setText(4, str(fr.get("gain") or 0))
-        item.setText(5, str(fr.get("temp") or 0))
-        item.setText(6, str(fr.get("date") or ""))
-        item.setText(7, str(fr.get("name") or ""))
-        item.setText(8, "")
+        item.setText(1, self._size_text_of(fr))
+        item.setText(2, str(fr.get("filter") or ""))
+        item.setText(3, str(fr.get("exposure") or 0))
+        item.setText(4, "")
+        item.setText(5, str(fr.get("gain") or 0))
+        item.setText(6, str(fr.get("temp") or 0))
+        item.setText(7, str(fr.get("date") or ""))
+        item.setText(8, str(fr.get("name") or ""))
+        item.setText(9, "")
         item.setData(0, Qt.UserRole, dict(fr))
 
     def _collect_sessions(self):

@@ -2544,6 +2544,33 @@ def merge_stack_result(proj, frames, outputs=None, extra=None):
     return save_stack_result(proj, merged_frames, merged_outs, extra or None)
 
 
+def _size_filter_key(path, filter_hint=""):
+    """取一帧的「尺寸 + 滤镜」分组键 → `(宽, 高, 滤镜)`（v3.1.0）。
+
+    尺寸读 `NAXIS1/NAXIS2`；滤镜优先用**调用方已经判好的**（帧 dict 里的
+    `filter` 字段，来自扫描），没给才现读头卡。读不到尺寸返回 0 —— 那种帧
+    会自己落进一个 `(0,0,滤镜)` 桶，不影响其它帧的分组。
+    """
+    w = h = 0
+    try:
+        cards = read_fits_cards(path)
+        w = int(float((cards.get("NAXIS1") or "0").split("/")[0]))
+        h = int(float((cards.get("NAXIS2") or "0").split("/")[0]))
+    except (TypeError, ValueError):
+        w = h = 0
+    if w < 0:
+        w = 0
+    if h < 0:
+        h = 0
+    filt = str(filter_hint or "").strip()
+    if not filt:
+        try:
+            filt = _detect_filter(read_fits_cards(path), os.path.basename(path))
+        except Exception:
+            filt = ""
+    return (w, h, filt)
+
+
 def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):
     """按天区把整批帧重组成 N 大组（**不动硬盘**，只在项目内存里重组）→ 新 sessions。
 
@@ -2558,8 +2585,15 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):
       · 于是 IC 4996 的 15 组 548 帧 → **2 大组**（RA≈305.5 一片、RA≈303.5 一片），
         一键执行就出 2 张图，正是用户要的。
 
+    v3.1.0 起升级为**三级分组**（与 `pipeline_runner.stackable_groups` 口径一致）：
+    优先级严格为 **尺寸 → 滤镜 → 位移**，前一级不同即直接分到不同组，不再比较
+    后续维度。做法 = 先按 `(宽, 高, 滤镜)` 预分桶（键不同天然分桶），再在**每个桶
+    内部**独立做坐标聚簇。**为什么**：实测项目里混了 `2160×3840` 与 `1080×1920`
+    两种画幅，混在一张图里叠加会让画布取并集、成品边缘出现黑条；先把尺寸拆开，
+    同尺寸才在一起叠。
+
     聚簇时以**帧数最多**的那帧为锚点逐簇连接，避免「先来的小组」把两片连起来。
-    单指向的项目（所有帧本来就在一片）聚成 1 簇 → 返回原 sessions 不动。
+    单指向的项目（所有帧本来就在一片）聚成 1 簇且只有 1 桶 → 返回原 sessions 不动。
     子组的 `dir` 字段只用于显示（给出该片涉及的文件夹概览），硬盘路径不动。
 
     tol_pct（v3.0.65）：天区分组门槛（视场的百分比，默认 50 = 半视场）。
@@ -2568,9 +2602,11 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):
     sess_list = [s for s in (sessions or []) if isinstance(s, dict)]
 
     # 1) 汇总所有可参与聚簇的帧（带坐标的），保留「帧 → 所属原始组」的映射
-    pts = []
+    #    同时取画幅尺寸 + 滤镜 → 三级分组的预分桶键（v3.1.0）
+    pts = []                  # [(ra, dec, path)]
     frame_by_key = {}
     owner = {}
+    bucket_of = {}            # path → (宽, 高, 滤镜)
     n_no_coord = 0
     n_skip = 0
     for s in sess_list:
@@ -2589,6 +2625,7 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):
             pts.append((ra, dec, p))
             frame_by_key[k] = dict(f)
             owner[k] = s
+            bucket_of[k] = _size_filter_key(p, f.get("filter"))
 
     if not pts:
         return list(sess_list)
@@ -2596,26 +2633,63 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):
     # 2) 门槛：视场取第一批能算出视场的帧作基准；hx/hy = 视场 × 门槛比例
     #    （tol_pct 默认 50 → 半个视场，与 v3.0.61 起的口径一致）
     ratio = normalize_pointing_tol(tol_pct) / 100.0
-    fx = fy = 0.0
+    fx_default = fy_default = 0.0
     for s in sess_list:
         for f in (s.get("frames") or []):
             if isinstance(f, dict) and f.get("path"):
                 _ra, _dec, cfx, cfy = frame_pointing(f["path"])
                 if cfx > 0:
-                    fx, fy = cfx, cfy
+                    fx_default, fy_default = cfx, cfy
                     break
-        if fx > 0:
+        if fx_default > 0:
             break
-    hx, hy = ((fx * ratio, fy * ratio) if fx > 0
-              else (DEFAULT_HALF_FOV_DEG, DEFAULT_HALF_FOV_DEG))
 
-    # 3) 全量聚簇
-    clusters = cluster_by_pointing(pts, hx, hy)
-    if len(clusters) < 2:
-        return list(sess_list)          # 只有一片天区 → 原样不动
+    # 3) 三级分组：按 (宽, 高, 滤镜) 分桶 → **每桶独立**聚簇（半视场用该桶自己的视场）
+    #
+    # v3.1.0：分桶前先剔掉「孤立的加工产物」（外挂软件逐帧裁出来的中间文件）。
+    # 判据与 `pipeline_runner.stackable_groups` 完全一致，都走全局配置
+    # `isolated_size_max_n()`（默认 1）—— 表格显示的必须就是一键执行会用的，
+    # 两边口径不能有差。**被剔的帧不丢**：它们不在 `in_any` 里，最后会作为
+    # 「未分组」附回（见步骤 5），保存项目时仍完整保留。
+    rows = []
+    for ra, dec, p in pts:
+        bk = bucket_of.get(_frame_key(p)) or (0, 0, "")
+        rows.append((bk[0], bk[1], (ra, dec, p)))
+    rows = filter_isolated_size(rows, isolated_size_max_n())
+    pts = [t for _w, _h, t in rows]
+
+    buckets = {}              # key → [(ra, dec, path)]
+    fovs = {}                 # key → (fx, fy)
+    for ra, dec, p in pts:
+        key = bucket_of.get(_frame_key(p))
+        buckets.setdefault(key, []).append((ra, dec, p))
+        if key not in fovs:
+            _ra, _dec, cfx, cfy = frame_pointing(p)
+            if cfx > 0:
+                fovs[key] = (cfx, cfy)
+
+    # 只有 1 桶且只有 1 帧活下来 → 没得比，原样不动
+    if len(pts) < 2:
+        return list(sess_list)
+
+    clusters = []
+    for key, group_pts in buckets.items():
+        cfx, cfy = fovs.get(key, (fx_default, fy_default))
+        hx, hy = ((cfx * ratio, cfy * ratio) if cfx > 0
+                  else (DEFAULT_HALF_FOV_DEG, DEFAULT_HALF_FOV_DEG))
+        clusters.extend(cluster_by_pointing(group_pts, hx, hy))
+
+    if not clusters:
+        return list(sess_list)
+    # 只有 1 桶且只聚出 1 簇 → 原样不动（老项目 / 单天区行为不变）
+    if len(buckets) == 1 and len(clusters) < 2:
+        return list(sess_list)
+    if len(clusters) < 2 and len(buckets) < 2:
+        return list(sess_list)
 
     clusters.sort(key=len, reverse=True)
     n_clusters = len(clusters)
+
 
     # 4) 每片天区合成一个大组（继承第一帧所属组的类型 / 滤镜 / 曝光等）
     out = []
@@ -2645,6 +2719,18 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):
         t["count"] = len(fr)
         t["gain"] = fr[0].get("gain", base.get("gain"))
         t["temp"] = fr[0].get("temp", base.get("temp"))
+        # v3.1.0：本片的画幅与滤镜（三级分组键）——表格据此新增「画幅」列，
+        # 备注里也带一段，用户一眼看得出「这一片是什么尺寸 / 什么滤镜」。
+        sk = bucket_of.get(_frame_key(fr[0]["path"]))
+        t["size_key"] = sk
+        size_txt = ("%d×%d" % (sk[0], sk[1])) if (sk and sk[0] and sk[1]) else ""
+        filt_txt = (sk[2] if sk else "") or str(fr[0].get("filter") or "")
+        t["size_text"] = size_txt
+        # 滤镜 / 曝光：三级分组后**同组内必然一致**，取自簇内第一帧（比 base 准——
+        # base 是「哪片先来算哪片」，可能与本片实际滤镜不符）。
+        t["filter"] = filt_txt or base.get("filter")
+        if fr and fr[0].get("exposure") is not None:
+            t["exposure"] = fr[0].get("exposure")
         # 日期不再单值：给出跨度（首尾）
         dates = sorted({str(x.get("date") or "") for x in fr if x.get("date")})
         t["date"] = ("%s~%s" % (dates[0], dates[-1])
@@ -2659,11 +2745,18 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):
         # v3.0.62：跨文件夹的组，`dir` 是给人看的概览串（不是真路径）；
         # 另存 `open_dir` = 第一个真实文件夹，供右键「打开文件夹」用。
         t["open_dir"] = dirs[0] if dirs else (base.get("dir") or "")
-        t["note"] = ("第%d片 / 共%d片，%d 帧（RA %.3f DEC %.3f）"
-                     % (i, n_clusters, len(fr), ra_c, dec_c))
+        # v3.1.0：备注按「尺寸 → 滤镜」把分组规律写清楚（原来是 RA/DEC 为主）
+        _tag = " / ".join([x for x in (size_txt, filt_txt) if x])
+        if _tag:
+            t["note"] = ("第%d片 / 共%d片，%d 帧（%s；RA %.3f DEC %.3f）"
+                         % (i, n_clusters, len(fr), _tag, ra_c, dec_c))
+        else:
+            t["note"] = ("第%d片 / 共%d片，%d 帧（RA %.3f DEC %.3f）"
+                         % (i, n_clusters, len(fr), ra_c, dec_c))
         out.append(t)
 
-    # 5) 没有坐标的帧（以及 keep 的组）→ 作为「未分组」附回，别丢帧
+    # 5) 没有坐标的帧、被当「孤立加工产物」剔掉的帧、以及 keep 的组
+    #    → 作为「未分组」附回，别丢帧（v3.1.0 起删除项也走这里）
     in_any = {_frame_key(p) for cl in clusters for p in cl}
     stray = []
     for s in sess_list:
@@ -2678,7 +2771,27 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):
             t["id"] = "%s_nc" % (s.get("id") or "s")
             t["frames"] = st
             t["count"] = len(st)
-            t["note"] = "无坐标，未能参与按天区分组"
+            # v3.1.0：也让表格的「画幅」列有值（这组里可能有多种尺寸）
+            szs = []
+            for f in st:
+                bk = _size_filter_key(f.get("path") or "", f.get("filter"))
+                if bk[0] and bk[1]:
+                    k = "%d×%d" % (bk[0], bk[1])
+                    if k not in szs:
+                        szs.append(k)
+            t["size_text"] = (szs[0] if len(szs) == 1
+                              else ("%d 种尺寸" % len(szs) if szs else ""))
+            # 分别说清楚「为什么没进分组」：读不到坐标，还是被判为加工产物
+            n_nc = sum(1 for f in st
+                       if frame_pointing(f.get("path"))[0] is None)
+            if n_nc == len(st):
+                t["note"] = "无坐标，未能参与按天区分组"
+            elif n_nc:
+                t["note"] = ("%d 帧无坐标 + %d 帧按「孤立尺寸」排除，未参与分组"
+                             % (n_nc, len(st) - n_nc))
+            else:
+                t["note"] = ("%d 帧按「孤立尺寸」排除（疑似外部软件的中间文件），"
+                             "未参与分组" % len(st))
             stray.append(t)
     return out + stray
 
