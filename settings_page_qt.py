@@ -688,6 +688,111 @@ class ScreenPresetCard(QWidget):
         self._say("已保存，所有项目共用（重新扫描 / 一键执行时生效）", ok=True)
 
 
+class IsolatedSizeCard(CardWidget):
+    """「素材与分组」分类的内容：**孤立尺寸剔除**（v3.0.106）。
+
+    一条数值项：同尺寸出现次数上限。原始素材总是成批的（同尺寸几十上百帧），
+    而外挂软件（Siril 等）逐帧裁出来的中间文件同尺寸只出现 1 次 —— 出现次数
+    ≤ 上限即视为加工产物，分组前剔掉，免得混叠时画布取并集、成品边缘出黑条。
+
+    默认值 1（同尺寸只出现 1 次就剔），可选 1~3。读取 / 写入都走
+    `project_model` 的唯一出口，本页不自己解析配置。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMaximumWidth(ScreenPresetCard.CARD_MAX_W)
+        self._w_label = 132
+        v = QVBoxLayout(self)
+        v.setContentsMargins(*M.PAD_CARD)
+        v.setSpacing(M.ROW_GAP)
+        v.addWidget(Lbl(StrongBodyLabel, "孤立尺寸剔除", self))
+
+        note = Lbl(CaptionLabel,
+                   "外挂软件（Siril / PixInsight 等）逐帧裁出来的中间文件，画幅尺寸"
+                   "往往独一份；与原始素材混在一起叠加会让画布取并集、成品边缘出现"
+                   "黑条。这里按「画幅尺寸出现次数」把它们挡在分组之外。", self)
+        note.setWordWrap(True)
+        note.setStyleSheet("color:%s;" % _HINT)
+        v.addWidget(note)
+
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(M.GAP_SM)
+        lb = Lbl(BodyLabel, "同尺寸出现次数上限", self)
+        lb.setFixedWidth(self._w_label)
+        row.addWidget(lb)
+        self.edit = LineEdit(self)
+        self.edit.setFixedWidth(90)
+        self.edit.setFixedHeight(M.CTRL_H)
+        self.edit.setValidator(QIntValidator(int(pm.ISOLATED_SIZE_MAX_N_MIN),
+                                             int(pm.ISOLATED_SIZE_MAX_N_MAX), self))
+        self.edit.setToolTip("出现次数 ≤ 此值的画幅，视为加工产物剔除。"
+                             "默认 %d，可选 %d~%d"
+                             % (pm.DEFAULT_ISOLATED_SIZE_MAX_N,
+                                pm.ISOLATED_SIZE_MAX_N_MIN,
+                                pm.ISOLATED_SIZE_MAX_N_MAX))
+        row.addWidget(self.edit)
+        hint = Lbl(CaptionLabel,
+                   "默认 %d；可选 %d~%d（数值越大剔得越狠）"
+                   % (pm.DEFAULT_ISOLATED_SIZE_MAX_N,
+                      pm.ISOLATED_SIZE_MAX_N_MIN, pm.ISOLATED_SIZE_MAX_N_MAX), self)
+        hint.setStyleSheet("color:%s;" % _HINT)
+        row.addWidget(hint)
+        row.addStretch(1)
+        v.addLayout(row)
+
+        bar = QHBoxLayout()
+        bar.setContentsMargins(0, 0, 0, 0)
+        bar.setSpacing(M.GAP_SM)
+        self.lb_err = Lbl(CaptionLabel, "", self)
+        self.b_reset = PBtn("恢复默认", parent=self)
+        self.b_reset.setFixedHeight(M.CTRL_H)
+        self.b_reset.clicked.connect(self._restore)
+        self.b_save = PBtn("保存", primary=True, parent=self)
+        self.b_save.setFixedHeight(M.CTRL_H)
+        self.b_save.clicked.connect(self._save)
+        bar.addWidget(self.lb_err)
+        bar.addStretch(1)
+        bar.addWidget(self.b_reset)
+        bar.addWidget(self.b_save)
+        v.addLayout(bar)
+
+        self.reload()
+
+    def reload(self):
+        self.edit.setText(str(pm.isolated_size_max_n()))
+
+    def _restore(self):
+        self.edit.setText(str(pm.DEFAULT_ISOLATED_SIZE_MAX_N))
+        self._say("已填回默认值，点「保存」后生效", ok=True)
+
+    def _say(self, text, ok=False):
+        self.lb_err.setStyleSheet("color:%s;background:transparent;"
+                                  % (_HINT if ok else _ERR))
+        self.lb_err.setText(text)
+
+    def _save(self):
+        txt = self.edit.text().strip()
+        try:
+            n = int(txt)
+        except ValueError:
+            self._say("请填整数（%d~%d）"
+                      % (pm.ISOLATED_SIZE_MAX_N_MIN,
+                         pm.ISOLATED_SIZE_MAX_N_MAX))
+            return
+        if not (pm.ISOLATED_SIZE_MAX_N_MIN <= n <= pm.ISOLATED_SIZE_MAX_N_MAX):
+            self._say("超出范围：应在 %d ~ %d 之间"
+                      % (pm.ISOLATED_SIZE_MAX_N_MIN,
+                         pm.ISOLATED_SIZE_MAX_N_MAX))
+            return
+        if not pm.set_isolated_size_max_n(n):
+            self._say("写入配置失败——配置目录不可写？")
+            return
+        self.reload()
+        self._say("已保存，所有项目共用（重新分组时生效）", ok=True)
+
+
 class _Placeholder(CardWidget):
     """分类下暂时没有可改项时的占位卡：写清楚「将来放什么」。
 
@@ -734,6 +839,8 @@ def _placeholder(title, note, bullets):
 SETTINGS_SECTIONS = (
     ("screen", "筛选与判据", "坏帧判据阈值与三档预设",
      lambda parent: ScreenPresetCard(parent)),
+    ("group", "素材与分组", "筛选素材时如何分组、如何排掉非原始文件",
+     lambda parent: IsolatedSizeCard(parent)),
     ("paths", "文件与路径", "外部程序与星图 / 星表位置",
      _placeholder("文件与路径", "这里集中放各类外部文件的位置，供对齐、解析与后期调用。",
                   ("Siril 命令行（siril-cli）路径",

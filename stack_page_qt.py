@@ -383,7 +383,7 @@ try:
 except Exception:
     af = None
 
-__version__ = "3.0.99"
+__version__ = "3.1.0"
 
 EXTS = tuple(getattr(af, "SUPPORTED_EXTS", (
     ".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng", ".orf",

@@ -1024,6 +1024,11 @@ def reset_screen_presets():
 # --------------------------------------------------------------------------- #
 SETTINGS_FILENAME = "settings.json"
 
+# 全局配置项键名（`settings.json` 的 `stack` 段）——「孤立尺寸出现次数上限」。
+# 用途：分组前剔除外挂软件（Siril 等）逐帧裁出来的中间文件；默认 1，可选 1~3。
+# 唯一修改入口 `pm.set_isolated_size_max_n()` / 读取口 `pm.isolated_size_max_n()`。
+SETTINGS_ISOLATED_SIZE_MAX_N = "isolated_size_max_n"
+
 
 def settings_path():
     """全局设置文件路径（`config_dir()/settings.json`）。"""
@@ -1816,6 +1821,96 @@ def scan_frames(root, exts=None, on_progress=None):
 # 取不到光学参数时回退到 DEFAULT_HALF_FOV_DEG（保守值）。
 
 DEFAULT_HALF_FOV_DEG = 1.0        # 取不到 FOCALLEN/XPIXSZ 时的半视场兜底（度）
+
+# --------------------------------------------------------------------------- #
+# 孤立尺寸剔除（v3.0.106）：把「加工过的中间产物」挡在分组之外
+# --------------------------------------------------------------------------- #
+# 为什么要这条：叠加时如果混进 Siril / PixInsight 等外部软件留下的中间文件，
+# 画布会取并集、边缘覆盖不足 → 成品边上出现黑条。
+#
+# 实测（J:/seestar/NGC7000  MOSCI）：Siril 对每帧做「旋转对齐 → 裁外接矩形」，
+# 于是产出 6 个 `r_L_0000N.fit`，尺寸各异且**离原始尺寸可远可近**——
+#   2277×3904 / 2161×3839（旋转后外接矩形变大）
+#   1207×2103 / 1183×2090 / 1216×2108 / 1172×2083（裁掉黑边后变小）
+# 所以「尺寸≈主尺寸」这种几何判据不成立（能差 5%~12%）。
+#
+# 可靠判据是**出现次数**：原始素材总是成批的（同尺寸几十上百帧），
+# 而加工产物是逐帧单出的 —— 同尺寸在整批里只出现 1 次。
+DEFAULT_ISOLATED_SIZE_MAX_N = 1       # 默认 1：同尺寸出现 ≤1 次即视为孤立
+ISOLATED_SIZE_MAX_N_MIN = 1           # 可选范围下限
+ISOLATED_SIZE_MAX_N_MAX = 3           # 可选范围上限
+
+
+def normalize_isolated_size_max_n(v):
+    """把用户填的「孤立尺寸出现次数上限」夹到合法区间 → int。
+
+    非法 / 空 / ≤0 → 返回默认 1。全局唯一出口，别处不许自己解析。
+    """
+    try:
+        n = int(float(str(v).strip()))
+    except (TypeError, ValueError):
+        return DEFAULT_ISOLATED_SIZE_MAX_N
+    if n <= 0:
+        return DEFAULT_ISOLATED_SIZE_MAX_N
+    return max(ISOLATED_SIZE_MAX_N_MIN, min(ISOLATED_SIZE_MAX_N_MAX, n))
+
+
+def isolated_size_max_n():
+    """取全局「孤立尺寸出现次数上限」→ int（默认 1）。
+
+    落 `config_dir()/settings.json` 的 `stack` 段（键 `isolated_size_max_n`），
+    未设置 / 读坏一律回默认 —— 这是该配置项**唯一**的读取入口。
+    """
+    st = load_settings().get("stack")
+    raw = st.get(SETTINGS_ISOLATED_SIZE_MAX_N) if isinstance(st, dict) else None
+    return normalize_isolated_size_max_n(raw)
+
+
+def set_isolated_size_max_n(value):
+    """写全局「孤立尺寸出现次数上限」。value 传 None 表示删掉该项、回默认。"""
+    data = load_settings()
+    st = data.get("stack")
+    if not isinstance(st, dict):
+        st = {}
+    if value is None:
+        st.pop(SETTINGS_ISOLATED_SIZE_MAX_N, None)
+    else:
+        st[SETTINGS_ISOLATED_SIZE_MAX_N] = normalize_isolated_size_max_n(value)
+    if st:
+        data["stack"] = st
+    else:
+        data.pop("stack", None)
+    return save_settings(data)
+
+
+def filter_isolated_size(items, max_n=None):
+    """从 `[(宽, 高, 任意载荷), ...]` 里剔掉「孤立的加工产物」→ 新列表。
+
+    参数：
+        items : 可迭代，每项是 `(宽, 高, payload)`；宽/高为 0 的项原样保留
+                （读不到尺寸就不敢乱删）。
+        max_n : 允许的「同尺寸出现次数」上限；None → 取全局配置
+                （`isolated_size_max_n()`，默认 1）。
+
+    规则：某个画幅尺寸在整批里出现次数 **≤ max_n** → 视为孤立（逐帧单出的
+    加工产物），整档剔掉；出现次数 ≥ max_n+1 的（真正成批的原始素材）全留。
+    用户口径：单帧真素材不额外保护。
+
+    返回：保留下来的 `(宽, 高, payload)` 列表。
+    """
+    rows = list(items)
+    if max_n is None:
+        max_n = isolated_size_max_n()
+    lim = normalize_isolated_size_max_n(max_n)
+
+    counts = {}
+    for w, h, _ in rows:
+        if w > 0 and h > 0:
+            counts[(w, h)] = counts.get((w, h), 0) + 1
+
+    return [(w, h, payload) for w, h, payload in rows
+            if w <= 0 or h <= 0 or counts[(w, h)] > lim]
+
 
 # 天区分组门槛（v3.0.65）：偏移量超过「视场 × 该百分比」就算换了片天区。
 # 默认 50% = 取半视场（v3.0.61 起的口径，保持兼容）；可按项目在详情页调整。

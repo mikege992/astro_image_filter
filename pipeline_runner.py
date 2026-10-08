@@ -245,27 +245,77 @@ def collect_stackable_frames(proj):
     return sorted(paths)
 
 
-def stackable_groups(proj):
-    """把项目里的帧**按拍摄坐标**聚成 N 片天区（v3.0.64）→ 列表，元素为
-    `{"frames": [路径...], "label": "第N片", "note": "", "seq": N}`。
+def _frame_size_cards(path):
+    """读一帧的像素画幅 → (宽, 高)；读不到返回 (0, 0)。
 
-    用户口径（2026-10-05 实测 C27 后定死）：**只按坐标分，不按帧组分**。
-    帧组是按「文件夹 + 日期 + 滤镜」切的**拍摄批次**，跟「是不是同一片天区」
-    毫无关系 —— 旧版照着帧组出图，会把同一片天区切碎成好几张（C27 实测：
-    155 帧坐标只差 0.02°/0.09°、远小于半个视场，却出了 4 张）。
+    只是把 NAXIS1 / NAXIS2 抠出来，不做视场换算。
+    """
+    try:
+        cards = pm.read_fits_cards(path)
+    except Exception:
+        return 0, 0
+    if not cards:
+        return 0, 0
+
+    def _n(key):
+        try:
+            return int(float((cards.get(key) or "0").split("/")[0]))
+        except (TypeError, ValueError):
+            return 0
+
+    return _n("NAXIS1"), _n("NAXIS2")
+
+
+def _frame_filter_cards(path):
+    """读一帧的滤镜名 → 字符串（可能为空）。
+
+    口径与项目里其它地方完全一致：先认 FILTER / FILT 头卡，
+    认不出来再由文件名兜底（复用 `pm._detect_filter`）。
+    """
+    try:
+        cards = pm.read_fits_cards(path)
+    except Exception:
+        return ""
+    if not cards:
+        return ""
+    try:
+        return pm._detect_filter(cards, os.path.basename(str(path)))
+    except Exception:
+        return ""
+
+
+def stackable_groups(proj):
+    """把项目里的帧**按画幅尺寸 → 滤镜 → 拍摄坐标**三层聚成 N 片 → 列表，
+    元素为 `{"frames": [路径...], "label": "第N片", "note": "", "seq": N}`。
+
+    分组优先级严格为 **尺寸 → 滤镜 → 位移**（v3.0.105）：
+    前一级不同就直接落到不同组，不再比较后面几级。实现上是先用
+    `(宽, 高, 滤镜)` 做键预分桶（键不同天然分桶，优先级自然成立），
+    再在每个桶**内部**单独按坐标聚簇。
+
+    为什么要加尺寸这一层：实测 NGC 7000 项目里混了 2160×3840 与
+    1080×1920 两种画幅，叠加画布取并集后低覆盖边缘会被渲染成黑条；
+    分批时纯尺寸的片一条黑线都没有，混尺寸的片黑线最多。
+
+    用户口径（2026-10-05 实测 C27 后定死）：坐标这一层**只按坐标分，
+    不按帧组分**。帧组是按「文件夹 + 日期 + 滤镜」切的**拍摄批次**，
+    跟「是不是同一片天区」毫无关系。
 
     规则：
       · 汇总全项目 light / color 帧（见 `collect_stackable_frames`）；
-      · 按 `pm.cluster_by_pointing` 聚簇，半视场由帧头现算（读不到才退回默认）；
-      · **只有 1 片 / 读不到坐标 / 总帧数 < 2** → 返回空列表，调用方退回
-        原来的整目录单次堆栈（老项目行为一字不变，也不会被硬加「第1片」后缀）。
+      · 按 `(宽, 高, 滤镜)` 分桶；桶内按 `pm.cluster_by_pointing` 聚簇，
+        半视场由该桶自己的帧头现算（读不到才退回默认）；
+      · **只有 1 桶且只聚出 1 簇 / 读不到坐标 / 总帧数 < 2** → 返回空列表，
+        调用方退回原来的整目录单次堆栈（老项目行为一字不变）。
     """
     paths = collect_stackable_frames(proj)
     if len(paths) < 2:
         return []
 
-    pts, fov = [], None
-    pts, fov = [], None
+    ratio = pm.pointing_tol_of(proj)[0]
+
+    # 逐帧取三样：画幅尺寸 / 滤镜 / 指向（含该帧自己的视场）
+    rows = []        # (宽, 高, (滤镜, ra, dec, path, fx, fy))
     for p in paths:
         try:
             ra, dec, fx, fy = pm.frame_pointing(p)
@@ -273,27 +323,52 @@ def stackable_groups(proj):
             continue
         if ra is None or dec is None:
             continue
-        pts.append((ra, dec, p))
-        if fov is None and fx and fy:
-            fov = (fx, fy)
+        w, h = _frame_size_cards(p)
+        filt = _frame_filter_cards(p)
+        rows.append((w, h, (filt, ra, dec, p, fx, fy)))
 
-    if len(pts) < 2:
-        return []
-    # v3.0.65：门槛 = 视场 × 项目设置的比例（默认 50% → 半个视场）
-    ratio = pm.pointing_tol_of(proj)[0]
-    hx, hy = ((fov[0] * ratio, fov[1] * ratio) if fov
-              else (pm.DEFAULT_HALF_FOV_DEG, pm.DEFAULT_HALF_FOV_DEG))
+    # v3.0.106：先剔掉外挂软件（Siril 等）逐帧裁出来的「孤立尺寸」中间文件
+    # —— 它们与原始素材混叠会让画布取并集、边缘出黑条。次数上限走全局配置
+    # `pm.isolated_size_max_n()`（默认 1，同尺寸只出现 1 次即视为加工产物）。
+    # 此项只影响分组，不动 `paths`。
+    rows = pm.filter_isolated_size(rows)
 
-    try:
-        clusters = pm.cluster_by_pointing(pts, hx, hy)
-    except Exception:
+    buckets = {}     # key = (宽, 高, 滤镜) → [ (ra, dec, path), ... ]
+    fovs = {}        # key → 该桶第一个能读到的 (fx, fy)
+    for w, h, (filt, ra, dec, p, fx, fy) in rows:
+        key = (w, h, filt)
+        buckets.setdefault(key, []).append((ra, dec, p))
+        if key not in fovs and fx and fy:
+            fovs[key] = (fx, fy)
+
+    pts_all = sum(len(v) for v in buckets.values())
+    if pts_all < 2:
         return []
-    if len(clusters) < 2:
-        return []          # 同一片天区 → 整目录单次堆栈即可
+
+    # 每个桶独立聚簇（半视场用**该桶自己**的视场，与原来口一致）
+    clusters = []
+    point_of = {}
+    for key, pts in buckets.items():
+        fov = fovs.get(key)
+        hx, hy = ((fov[0] * ratio, fov[1] * ratio) if fov
+                  else (pm.DEFAULT_HALF_FOV_DEG, pm.DEFAULT_HALF_FOV_DEG))
+        try:
+            cs = pm.cluster_by_pointing(pts, hx, hy)
+        except Exception:
+            continue
+        for c in cs:
+            clusters.append(c)
+        for ra, dec, p in pts:
+            point_of[p] = (ra, dec)
+
+    if not clusters:
+        return []
+    # 只有 1 片 → 整目录单次堆栈即可（老项目 / 单天区行为不变）
+    if len(buckets) == 1 and len(clusters) < 2:
+        return []
 
     clusters.sort(key=len, reverse=True)
     n_clusters = len(clusters)
-    point_of = {p: (ra, dec) for ra, dec, p in pts}
     groups = []
     for i, paths_i in enumerate(clusters, 1):
         coords = [point_of[p] for p in paths_i if p in point_of]
