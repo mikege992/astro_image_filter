@@ -29,9 +29,9 @@ other = os.path.join(base, "other")
 os.makedirs(out)
 os.makedirs(other)
 
-old_png = os.path.join(out, "STACK_120frames_20261006_120000.png")
-new_png = os.path.join(out, "STACK_g1_150frames_20261006_123000.png")
-new_fits = os.path.join(out, "STACK_g1_150frames_20261006_123000.fits")
+old_png = os.path.join(out, "stack_M31_120f_LP_20261006_120000.png")
+new_png = os.path.join(out, "stack_g1_NGC 7000_150f_LP_20261006_123000.png")
+new_fits = os.path.join(out, "stack_g1_NGC 7000_150f_LP_20261006_123000.fits")
 raw_fit = os.path.join(out, "Light_0001.fit")            # 素材原帧（同目录）
 export = os.path.join(out, "final_edit.jpg")             # 用户后期导出（非引擎命名）
 foreign = os.path.join(other, "my_cover.jpg")            # 别处的自定义封面
@@ -44,11 +44,14 @@ touch(export, 1800.0)
 touch(foreign, 1900.0)
 
 print("== 1. 命名识别 ==")
-chk(pm.is_stack_product_file("STACK_120frames_20261006_120000.png"), "普通成品名")
-chk(pm.is_stack_product_file("STACK_g1_seg2_150frames_20261006_123000_16bit.fits"),
-    "分段 + 16bit + fits")
-chk(pm.is_stack_product_file("M31_3frames_20260101_010101.tif"), "自定义前缀")
-chk(not pm.is_stack_product_file("Light_0001.fit"), "素材原帧不算成品")
+chk(pm.is_stack_product_file("stack_M31_120f_LP_20261006_120000.png"), "普通成品名")
+chk(pm.is_stack_product_file("stack_g1_seg2_NGC 7000_150f_LP_20261006_123000_16bit.fits"),
+    "分区 + 分段 + 16bit + fits")
+chk(pm.is_stack_product_file("stack_C 33_3f_IRCUT_20260101_010101.tif"), "主体带空格")
+chk(not pm.is_stack_product_file("Light_NGC 7000_60.0s_LP_20260529-003135.fit"),
+    "素材原帧不算成品")
+chk(not pm.is_stack_product_file("STACK_120frames_20261006_120000.png"),
+    "旧格式不再算成品（v3.0.96 只认新）")
 chk(not pm.is_stack_product_file("final_edit.jpg"), "后期导出图不算引擎成品")
 
 proj = {"id": "p1", "name": "测试", "cover": "",

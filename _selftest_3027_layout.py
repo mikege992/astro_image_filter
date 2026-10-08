@@ -202,8 +202,11 @@ def main():
     chk("路径框 <= FORM_PATH_W(%d)，实测 %d" % (pl.FORM_PATH_W, pb.width()),
         pb.width() <= pl.FORM_PATH_W)
     row_btns = [b for b in pb.parent().children() if isinstance(b, PushButton)]
-    chk("目录行两个动作按钮定宽",
+    # v3.0.95：这一行自 v3.0.65 起是三个动作按钮（扫描 / 重新分组 / 移除分组），
+    # 旧断言只列两个 → 从那时起就一直 FAIL。按实际三个按钮 + 各自常量重写。
+    chk("目录行三个动作按钮定宽",
         sorted(b.width() for b in row_btns) == sorted([pl.FORM_BTN_W_SCAN,
+                                                       pl.FORM_BTN_W_RESPLIT,
                                                        pl.FORM_BTN_W_DEL]),
         str([(b.text(), b.width()) for b in row_btns]))
     chk("路径框与按钮同高", pb.height() == pl.FORM_CTRL_H)

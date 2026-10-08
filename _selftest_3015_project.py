@@ -46,7 +46,7 @@ check(dv.head_name.text() == "自检项目", "项目名在页头只读显示")
 check(isinstance(dv.tree, pl.QTreeWidget), "帧组页有分组树")
 check(isinstance(w.get("canvas"), pl.ComboBox), "处理页有画幅下拉")
 check(w.get("min_cover") is not None, "处理页有最小覆盖帧数")
-check(w.get("name_tpl") is not None, "输出页有命名模板")
+check(w.get("name_tpl") is None, "命名模板已下线（数据层保留）")
 check(w.get("out_dir") is not None, "输出页有输出目录")
 check(w.get("process_dir") is not None, "输出页有过程文件目录")
 
@@ -87,8 +87,11 @@ check(abs(pl.COVER_W / pl.COVER_H - 0.75) < 1e-9, "封面固定比例 3:4（240x
 check(w["canvas"].currentText() == pm.CANVAS_VALUES["max"], "画幅默认最大化")
 check(w["min_cover"].text().strip() == "1", "最小覆盖帧数默认=1(整数)")
 
-# 5) 命名模板 tooltip 标注未接入引擎
-check("未接入" in (w["name_tpl"].toolTip() or ""), "命名模板标注仅配置记录")
+# 5) 命名模板已下线（v3.0.96）：界面不再有该控件，但数据层字段照旧保留
+check(w.get("name_tpl") is None, "输出页不再出现命名模板")
+dv.collect_to_project()
+check(dv.proj["output"]["name_tpl"] == "{target}_{filter}_{exp}s",
+      "命名模板字段不因下线被改写")
 
 # ---------------- CoverFlowView 循环翻页 ---------------- #
 cf = pl.CoverFlowView()
