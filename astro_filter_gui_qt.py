@@ -20,6 +20,10 @@ AstroImageFilter GUI（Qt / WinUI-Fluent 版）—— 天文摄影照片识别�
 
 界面修订记录
 ------------
+v3.0.97 2026-10-08  按用户要求彻底修「启动先白一下、要最小化再还原才变深色」：① 造窗口**之前**
+                    先 setTheme(DARK)（控件库出厂是浅色，晚了会先按浅色画一轮）；② 造好窗口立刻
+                    关掉 Win11 mica（开着时窗口自己不涂底色、整块交给系统画，Win7/10/11 从此一条路）；
+                    ③ 保留 setAutoFillBackground 并在首帧显示前再确认一次表面。仅此三处，功能未动。
 v3.0.89 2026-10-06  同步版本标识（本文件无逻辑改动）：项目库与封面流的封面圆角收小并改为四角全圆（含倒影），改动在 project_lib_qt.py / ui_metrics.py。
 v3.0.88 2026-10-06  同步版本标识（本文件无逻辑改动）：项目库平铺卡片的圆角、封面裁切、文字层级与封面流配色统一，改动落在 project_lib_qt.py / ui_metrics.py。本文件导航、切页与主题一字未改。
 v3.0.86 2026-10-06  同步版本标识（本文件无逻辑改动）：堆栈页新增「Kappa 低侧 / 高侧」
@@ -585,7 +589,7 @@ from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
 import applog               # v3.0.70：全项目唯一的日志出口（本文件只做薄调用）
 
-__version__ = "3.0.94"
+__version__ = "3.0.97"
 
 # ---------------------------------------------------------------- #
 # 配置持久化（与 Tkinter 版同名同位置同结构，直接复用已有 config.json）
@@ -1486,8 +1490,8 @@ class FilterPageQt(QWidget):
         v.addLayout(row2)
 
         self.skip_stack_sw = SwitchButton()
-        self.skip_stack_sw.setOnText("跳过堆栈成品（STACK_ 前缀）")
-        self.skip_stack_sw.setOffText("跳过堆栈成品（STACK_ 前缀）")
+        self.skip_stack_sw.setOnText("跳过堆栈成品（stack_ 前缀）")
+        self.skip_stack_sw.setOffText("跳过堆栈成品（stack_ 前缀）")
         self.skip_stack_sw.setChecked(True)
         v.addWidget(self.skip_stack_sw)
 
@@ -3259,11 +3263,92 @@ def _seg_clear(seg):
 # ====================================================================== #
 # 主窗口
 # ====================================================================== #
+def _dark_palette():
+    """深色调色板（v3.0.97：**唯一出处**）。
+
+    启动前预热（`prime_dark_theme`）与运行时刷新（`_apply_app_palette`）共用同一份
+    取值，避免两处各写一套颜色后走偏。
+    """
+    pal = QPalette()
+    window = QColor(32, 32, 32)
+    text = QColor(240, 240, 240)
+    pal.setColor(QPalette.Window, window)
+    pal.setColor(QPalette.WindowText, text)
+    pal.setColor(QPalette.Base, QColor(32, 32, 32))
+    pal.setColor(QPalette.AlternateBase, window)
+    pal.setColor(QPalette.Text, text)
+    pal.setColor(QPalette.Button, QColor(45, 45, 45))
+    pal.setColor(QPalette.ButtonText, text)
+    pal.setColor(QPalette.ToolTipBase, QColor(32, 32, 32))
+    pal.setColor(QPalette.ToolTipText, text)
+    return pal
+
+
+def _apply_tooltip_style(app, dark=True):
+    """应用级 QToolTip 配色（v3.0.58 的实现，v3.0.97 抽到模块级以便启动前复用）。
+
+    在 Windows 上 QToolTip 的底色由**系统主题**决定（实测 #ffffe1 淡黄），
+    `QApplication.setPalette` 里设的 ToolTipBase 并不会被它采纳——于是深色界面里
+    到处弹淡黄 / 白色的框。这里用应用级样式表一次性根治：所有 `setToolTip` 的控件
+    都跟主题。**只设 QToolTip 这一个选择器**，不碰任何 Fluent 控件。
+    """
+    try:
+        tip_bg = "#2b2b2b" if dark else "#fbfbfb"
+        tip_fg = "#e6e6e6" if dark else "#1a1a1a"
+        tip_bd = "#4e4e4e" if dark else "#c8c8c8"
+        rule = ("QToolTip{background-color:%s;color:%s;"
+                "border:1px solid %s;border-radius:4px;"
+                "padding:5px 8px;}" % (tip_bg, tip_fg, tip_bd))
+        # 幂等：可能被多次调用，先摘掉旧规则再挂新的，
+        # 否则样式表里会逐次堆积同样的 QToolTip 段（实测重复 3 次）。
+        old = app.styleSheet() or ""
+        keep = "".join(
+            seg + "}" for seg in old.split("}")
+            if seg.strip() and "QToolTip{" not in seg)
+        app.setStyleSheet(keep + rule)
+    except Exception:
+        traceback.print_exc()
+
+
+def prime_dark_theme():
+    """v3.0.97：在**造窗口之前**就把深色落地。
+
+    这套控件库的出厂默认主题是**浅色**（不跟随系统）。此前我们是在 MainWindow
+    把所有页面都造完之后才 `setTheme(DARK)`，于是：
+
+    1. 所有控件先按浅色被 polish / 上样式表，之后才被改回来；
+    2. Windows 11 上 `FluentWindow` 构造时按当时的 `isDarkTheme()`（＝浅色）调用
+       `setMicaEffect()`，把窗口玻璃底设成**浅色**；而 mica 生效时窗口自己
+       **不画底**（`_normalBackgroundColor()` 返回全透明），整块背景交给系统合成
+       ——启动瞬间露出的就是那片浅色毛玻璃。
+
+    在 QApplication 建好、任何 QWidget 存在之前先 `setTheme`，上面两条一次消掉：
+    控件从第一帧起就是深色，mica 的首次落地也直接是深色。幂等，可重复调用。
+    """
+    try:
+        setTheme(Theme.DARK)
+    except Exception:
+        traceback.print_exc()
+    app = QApplication.instance()
+    if app is None:
+        return
+    try:
+        app.setPalette(_dark_palette())
+    except Exception:
+        traceback.print_exc()
+    _apply_tooltip_style(app, True)
+
+
 class MainWindow(FluentWindow):
     """AstroImageFilter 主窗口（项目库 + 筛选识别 + 对齐堆栈 三个子页面）。"""
 
     def __init__(self):
         super().__init__()
+        # v3.0.97：关掉 Win11 的 mica 系统背景，窗口表面改由程序自己涂不透明深色。
+        # mica 生效时窗口不画底、整块交给系统合成，启动瞬间只能靠系统那层玻璃兜着；
+        # 关掉之后 `_normalBackgroundColor()` 返回 `_darkBackgroundColor`(#202020)，
+        # 走的是和 Win7 / Win10 **完全相同**的路径——三个系统一套行为，不再有分支。
+        self._disable_mica()
         self.setWindowTitle("AstroImageFilter v%s —— 天文摄影照片识别 / 对齐堆栈"
                             % __version__)
         self._status_text = "就绪"
@@ -3652,22 +3737,11 @@ class MainWindow(FluentWindow):
         （QScrollArea 视口 / 参数容器 / QFrame）在深色下不再残留白底。"""
         dark = (name == "dark")
         app = QApplication.instance()
-        pal = QPalette()
         if dark:
-            base = QColor(32, 32, 32)
-            window = QColor(32, 32, 32)
-            text = QColor(240, 240, 240)
-            btn = QColor(45, 45, 45)
-            pal.setColor(QPalette.Window, window)
-            pal.setColor(QPalette.WindowText, text)
-            pal.setColor(QPalette.Base, base)
-            pal.setColor(QPalette.AlternateBase, window)
-            pal.setColor(QPalette.Text, text)
-            pal.setColor(QPalette.Button, btn)
-            pal.setColor(QPalette.ButtonText, text)
-            pal.setColor(QPalette.ToolTipBase, base)
-            pal.setColor(QPalette.ToolTipText, text)
+            # v3.0.97：深色取值统一走 _dark_palette()（与启动前预热同一份）。
+            pal = _dark_palette()
         else:
+            pal = QPalette()
             # 浅色：还原系统标准调色板（避免残留上一次的暗色取值）
             if app is not None:
                 try:
@@ -3689,24 +3763,9 @@ class MainWindow(FluentWindow):
         # 设的 ToolTipBase 并不会被它采纳——于是深色界面里到处弹淡黄/白色的框
         # （v3.0.45 只把三处改成了 ToolTipFilter，治标不治本）。
         # 这里用应用级 QToolTip 样式表一次性根治：所有 setToolTip 的控件都跟主题。
-        # 只设 QToolTip 这一个选择器，不碰任何 Fluent 控件，安全。
+        # v3.0.97：实现抽到模块级 _apply_tooltip_style()，启动前预热可复用同一份。
         if app is not None:
-            try:
-                tip_bg = "#2b2b2b" if dark else "#fbfbfb"
-                tip_fg = "#e6e6e6" if dark else "#1a1a1a"
-                tip_bd = "#4e4e4e" if dark else "#c8c8c8"
-                rule = ("QToolTip{background-color:%s;color:%s;"
-                        "border:1px solid %s;border-radius:4px;"
-                        "padding:5px 8px;}" % (tip_bg, tip_fg, tip_bd))
-                # 幂等：apply_theme 可能被多次调用，先摘掉旧规则再挂新的，
-                # 否则样式表里会逐次堆积同样的 QToolTip 段（实测重复 3 次）。
-                old = app.styleSheet() or ""
-                keep = "".join(
-                    seg + "}" for seg in old.split("}")
-                    if seg.strip() and "QToolTip{" not in seg)
-                app.setStyleSheet(keep + rule)
-            except Exception:
-                traceback.print_exc()
+            _apply_tooltip_style(app, dark)
         # v3.0.41：顶层窗口开启「自动填充背景」。
         # Qt 的顶层窗口默认**不**用 QPalette.Window 绘制自身（调色板只被子控件
         # 继承），于是 showMaximized() 之后、子控件完成 polish / 布局之前，露出
@@ -3729,6 +3788,59 @@ class MainWindow(FluentWindow):
             self.titleBar.update()
         except Exception:
             pass
+
+    # ------------------------------------------------------------------ #
+    # v3.0.97 启动底色：窗口表面恒由程序自己涂深色（Win7 / Win10 / Win11 一套行为）
+    # ------------------------------------------------------------------ #
+    def _disable_mica(self):
+        """关掉 Win11 的 mica 系统背景（Win7 / Win10 上本就不生效，直接返回）。
+
+        `FluentWidget.__init__` 默认 `setMicaEffectEnabled(True)`；开启后
+        `_normalBackgroundColor()` 返回**全透明**，窗口自身那层 paintEvent 等于
+        什么都没画，整块背景交给 DWM 的毛玻璃——系统还没把玻璃换成深色时，
+        露出来的就是用户看到的白（最小化再还原会触发重新落地，所以那一下能恢复）。
+        关掉后窗口按 `_darkBackgroundColor`(#202020) 自己涂满，与 Win10 表现一致。
+        Windows 11 少一点点毛玻璃质感，但底色本来就是 #202020，肉眼几乎无差。
+        """
+        try:
+            fn = getattr(self, "setMicaEffectEnabled", None)
+            if callable(fn):
+                fn(False)
+        except Exception:
+            traceback.print_exc()
+        # 兜底：万一控件库改了实现、早退路径没把 _isMicaEnabled 置回 False，
+        # 这里直接钉死，保证 _normalBackgroundColor() 一定走不透明分支。
+        try:
+            self._isMicaEnabled = False
+        except Exception:
+            pass
+
+    def _confirm_dark_surface(self):
+        """窗口首次显示时、首帧绘制**之前**再确认一遍表面（v3.0.97）。
+
+        `setAutoFillBackground(True)` 管的是「paintEvent 尚未跑到那一帧」，而
+        Fluent 窗口的底色是在 paintEvent 里按 `self.backgroundColor` 画的。
+        这里把「原生句柄已创建 + DWM 状态已落地」之后再同步一次调色板并强制重绘，
+        等于把「最小化再还原之后才变深色」那一下**主动提前**到启动时做掉，
+        用户不需要再手动最小化。
+        """
+        try:
+            self._disable_mica()
+            self._apply_app_palette("dark")
+            self.update()
+            tb = getattr(self, "titleBar", None)
+            if tb is not None:
+                tb.update()
+        except Exception:
+            traceback.print_exc()
+
+    def showEvent(self, event):
+        # v3.0.97：只在**首次**显示时确认一次；此后最小化 / 还原不再重复这套。
+        super().showEvent(event)
+        if getattr(self, "_dark_surface_confirmed", False):
+            return
+        self._dark_surface_confirmed = True
+        self._confirm_dark_surface()
 
     def resizeEvent(self, event):
         """左栏隐藏后标题栏不再需要为它留 46px 偏移。"""
@@ -4081,6 +4193,10 @@ def main():
     QApplication.setHighDpiScaleFactorRoundingPolicy(
         Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
+    # v3.0.97：**造窗口之前**先把深色落地。控件库出厂默认是浅色主题，晚了会被
+    # 先按浅色构造一轮（Win11 上还会连带把 mica 玻璃底落成浅色），这正是
+    # 「启动先白一下」的根。详见 prime_dark_theme()。
+    prime_dark_theme()
     win = MainWindow()
     # v3.0.3：默认启动即最大化。showMaximized() 由系统按「屏幕可用区」铺满，
     # 任务栏不被遮挡；此前 _apply_geometry() 设好的普通尺寸 / 位置会被 Qt 记为

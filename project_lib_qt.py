@@ -14,6 +14,26 @@
 
 修订记录
 --------
+v3.0.96 2026-10-08  成品名按用户定案改为「带拍摄主体」（配套引擎 v1.22.0）：成品名
+                    由引擎按固定规则拼 —— `stack[_gN][_segK]_<主体>_<参与帧数>f_<滤镜>
+                    _<时间戳>`，例 `stack_IC1396B_123f_LP_20261008_004000.fits`。主体
+                    取自源帧文件名、滤镜取自参考帧 FILTER 头卡（兜底 L）。配套两处：
+                    ① 「命名模板」输入框**下线**（它从未接入引擎；数据字段 name_tpl
+                    保留，老项目记录不被写坏）；② 「跳过堆栈成品」文案 STACK_ →
+                    stack_（判据本身是 `upper().startswith("STACK_")`，小写照样命中）。
+                    认成品的正则（`project_model.STACK_PRODUCT_RE`）已同步只认新格式。
+v3.0.95 2026-10-07  天区门槛行两处按用户反馈修：① **「重新分组」按钮文字被裁** ——
+                    该按钮此前借用写死的 100px 宽，而「四字 + 16px 图标」实测需
+                    106px（QFontMetrics 量得，qfw PushButton 不做省略，画不下直接
+                    裁右缘），于是「组」字被切。新增 `FORM_BTN_W_RESPLIT` = 108
+                    并归入 `FORM_BTN_W_*` 常量区（行内按钮一律走常量，不再写死
+                    数字）；顺带把「移除分组」104 → 108 —— 它同样差 2px（这条
+                    自检脚本按常量比较，改值不影响断言）。② **天区门槛下限 5% →
+                    1%**（`POINTING_TOL_MIN`，输入框提示同步改「1 ~ 100」）：
+                    与原 5% 相比，位移超过视场 1% 即可分片，适合极小的指向漂移。
+                    按钮行为未改 —— 点击仍**立即**按当前门槛重算坐标聚簇（不重读
+                    FITS 头）、写回项目、刷新帧组树与统计并弹 InfoBar；见
+                    `_resplit_pointing`。
 v3.0.90 2026-10-06  平铺选中高亮按用户反馈改「每格都有卡片底」（方案 A，用户拍板）：
                     用户报「平铺的高亮把封面遮住了」。先测量再定案 —— 同一批封面、
                     同一视口，选中态与未选中态逐像素比对，**封面区域 0 像素差异**，
@@ -860,7 +880,7 @@ import catalog as cat       # v3.0.50：天体分类自动判断（星表反查�
 # 注：catalog 也曾随「概览卡」一起下线（v3.0.30），v3.0.50 因信息行要自动判断
 # 天体分类重新引入——只用于 lookup_object 反查类型，不重建任何界面。
 
-__version__ = "3.0.94"
+__version__ = "3.0.97"
 
 # 扫描帧数用的扩展名（与识别引擎 SUPPORTED_EXTS 同族，界面不做算法判断）
 FRAME_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
@@ -921,7 +941,11 @@ FORM_CELL_MIN_W = 96     # 数值参数格最小宽（保证 200.0 / 21.375 不�
 FORM_CELL_LABEL_W = 44   # 数值参数行小标签宽（v3.0.32 起 param 改用 FORM_LABEL_W，仅存档）
 FORM_BTN_W_ADD = 76      # 「添加」（滤镜）
 FORM_BTN_W_SCAN = 84     # 「扫描」
-FORM_BTN_W_DEL = 104     # 「移除分组」（v3.0.58 前叫「删除选中」）
+FORM_BTN_W_DEL = 108     # 「移除分组」（v3.0.58 前叫「删除选中」）
+                         #     v3.0.95：104 → 108。四字 + 16px 图标实测需
+                         #     106px（QFontMetrics），104 时右缘被切 2px。
+FORM_BTN_W_RESPLIT = 108  # 「重新分组」（v3.0.95 新增）。此前借用写死的
+                          #     100px —— 比实测所需 106px 少 6px，四字被裁。
 FORM_SECTION_H = M.CTRL_H    # 28  处理卡内「区块分割线」行高；+ 行距 4 = 32，
                              #     与普通行同一节距，纵向节奏不被分割线打断
 
@@ -4292,15 +4316,16 @@ class ProjectDetailView(QWidget):
     # ---------------- 各配置卡片 ---------------- #
 
     def _page_output(self, fg):
-        """输出卡（底部右栏，v3.0.27 两列栅格）：目录 / 命名 + 四个开关。"""
+        """输出卡（底部右栏，v3.0.27 两列栅格）：输出目录 + 四个开关。"""
         # 输出目录留空时默认用帧组首个亮帧所在文件夹（引擎空 out_dir 即此行为）；
         # 过程目录留空时默认用**素材目录下的 process_files**（v3.0.81，见 pm.process_dir_of）
-        tpl = self._edit("name_tpl", "{target}_{filter}_{exp}s")
-        tpl.setToolTip("配置记录（当前未接入堆栈引擎输出命名）："
-                       "{target} {filter} {exp} {date} {frames} {project}")
+        # v3.0.96：「命名模板」下线 —— 它从未接入引擎（填了不生效），用户认定
+        # 鸡肋。成品名改由引擎按固定规则拼：
+        #   stack[_gN][_segK]_<主体>_<参与帧数>f_<滤镜>_<时间戳>
+        # 数据字段 name_tpl 保留（老项目里的记录不丢），只是界面不再出现
+        # （与 target.name / tags 等下线字段同一处理）。
         fg.row([("输出目录", self._dir_box(
-            "out_dir", "留空＝帧组首个亮帧所在文件夹（自动取，可手填覆盖）"), 1),
-                ("命名模板", tpl, 1)])
+            "out_dir", "留空＝帧组首个亮帧所在文件夹（自动取，可手填覆盖）"), 1)])
         kp = self._switch("keep_process", False)
         self._tip(kp, "保留对齐 / 叠加的中间文件（过程文件目录）")
         fg.row([("保存 FITS", self._switch("save_fits", True), 1),
@@ -4566,12 +4591,12 @@ class ProjectDetailView(QWidget):
         self.tol_edit.setObjectName("pointingTolEdit")
         self.tol_edit.setFixedSize(56, FORM_CTRL_H)
         self.tol_edit.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.tol_edit.setToolTip("视场的百分比，5 ~ 100")
+        self.tol_edit.setToolTip("视场的百分比，1 ~ 100")
         dl.addWidget(self.tol_edit)
         lb_pct = Lbl(BodyLabel, "% 视场", self)
         lb_pct.setFixedHeight(FORM_CTRL_H)
         dl.addWidget(lb_pct)
-        b_tol = self._btn("重新分组", "SYNC", 100,
+        b_tol = self._btn("重新分组", "SYNC", FORM_BTN_W_RESPLIT,
                           tip="按新的天区门槛重新检测并分组（不重新读盘）")
         b_tol.setObjectName("btnResplitPointing")
         b_tol.clicked.connect(self._resplit_pointing)
@@ -5387,7 +5412,6 @@ class ProjectDetailView(QWidget):
         w["match_gain_tol"].setValue(int(c.get("match_gain_tol") or 0))
         w["match_exp_tol"].setValue(float(c.get("match_exp_tol") or 0))
         w["out_dir"].setText(o.get("dir") or "")
-        w["name_tpl"].setText(o.get("name_tpl") or "")
         w["save_fits"].setChecked(bool(o.get("save_fits")))
         w["save_png"].setChecked(bool(o.get("save_png")))
         w["save_report"].setChecked(bool(o.get("save_report")))
@@ -5466,7 +5490,6 @@ class ProjectDetailView(QWidget):
         c["match_exp_tol"] = float(w["match_exp_tol"].value())
         o = p.setdefault("output", {})
         o["dir"] = w["out_dir"].text().strip()
-        o["name_tpl"] = w["name_tpl"].text().strip()
         o["save_fits"] = bool(w["save_fits"].isChecked())
         o["save_png"] = bool(w["save_png"].isChecked())
         o["save_report"] = bool(w["save_report"].isChecked())
