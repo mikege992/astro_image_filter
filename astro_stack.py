@@ -33,7 +33,7 @@
     - 堆栈阶段按行带用 np.memmap(mode='r') 只读映射源帧取像素，内存只驻留行带
     - 算法零外部依赖（不引入 scipy / scikit-image），全部由 numpy / cv2 实现
 
-版本：1.21.0（v1.0 随 AstroImageFilter v2.2 引入；v1.1 增加指向分段与逐段堆栈；
+版本：1.22.0（v1.0 随 AstroImageFilter v2.2 引入；v1.1 增加指向分段与逐段堆栈；
       v1.2 抽出 _prepare/_release；v1.3 修复「逐段全部输出」退化为重复堆同一段，
       并让逐段模式复用一次加载/星点/分段结果；v1.4 彩色堆栈：读帧后按 FITS 头部的
       BAYERPAT 去马赛克（warp 之前完成，避免 Bayer 域插值串色），星点检测走亮度图，
@@ -183,6 +183,16 @@
           √(总帧数 / 该像素覆盖帧数)，这是「只用真实覆盖帧」的正确代价。
       v1.19.2 默认 Kappa 倍数由 3.0 改为整数 3（语义不变，仅常数默认值；3 与 3.0 在
           Kappa-Sigma 迭代 `mu ± kappa*σ` 中结果一致）。CLI --kappa 默认值随之变为 3。
+      v1.22.0 成品名带「拍摄主体 / 参与帧数 / 滤镜」（按用户要求，配合 GUI v3.0.96）：
+         成品名 = `stack[_gN][_segK]_<主体>_<N>f_<滤镜>_<YYYYmmdd_HHMMSS>`，例
+         `stack_IC1396B_123f_LP_20261008_004000.fits`（旧 = `STACK_123frames_...`）。
+         主体取自**源帧文件名**（`Light_<主体>_<曝光>s_...`，空格保留；取不到用项目名
+         兜底、再退回 `stack`），滤镜取自参考帧 FILTER/FILT 头卡（兜底 `L`），N 为
+         **实际参与叠加的帧数**（`len(aligns)`）。同时成品 FITS 头的 `OBJECT` 由写死
+         占位 `"stack"` 改为写这个主体名（源帧头里本来有 `OBJECT` 仍以它为准）——
+         Siril 认主体读的是头，只改文件名不解决问题。`out_prefix` 默认 `STACK`→`stack`。
+         命名收口在 `product_base_name()`；与 `project_model.STACK_PRODUCT_RE` 必须
+         成对修改（该正则已同步改）。
       v1.21.0 剔除与归一化针对性增强：
        ① Kappa-Sigma 两处改进（仅 stack_mode="kappa"；默认两处都不生效，输出与 v1.20.2
           逐位一致）：
@@ -279,6 +289,7 @@ import csv
 import json
 import math
 import os
+import re
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -295,7 +306,7 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.21.0"
+__version__ = "1.22.0"
 
 
 # --------------------------------------------------------------------------- #
@@ -373,7 +384,8 @@ DEFAULTS = {
     "bayer_pattern": "auto",      # auto=读 FITS 头 BAYERPAT；none=关闭；也可强制 GRBG/RGGB/BGGR/GBRG
     # 输出
     "out_dir": "",                # 输出目录（空=源帧所在文件夹，不另建子目录）
-    "out_prefix": "STACK",        # 输出文件名前缀
+    "out_prefix": "stack",        # 输出文件名前缀（v3.0.96 起固定小写开头）
+    "name_target": "",            # 成品名里的主体兜底（源帧文件名取不到时用；空=退回 stack）
     "save_fits": True,
     "save_fits16": True,          # 另存 16 位整数 FITS（Siril / ASIFitsView 通用）
     "fits16_scale": 0.0,          # 16bit 标度：0=自动（保持源帧 ADU；峰值超 65535 才压缩）
@@ -1267,6 +1279,80 @@ def inherit_astro_header(files, ref_i, crop_xy=None, total_exptime=None,
         log("成品继承源帧天文头 %d 项（参考帧：%s）"
             % (len(out), os.path.basename(src)))
     return out
+
+
+# --------------------------------------------------------------------------- #
+# 成品名里的「主体 / 滤镜」（v3.0.96）
+# --------------------------------------------------------------------------- #
+# 用户口径（2026-10-08）：成品名 = stack[_g<N>][_seg<k>]_<主体>_<参与帧数>f_<滤镜>_<时间戳>。
+# 主体从**源帧文件名**里掐（Seestar：Light_<主体>_<曝光>s_<滤镜>_<时间戳>.fit，空格保留）；
+# 滤镜从参考帧 FILTER 头卡取，取不到兜底 "L"。命名规则与 `project_model` 的
+# STACK_PRODUCT_RE（认成品）**必须成对修改**。
+_TARGET_FROM_NAME_RE = re.compile(
+    r"^(?:light|dark|flat|bias|flatdark|darkflat)_(.+?)_\d+(?:\.\d+)?s(?:_|$)",
+    re.IGNORECASE)
+
+
+def _safe_name_token(s):
+    """文件名片段净化：Windows 非法字符换 '-'，多余空白压成一个。"""
+    t = re.sub(r'[\\/:*?"<>|]+', "-", str(s or ""))
+    t = re.sub(r"\s+", " ", t).strip()
+    return t
+
+
+def _target_from_frame_name(path):
+    """从源帧文件名取拍摄主体；不符合 Seestar 命名习惯时返回 ""。"""
+    stem = os.path.splitext(os.path.basename(str(path or "")))[0]
+    m = _TARGET_FROM_NAME_RE.match(stem)
+    return m.group(1).strip() if m else ""
+
+
+def _stack_target_name(files, ref_i, fallback=""):
+    """成品名的主体：参考帧文件名 → 全批任一帧 → 项目名（fallback）→ "stack"。"""
+    files = list(files or [])
+    order = []
+    try:
+        ri = int(ref_i)
+    except (TypeError, ValueError):
+        ri = -1
+    if 0 <= ri < len(files):
+        order.append(ri)
+    order.extend(i for i in range(len(files)) if i not in order)
+    for i in order:
+        t = _target_from_frame_name(files[i])
+        if t:
+            return _safe_name_token(t)
+    return _safe_name_token(fallback) or "stack"
+
+
+def _stack_filter_name(files, ref_i, default="L"):
+    """成品名的滤镜：参考帧 FILTER / FILT 头卡，取不到 → default。"""
+    try:
+        src = files[int(ref_i)]
+    except (TypeError, ValueError, IndexError):
+        return default
+    if not src:
+        return default
+    cards = read_header_cards(src) or {}
+    f = _safe_name_token(_card_str(cards.get("FILTER"))
+                         or _card_str(cards.get("FILT")))
+    if not f or f.lower() in ("none", "n/a", "clear", "-"):
+        return default
+    return f
+
+
+def product_base_name(out_prefix, target, n_frames, filt, stamp,
+                      seg_no=1, n_seg=1):
+    """成品文件名 base —— 唯一出口（v3.0.96）：
+
+        <前缀>[_seg<k>]_<主体>_<N>f_<滤镜>_<YYYYmmdd_HHMMSS>
+
+    分段时插 `_seg<k>`；不含扩展名（.fits / .png / `_16bit.fits` 由调用方拼）。
+    与 `project_model.STACK_PRODUCT_RE` 成对：改这里必须同步改正则。
+    """
+    seg = "_seg%d" % int(seg_no) if int(n_seg) > 1 else ""
+    return "%s%s_%s_%df_%s_%s" % (str(out_prefix), seg, str(target),
+                                  int(n_frames), str(filt), str(stamp))
 
 
 class FrameSource(object):
@@ -3499,16 +3585,21 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
         out_dir = (p["out_dir"] or os.path.dirname(files[0]))
         os.makedirs(out_dir, exist_ok=True)
         stamp = time.strftime("%Y%m%d_%H%M%S")
-        if n_seg > 1:
-            base = "%s_seg%d_%dframes_%s" % (p["out_prefix"], seg_no, len(aligns), stamp)
-        else:
-            base = "%s_%dframes_%s" % (p["out_prefix"], len(aligns), stamp)
+        # v3.0.96：成品名带上「拍摄主体 + 参与帧数 + 滤镜」——
+        #   <前缀>[_seg<k>]_<主体>_<N>f_<滤镜>_<YYYYmmdd_HHMMSS>.<ext>
+        # 主体取自源帧文件名（Seestar: Light_<主体>_<曝光>s_...；**空格保留**），
+        # 文件名里取不到用项目名兜底，再没有用 "stack"；滤镜取自参考帧 FILTER
+        # 头卡，取不到用 "L"。这样 siril / 画布从文件名就能读到拍的是什么天体。
+        tgt = _stack_target_name(files, ref_i, p.get("name_target"))
+        filt = _stack_filter_name(files, ref_i)
+        base = product_base_name(p["out_prefix"], tgt, len(aligns), filt,
+                                 stamp, seg_no=seg_no, n_seg=n_seg)
 
         n_chan = int(stack_out.shape[-1])
         bayer_pat = resolve_bayer_pattern(files[0], p) if n_chan == 3 else ""
         header = {
             "COLORTYP": "RGB" if n_chan == 3 else "MONO",
-            "OBJECT": "stack", "NCOMBINE": len(aligns), "STACKMOD": p["stack_mode"],
+            "OBJECT": tgt, "NCOMBINE": len(aligns), "STACKMOD": p["stack_mode"],
             "ALIGNMOD": p["align_mode"], "KAPPA": float(p["kappa"]),
             # v1.21.0：非对称剔除阈值实际生效值（未设时 = kappa，即对称）
             "KAPLO": float(p["kappa"] if p.get("kappa_low") is None else p["kappa_low"]),
@@ -3544,7 +3635,8 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
         # FILTER、DATE-OBS、SITELAT/LONG …）。此前成品头只有软件自己的处理参数，
         # Siril 做 plate solving 时找不到天体坐标与像素尺度，解算直接失败。
         # 放在软件参数之后更新：**源帧的真值优先**（例如 OBJECT 用 'V2119 Cygni'
-        # 而不是占位的 'stack'）。继承失败（源帧非 FITS / 读不到头）时原样继续。
+        # 而不是上面按文件名推算出的主体名）。继承失败（源帧非 FITS / 读不到头）
+        # 时原样继续——此时成品头里的 OBJECT 就是文件名推算出的那个主体。
         try:
             _n_comb = len(aligns)
             # 总积分 = 单帧曝光 × 参与帧数（单帧曝光从参考帧头取；取不到就不写）
@@ -3766,7 +3858,7 @@ def cli_main(argv=None):
         description="AstroStack —— 星点对齐与堆栈（AstroImageFilter 组件 v%s）" % __version__)
     ap.add_argument("input", help="亮场目录或单帧路径")
     ap.add_argument("--out-dir", default="", help="输出目录（默认 源帧所在文件夹）")
-    ap.add_argument("--prefix", default="STACK", help="输出文件名前缀")
+    ap.add_argument("--prefix", default="stack", help="输出文件名前缀")
     ap.add_argument("--align", default="similarity", choices=["similarity", "translation"],
                     help="对齐模式：similarity=平移+旋转+缩放（默认），translation=纯平移")
     ap.add_argument("--align-strategy", default=DEFAULTS["align_strategy"],

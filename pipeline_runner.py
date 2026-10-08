@@ -58,7 +58,7 @@ v3.0.64：**一键执行改按「拍摄坐标」分天区**（不再按帧组切
 无关，拿它出图会把同一片天区切碎（C27：155 帧坐标只差 0.02°/0.09°、
 远小于半个视场，却出了 4 张）。本版：
   · 新增 `collect_stackable_frames(proj)` 汇总全项目 light/color 帧（去重、
-    跳 STACK_；sessions 为空时退回扫 raw_dir）；
+    跳 stack_ 成品；sessions 为空时退回扫 raw_dir）；
   · `stackable_groups()` 改为**按坐标聚簇**（`pm.cluster_by_pointing`，
     半视场由帧头现算）；只有 1 片 / 读不到坐标 / 帧数 < 2 → 返回空列表
     → 退回整目录单次堆栈（老项目行为一字不变）；
@@ -110,7 +110,8 @@ def stack_params_for_project(proj):
 
     proj.process 存的是「值」（align/similarity 等），proj.output 存输出开关；
     canvas 例外——详情页存的是显示文本，需经 CANVAS_VALUES 反查。
-    输出命名模板 name_tpl 引擎暂不支持，忽略（与页面行为一致）。
+    输出命名模板 name_tpl 已于 v3.0.96 下线（界面不再出现、引擎也不读）；成品名
+    由引擎按固定规则拼（见 `astro_stack.product_base_name`）。
     """
     pr = proj.get("process") or {}
     out = proj.get("output") or {}
@@ -157,6 +158,8 @@ def stack_params_for_project(proj):
 
     od = (out.get("dir") or "").strip() or (pr.get("out_dir") or "").strip()
     p["out_dir"] = od
+    # v3.0.96：成品名的主体部分——源帧文件名里取不到时用项目名兜底
+    p["name_target"] = str(proj.get("name") or "").strip()
     p["save_fits"] = bool(out.get("save_fits", True))
     p["save_png"] = bool(out.get("save_png", True))
     p["save_report"] = bool(out.get("save_report", True))
@@ -192,7 +195,7 @@ def collect_stackable_frames(proj):
     """汇总项目里**所有**能堆栈的帧路径（去重、去已堆栈产物）。
 
     只认 `light` / `color` 类（校准帧不单独出图），并按扩展名粗筛；
-    跳过 `STACK_` 开头的文件（那是以前的成品，不是原始素材）。
+    跳过 `stack_` 开头的文件（那是本工具出的成品，不是原始素材；大小写不敏感）。
     `sessions` 为空时退回扫 `raw_dir` 整个目录 —— 保证「没扫描过」的项目
     也能按坐标分组。
     """
@@ -616,8 +619,8 @@ class _ProjectWorker(QThread):
                     self.sig_group.emit({"seq": int(g.get("seq") or 0),
                                          "total": len(groups),
                                          "frames": len(frames)})
-                    # 成品名前缀带分组标记（第1片 → STACK_g1_...，避免两张图互相覆盖）
-                    prefix = "%s_g%d" % (sp_base.get("out_prefix") or "STACK",
+                    # 成品名前缀带分组标记（第1片 → stack_g1_...，避免两张图互相覆盖）
+                    prefix = "%s_g%d" % (sp_base.get("out_prefix") or "stack",
                                          g["seq"])
                     ok_f, results, n_ok, n_bad, stopped, err = self._run_one(
                         proj, frames, params, sp_base, proj, out_prefix=prefix)

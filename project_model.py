@@ -1822,7 +1822,7 @@ DEFAULT_HALF_FOV_DEG = 1.0        # 取不到 FOCALLEN/XPIXSZ 时的半视场兜
 # 用户场景：实际拍摄时移动范围不一定是半视场，可能只挪 30% 就该分开，
 # 也可能是马赛克重叠、挪 70% 才算换片 —— 所以做成每项目可调的参数。
 DEFAULT_POINTING_TOL_PCT = 50.0
-POINTING_TOL_MIN = 5.0
+POINTING_TOL_MIN = 1.0     # v3.0.95：5 → 1（用户口径「范围改为 1~100%」）
 POINTING_TOL_MAX = 100.0
 
 
@@ -2133,11 +2133,16 @@ def auto_cover(proj):
 # （与「同一个东西只能有一个入口」同一条纪律）。公开函数一律不抛异常：封面是
 # 次要功能，绝不能反过来影响出图主流程。
 
-# 引擎成品命名（与 `astro_stack.py` 写文件的 base 构造逐字对应）：
-#   `<out_prefix>_<N>frames_<YYYYmmdd_HHMMSS>.ext`，分段时 `<prefix>_seg<k>_<N>frames_...`，
-#   16 位 FITS 是 `<base>_16bit.fits`。**只匹配「结尾一段」**，前缀怎么起都行。
+# 引擎成品命名（与 `astro_stack.py` 的 `product_base_name()` 逐字对应，v3.0.96 改）：
+#   `<前缀>[_g<N>][_seg<k>]_<主体>_<N>f_<滤镜>_<YYYYmmdd_HHMMSS>.ext`，
+#   16 位 FITS 是 `<base>_16bit.fits`。**只匹配「结尾一段」**——主体里带空格
+#   也不影响识别，前缀怎么起都行。
+#   ⚠️ v3.0.96 起**只认新格式**（用户 2026-10-08 明确）：旧的
+#   `..._<N>frames_<时间戳>` 不再算成品。影响面只有「自动更新封面」的候选
+#   （`latest_stack_preview` / `cover_from_project_output`），旧成品文件本身
+#   不动、也照样能打开。
 STACK_PRODUCT_RE = re.compile(
-    r"_\d+frames_\d{8}_\d{6}(_16bit)?\.(png|jpe?g|tiff?|bmp|webp|fits?|fts)$",
+    r"_\d+f_[^_\\/]+_\d{8}_\d{6}(_16bit)?\.(png|jpe?g|tiff?|bmp|webp|fits?|fts)$",
     re.IGNORECASE)
 
 # 封面可用的位图扩展名（封面要能直接看，FITS 不算）
@@ -2155,7 +2160,8 @@ def is_stack_product_file(path):
         path: 文件名或完整路径。
 
     Returns:
-        bool：符合 `_<N>frames_<时间戳>` 结尾（允许 `_seg<k>` / `_16bit`）→ True。
+        bool：符合 `_<N>f_<滤镜>_<时间戳>` 结尾（允许 `_16bit`；主体可带空格，
+        `_g<N>` / `_seg<k>` 在前缀里不影响）→ True。
     """
     try:
         return bool(STACK_PRODUCT_RE.search(os.path.basename(str(path or ""))))
