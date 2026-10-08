@@ -599,7 +599,7 @@ from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
 import applog               # v3.0.70：全项目唯一的日志出口（本文件只做薄调用）
 
-__version__ = "3.1.3"
+__version__ = "3.1.4"
 
 # ---------------------------------------------------------------- #
 # 配置持久化（与 Tkinter 版同名同位置同结构，直接复用已有 config.json）
@@ -3519,6 +3519,82 @@ class MainWindow(FluentWindow):
             pass
         return (getattr(self, "_toast_name_cache", None) or {}).get(str(pid), "")
 
+    def _pipeline_outdir_of(self, pid):
+        """按 pid 取该项目的**输出目录**（给完成提示里的「打开输出目录」按钮用）。
+
+        优先现查项目库（用户可能在排队期间改了输出目录），查不到再退回提交时
+        缓存的（v3.1.4，同 `_toast_name_cache` 的理由：完成瞬间项目已出队）。
+        取不到 / 空 → 返回 ""，提示条就不显示那个图标。
+        """
+        want = str(pid or "")
+        if want:
+            try:
+                lst = getattr(self.library_page, "projects", None) or []
+                for p in lst:
+                    if str((p or {}).get("id") or "") == want:
+                        d = str((((p or {}).get("output") or {})
+                                 .get("dir")) or "").strip()
+                        if d:
+                            return d
+            except Exception:
+                pass
+        return (getattr(self, "_toast_outdir_cache", None) or {}).get(want, "")
+
+    def _open_path_in_explorer(self, folder):
+        """用系统文件管理器打开目录（v3.1.4）。目录不存在时给人话提示。"""
+        folder = (folder or "").strip()
+        if not folder:
+            return
+        if not os.path.isdir(folder):
+            try:
+                InfoBar.warning("目录不存在",
+                                "输出目录找不到了（可能还没生成或已被移动）：\n%s"
+                                % folder, duration=3200,
+                                position=InfoBarPosition.TOP, parent=self)
+            except Exception:
+                pass
+            return
+        try:
+            if sys.platform.startswith("win"):
+                os.startfile(folder)          # noqa: S606 —— Windows 资源管理器
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", folder])
+            else:
+                subprocess.Popen(["xdg-open", folder])
+        except Exception:
+            try:
+                InfoBar.warning("打开失败", "无法打开目录：\n%s" % folder,
+                                duration=3200, position=InfoBarPosition.TOP,
+                                parent=self)
+            except Exception:
+                pass
+
+    def _toast_add_open_dir_btn(self, bar, pid):
+        """往完成提示条右侧塞一个「打开输出目录」文件夹图标（v3.1.4）。
+
+        实现依据：qfw 1.11.3 的 `InfoBar` 内部有一个**空的 `widgetLayout`**
+        （横向模式下位于正文右边、关闭按钮左边），且自带公开方法
+        `addWidget(widget)` —— 正好是留给自定义控件的槽位。所以这里把 `InfoBar`
+        工厂方法的返回值接住，再 `addWidget` 一个文件夹图标即可，外观与原生一致。
+
+        取不到输出目录 → 不塞按钮（免得点了个空）。
+        """
+        out_dir = self._pipeline_outdir_of(pid)
+        if not out_dir:
+            return
+        try:
+            btn = TTBtn(FluentIcon.FOLDER, bar)
+            btn.setToolTip("打开输出目录\n%s" % out_dir)
+            try:
+                btn.setToolTipDuration(4000)
+            except Exception:
+                pass
+            btn.clicked.connect(
+                lambda _=False, d=out_dir: self._open_path_in_explorer(d))
+            bar.addWidget(btn)
+        except Exception:
+            pass
+
     def _on_pipeline_done_toast(self, pid, ok, msg, extra=None):
         """队列里一个项目结束 → 弹一条 InfoBar；本批全部跑完再补一条汇总。
 
@@ -3562,7 +3638,11 @@ class MainWindow(FluentWindow):
             cls, pos = InfoBar.error, InfoBarPosition.TOP
 
         try:
-            cls(title, body, duration=6000, position=pos, parent=self)
+            _bar = cls(title, body, duration=6000, position=pos, parent=self)
+            # v3.1.4：项目名右边加一个「打开输出目录」文件夹图标（只有**完成**才给；
+            # 中止 / 失败时输出目录多半不完整，不给入口，免得误导）。
+            if ok and _bar is not None:
+                self._toast_add_open_dir_btn(_bar, pid)
         except Exception:
             pass
 
@@ -3663,6 +3743,15 @@ class MainWindow(FluentWindow):
             self._toast_name_cache = {}
         if proj.get("id"):
             self._toast_name_cache[str(proj.get("id"))] = name
+            # v3.1.4：同理由，把**输出目录**也提前缓存 —— 完成提示里那个
+            # 「打开输出目录」图标按钮要用它。取不到就存空串，界面按「不显示图标」处理。
+            try:
+                _od = str(((proj.get("output") or {}).get("dir")) or "").strip()
+            except Exception:
+                _od = ""
+            if not hasattr(self, "_toast_outdir_cache"):
+                self._toast_outdir_cache = {}
+            self._toast_outdir_cache[str(proj.get("id"))] = _od
         pos = self.pipeline_queue.enqueue(proj)
         self.pipeline_card.reset_progress()
         self.pipeline_card.show_card()

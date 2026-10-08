@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.3**（堆栈引擎 `astro_stack.py` 至 v1.23.0） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.4**（堆栈引擎 `astro_stack.py` 至 v1.23.0） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -37,6 +37,39 @@ AIGC:
 ## 1. v3.x —— Qt（WinUI-Fluent）界面期
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
+
+### GUI v3.1.4 — 2026-10-09 「自动处理完成提示条加『打开输出目录』文件夹图标」
+
+**动机**（用户）：「自动处理那个提示框，完成的项目那一行右边放一个文件夹图标，
+让用户点击之后能直接打开输出目录」。
+
+**实现依据（关键发现）**：qfw 1.11.3 的 `InfoBar` **没有** `widget` 构造参数，
+但它内部有一个**空的 `widgetLayout`**（横向模式下位于正文右边、关闭按钮左边），
+并且自带公开方法 **`addWidget(widget, stretch=0)`** —— 正是留给自定义控件的槽位。
+所以不必自己实现自定义通知条（那是方案「甲」，要重做淡入淡出 / 自动消失 / 多条堆叠），
+只要把 `InfoBar.success/info/...` 的**返回值接住**，再 `addWidget` 一个图标按钮即可
+—— 外观与原生完全一致（方案「丙」，一步到位）。
+
+**改动**（全在 `astro_filter_gui_qt.py`）
+
+- `_toast_add_open_dir_btn(bar, pid)`（新增）：取该项目输出目录 → `TTBtn(FluentIcon.FOLDER)`
+  \+ tooltip「打开输出目录 + 完整路径」→ `bar.addWidget(btn)`。**取不到目录就不塞按钮**
+  （免得点了个空）。
+- `_pipeline_outdir_of(pid)`（新增）：优先现查 `library_page.projects`（用户可能在排队期间
+  改了输出目录），查不到退回 `_toast_outdir_cache`。与 `_toast_name_cache` 同理——
+  完成瞬间项目已出队，快照取不到。
+- `_open_path_in_explorer(folder)`（新增）：跨平台打开目录（win `os.startfile` /
+  mac `open` / linux `xdg-open`）；目录不存在或打开失败都给 InfoBar 提示，不静默失败。
+- `_on_pipeline_done_toast`：接住工厂方法返回值，**只在 `ok=True`（真正完成）时**挂按钮
+  —— 中止 / 失败时输出目录多半不完整，不给入口，免得误导。
+- 一键执行提交处（`enqueue` 前）：把 `proj["output"]["dir"]` 写进 `_toast_outdir_cache`
+  （与既有的项目名缓存并排）。
+
+**实测**（真机 + offscreen）
+`success()` 返回值可接住 / `addWidget` 后 `widgetLayout` 项数 0 → 2 / 按钮图标非空 /
+有输出目录的项目挂上按钮且 tooltip 含完整路径 / **无输出目录的项目不挂按钮** /
+点击真的调到打开目录动作（收到正确路径）。另渲染了一张预览图确认**位置在关闭按钮左边**，
+即「项目名那一行右边」。
 
 ### GUI v3.1.3 — 2026-10-09 「扫描按素材增减分三态；重新分组只看门槛是否改动」
 
