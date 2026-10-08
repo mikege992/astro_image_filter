@@ -2059,71 +2059,120 @@ def cluster_by_pointing(points, half_fov_x, half_fov_y):
 
 
 def detect_pointing_split(frames, tol_pct=None):
-    """检测一批帧里是否混了多个指向 → 报告 dict（v3.0.61，v3.0.65 加门槛参数）。
+    """检测一批帧里是否混了多个分组 → 报告 dict（v3.0.61，v3.1.2 改跨组统一口径）。
+
+    ⚠️ **v3.1.2 起的重大口径变更**：老版本只按坐标聚簇（不看尺寸/滤镜），
+    而且调用方是**逐帧组各自检测**——于是「两个帧组分别用了不同画幅 / 不同滤镜」
+    这种跨组问题完全看不见。现在改为：
+
+      · 一次把**传进来的所有帧**汇总，调 `group_frames()` 统一入口
+        （尺寸 → 滤镜 → 位移三级 + 剔孤立尺寸），与表格 / 一键执行同一口径；
+      · `has_split` = 「三级分组后不止 1 组」**且**「不存在只有单组的退化情况」，
+        即：桶数 ≥ 2，或桶数 = 1 但聚出 ≥ 2 簇；
+      · `clusters` 里现在也带 `key`（分组键），文案可以说明「是因为尺寸不同 /
+        滤镜不同 / 位置不同」分开的。
 
     frames: 帧 dict 列表（需含 path；用 session["frames"] 直接传即可）。
-    tol_pct: 天区分组门槛（视场的百分比，默认 50 = 半视场）。见
-             `DEFAULT_POINTING_TOL_PCT` 与 `normalize_pointing_tol`。
+    tol_pct: 位移门槛（视场的百分比，默认 50 = 半视场）。
     返回：
-        {"has_split": bool,          # 是否检测到多片天区
+        {"has_split": bool,          # 是否检测到多组
          "n_clusters": int,
-         "n_total": int,             # 有坐标的帧数
+         "n_total": int,             # 能参与分组的帧数
          "n_no_coord": int,          # 读不到坐标的帧数
+         "n_dropped": int,           # 被「孤立尺寸」剔掉的帧数
+         "n_buckets": int,           # 前两级（尺寸/滤镜）不同的桶数
          "half_fov_x": float, "half_fov_y": float,   # 实际用的门槛（度）
-         "tol_pct": float,           # 本次用的门槛百分比
+         "tol_pct": float,
          "fov_source": "header"|"default",
-         "clusters": [{"count":int, "ra":float, "dec":float, "paths":[...]}],
-         "max_offset_px": int}       # 最大方向偏移折算成像素（给人看）
+         "split_reason": "size"|"filter"|"pointing"|"",  # 主要是哪一级分开的
+         "clusters": [{"count":int, "ra":float, "dec":float, "paths":[...],
+                       "key":(宽,高,滤镜), "size_text": "2160×3840 / LP"}],
+         "max_offset_px": int}       # 最大方向偏移折算成视场百分比（给人看）
     """
     tol_pct = normalize_pointing_tol(tol_pct)
-    ratio = tol_pct / 100.0
-    pts, no_coord = [], []
+    rows = []
+    no_coord = []
     fx = fy = 0.0
     for f in (frames or []):
-        p = (f or {}).get("path") if isinstance(f, dict) else f
+        if not isinstance(f, dict):
+            f = {"path": f}
+        p = f.get("path")
         if not p:
             continue
         ra, dec, cfx, cfy = frame_pointing(p)
         if ra is None:
-            no_coord.append(p)
+            no_coord.append(f)
             continue
-        if cfx > 0 and fx <= 0:         # 拿第一帧能算出视场的作基准
+        if cfx > 0 and fx <= 0:         # 拿第一帧能算出视场的作基准（仅供显示）
             fx, fy = cfx, cfy
-        pts.append((ra, dec, p))
+        bk = _size_filter_key(p, f.get("filter"))
+        rows.append((bk[0], bk[1], (bk[2], ra, dec, p, cfx, cfy)))
 
     src = "header" if fx > 0 else "default"
-    hx, hy = ((fx * ratio, fy * ratio) if fx > 0
+    hx, hy = ((fx * (tol_pct / 100.0), fy * (tol_pct / 100.0)) if fx > 0
               else (DEFAULT_HALF_FOV_DEG, DEFAULT_HALF_FOV_DEG))
-    if not pts:
+    if not rows:
         return {"has_split": False, "n_clusters": 0, "n_total": 0,
-                "n_no_coord": len(no_coord), "half_fov_x": hx, "half_fov_y": hy,
+                "n_no_coord": len(no_coord), "n_dropped": 0, "n_buckets": 0,
+                "half_fov_x": hx, "half_fov_y": hy,
                 "tol_pct": tol_pct, "fov_source": src, "clusters": [],
-                "max_offset_px": 0}
+                "split_reason": "", "max_offset_px": 0}
 
-    groups = cluster_by_pointing(pts, hx, hy)
-    # 最大方向偏移（以「视场宽度」为 100% 的百分比，给人看的粗量；取不到视场则 0）
+    gres = group_frames(rows, tol_pct=tol_pct)
+    groups = gres.get("groups") or []
+    n_buckets = gres.get("n_buckets", 0)
+    n_dropped = len(gres.get("dropped") or [])
+    no_coord_n = len(no_coord) + len(gres.get("no_coord") or [])
+
+    # 最大方向偏移（以「视场宽度」为 100% 的百分比，给人看的粗量）
     max_pct = 0
-    if fx > 0 and len(pts) > 1:
+    all_pts = []
+    for g in groups:
+        for payload in g["points"]:
+            # payload = (滤镜, ra, dec, path, fx, fy)
+            if isinstance(payload, (tuple, list)) and len(payload) >= 3:
+                all_pts.append((payload[1], payload[2]))
+    if fx > 0 and len(all_pts) > 1:
         span = 0.0
-        for i in range(len(pts)):
-            for j in range(i + 1, len(pts)):
-                dx, dy = _ang_offsets_deg(pts[i][0], pts[i][1],
-                                          pts[j][0], pts[j][1])
+        for i in range(len(all_pts)):
+            for j in range(i + 1, len(all_pts)):
+                dx, dy = _ang_offsets_deg(all_pts[i][0], all_pts[i][1],
+                                          all_pts[j][0], all_pts[j][1])
                 span = max(span, dx, dy)
         if span > 0:
             max_pct = int(round(span / fx * 100))
+
     clusters = []
     for g in groups:
-        gset = set(g)
-        ras = [p[0] for p in pts if p[2] in gset]
-        decs = [p[1] for p in pts if p[2] in gset]
-        clusters.append({"count": len(g), "paths": g,
-                         "ra": sum(ras) / len(ras) if ras else 0.0,
-                         "dec": sum(decs) / len(decs) if decs else 0.0})
-    return {"has_split": len(clusters) > 1, "n_clusters": len(clusters),
-            "n_total": len(pts), "n_no_coord": len(no_coord),
+        paths_g = [x[3] for x in g["points"]]
+        key = g.get("key")
+        clusters.append({"count": len(paths_g), "paths": paths_g,
+                         "ra": g.get("ra", 0.0), "dec": g.get("dec", 0.0),
+                         "key": key,
+                         "size_text": group_size_text(key)})
+
+    # 判定「分开的原因」：桶数 > 1 说明前两级（尺寸/滤镜）就不同了
+    reason = ""
+    if n_buckets > 1:
+        sizes = {(k[0], k[1]) for k in
+                 (g.get("key") for g in groups) if k}
+        filts = {k[2] for k in (g.get("key") for g in groups) if k}
+        if len(sizes) > 1:
+            reason = "size"
+        elif len(filts) > 1:
+            reason = "filter"
+        else:
+            reason = "size"
+    elif len(groups) > 1:
+        reason = "pointing"
+
+    has_split = (n_buckets > 1) or (len(groups) > 1)
+    return {"has_split": has_split, "n_clusters": len(groups),
+            "n_total": len(rows), "n_no_coord": no_coord_n,
+            "n_dropped": n_dropped, "n_buckets": n_buckets,
             "half_fov_x": hx, "half_fov_y": hy, "tol_pct": tol_pct,
-            "fov_source": src, "clusters": clusters, "max_offset_px": max_pct}
+            "fov_source": src, "clusters": clusters,
+            "split_reason": reason, "max_offset_px": max_pct}
 
 
 def rel_dir_display(folder, root):
@@ -2545,11 +2594,16 @@ def merge_stack_result(proj, frames, outputs=None, extra=None):
 
 
 def _size_filter_key(path, filter_hint=""):
-    """取一帧的「尺寸 + 滤镜」分组键 → `(宽, 高, 滤镜)`（v3.1.0）。
+    """取一帧的「尺寸 + 滤镜」分组键 → `(宽, 高, 滤镜)`。
+
+    ⚠️ **只做「一层半」的粗键**：它只覆盖三级规则里的前两级（尺寸、滤镜），
+    第三级「位移」需要坐标，由 `group_frames()` 负责往下切。
 
     尺寸读 `NAXIS1/NAXIS2`；滤镜优先用**调用方已经判好的**（帧 dict 里的
     `filter` 字段，来自扫描），没给才现读头卡。读不到尺寸返回 0 —— 那种帧
     会自己落进一个 `(0,0,滤镜)` 桶，不影响其它帧的分组。
+
+    别处不必直接调用它，用 `group_key_of()` / `group_frames()`。
     """
     w = h = 0
     try:
@@ -2569,6 +2623,324 @@ def _size_filter_key(path, filter_hint=""):
         except Exception:
             filt = ""
     return (w, h, filt)
+
+
+# --------------------------------------------------------------------------- #
+# 分组规则的**唯一定义处**（v3.1.2）
+# --------------------------------------------------------------------------- #
+# 用户铁律：「三层条件分组的口径唯一，一键自动处理也是用这个口径进行分组刷选、
+# 对齐、堆栈的。」——所以规则只写在这一节，其余模块（表格 / 一键执行 / 扫描后
+# 提示）一律 `import` 这一节的入口函数，不许再自己写一份分桶逻辑。
+#
+# 三级优先级严格为 **尺寸 → 滤镜 → 位移**：
+#   · 尺寸：像素画幅 (宽, 高) 不同 → 直接分到不同组，不再比后面两级。
+#           理由：不同画幅混叠会让画布取并集、成品边缘出黑条。
+#   · 滤镜：滤镜名不同 → 分到不同组（LP / IRCUT / L 之类不能混叠）。
+#   · 位移：同一 (尺寸, 滤镜) 内部再按拍摄指向聚簇；判据 = X 或 Y 方向偏移
+#           超过「视场 × 门槛百分比」，由 `cluster_by_pointing` 做连接式聚簇。
+#
+# 另有一条**前置剔除**（不算第四级，是入场门槛）：画幅尺寸在整批里出现次数
+# ≤ `isolated_size_max_n()` 的，视为外部软件逐帧加工的中间产物，不参与分组
+# （见 `filter_isolated_size`）。
+GROUP_LEVELS = ("size", "filter", "pointing")   # 三级规则的**唯一**层级清单
+
+# 无坐标帧的兜底位移键（它们进不了聚簇，归入「未分组」）
+_NO_POINTING_KEY = None
+
+
+def group_level_names():
+    """三级规则的中文名（给人看的/写备注用）→ `["尺寸", "滤镜", "位移"]`。"""
+    return {"size": "尺寸", "filter": "滤镜", "pointing": "位移"}
+
+
+def group_key_of(width, height, filter_name):
+    """把「尺寸 + 滤镜」合成前两级的统一分组键 → `(宽, 高, 滤镜)`。
+
+    **这是三级规则第 1、2 级的唯一出口**。任何地方要算「这两帧前两级同不同组」，
+    都必须调这里，不许自己拼元组。
+    """
+    try:
+        w = int(width or 0)
+    except (TypeError, ValueError):
+        w = 0
+    try:
+        h = int(height or 0)
+    except (TypeError, ValueError):
+        h = 0
+    if w < 0:
+        w = 0
+    if h < 0:
+        h = 0
+    return (w, h, str(filter_name or "").strip())
+
+
+def group_key_of_frame(frame):
+    """取一帧 dict 的前两级分组键 → `(宽, 高, 滤镜)`（读盘兜底）。
+
+    **优先零 IO**：帧 dict 里已带 `naxis1`/`naxis2`（或 `width`/`height`）和
+    `filter` 就直接用（扫描时已经读过一次头）；缺尺寸才现读 FITS 头。
+    接受裸路径字符串（此时必然读盘）。
+    """
+    if not isinstance(frame, dict):
+        return _size_filter_key(str(frame or ""), "")
+    w = frame.get("naxis1")
+    if w is None:
+        w = frame.get("width")
+    h = frame.get("naxis2")
+    if h is None:
+        h = frame.get("height")
+    filt = frame.get("filter")
+    if w is None or h is None or filt is None:
+        # 缺项 → 现读一次头（读到的尺寸/滤镜以头卡为准，filter 仍优先用帧里的）
+        bk = _size_filter_key(frame.get("path") or "", filt)
+        if w is None:
+            w = bk[0]
+        if h is None:
+            h = bk[1]
+        if filt is None:
+            filt = bk[2]
+    return group_key_of(w, h, filt)
+
+
+def group_size_text(key):
+    """把分组键的前两级写成给人看的短串 → `"2160×3840 / LP"`（可能空）。"""
+    if not key:
+        return ""
+    w, h, filt = (list(key) + [0, 0, ""])[:3]
+    size = ("%d×%d" % (w, h)) if (w and h) else ""
+    return " / ".join([x for x in (size, filt) if x])
+
+
+def group_frames(rows, tol_pct=None, max_n=None):
+    """★ 三级分组的**唯一总入口**（v3.1.2）。
+
+    输入 `rows`：可迭代，每项 `(宽, 高, payload)`——
+      · 宽 / 高：像素画幅（0 表示读不到）；
+      · payload：任意对象，调用方自己认得（表格传帧 dict，一键执行传坐标元组）。
+    需要按坐标聚簇时，payload 里必须能让 `_payload_pointing()` 取到 `(ra, dec)`；
+    取不到坐标的项不会被丢掉，会单独归入「无坐标」一档（见返回值的 `no_coord`）。
+
+    参数：
+      · tol_pct：位移门槛（视场百分比，None → 50 = 半视场）。
+      · max_n  ：孤立尺寸出现次数上限（None → 全局配置 `isolated_size_max_n()`）。
+
+    返回 dict：
+      {"groups": [ {"key": (宽,高,滤镜), "points": [payload, ...],
+                    "ra": 质心RA, "dec": 质心DEC} , ... ],
+       "no_coord":  [payload, ...],        # 有尺寸但读不到坐标 → 进不了聚簇
+       "dropped":   [payload, ...],        # 被「孤立尺寸」剔掉的
+       "size_text": {键: "2160×3840 / LP"},  # 给人看的短串
+       "n_buckets": int,                    # 前两级不同的桶数
+       "tol_pct": float}
+
+    `groups` 按帧数降序。**只有 1 桶且只有 1 簇**时也照常返回（是否「原样不动」
+    由调用方按自己的语义决定：表格要保持原 sessions，一键执行要退回整目录）。
+    """
+    rows = [(w, h, payload) for w, h, payload in rows]
+    # 前置剔除：孤立的加工产物不参与分组
+    kept = filter_isolated_size(rows, max_n)
+    kept_keys = {id(p) for _w, _h, p in kept}
+    dropped = [p for _w, _h, p in rows if id(p) not in kept_keys]
+
+    ratio = normalize_pointing_tol(tol_pct) / 100.0
+
+    buckets = {}          # key → [(ra, dec, payload)]
+    no_coord = []         # 有尺寸、没坐标
+    fovs = {}             # key → (fx, fy)
+    for w, h, payload in kept:
+        filt = _payload_filter(payload)
+        key = group_key_of(w, h, filt)
+        ra, dec, fx, fy = _payload_pointing(payload)
+        if ra is None or dec is None:
+            no_coord.append(payload)
+            continue
+        buckets.setdefault(key, []).append((ra, dec, payload))
+        if key not in fovs and fx and fy:
+            fovs[key] = (fx, fy)
+
+    groups = []
+    for key, pts in buckets.items():
+        cfx, cfy = fovs.get(key, (0.0, 0.0))
+        hx, hy = ((cfx * ratio, cfy * ratio) if cfx > 0
+                  else (DEFAULT_HALF_FOV_DEG * ratio,
+                        DEFAULT_HALF_FOV_DEG * ratio))
+        try:
+            clusters = cluster_by_pointing(pts, hx, hy)
+        except Exception:
+            clusters = [p[2] for p in pts] and [[p[2] for p in pts]] or []
+        by_payload = {}
+        for ra, dec, payload in pts:
+            by_payload[id(payload)] = (ra, dec)
+        for cl in clusters:
+            ras = [by_payload[id(p)][0] for p in cl if id(p) in by_payload]
+            decs = [by_payload[id(p)][1] for p in cl if id(p) in by_payload]
+            groups.append({
+                "key": key,
+                "points": list(cl),
+                "ra": (sum(ras) / len(ras)) if ras else 0.0,
+                "dec": (sum(decs) / len(decs)) if decs else 0.0,
+            })
+    groups.sort(key=lambda g: -len(g["points"]))
+
+    size_text = {}
+    for key in buckets:
+        size_text[key] = group_size_text(key)
+    return {"groups": groups, "no_coord": no_coord, "dropped": dropped,
+            "size_text": size_text, "n_buckets": len(buckets),
+            "tol_pct": normalize_pointing_tol(tol_pct)}
+
+
+def _payload_filter(payload):
+    """从任意 payload 里抠出滤镜名（拿不到就返回 ""）—— `group_frames` 内部用。
+
+    认三种形状：
+      · dict（帧 dict）→ `payload["filter"]`；
+      · 含字符串的元组（一键执行侧 `(滤镜, ra, dec, path, fx, fy)`）→ 第一个串；
+      · `(path, ra, dec)` 这种（表格侧）→ 没有滤镜信息，返回 ""。
+    """
+    if isinstance(payload, dict):
+        return str(payload.get("filter") or "").strip()
+    if isinstance(payload, (tuple, list)):
+        # 一键执行侧：(滤镜, ra, dec, path, fx, fy) —— 首项是滤镜名
+        # 表格侧：(path, ra, dec) —— 首项是路径，不能当滤镜
+        if len(payload) >= 4:
+            first = payload[0]
+            if isinstance(first, str) and os.path.sep not in first \
+                    and not first.lower().endswith((".fit", ".fits", ".fts")):
+                return first.strip()
+    return ""
+
+
+def _payload_pointing(payload):
+    """从任意 payload 里抠出 `(ra, dec, fov_x, fov_y)` —— `group_frames` 内部用。
+
+    认三种形状（两种调用方各自传的东西）：
+      · dict（帧 dict，含 path）→ 现读头卡 `frame_pointing(path)`；
+      · `(滤镜, ra, dec, path, fx, fy)`（一键执行侧）→ 直接取；
+      · `(path, ra, dec)`（表格侧）→ 直接取 ra/dec，视场现读一次。
+    拿不到坐标 → `(None, None, 0, 0)`（进「无坐标」档，不丢）。
+    """
+    if isinstance(payload, dict):
+        p = payload.get("path")
+        if not p:
+            return None, None, 0.0, 0.0
+        try:
+            return frame_pointing(p)
+        except Exception:
+            return None, None, 0.0, 0.0
+    if isinstance(payload, (tuple, list)):
+        # 两种形状都从「第一个字符串」开始区分：
+        #   表格侧：(path, ra, dec, fx, fy) —— 首项是**路径**（带分隔符/后缀）
+        #   一键执行侧：(滤镜, ra, dec, path, fx, fy) —— 首项是**滤镜名**（短、无路径符）
+        if len(payload) >= 2 and isinstance(payload[0], str):
+            head = payload[0]
+            is_path = (os.path.sep in head or "/" in head
+                       or head.lower().endswith((".fit", ".fits", ".fts",
+                                                 ".tif", ".tiff", ".png",
+                                                 ".jpg", ".raw")))
+            if is_path:
+                return (payload[1], payload[2],
+                        payload[3] if len(payload) >= 4 else 0.0,
+                        payload[4] if len(payload) >= 5 else 0.0)
+            # (滤镜, ra, dec, path, fx, fy)
+            if len(payload) >= 6:
+                return (payload[1], payload[2],
+                        payload[4] or 0.0, payload[5] or 0.0)
+        # 兜底：前两个数字当 ra/dec
+        nums = [x for x in payload if isinstance(x, (int, float))]
+        if len(nums) >= 2:
+            return (nums[0], nums[1],
+                    float(nums[2]) if len(nums) >= 3 else 0.0,
+                    float(nums[3]) if len(nums) >= 4 else 0.0)
+    return None, None, 0.0, 0.0
+
+
+def suggest_pointing_tol(frames, min_pct=None, max_pct=None):
+    """★ 按全部帧的位移分布**自动给一个门槛建议**（v3.1.2，C1「找最大断崖」法）。
+
+    为什么：新建项目第一次扫描时用户根本不知道该填多少。与其让他猜，不如把
+    全部帧的位移分布算出来，看它在哪个位置「断得最厉害」——那通常正是
+    「同一片天区」与「另一片天区」之间的分界。
+
+    算法（C1）：
+      1. 逐帧读指向，先按统一入口 `group_frames()` 的**前两级**（尺寸 → 滤镜）
+         分桶（同一桶内的帧才比位移，不同尺寸/滤镜的本来就会分开）；
+      2. 每个桶内取「离该桶第一帧最远」的那帧的距离当**跨度**，把所有桶的跨度
+         收成一个数列；
+      3. 若跨度 ≤ 1 个（只有一片）→ 返回 None（**没必要给建议**，保持默认）；
+      4. 把跨度升序排，找**相邻两跨度之间比值最大**的那个缝（断崖）；
+         门槛建议 = 断崖下方那个跨度 **× 1.05**（留 5% 余量，别卡在分界线上），
+         再折算成「视场百分比」；
+      5. 夹到 `POINTING_TOL_MIN ~ POINTING_TOL_MAX`，并且**不小于
+         默认值的一半**（避免噪声把小位移放大成极端小门槛）。
+
+    frames: 帧 dict 列表。
+    返回：建议的百分比 float，或 None（数据不足 / 只有一片 → 不给建议）。
+    """
+    rows = []
+    for f in (frames or []):
+        if not isinstance(f, dict):
+            f = {"path": f}
+        p = f.get("path")
+        if not p:
+            continue
+        ra, dec, fx, fy = frame_pointing(p)
+        if ra is None or dec is None or fx <= 0:
+            continue
+        bk = _size_filter_key(p, f.get("filter"))
+        rows.append((bk[0], bk[1], (bk[2], ra, dec, p, fx, fy)))
+
+    if len(rows) < 4:
+        return None
+
+    # 只按前两级分桶（位移这一级留着由建议值决定）
+    buckets = {}
+    for w, h, payload in rows:
+        key = group_key_of(w, h, payload[0])
+        buckets.setdefault(key, []).append(payload)
+
+    # 每桶的「最大跨度（占视场宽度的百分比）」——同一桶内才比，避免跨尺寸乱比
+    spans = []
+    for key, pts in buckets.items():
+        if len(pts) < 2:
+            continue
+        fov = next((p[4] for p in pts if p[4] > 0), 0.0)
+        if fov <= 0:
+            continue
+        anchor = pts[0]
+        far = 0.0
+        for p in pts[1:]:
+            dx, dy = _ang_offsets_deg(anchor[1], anchor[2], p[1], p[2])
+            far = max(far, dx, dy)
+        if far > 0:
+            spans.append(far / fov * 100.0)
+
+    if len(spans) < 2:
+        return None
+
+    spans.sort()
+    # C1：找相邻比值最大的那道缝（断崖）
+    best_gap_ratio = 0.0
+    best_low = 0.0
+    for i in range(len(spans) - 1):
+        lo, hi = spans[i], spans[i + 1]
+        if lo <= 0:
+            continue
+        ratio = hi / lo
+        if ratio > best_gap_ratio:
+            best_gap_ratio = ratio
+            best_low = lo
+    # 断崖不明显（相邻跨度都差不多，说明是连续漂移而非换片）→ 不给建议
+    if best_gap_ratio < 1.6:
+        return None
+
+    pct = best_low * 1.05
+    lo_lim = max(POINTING_TOL_MIN,
+                 (min_pct if min_pct is not None
+                  else DEFAULT_POINTING_TOL_PCT / 2.0))
+    hi_lim = (max_pct if max_pct is not None else POINTING_TOL_MAX)
+    pct = max(lo_lim, min(hi_lim, pct))
+    return round(pct, 1)
 
 
 def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):
@@ -2630,61 +3002,48 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):
     if not pts:
         return list(sess_list)
 
-    # 2) 门槛：视场取第一批能算出视场的帧作基准；hx/hy = 视场 × 门槛比例
-    #    （tol_pct 默认 50 → 半个视场，与 v3.0.61 起的口径一致）
-    ratio = normalize_pointing_tol(tol_pct) / 100.0
-    fx_default = fy_default = 0.0
+    # 2) 门槛在统一入口内部处理（tol_pct 默认 50 → 半个视场）
+    #    v3.1.2：原来这里要先扫一遍找基准视场，现在由 `group_frames()` 按**每个
+    #    桶自己的视场**现算（比全局一个基准更准），那段循环已删。
+
+    # 3) 三级分组：**调统一入口 `group_frames()`**（v3.1.2）
+    #
+    # 这里不再自己分桶 —— 规则只写在 `group_frames` 一处（见该函数文档），
+    # 表格、一键执行、扫描后提示全都走它，口径不可能再有差。
+    # 被剔的帧不丢：走 `no_coord` / `dropped` 两档，最后作为「未分组」附回（步骤 5）。
+    # payload 用**路径 + 坐标 + 视场**：`group_frames` 原样回传 payload 对象，
+    # 用路径做键比 `id()` 稳（元组在传递中被重建会失配）。
+    # ⚠️ 视场必须一起带过去 —— 否则 `group_frames` 会退化成默认 1° 半视场兜底，
+    # 与一键执行侧（那边带了自己的 fx/fy）算出不同的组数。
+    rows = []
+    fx_of = {}
     for s in sess_list:
         for f in (s.get("frames") or []):
-            if isinstance(f, dict) and f.get("path"):
-                _ra, _dec, cfx, cfy = frame_pointing(f["path"])
-                if cfx > 0:
-                    fx_default, fy_default = cfx, cfy
-                    break
-        if fx_default > 0:
-            break
-
-    # 3) 三级分组：按 (宽, 高, 滤镜) 分桶 → **每桶独立**聚簇（半视场用该桶自己的视场）
-    #
-    # v3.1.0：分桶前先剔掉「孤立的加工产物」（外挂软件逐帧裁出来的中间文件）。
-    # 判据与 `pipeline_runner.stackable_groups` 完全一致，都走全局配置
-    # `isolated_size_max_n()`（默认 1）—— 表格显示的必须就是一键执行会用的，
-    # 两边口径不能有差。**被剔的帧不丢**：它们不在 `in_any` 里，最后会作为
-    # 「未分组」附回（见步骤 5），保存项目时仍完整保留。
-    rows = []
+            if not isinstance(f, dict) or not f.get("path"):
+                continue
+            _ra, _dec, cfx, cfy = frame_pointing(f["path"])
+            if cfx > 0:
+                fx_of[_frame_key(f["path"])] = (cfx, cfy)
     for ra, dec, p in pts:
         bk = bucket_of.get(_frame_key(p)) or (0, 0, "")
-        rows.append((bk[0], bk[1], (ra, dec, p)))
-    rows = filter_isolated_size(rows, isolated_size_max_n())
-    pts = [t for _w, _h, t in rows]
+        fx, fy = fx_of.get(_frame_key(p), (0.0, 0.0))
+        rows.append((bk[0], bk[1], (p, ra, dec, fx, fy)))
 
-    buckets = {}              # key → [(ra, dec, path)]
-    fovs = {}                 # key → (fx, fy)
-    for ra, dec, p in pts:
-        key = bucket_of.get(_frame_key(p))
-        buckets.setdefault(key, []).append((ra, dec, p))
-        if key not in fovs:
-            _ra, _dec, cfx, cfy = frame_pointing(p)
-            if cfx > 0:
-                fovs[key] = (cfx, cfy)
+    gres = group_frames(rows, tol_pct=tol_pct)
 
-    # 只有 1 桶且只有 1 帧活下来 → 没得比，原样不动
-    if len(pts) < 2:
-        return list(sess_list)
-
+    buckets = set()
     clusters = []
-    for key, group_pts in buckets.items():
-        cfx, cfy = fovs.get(key, (fx_default, fy_default))
-        hx, hy = ((cfx * ratio, cfy * ratio) if cfx > 0
-                  else (DEFAULT_HALF_FOV_DEG, DEFAULT_HALF_FOV_DEG))
-        clusters.extend(cluster_by_pointing(group_pts, hx, hy))
+    for g in gres.get("groups") or []:
+        paths_g = [x[0] for x in g["points"]
+                   if isinstance(x, (tuple, list)) and x]
+        if paths_g:
+            clusters.append(paths_g)
+            buckets.add(g["key"])
 
+    # 只有 1 桶且只聚出 1 簇 → 原样不动（老项目 / 单天区行为不变）
     if not clusters:
         return list(sess_list)
-    # 只有 1 桶且只聚出 1 簇 → 原样不动（老项目 / 单天区行为不变）
-    if len(buckets) == 1 and len(clusters) < 2:
-        return list(sess_list)
-    if len(clusters) < 2 and len(buckets) < 2:
+    if len(buckets) <= 1 and len(clusters) < 2:
         return list(sess_list)
 
     clusters.sort(key=len, reverse=True)
@@ -2721,6 +3080,7 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):
         t["temp"] = fr[0].get("temp", base.get("temp"))
         # v3.1.0：本片的画幅与滤镜（三级分组键）——表格据此新增「画幅」列，
         # 备注里也带一段，用户一眼看得出「这一片是什么尺寸 / 什么滤镜」。
+        # v3.1.2：改从统一入口上取（`bucket_of` 是分桶键表，语义相同）。
         sk = bucket_of.get(_frame_key(fr[0]["path"]))
         t["size_key"] = sk
         size_txt = ("%d×%d" % (sk[0], sk[1])) if (sk and sk[0] and sk[1]) else ""

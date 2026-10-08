@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.1**（堆栈引擎 `astro_stack.py` 至 v1.23.0） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.2**（堆栈引擎 `astro_stack.py` 至 v1.23.0） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -37,6 +37,56 @@ AIGC:
 ## 1. v3.x —— Qt（WinUI-Fluent）界面期
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
+
+### GUI v3.1.2 — 2026-10-08 「三层分组口径唯一化：统一入口 + 扫描重读盘 + 位移门槛自适应」
+
+**动机**（用户）：「口径必须统一，而且只在一个地方写这三层条件，需要引用的时候直接引用；
+点击扫描应该在素材文件夹里重新扫描，不考虑已经分好组的数据；新建项目第一次扫描，
+位移的默认值改成自适应，扫描完后自动给一个分组意见」。
+铁律：「三层条件分组的口径唯一，**一键自动处理也是用这个口径**进行分组筛选、对齐、堆栈的。」
+
+**改动一：三层规则的唯一定义处**（`project_model.py`）
+
+- 新增常量 `GROUP_LEVELS = ("size", "filter", "pointing")` —— 三级规则的唯一层级清单。
+- 新增统一入口 `group_frames(rows, tol_pct=None, max_n=None)`：内部完成
+  「剔孤立尺寸 → 按 (宽,高,滤镜) 分桶 → 桶内按坐标聚簇」，返回
+  `groups / no_coord / dropped / size_text / n_buckets`。
+- 配套：`group_key_of(宽,高,滤镜)`、`group_key_of_frame(帧dict)`、`group_size_text(键)`、
+  `group_level_names()`。
+- **两个原先各自分桶的实现改为调它**：
+  `pm.split_sessions_by_pointing`（表格侧）与 `pr.stackable_groups`（一键执行侧）
+  —— 分桶代码全部删除，规则只剩一份。
+
+**改动二：扫描后提示改用统一口径、且跨组检测**（`project_lib_qt.py`）
+
+- `_split_report` 由「逐帧组各自检测」改为**汇总全部帧一次检测** ——
+  此前「两个帧组分别用了不同画幅 / 不同滤镜」这种跨组问题完全看不见。
+- `pm.detect_pointing_split` 重写：走 `group_frames()`，返回值新增
+  `n_dropped` / `n_buckets` / `split_reason("size"|"filter"|"pointing")`，
+  `clusters[].key` / `size_text`；`has_split` = 桶数 ≥ 2 或聚出 ≥ 2 簇。
+- 弹窗文案改准：标题「扫描结果会分成 N 组」，正文写明**分成几组、主要因为哪一级**
+  （尺寸不同 / 滤镜不同 / 位移超门槛）、门槛值与视场来源、被排除帧数；
+  按钮 `按此口径重组` —— **说的和做的一致**（都走三级口径）。
+- `_resplit_pointing` / `_split_in_project` / 右键菜单的 InfoBar 文案同步改为
+  「尺寸 → 滤镜 → 位移」口径，不再只说「按天区」。
+
+**改动三：扫描一律重读盘、忽略旧分组**（`project_lib_qt._on_scan_done`）
+
+- 扫描结果**直接覆盖** `proj["sessions"]`，不再参考旧数据（worker 每次
+  `pm.scan_frames` 现读 FITS 头）。
+
+**改动四：位移门槛自适应（C1「找最大断崖」法）**
+
+- 新增 `pm.suggest_pointing_tol(frames)`：先按前两级分桶，每桶取「离首帧最远的
+  帧距」当跨度，跨度升序找**相邻比值最大**的那道缝（断崖不明显即比值 < 1.6 →
+  不给建议）；门槛建议 = 断崖下方跨度 × 1.05，折算成视场百分比，
+  夹到 `POINTING_TOL_MIN~MAX` 且不低于默认值的一半。
+- **建议值填入门槛框**（用户第 4 条：让用户知道现在按哪个标准分、后期手动调整
+  也知道基准点）；InfoBar 一并说明「位移门槛已按素材自动建议为视场 N%」。
+- **触发条件**（用户第 5 条）：新建项目首次扫描，或本次扫描**帧清单有变化**
+  （有新素材进来）；没有新素材时重新扫描**不触发**重新分组，保留框里的值。
+  实现 = `load_project(auto_scan=True)` 置 `_auto_tol`，`_on_scan_done` 按
+  `_frame_paths_of()` 前后帧路径集合比对判定「有没有新素材」。
 
 ### GUI v3.1.1 — 2026-10-08 「帧组表格与一键执行口径统一：加画幅列 + 三级分组」
 

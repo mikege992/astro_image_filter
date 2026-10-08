@@ -288,14 +288,9 @@ def stackable_groups(proj):
     """把项目里的帧**按画幅尺寸 → 滤镜 → 拍摄坐标**三层聚成 N 片 → 列表，
     元素为 `{"frames": [路径...], "label": "第N片", "note": "", "seq": N}`。
 
-    分组优先级严格为 **尺寸 → 滤镜 → 位移**（v3.0.105）：
-    前一级不同就直接落到不同组，不再比较后面几级。实现上是先用
-    `(宽, 高, 滤镜)` 做键预分桶（键不同天然分桶，优先级自然成立），
-    再在每个桶**内部**单独按坐标聚簇。
-
-    为什么要加尺寸这一层：实测 NGC 7000 项目里混了 2160×3840 与
-    1080×1920 两种画幅，叠加画布取并集后低覆盖边缘会被渲染成黑条；
-    分批时纯尺寸的片一条黑线都没有，混尺寸的片黑线最多。
+    分组优先级严格为 **尺寸 → 滤镜 → 位移**；**规则本身不写在这里**，一律走
+    `pm.group_frames()`（三级规则的唯一入口，见 `project_model.GROUP_LEVELS`）——
+    表格、扫描后提示、一键执行全都用它，口径不可能再有差（v3.1.2）。
 
     用户口径（2026-10-05 实测 C27 后定死）：坐标这一层**只按坐标分，
     不按帧组分**。帧组是按「文件夹 + 日期 + 滤镜」切的**拍摄批次**，
@@ -303,8 +298,8 @@ def stackable_groups(proj):
 
     规则：
       · 汇总全项目 light / color 帧（见 `collect_stackable_frames`）；
-      · 按 `(宽, 高, 滤镜)` 分桶；桶内按 `pm.cluster_by_pointing` 聚簇，
-        半视场由该桶自己的帧头现算（读不到才退回默认）；
+      · 交给 `pm.group_frames()` 做「剔孤立尺寸 → 按 (宽,高,滤镜) 分桶 →
+        桶内按坐标聚簇」，半视场由**该桶自己的帧头**现算；
       · **只有 1 桶且只聚出 1 簇 / 读不到坐标 / 总帧数 < 2** → 返回空列表，
         调用方退回原来的整目录单次堆栈（老项目行为一字不变）。
     """
@@ -312,9 +307,8 @@ def stackable_groups(proj):
     if len(paths) < 2:
         return []
 
-    ratio = pm.pointing_tol_of(proj)[0]
-
     # 逐帧取三样：画幅尺寸 / 滤镜 / 指向（含该帧自己的视场）
+    # payload 形状 = (滤镜, ra, dec, path, fx, fy) —— 见 pm._payload_pointing 的约定
     rows = []        # (宽, 高, (滤镜, ra, dec, path, fx, fy))
     for p in paths:
         try:
@@ -327,59 +321,43 @@ def stackable_groups(proj):
         filt = _frame_filter_cards(p)
         rows.append((w, h, (filt, ra, dec, p, fx, fy)))
 
-    # v3.0.106：先剔掉外挂软件（Siril 等）逐帧裁出来的「孤立尺寸」中间文件
-    # —— 它们与原始素材混叠会让画布取并集、边缘出黑条。次数上限走全局配置
-    # `pm.isolated_size_max_n()`（默认 1，同尺寸只出现 1 次即视为加工产物）。
-    # 此项只影响分组，不动 `paths`。
-    rows = pm.filter_isolated_size(rows)
-
-    buckets = {}     # key = (宽, 高, 滤镜) → [ (ra, dec, path), ... ]
-    fovs = {}        # key → 该桶第一个能读到的 (fx, fy)
-    for w, h, (filt, ra, dec, p, fx, fy) in rows:
-        key = (w, h, filt)
-        buckets.setdefault(key, []).append((ra, dec, p))
-        if key not in fovs and fx and fy:
-            fovs[key] = (fx, fy)
-
-    pts_all = sum(len(v) for v in buckets.values())
-    if pts_all < 2:
+    # ★ 三级分组统一入口（内部含「剔孤立尺寸」这一步，见 pm.filter_isolated_size）
+    gres = pm.group_frames(rows, tol_pct=pm.pointing_tol_of(proj)[0] * 100.0)
+    groups_raw = gres.get("groups") or []
+    if not groups_raw:
         return []
-
-    # 每个桶独立聚簇（半视场用**该桶自己**的视场，与原来口一致）
-    clusters = []
+    n_buckets = gres.get("n_buckets", 0)
     point_of = {}
-    for key, pts in buckets.items():
-        fov = fovs.get(key)
-        hx, hy = ((fov[0] * ratio, fov[1] * ratio) if fov
-                  else (pm.DEFAULT_HALF_FOV_DEG, pm.DEFAULT_HALF_FOV_DEG))
-        try:
-            cs = pm.cluster_by_pointing(pts, hx, hy)
-        except Exception:
-            continue
-        for c in cs:
-            clusters.append(c)
-        for ra, dec, p in pts:
-            point_of[p] = (ra, dec)
+    for g in groups_raw:
+        for payload in g["points"]:
+            # payload = (滤镜, ra, dec, path, fx, fy)
+            if isinstance(payload, (tuple, list)) and len(payload) >= 6:
+                point_of[payload[3]] = (payload[1], payload[2])
 
-    if not clusters:
-        return []
     # 只有 1 片 → 整目录单次堆栈即可（老项目 / 单天区行为不变）
-    if len(buckets) == 1 and len(clusters) < 2:
+    if n_buckets <= 1 and len(groups_raw) < 2:
         return []
 
-    clusters.sort(key=len, reverse=True)
-    n_clusters = len(clusters)
+    groups_raw.sort(key=lambda g: -len(g["points"]))
+    n_clusters = len(groups_raw)
     groups = []
-    for i, paths_i in enumerate(clusters, 1):
+    for i, g in enumerate(groups_raw, 1):
+        paths_i = [x[3] for x in g["points"]
+                   if isinstance(x, (tuple, list)) and len(x) >= 6]
         coords = [point_of[p] for p in paths_i if p in point_of]
         n = max(1, len(coords))
         ra_c = sum(c[0] for c in coords) / n
         dec_c = sum(c[1] for c in coords) / n
+        tag = pm.group_size_text(g.get("key"))
+        note = ("第%d片 / 共%d片，%d 帧（%s；RA %.3f DEC %.3f）"
+                % (i, n_clusters, len(paths_i), tag, ra_c, dec_c)
+                if tag else
+                "第%d片 / 共%d片，%d 帧（RA %.3f DEC %.3f）"
+                % (i, n_clusters, len(paths_i), ra_c, dec_c))
         groups.append({
             "frames": sorted(paths_i),
             "label": "第%d片" % i,
-            "note": "第%d片 / 共%d片，%d 帧（RA %.3f DEC %.3f）"
-                    % (i, n_clusters, len(paths_i), ra_c, dec_c),
+            "note": note,
             "dir": pan_core_dir(paths_i),
             "date": "",
             "seq": i,
