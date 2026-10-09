@@ -35,7 +35,13 @@
            输出文件名前缀 AK_）（已完成）。
 阶段十二：加载 FITS 的预览改造——**只显示首帧**（不再横排一串），
           预览图放到节点**下方居中**，旁边加「放大」按钮开大图窗口
-          （`widgets/image_dialog.py`）（本阶段）。
+          （`widgets/image_dialog.py`）（已完成）。
+阶段十三：加载 FITS 版面收尾（v0.9.4）——
+          ① 文件名太长不再撑破节点（摘要改成"中间打省略号"，全文进 tooltip）；
+          ② 修好首帧预览"看不见 / 不居中"（根因是长文字把参数面板顶宽，
+             预览被推到节点框外；见 `param_widgets._ElidedLabel`）；
+          ③ 「导入素材」一行上移、紧贴标题栏（`NodeSpec.params_tight`，
+             端口不带文字的节点不必为端口行那座空白让位）（本阶段）。
 
 仍**不做**：通道 / 拉伸 / 星点 / 增强 / GraXpert（分类树里占位）；
 RBF 背景 / SetiAstro DBE / MGC（占位不可拖，待外部依赖确定）。
@@ -69,7 +75,7 @@ from canvas_module.ui.run_bar import RunBar                              # noqa:
 from canvas_module.ui.toolbox_panel import ToolboxPanel                  # noqa: E402
 
 # 模块版本（与主程序版本号解耦：本模块独立演进，接入主程序时再统一）
-__version__ = "0.9.3"
+__version__ = "0.9.4"
 
 # 页面底色（与画布 `canvas_scene.BG_COLOR` 同值）。
 # ⚠️ **必须有**：三个子控件各自铺自己的矩形，但布局缝（spacing / 状态栏上方）

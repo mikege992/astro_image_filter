@@ -108,7 +108,8 @@ class NodeItem(QGraphicsItem, QObject):
     exec_requested = Signal(object)
 
     def __init__(self, title, node_type="", inputs=None, outputs=None,
-                 param_labels=None, params=None, parent=None):
+                 param_labels=None, params=None, params_tight=False,
+                 parent=None):
         """
         Args:
             title: 标题栏显示的名字。
@@ -119,6 +120,8 @@ class NodeItem(QGraphicsItem, QObject):
             param_labels: 只给名字的参数简写（界面自动造成 0~1 滑块）。
             params: 完整参数声明（`widgets.param_widgets.ParamSpec` 列表）。
                 与 `param_labels` 二选一，`params` 优先。
+            params_tight: True = 参数区紧贴标题，不吃端口行那份空白
+                （v0.9.4；由 `NodeSpec.params_tight` 带过来，见其文档）。
         """
         # 两个基类都要初始化：QObject 必须先建（信号系统靠它），
         # QGraphicsItem.__init__ 接受 parent（可能是另一个 QGraphicsItem）。
@@ -129,6 +132,9 @@ class NodeItem(QGraphicsItem, QObject):
         self._collapsed = False
         self._selected = False
         self._status = "idle"
+        # 参数区是否紧贴标题（不吃端口行那份空白）。见 `_params_tight()`：
+        # 只在"真有参数"且"两侧端口都不画文字"时才会真的生效。
+        self._params_tight = bool(params_tight)
         self._thumb_pixmap = None      # 缩略图（QPixmap，由 set_thumbnail 填入）
         self._param_values = {}        # 参数名 → 当前值（**脱离界面也存在**）
 
@@ -226,14 +232,43 @@ class NodeItem(QGraphicsItem, QObject):
         """执行按钮区高度：展开 + 有图才显示（按钮在缩略图下方，用户要求）。"""
         return ACTION_H + ACTION_GAP if (not self._collapsed and self._thumb_pixmap) else 0.0
 
+    def _port_labels_drawn(self):
+        """两侧端口里，有没有哪一个是要画文字的。"""
+        for p in list(self.inputs) + list(self.outputs):
+            if getattr(p, "show_label", True):
+                return True
+        return False
+
+    def _tight(self):
+        """参数区是否**真的**紧贴标题（v0.9.4）。
+
+        三个条件同时成立才算：
+            1. 这个节点声明了 `params_tight`；
+            2. 真的有参数（没参数就没有"参数区"，谈不上紧贴）；
+            3. 两侧端口**都不画文字**（只要有一个画字，端口行那 24px 就是
+               它的位置，参数区必须让开，否则参数会压着端口名字）。
+
+        第 3 条是**安全阀**：`NodeSpec.params_tight` 是给「加载 FITS」这类
+        "端口全不带字"的节点用的；万一以后有人在带文字的节点上误开了它，
+        这里也不会把版面画坏（最多是"开了但没生效"）。
+        判定结果只取决于节点自身，不额外缓存 —— 端口表是构造后不变的。
+        """
+        return (self._params_tight and self._params_height() > 0
+                and not self._port_labels_drawn())
+
     def body_height(self):
         """标题栏以下的全部高度（端口 + 参数 + 缩略图 + 按钮 + 留白）。
 
         折叠态：端口/参数/缩略图/按钮全部收起，主体高度为 0，节点只剩标题栏。
+
+        为什么这里要 `ports_h = 0`：`_tight()` 的节点参数区顶到了标题下沿，
+        端口行**没有占纵向位置**。如果还照旧把 `_ports_height()` 加进去，
+        节点框会比里面的控件高出 24px —— 框底和控件之间挂一条空白，
+        而且 `boundingRect()` 也跟着虚高（选中框、拖拽命中都会偏）。
         """
         if self._collapsed:
             return 0.0
-        h = self._ports_height()
+        h = 0.0 if self._tight() else self._ports_height()
         if h > 0:
             h += PAD_Y
         ph = self._params_height()
@@ -296,11 +331,16 @@ class NodeItem(QGraphicsItem, QObject):
 
         返回 (params_top, thumb_top, action_top)：
         某段高度为 0 时，其 top 为 None。
+
+        参数区起点分两种（`_tight()` 决定，与 `body_height()` 同一口径）：
+            普通节点：标题 + 端口行 24 + 留白 8  —— 端口行要给端口**名字**让位；
+            紧贴节点：标题 + 0（`_tight()` 为真）—— 端口不带字，没必要等它。
         """
         y = TITLE_H
-        ports_h = self._ports_height()
-        if ports_h > 0:
-            y += ports_h + PAD_Y
+        if not self._tight():
+            ports_h = self._ports_height()
+            if ports_h > 0:
+                y += ports_h + PAD_Y
         params_top = y if self._params_height() > 0 else None
         y += self._params_height()
         if params_top is not None:

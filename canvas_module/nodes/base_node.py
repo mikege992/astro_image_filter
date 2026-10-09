@@ -37,6 +37,10 @@
     False 或 "nolabel" → **只画圆点、不画字**（`PortItem.show_label`）。
 用在"名字显而易见、省下横向空间给内容"的端口上（如「加载 FITS」的输出）。
 它**只影响画不画文字**——端口本身、命中区域、能否连线一概不变。
+
+配套的 `params_tight`（v0.9.4 加，见 `NodeSpec`）解决的是它的**纵向副作用**：
+两侧端口都不画文字时，端口那一行的 24px 里什么都没有，参数区却仍要从它下面
+开始，节点顶部就白白空出一块。
 """
 
 # 分类常量：既是树的分组名，也是 `node_type` 的前缀。
@@ -59,10 +63,12 @@ class NodeSpec(object):
     """一个节点的静态规格（纯数据，不可变使用）。"""
 
     __slots__ = ("node_type", "title", "category", "inputs", "outputs",
-                 "param_labels", "params", "description", "placeholder")
+                 "param_labels", "params", "description", "placeholder",
+                 "params_tight")
 
     def __init__(self, node_type, title, category, inputs=(), outputs=(),
-                 param_labels=(), params=(), description="", placeholder=False):
+                 param_labels=(), params=(), description="", placeholder=False,
+                 params_tight=False):
         """
         Args:
             node_type: 全局唯一标识，约定 `分类英文/动作`，如 `io/load_image`。
@@ -77,6 +83,14 @@ class NodeSpec(object):
                 与 `param_labels` 二选一，`params` 优先。
             description: 一句话说明，用于工具提示与搜索的次要匹配项。
             placeholder: True 表示"占个分类位置、还不能用"，工具箱里标灰且不可拖。
+            params_tight: True 表示**参数区紧贴标题栏**（不吃端口行那份空白）。
+                默认 False = 老样子：端口占一行 24px，参数从它下面开始——那是给
+                **端口文字**留的位置（输入名在左、输出名在右，各约 78px 宽）。
+                当节点两侧端口**都不画文字**、参数又要占满整行时，那份空白纯属
+                浪费（「加载 FITS」就是：左边没输入口、右边唯一的口不画字）。
+                注意它**只影响纵向排布**：端口圆点、连线、命中区域一概不变，
+                圆点会与第一行参数并排（各自贴左右边缘，不会撞上）。
+                这一类节点应在自己的类里写 `params_tight = True`。
 
         为什么同时留 `param_labels` 和 `params`：前者让写规格时少打字
         （大量参数就是"0~1 的滑块"），后者用于需要范围 / 单位 / 下拉的场合。
@@ -91,6 +105,7 @@ class NodeSpec(object):
         self.params = tuple(params)
         self.description = description
         self.placeholder = bool(placeholder)
+        self.params_tight = bool(params_tight)
 
     def param_specs(self):
         """把规格翻译成 `ParamSpec` 列表（界面层唯一的参数来源）。

@@ -52,11 +52,12 @@
 
 import os
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog,
                                QHBoxLayout, QLabel, QLineEdit, QPushButton,
-                               QSlider, QSpinBox, QVBoxLayout, QWidget)
+                               QSizePolicy, QSlider, QSpinBox, QVBoxLayout,
+                               QWidget)
 
 # --------------------------------------------------------------------------- #
 # 尺寸（8pt 栅格：行高 24、控件高 24、行距 6、标签宽 76）
@@ -287,6 +288,73 @@ def _make_text(spec, on_change):
                  "widget": box}
 
 
+class _ElidedLabel(QLabel):
+    """一行放不下就把中间打省略号的 QLabel。
+
+    为什么不能直接用 QLabel 装长文本（v0.9.4 修的就是这个）
+    ------------------------------------------------------
+    QLabel 拿到长文本时，`minimumSizeHint()` 会**等于整段文字的宽度**。
+    它被塞进 `QGraphicsProxyWidget` 里时，这个"最小宽度"会一路往上顶：
+    参数面板的最小宽 → 代理控件的实际宽 → 比节点框还宽。
+
+    后果（实测，v0.9.3 的真机截图）：一条 55 字的文件名把参数面板从 196px
+    顶到 502px。节点框边框还画在 220px 处，但里面的控件按 502px 排版——
+        摘要文字：从框里伸出去一大截，盖到旁边的节点上；
+        首帧预览：被挤到框外（或只露出一条边），看着就是"预览没了"；
+        水平居中：按 502px 居中，相对节点框自然偏得没影了。
+    三个症状一个根因，所以在这里一次性解决。
+
+    两件事一起做：
+    1. 宽度策略设成 `Ignored` —— 布局不再理会它的 sizeHint/minimumSizeHint，
+       该多宽就多宽（配合 `setFixedHeight`，高度仍是我们算好的死值）；
+    2. 文字自己在 `resizeEvent` 里用 `QFontMetrics.elidedText` 裁 ——
+       拿到多少宽度就裁到多少宽度，永远不出框。
+
+    省略号打在**中间**（`Qt.ElideMiddle`）：文件名的头（拍摄目标/序号）和
+    尾（扩展名）都有信息量，从尾巴截会把 `.fit` 一起吃掉。
+    全文照旧放 tooltip（见 `_refresh()`），悬停能看全。
+    """
+
+    def __init__(self, text="", parent=None):
+        super().__init__(parent)
+        self._full = str(text or "")
+        # 宽度不受内容约束，高度由外部 setFixedHeight 定死（节点总高要能提前算）
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.setMinimumWidth(0)
+        self._apply()
+
+    def setText(self, text):
+        """记全文，再按当前宽度裁一遍。"""
+        self._full = str(text or "")
+        self._apply()
+
+    def full_text(self):
+        """未裁过的全文（tooltip / 验证脚本用）。"""
+        return self._full
+
+    def minimumSizeHint(self):
+        """最小宽度恒为 0。
+
+        为什么必须覆写（而不是只设 `setSizePolicy(Ignored)` + `setMinimumWidth(0)`）：
+        `minimumSizeHint()` 是**独立于 minimumSize 的另一个量**，QLabel 的实现
+        永远返回"整段文字的尺寸"，怎么设策略都不变。布局在找面板的最小宽时
+        会取各行的 `minimumSizeHint()`，所以只要它还报 648，面板的最小宽就是
+        648 —— `Ignored` 只保证"布局给它多少它就用多少"，管不住"面板自己要多少"。
+        覆写成 0 才是从根上说了不算。
+        """
+        return QSize(0, self.minimumHeight())
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._apply()
+
+    def _apply(self):
+        # 留 2px：免得抗锯齿后的最后一个字正好压着边框
+        fm = self.fontMetrics()
+        super().setText(fm.elidedText(self._full, Qt.ElideMiddle,
+                                      max(0, self.width() - 2)))
+
+
 # --------------------------------------------------------------------------- #
 # "file" 控件：按钮 + 选择摘要 + 首帧预览（居中）+ 放大按钮
 # --------------------------------------------------------------------------- #
@@ -297,6 +365,8 @@ FILE_PREV_H = 128
 FILE_SUMMARY_H = 16
 # 预览行高（预览格 + 放大按钮那一行）
 FILE_PREV_ROW_H = FILE_PREV_H + 4
+# tooltip 里最多列几个文件名（多帧动辄上千，全列出来 tooltip 会长到没法用）
+FILE_TIP_MAX = 20
 
 
 def _make_file(spec, on_change):
@@ -339,7 +409,9 @@ def _make_file(spec, on_change):
     # **刻意单行 + 固定高度**（不用 setWordWrap）：多行文本的高度随内容变，
     # 而节点的总高是靠 `row_height(spec)` 提前算出来的——算不准就会把预览
     # 裁掉一截。放不下时用省略号，全文放 tooltip 里（悬停就能看全）。
-    summary = QLabel()
+    # 用 `_ElidedLabel` 而不是素 QLabel：长文件名必须**自己裁**，否则它的
+    # 最小宽度会把整个参数面板顶宽、把预览挤到框外（详见类文档）。
+    summary = _ElidedLabel()
     summary.setObjectName("paramFileSummary")
     summary.setFixedHeight(FILE_SUMMARY_H)
     summary.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
@@ -418,12 +490,17 @@ def _make_file(spec, on_change):
             if n == 1:
                 summary.setText(names[0])
             else:
-                head = "、".join(names[:2])
-                summary.setText("%d 帧：%s%s"
-                                % (n, head, " …" if n > 2 else ""))
-            # 单行放不下时省略号是 QLabel 默认行为（宽度不够会自动截断），
-            # 全文塞 tooltip —— 用户悬停就能看全，不必为完整名字挤压布局。
-            summary.setToolTip("\n".join(files))
+                # 只报"几帧 + 头两个名字"，剩下的交给 `_ElidedLabel` 按实际
+                # 宽度裁 —— 界面宽度（约 114px）不归这里管，这里只管给全文。
+                summary.setText("%d 帧：%s" % (n, "、".join(names[:2])))
+            # 全文塞 tooltip（悬停看全）。**必须封顶**：扫一个文件夹动辄上千帧，
+            # 全列出来 tooltip 会长到屏幕外、反而看不到开头。
+            if n > FILE_TIP_MAX:
+                summary.setToolTip(
+                    "\n".join(files[:FILE_TIP_MAX])
+                    + "\n…… 共 %d 帧，其余略" % n)
+            else:
+                summary.setToolTip("\n".join(files))
         _refresh_preview()
         # 放大窗口开着的话跟着换图（用户改了选择就应当看到新的那张）
         dlg = dlg_holder.get("dlg")
@@ -517,6 +594,12 @@ def build_widget(spec, on_change):
         inner, handle = _make_file(spec, on_change)
     else:
         inner, handle = _make_text(spec, on_change)
+    # 兜底：控件容器**不许因为内容长而要求更宽**（v0.9.4）。
+    # 参数面板是被 `QGraphicsProxyWidget` 按节点算出的矩形（220-12*2=196px）
+    # 硬摆上去的，控件若报出更大的最小宽度，就会伸到节点框外面去。
+    # 真实宽度由 `ParamPanel` 的布局分配，容器只需老实接受。
+    inner.setMinimumWidth(0)
+    inner.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
     return inner, handle
 
 
@@ -568,6 +651,11 @@ class ParamPanel(QWidget):
         super().__init__(parent)
         self.setObjectName("paramPanel")
         self.setStyleSheet(PARAM_QSS)
+        # 面板本身也不许按内容要求最小宽度（v0.9.4）：它挂在
+        # `QGraphicsProxyWidget` 上，是被"按节点算出的矩形"硬摆的。
+        # 一旦它报出比那个矩形更大的最小宽度，子控件就会溢出节点框。
+        self.setMinimumWidth(0)
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self._specs = list(specs)
         self._handles = {}
         # 防止 set_values() 批量回填时把 value_changed 疯发一轮（会污染节点状态）
@@ -597,6 +685,9 @@ class ParamPanel(QWidget):
 
             rl.addWidget(lb, 0)
             rl.addWidget(inner, 1)
+            # 行容器同样不许按内容要宽度（同上，v0.9.4）
+            row.setMinimumWidth(0)
+            row.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
             # 行高按控件真实需要给（file 是多行控件，见 row_height()）
             row.setFixedHeight(row_height(spec))
             lay.addWidget(row)
@@ -605,6 +696,8 @@ class ParamPanel(QWidget):
             # 才能在节点里真正水平居中（挂在内侧控件里会被左侧标签列挤偏）。
             extra = handle.get("preview_row")
             if extra is not None:
+                extra.setMinimumWidth(0)
+                extra.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
                 lay.addWidget(extra)
 
         if values:

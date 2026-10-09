@@ -81,6 +81,12 @@ class LoadFitsNode(BaseNode):
                   file_mode="both", file_filter=FILE_FILTER),
     ]
 
+    # 参数区紧贴标题（v0.9.4，用户要求「导入素材 行位置往上放，贴着标题来」）：
+    # 本节点两侧端口都不画文字（左边没输入口、右边唯一的口 show_label=False），
+    # 端口那一行 24px 里空空如也 —— 参数区没必要在它下面等着，直接顶上去。
+    # 端口圆点仍在原处（贴右边缘、与第一行参数并排），连线与命中不受影响。
+    params_tight = True
+
     description = ("选择单个 / 多个文件或一个文件夹来加载；选文件夹会往里"
                    "递归找所有子文件夹里的图像（多帧按序列引入）")
 
