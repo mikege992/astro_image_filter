@@ -170,14 +170,24 @@ class NodeItem(QGraphicsItem, QObject):
 
     # ---------------- 端口构造 ---------------- #
     def _make_port(self, spec, side, index):
-        """把 (name, dtype[, multi[, required]]) 归一成 PortItem。"""
+        """把 (name, dtype[, multi[, required[, show_label]]]) 归一成 PortItem。
+
+        第 5 项 `show_label` 为 False 时端口**只画圆点、不画名字**
+        （「加载 FITS」的输出用它）。写成 `"nolabel"` 这个字符串也认，
+        因为元组里混着布尔与字符串容易看错，留个自解释的写法。
+        """
         spec = tuple(spec)
         name = spec[0] if len(spec) > 0 else "端口"
         dtype = spec[1] if len(spec) > 1 else "generic"
         multi = bool(spec[2]) if len(spec) > 2 else (side == SIDE_OUTPUT)
         required = bool(spec[3]) if len(spec) > 3 else False
+        show_label = True
+        if len(spec) > 4:
+            v = spec[4]
+            show_label = False if v == "nolabel" else bool(v)
         return PortItem(self, name, dtype, side, index,
-                        multi=multi, required=required)
+                        multi=multi, required=required,
+                        show_label=show_label)
 
     # ---------------- 几何 / 尺寸自适应 ---------------- #
     def _ports_rows(self):
@@ -188,17 +198,18 @@ class NodeItem(QGraphicsItem, QObject):
         return self._ports_rows() * PORT_ROW_H
 
     def _params_height(self):
-        """参数区高度 = 行数 × 行高 + 行间距。
+        """参数区高度 = 各行高度之和 + 行间距。
 
-        行高与间距必须与 `widgets/param_widgets.py` 的 ROW_H / ROW_GAP 一致，
+        行高必须与 `widgets/param_widgets.py` 的口径一致（`row_height()`），
         否则节点框会与嵌进去的控件错位（控件是 QGraphicsProxyWidget 按
-        我们算出的矩形摆的，算错就露馅）。
+        我们算出的矩形摆的，算错就露馅）。`file` 是多行控件（按钮 + 摘要 +
+        缩略图条），所以不能再假设"每行都是 24"。
         """
-        from ..widgets.param_widgets import ROW_GAP, ROW_H
+        from ..widgets.param_widgets import ROW_GAP, row_height
         n = len(self._param_specs)
         if n == 0:
             return 0.0
-        return n * ROW_H + (n - 1) * ROW_GAP
+        return sum(row_height(s) for s in self._param_specs) + (n - 1) * ROW_GAP
 
     def _thumb_height(self):
         """缩略图区高度：展开 + 有图才占位。"""
@@ -640,10 +651,13 @@ class NodeItem(QGraphicsItem, QObject):
             return
 
         # ---- 端口文字（圆点由 PortItem 自己画）----
+        # `p.show_label` 为 False 的端口只画圆点（「加载 FITS」的输出用它）。
         pf = QFont()
         pf.setPointSizeF(8.0)
         painter.setFont(pf)
         for p in self.inputs:
+            if not getattr(p, "show_label", True):
+                continue
             pos = self._port_pos(p)
             painter.setPen(QPen(TEXT_DIM))
             painter.drawText(QRectF(pos.x() + PORT_LABEL_GAP,
@@ -651,6 +665,8 @@ class NodeItem(QGraphicsItem, QObject):
                                     PORT_LABEL_W, PORT_ROW_H),
                              Qt.AlignLeft | Qt.AlignVCenter, p.name)
         for p in self.outputs:
+            if not getattr(p, "show_label", True):
+                continue
             pos = self._port_pos(p)
             painter.setPen(QPen(TEXT_DIM))
             painter.drawText(QRectF(pos.x() - PORT_LABEL_GAP - PORT_LABEL_W,

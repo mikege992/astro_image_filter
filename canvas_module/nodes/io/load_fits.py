@@ -3,7 +3,11 @@
 
 做什么
 ------
-从磁盘读一帧 FITS，输出"这个文件的路径"，供下游节点使用。
+让用户用**一个「导入素材」按钮**（弹系统选择框）挑素材：
+    - 选**单个文件**  → 单帧引入；
+    - 选**多个文件**  → 多帧（批量/序列）引入；
+    - 选**一整个文件夹** → 往**里递归**找所有子文件夹里的图像，多帧引入。
+然后把选中的素材路径交给下游节点。
 
 为什么输出的是**路径**而不是像素
 --------------------------------
@@ -13,6 +17,25 @@
 将来若要支持"内存直传"（少写几次盘），改的也只是引擎的分支，
 节点这一层的签名（返回命令列表）不用动。
 
+参数「导入素材」为什么值存"换行分隔的路径列表"
+----------------------------------------------
+见 `widgets/param_widgets.py` 的模块文档：存盘层只认「参数名 → 值」的
+字典，值必须是纯数据；路径列表拍成 `"a.fit\nb.fit"` 天然是字符串。
+单帧就是只有一行的列表，**两种引入方式共用同一个形状**。
+
+v0.9.2（阶段十一）改了哪些（用户要求）
+--------------------------------------
+1. **删掉左侧「文件路径」输入端口** —— 素材来源改成"用户在这个节点上选"，
+   不再接受上游喂路径（一个"加载"节点被上游喂路径，语义上本来就绕）。
+2. **输出端口只留圆点**（`show_label=False`）—— 这个节点永远只有一个输出，
+   名字写不写都懂，省下的横向空间留给内容。
+3. **控件重构**：去掉「文件路径」文本框 / 「帧序号」/「读取为当前图像」三个
+   参数，只留一个「导入素材」按钮（+ 选择摘要 + 多帧缩略图条）。
+4. **多帧也要能往下传**：单帧时 `ctx.output` 是该帧路径（与旧版一致，
+   引擎逻辑一行没动）；多帧时**额外**往 `ctx.extra["frames"]` 塞整份路径列表，
+   供下游（如「保存图像」）逐帧处理。**多帧在节点之间怎么表达还没有定论，
+   本轮只把数据备好、不定规范**（用户明确要求先放一放）。
+
 siril 命令（**1.4.4 实测**）
 -----------------------------
     load "D:/work/a.fit"        ← 路径必须是正斜杠 + 引号，否则中文/空格路径会挂
@@ -21,10 +44,21 @@ siril 命令（**1.4.4 实测**）
 路径都相对它；本节点仍写**绝对路径**，避免用户手工改脚本时踩坑。
 """
 
-from ...graphics.port_item import COLOR_FITS, GENERIC, MONO_FITS
+import os
+
+from ...graphics.port_item import GENERIC
 from ...widgets.param_widgets import ParamSpec
 from ..base import BaseNode
 from ..base_node import CAT_IO
+
+# 递归找素材时认这些扩展名（大小写不敏感，见 `_looks_like_image`）
+IMAGE_EXTS = (".fit", ".fits", ".fts", ".tif", ".tiff",
+              ".png", ".jpg", ".jpeg")
+
+# 文件选择框的过滤串（给 QFileDialog 用）
+FILE_FILTER = ("图像文件 (*.fit *.fits *.fts *.tif *.tiff *.png *.jpg *.jpeg);;"
+               "FITS (*.fit *.fits *.fts);;"
+               "所有文件 (*)")
 
 
 class LoadFitsNode(BaseNode):
@@ -33,39 +67,121 @@ class LoadFitsNode(BaseNode):
     title = "加载 FITS"
     category = CAT_IO
 
-    inputs = [
-        # 输入是"路径来源"（例如上游有节点产出路径文本），可选；
-        # 为空时读参数里的「文件路径」。
-        ("文件路径", GENERIC, False, False),
-    ]
+    # 没有输入端口（v0.9.2 起）：素材由本节点自己选，不接受上游喂路径。
+    inputs = []
     outputs = [
         # 输出类型用 GENERIC（灰）而不是 MONO/COLOR：
         # FITS 的通道数要读了 header 才知道，标成单通道或彩色都可能骗人。
-        ("图像", GENERIC),
+        # 第 5 项 False = **只画圆点、不画"图像"两个字**（用户要求）。
+        ("图像", GENERIC, True, False, False),
     ]
 
     params = [
-        ParamSpec("文件路径", "text", default=""),
-        ParamSpec("帧序号", "int", default=0, minimum=0, maximum=9999),
-        ParamSpec("读取为当前图像", "check", default=True),
+        ParamSpec("导入素材", "file", default="",
+                  file_mode="both", file_filter=FILE_FILTER),
     ]
 
-    description = "从磁盘读取一帧 FITS 图像，输出其文件路径供下游节点使用"
+    description = ("选择单个 / 多个文件或一个文件夹来加载；选文件夹会往里"
+                   "递归找所有子文件夹里的图像（多帧按序列引入）")
 
     # ---------------------------------------------------------------- #
-    def source_path(self, ctx):
-        """找出这一轮该加载哪个文件。
+    # 素材路径解析
+    # ---------------------------------------------------------------- #
+    @staticmethod
+    def _looks_like_image(path):
+        """按扩展名粗判是不是图像文件（递归扫文件夹时用它筛）。"""
+        return str(path).lower().endswith(IMAGE_EXTS)
 
-        优先用上游给的路径（连线接进来的），没有才用参数里填的。
-        为什么这个优先级：连线是"用户画出来的意图"，参数只是兜底；
-        两者冲突时连线的意图更新（用户刚改的动作）。
+    @staticmethod
+    def scan_folder(folder, recursive=True):
+        """扫一个文件夹，返回里面**全部图像文件**的路径（已排序）。
+
+        为什么排序：序列的"第 1 帧"必须稳定。文件系统给的顺序在不同机器 /
+        不同时刻可能不一样，同一份素材两次跑出不同结果是最难查的一类问题。
+
+        为什么递归：用户口径是"往里递归找子文件夹"。深空素材常按
+        `夜/滤镜/` 这类多层目录堆放，不递归就只能选中一层、还得手动重复几次。
+        排序用**相对路径**（而不是文件名），这样 `LP/Light_0001.fit` 与
+        `IRCUT/Light_0001.fit` 的相对次序稳定且符合人的目录直觉。
         """
-        p = ctx.first_input()
-        if p:
-            return p
-        return str(ctx.p("文件路径") or "").strip()
+        folder = str(folder or "")
+        if not folder or not os.path.isdir(folder):
+            return []
+        out = []
+        try:
+            if recursive:
+                for root, _dirs, names in os.walk(folder):
+                    for nm in names:
+                        p = os.path.join(root, nm)
+                        if LoadFitsNode._looks_like_image(p):
+                            out.append(p)
+            else:
+                for nm in os.listdir(folder):
+                    p = os.path.join(folder, nm)
+                    if os.path.isfile(p) and LoadFitsNode._looks_like_image(p):
+                        out.append(p)
+        except OSError:
+            # 权限不足 / 盘符掉线等情况：能扫多少算多少，不抛——
+            # 一个读不到的目录不该让整个节点崩掉。
+            pass
+        base = os.path.abspath(folder)
+        out.sort(key=lambda p: os.path.relpath(os.path.abspath(p), base).lower())
+        return out
+
+    def frames(self, ctx):
+        """把参数里的选择展开成**完整的帧路径列表**。
+
+        单帧 → 长度 1 的列表；多帧 → 全部；选的是文件夹 → 递归扫出来。
+        没选任何东西 → 空列表（引擎走本地分支生成占位图，与旧版行为一致）。
+        """
+        raw = str(ctx.p("导入素材") or "")
+        picked = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+        out = []
+        for p in picked:
+            if os.path.isdir(p):
+                out.extend(self.scan_folder(p, recursive=True))
+            else:
+                out.append(p)
+        # 去重且保序：用户可能手改参数造出重复行
+        seen = set()
+        uniq = []
+        for p in out:
+            k = os.path.abspath(p) if p else p
+            if k not in seen:
+                seen.add(k)
+                uniq.append(p)
+        return uniq
+
+    def source_path(self, ctx):
+        """这一轮该加载哪个文件 = 序列里的**第 1 帧**。
+
+        为什么是第 1 帧而不是"什么都不加载"：引擎当前是"一个节点一份脚本、
+        一份产物"的模型，`ctx.output` 只能装一个路径。多帧的完整列表
+        **同时**放进 `ctx.extra["frames"]`，让能逐帧处理的下游（保存图像）
+        自己去遍历；不能逐帧处理的节点就只看到第 1 帧——行为与 v0.9.1 之前的
+        "单文件模式"完全一致，不会把流程弄断。
+        """
+        fs = self.frames(ctx)
+        return fs[0] if fs else ""
 
     # ---------------------------------------------------------------- #
+    def prepare(self, ctx):
+        """把多帧列表挂到 `ctx.extra`。
+
+        为什么用 `prepare()` 而不是只在 `to_siril_command()` 里做：
+        引擎的调用顺序是 `prepare()` → `to_siril_command()`，
+        而**本地分支（`process()`）不看命令**。把"这轮有哪些帧"写在
+        `prepare()` 里，则命令分支与本地分支都能拿到同一份列表，
+        不必各算一遍（算两遍早晚会算出不一样的结果）。
+        """
+        try:
+            fs = self.frames(ctx)
+        except Exception:                       # noqa: BLE001
+            fs = []
+        if len(fs) > 1:
+            ctx.extra["frames"] = list(fs)
+        return None
+
     def to_siril_command(self, ctx):
         """生成 `load "..."` 一行。
 
@@ -73,7 +189,7 @@ class LoadFitsNode(BaseNode):
         因此本节点的"产物"是**它加载进来的文件本身**（引擎会把
         `ctx.output` 记成一份副本路径，供下游节点读）。
 
-        没有任何可用路径时返回空列表 → 引擎走本地分支生成占位图，
+        没有任何可用素材时返回空列表 → 引擎走本地分支生成占位图，
         让整条流程在"还没选文件"的状态下也能跑通（便于验证拓扑排序）。
         """
         src = self.source_path(ctx)
@@ -82,19 +198,19 @@ class LoadFitsNode(BaseNode):
 
         cmds = [("load", src)]
 
-        # 帧序号 > 0：从序列里挑第 N 帧再载入。
-        # siril 的 `seq` 命令用于选帧：seq 0 表示"挑第 0 帧并载入内存"。
-        # 1.4.4 实测 `seq 0` 不带文件名参数时作用于当前序列，因此要先
-        # 把序列读进来（`link` / `convert` 那种重活本节点不做，交给校准时序
-        # 节点），这里只支持"单文件 + 帧序号 0"的常见情形；
-        # 序号 > 0 时给出注释而不是错误，让用户看到自己填了什么。
-        idx = int(ctx.p("帧序号", 0) or 0)
-        if idx > 0:
-            cmds.append("# 帧序号 %d：当前为单文件模式，未做多帧抽取"
-                        % idx)
+        # 多帧时在脚本里留一行注释：用户打开脚本能看见"这个节点其实管着 N 帧"，
+        # 而不是看到一句 load 以为只加载了一帧（诚实比好看重要）。
+        n = len(ctx.extra.get("frames") or [])
+        if n > 1:
+            cmds.append("# 本节点选中 %d 帧；当前脚本只加载第 1 帧"
+                        "（多帧处理由下游节点决定）" % n)
 
         # 保存一份副本作为本节点产物：下游节点读它，而不是读用户的原始文件
         # （否则"改了参数重跑"会把用户的原图覆盖掉 —— 绝对不能发生）。
         if ctx.output:
             cmds.append(("save", ctx.output))
         return cmds
+
+    # ---------------------------------------------------------------- #
+    def validate(self):
+        return None

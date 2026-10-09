@@ -83,7 +83,7 @@ class PortItem(QGraphicsItem):
     """
 
     def __init__(self, parent, name, dtype, side, index,
-                 multi=False, required=False):
+                 multi=False, required=False, show_label=True):
         """
         Args:
             parent: 所属节点（QGraphicsItem），端口会随节点一起移动。
@@ -93,6 +93,10 @@ class PortItem(QGraphicsItem):
             index: 该侧的第几个端口（从 0 开始，决定纵向排布顺序）。
             multi: 是否允许多条连线接入（输出端口天然可多连，输入端口看语义）。
             required: 输入端口是否必须有输入才能执行（阶段四执行会用到）。
+            show_label: 节点是否在端口圆点旁画端口名。默认 True；
+                False 时**只留圆点**——「加载 FITS」这类"出口只有一个、
+                名字显而易见"的节点用它，避免文字挤占节点宽度。
+                注意：只影响画不画字，**端口本身、命中区域、连线都照旧**。
         """
         super().__init__(parent)
         self.node_name = getattr(parent, "node_name", "")
@@ -102,6 +106,7 @@ class PortItem(QGraphicsItem):
         self.index = int(index)
         self.multi = bool(multi)
         self.required = bool(required)
+        self.show_label = bool(show_label)
 
         self._radius = PORT_RADIUS
         self._hover = False

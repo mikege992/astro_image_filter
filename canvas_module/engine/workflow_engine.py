@@ -729,6 +729,12 @@ class WorkflowEngine(QObject):
             produced = ctx.extra.get("output_path")
             if isinstance(produced, str) and produced:
                 ctx.output = produced
+            # 节点可以在 `ctx.extra["note"]` 里留一句话（比如「保存图像」多帧时
+            # 报"已保存 N 帧，超过上限…"），优先显示它 —— 否则用户只看到
+            # 千篇一律的"本地处理完成"，多帧到底存了几张无从得知。
+            note = ctx.extra.get("note")
+            if isinstance(note, str) and note.strip():
+                return note.strip()
             return "本地处理完成"
 
         # 2) 画布节点对象自己的实现（自定义节点用）

@@ -27,10 +27,21 @@
 --------
     "slider"  滑块 + 数值显示（最常用；值存 float）
     "int"     整数输入框（步进，值存 int）
-    "float"   小数输入框（值存 float）
+    "float"   小数输入框（步进，值存 float）
     "combo"   下拉选择（值存字符串）
     "check"   开关（值存 bool）
     "text"    单行文本（值存字符串）
+    "file"    「导入素材」按钮 + 选择摘要 +（多帧时）缩略图条
+              值存**换行分隔的完整路径列表**（单帧就是一行）。
+
+`"file"` 为什么值存"换行分隔的路径列表"
+----------------------------------------
+1. 存盘（`data/workflow_serializer.py`）只认「参数名 → 值」的字典，
+   值必须是纯数据。路径列表拍成 `"a.fit\nb.fit"` 天然是字符串，
+   不用给存盘层加"列表类型"；
+2. 用户能看懂、能手工改、能复制粘贴（跟「手动采样点 DBE」的参数同思路）；
+3. 单帧/多帧**共用同一个形状**——单帧就是只有一行的列表，
+   消费方（节点实现）只需 `splitlines()` 一次，不必分两种情况。
 
 与其它文件的关系
 ----------------
@@ -39,9 +50,13 @@
 - 将来 `engine/workflow_engine.py` 通过 `ParamPanel.values()` 读参数去执行。
 """
 
+import os
+
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QHBoxLayout,
-                               QLabel, QLineEdit, QSlider, QSpinBox, QWidget)
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog,
+                               QHBoxLayout, QLabel, QLineEdit, QPushButton,
+                               QScrollArea, QSlider, QSpinBox, QVBoxLayout,
+                               QWidget)
 
 # --------------------------------------------------------------------------- #
 # 尺寸（8pt 栅格：行高 24、控件高 24、行距 6、标签宽 76）
@@ -82,6 +97,16 @@ QComboBox#paramEdit QAbstractItemView {
 }
 QComboBox#paramEdit:focus { border: 1px solid %(ac)s; }
 QCheckBox#paramEdit { color: %(text)s; }
+QPushButton#paramFileBtn {
+    background: %(bg)s; color: %(text)s; border: 1px solid %(bd)s;
+    border-radius: 4px; padding: 0 10px;
+}
+QPushButton#paramFileBtn:hover { border: 1px solid %(ac)s; }
+QPushButton#paramFileBtn:pressed { background: #262626; }
+QLabel#paramFileSummary { color: %(dim)s; }
+QLabel#paramFileMore { color: %(dim)s; }
+QScrollArea#paramFileStrip { background: transparent; border: none; }
+QScrollArea#paramFileStrip > QWidget > QWidget { background: transparent; }
 QSlider#paramSlider::groove:horizontal {
     height: 4px; background: #4a4a4a; border-radius: 2px;
 }
@@ -100,20 +125,25 @@ class ParamSpec(object):
     """一个参数的声明（纯数据）。"""
 
     __slots__ = ("name", "ptype", "default", "minimum", "maximum", "step",
-                 "choices", "decimals", "suffix")
+                 "choices", "decimals", "suffix", "file_mode", "file_filter")
 
     def __init__(self, name, ptype="slider", default=0.0, minimum=0.0,
-                 maximum=1.0, step=1.0, choices=(), decimals=2, suffix=""):
+                 maximum=1.0, step=1.0, choices=(), decimals=2, suffix="",
+                 file_mode="both", file_filter=""):
         """
         Args:
             name: 参数名（存盘用的键，也显示在左侧）。
-            ptype: 取 slider / int / float / combo / check / text。
+            ptype: 取 slider / int / float / combo / check / text / file。
             default: 默认值。
             minimum / maximum: 数值型范围。
             step: 步进（int / float 用）。
             choices: combo 的候选项（字符串列表）。
             decimals: float 的小数位。
             suffix: 数值单位后缀（如 " 秒" / " %"）。
+            file_mode: 仅 `ptype="file"` 用，决定弹出的选择框允许选什么：
+                "file" 只选文件 / "dir" 只选文件夹 / "both" 两者都行。
+            file_filter: 仅 `ptype="file"` 用，文件选择框的扩展名过滤串
+                （如 `"图像文件 (*.fit *.fits *.fts *.tif *.tiff *.png *.jpg)"`）。
         """
         self.name = name
         self.ptype = ptype
@@ -124,6 +154,8 @@ class ParamSpec(object):
         self.choices = tuple(choices)
         self.decimals = int(decimals)
         self.suffix = suffix
+        self.file_mode = str(file_mode or "both").lower()
+        self.file_filter = str(file_filter or "")
 
     def clamp(self, value):
         """把一个值夹进合法范围并按类型归一（存盘 / 执行前统一走这里）。"""
@@ -137,6 +169,12 @@ class ParamSpec(object):
                 return s
             if self.ptype == "text":
                 return str(value)
+            if self.ptype == "file":
+                # 值统一成"换行分隔的路径列表"（见模块文档）。
+                if isinstance(value, (list, tuple)):
+                    lines = [str(v).strip() for v in value if str(v).strip()]
+                    return "\n".join(lines)
+                return str(value or "")
             if self.ptype == "int":
                 return int(max(self.minimum, min(self.maximum, int(round(float(value))))))
             # slider / float
@@ -246,6 +284,197 @@ def _make_text(spec, on_change):
                  "widget": box}
 
 
+# --------------------------------------------------------------------------- #
+# "file" 控件：按钮 + 选择摘要 +（多帧时）缩略图条
+# --------------------------------------------------------------------------- #
+# 缩略图条的高度上限：多帧时最多占这么高，再多靠竖直滚动（节点不能被撑爆）
+FILE_STRIP_H = 72
+FILE_THUMB_W = 54
+FILE_THUMB_H = 72
+# 摘要固定高度（**必须固定**：节点总高靠 `row_height()` 提前算，浮动高度会把缩略图条裁掉）
+FILE_SUMMARY_H = 16
+
+
+def _make_file(spec, on_change):
+    """造「导入素材」控件。
+
+    形态（自上而下）：
+        [ 导入素材 ]              按钮，点了弹系统选择框
+        「3 帧 · Light_0001.fit …」 一行选择摘要（名字 + 数量）
+        [缩略图][缩略图][缩略图]…   多帧时出现（可横向滚动）
+
+    为什么要三段而不是一个按钮了事：用户选完必须**看得见选中了什么**——
+    只给个按钮的话，选完和没选在界面上长得一样，误操作率极高。
+    """
+    w = QWidget()
+    lay = QVBoxLayout(w)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(4)
+
+    files = [ln.strip() for ln in str(spec.default or "").splitlines()
+             if ln.strip()]
+
+    # ---- 按钮 ----
+    btn = QPushButton("导入素材")
+    btn.setObjectName("paramFileBtn")
+    btn.setCursor(Qt.PointingHandCursor)
+    btn.setFixedHeight(ROW_H)
+    btn.setToolTip("选择单个 / 多个文件，或一整个文件夹\n"
+                   "选文件夹会往里递归找所有子文件夹里的图像")
+
+    # ---- 摘要（名字 / 数量） ----
+    #
+    # **刻意单行 + 固定高度**（不用 setWordWrap）：多行文本的高度随内容变，
+    # 而节点的总高是靠 `row_height(spec)` 提前算出来的——算不准就会把缩略图
+    # 条裁掉一截。放不下时用省略号，全文放 tooltip 里（悬停就能看全）。
+    summary = QLabel()
+    summary.setObjectName("paramFileSummary")
+    summary.setFixedHeight(FILE_SUMMARY_H)
+    summary.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+
+    # ---- 缩略图条 ----
+    strip = QScrollArea()
+    strip.setObjectName("paramFileStrip")
+    strip.setWidgetResizable(True)
+    strip.setFixedHeight(FILE_STRIP_H)
+    strip.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+    strip.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    strip.setFrameShape(QScrollArea.NoFrame)
+    inner = QWidget()
+    inner_lay = QHBoxLayout(inner)
+    inner_lay.setContentsMargins(0, 0, 0, 0)
+    inner_lay.setSpacing(4)
+    strip.setWidget(inner)
+    strip.setVisible(False)
+
+    lay.addWidget(btn)
+    lay.addWidget(summary)
+    lay.addWidget(strip)
+
+    def _refresh():
+        """按当前选择刷新摘要与缩略图条。"""
+        n = len(files)
+        if n == 0:
+            summary.setText("未选择")
+            summary.setToolTip("")
+        else:
+            names = [os.path.basename(p) for p in files]
+            if n == 1:
+                summary.setText(names[0])
+            else:
+                head = "、".join(names[:2])
+                summary.setText("%d 帧：%s%s"
+                                % (n, head, " …" if n > 2 else ""))
+            # 单行放不下时省略号是 QLabel 默认行为（宽度不够会自动截断），
+            # 全文塞 tooltip —— 用户悬停就能看全，不必为完整名字挤压布局。
+            summary.setToolTip("\n".join(files))
+        # 缩略图条：只在多帧时出现，且**懒加载**——避免构建控件时就去解码几十张图
+        strip.setVisible(n > 1)
+        if n > 1:
+            _fill_thumbs()
+
+    def _fill_thumbs():
+        """填缩略图（最多 20 张，再多只显示计数，防止解码几百张拖慢界面）。
+
+        图来源：`data/thumbnail_cache.get_thumbnail()` —— 它当前对任意源路径
+        都返回占位图（真解码是后续阶段的事），**调用方接口不变**，所以这里
+        不用等实现就能先跑通。
+        """
+        while inner_lay.count():
+            it = inner_lay.takeAt(0)
+            wdg = it.widget()
+            if wdg is not None:
+                wdg.setParent(None)
+                wdg.deleteLater()
+        try:
+            from ..data import thumbnail_cache as tc
+            shown = files[:20]
+            for i, p in enumerate(shown):
+                pix = None
+                try:
+                    pix = tc.get_thumbnail(p, {"_file_thumb": 1},
+                                           size=(FILE_THUMB_W * 2,
+                                                 FILE_THUMB_H * 2))
+                except Exception:                       # noqa: BLE001
+                    pix = None
+                lb = QLabel()
+                lb.setFixedSize(FILE_THUMB_W, FILE_THUMB_H)
+                lb.setAlignment(Qt.AlignCenter)
+                lb.setToolTip("%d/%d\n%s" % (i + 1, len(files), p))
+                lb.setStyleSheet(
+                    "background:#252525; border:1px solid #454545;"
+                    " border-radius:3px; color:#c8c8c8;")
+                if pix is not None and not pix.isNull():
+                    lb.setPixmap(pix.scaled(FILE_THUMB_W - 2, FILE_THUMB_H - 2,
+                                            Qt.KeepAspectRatio,
+                                            Qt.SmoothTransformation))
+                    # 占位图现在还是近黑的（真解码是后续阶段），光看缩略图分不清
+                    # "选了 3 张"和"什么都没有"。叠一个序号角标，让"这是第 N 帧"
+                    # 一眼可见——既诚实（没有假装有图），也不至于看成空控件。
+                    tag = QLabel("#%d" % (i + 1), lb)
+                    tag.setStyleSheet("color:#8a8a8a; background:transparent;")
+                    tag.adjustSize()          # 不设尺寸的话它会撑满整个缩略图
+                    tag.move(3, 1)
+                else:
+                    lb.setText("?")
+                inner_lay.addWidget(lb)
+            if len(files) > len(shown):
+                more = QLabel("+%d" % (len(files) - len(shown)))
+                more.setObjectName("paramFileMore")
+                more.setFixedSize(FILE_THUMB_W, FILE_THUMB_H)
+                more.setAlignment(Qt.AlignCenter)
+                more.setToolTip("还有 %d 帧（列表太长，未全部显示缩略图）"
+                                % (len(files) - len(shown)))
+                inner_lay.addWidget(more)
+            inner_lay.addStretch(1)
+            # 立刻排一次版：本控件是嵌在节点里的（不是独立窗口），
+            # 没有窗口显示事件来触发自动布局；不主动激活的话，渲染出来
+            # 缩略图条是空的（实测踩到：控件都在、几何全是 0）。
+            inner_lay.activate()
+            inner.adjustSize()
+        except Exception:                               # noqa: BLE001
+            pass
+
+    def _set_files(paths, emit):
+        """写入选中的路径（emit=True 时通知外面值变了）。"""
+        del files[:]
+        for p in paths or []:
+            s = str(p).strip()
+            if s and s not in files:
+                files.append(s)
+        _refresh()
+        if emit:
+            on_change(spec.name, "\n".join(files))
+
+    def _pick():
+        """弹系统选择框：多选文件 / 选文件夹，两条路都通。"""
+        mode = spec.file_mode
+        if mode == "dir":
+            p = QFileDialog.getExistingDirectory(w, "选择素材文件夹", "")
+            if p:
+                _set_files([p], True)
+            return
+        filt = spec.file_filter or "所有文件 (*)"
+        if mode == "file":
+            paths, _ = QFileDialog.getOpenFileNames(w, "选择素材文件", "", filt)
+            if paths:
+                _set_files(paths, True)
+            return
+        # both：先按多选文件开；用户想选文件夹时，在对话框里自己切到目录模式
+        # （QFileDialog 的非原生对话框带这个能力；Windows 原生也支持）。
+        paths, _ = QFileDialog.getOpenFileNames(
+            w, "选择素材文件（可多选；也可切换到文件夹）", "", filt)
+        if paths:
+            _set_files(paths, True)
+
+    btn.clicked.connect(_pick)
+    _refresh()
+
+    return w, {"get": lambda: "\n".join(files),
+               "set": lambda v: _set_files(spec.clamp(v).splitlines(), False),
+               "widget": btn}
+
+
 def build_widget(spec, on_change):
     """按声明造一个控件，返回 (外层容器, 取值/赋值句柄)。
 
@@ -262,9 +491,27 @@ def build_widget(spec, on_change):
         inner, handle = _make_combo(spec, on_change)
     elif spec.ptype == "check":
         inner, handle = _make_check(spec, on_change)
+    elif spec.ptype == "file":
+        inner, handle = _make_file(spec, on_change)
     else:
         inner, handle = _make_text(spec, on_change)
     return inner, handle
+
+
+def row_height(spec):
+    """一个参数行该占多高。
+
+    绝大多数参数就是一行（`ROW_H` 24）；`file` 控件是「按钮 + 摘要 +
+    可能出现的缩略图条」三段，**必须报真实高度**——否则嵌在节点里的控件
+    会被 24px 的行高裁掉，用户只看到按钮、看不到自己选了哪些帧。
+
+    `NodeItem._params_height()` 会按这个值算节点总高（两边口径必须一致）。
+    """
+    if spec.ptype == "file":
+        # 按钮 24 + 间距 4 + 摘要 FILE_SUMMARY_H +（多帧时）缩略图条 72 + 间距 8
+        # 各段高度全部写成常量/固定值，保证"算出来的" == "摆出来的"。
+        return ROW_H + 4 + FILE_SUMMARY_H + FILE_STRIP_H + 8
+    return ROW_H
 
 
 class ParamPanel(QWidget):
@@ -304,13 +551,18 @@ class ParamPanel(QWidget):
             lb = QLabel(spec.name, row)
             lb.setObjectName("paramLabel")
             lb.setFixedWidth(LABEL_W)
+            # 多行控件（file）的标签要顶着上边，垂直居中会漂到控件中间
+            lb.setAlignment(Qt.AlignLeft
+                            | (Qt.AlignTop if spec.ptype == "file"
+                               else Qt.AlignVCenter))
 
             inner, handle = build_widget(spec, self._emit_change)
             self._handles[spec.name] = handle
 
             rl.addWidget(lb, 0)
             rl.addWidget(inner, 1)
-            row.setFixedHeight(ROW_H)
+            # 行高按控件真实需要给（file 是多行控件，见 row_height()）
+            row.setFixedHeight(row_height(spec))
             lay.addWidget(row)
 
         if values:
