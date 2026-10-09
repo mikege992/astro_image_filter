@@ -68,6 +68,23 @@ class CanvasScene(QGraphicsScene):
         self.setSceneRect(-SCENE_HALF_W, -SCENE_HALF_H,
                           SCENE_HALF_W * 2, SCENE_HALF_H * 2)
         self._zoom = 1.0
+        # 网格吸附开关（v0.9.0）。**唯一出处**：节点拖动时 `NodeItem.itemChange`
+        # 会回来读它（见 `NodeItem.is_snap_enabled()`），别在别处再存一份。
+        # 由画布右键菜单的勾选项切换，默认关。
+        self.snap_enabled = False
+
+    # ---------------- 网格吸附（v0.9.0）---------------- #
+    def snap_step(self):
+        """吸附步长 = 当前换档后的**细格**间距（场景单位）。
+
+        为什么用细格而不是固定的 `GRID_BASE`：网格间距随缩放换档（8 / 40 / 200
+        …），用当前档位的话，无论缩放多少倍，节点总是吸到**眼前看得见的那条格线**
+        上，最符合直觉。缩得越小格越粗，吸附也越粗——这是所有绘图软件的做法。
+
+        注意：本方法只报**步长**，开不开由 `snap_enabled` 决定；两者分开是为了
+        让"关掉吸附"时仍然可以问到格距（比如将来做"对齐提示线"要用）。
+        """
+        return self._grid_step()
 
     # ---------------- 对外 ---------------- #
     def set_zoom(self, zoom):

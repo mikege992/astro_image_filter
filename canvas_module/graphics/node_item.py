@@ -506,6 +506,21 @@ class NodeItem(QGraphicsItem, QObject):
         if change == QGraphicsItem.ItemSelectedHasChanged:
             self._selected = bool(value)
             self.update()
+        elif change == QGraphicsItem.ItemPositionChange and self.is_snap_enabled():
+            # 网格吸附：拖动 / setPos 统一在**这里**改落点（唯一出处）。
+            # 用 ItemPositionChange（改之前）而不是 ItemPositionHasChanged（改之后）——
+            # 后者只能事后补一次 setPos，会闪一下；前者直接给 Qt 一个"已经吸好的值"。
+            # Alt 按住时临时忽略吸附（各绘图软件的通用习惯）。
+            from PySide6.QtWidgets import QApplication
+            mods = QApplication.keyboardModifiers()
+            if not (mods & Qt.AltModifier):
+                sc = self.scene()
+                step = getattr(sc, "snap_step", None)
+                st = step() if callable(step) else 0.0
+                if st and st > 0:
+                    p = value
+                    value = QPointF(round(p.x() / st) * st,
+                                    round(p.y() / st) * st)
         elif change == QGraphicsItem.ItemPositionHasChanged:
             # 节点被拖动 → 挂在它端口上的连线必须重算路径。
             # 为什么在这里而不是在节点的 mouseMoveEvent 里：`ItemSendsGeometryChanges`
@@ -518,6 +533,15 @@ class NodeItem(QGraphicsItem, QObject):
             # 否则"加进画布的展开节点"永远没有参数控件。
             self._sync_widgets()
         return super().itemChange(change, value)
+
+    def is_snap_enabled(self):
+        """当前是否启用网格吸附。
+
+        **唯一出处是场景的 `snap_enabled` 属性**（由画布右键菜单的勾选切换，
+        v0.9.0）。这里只读、不改——开关只有一处，免得两个地方各存一份状态。
+        """
+        sc = self.scene()
+        return bool(getattr(sc, "snap_enabled", False))
 
     def _refresh_attached_connections(self):
         """重算挂在本人所有端口上的连线（连带处理折叠时的端口位移）。"""

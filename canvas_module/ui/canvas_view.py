@@ -38,8 +38,8 @@ UE 蓝图的共同选择，用户迁移成本最低。
 import math
 
 from PySide6.QtCore import QPoint, QPointF, Qt
-from PySide6.QtGui import QPainter
-from PySide6.QtWidgets import QGraphicsView
+from PySide6.QtGui import QAction, QPainter
+from PySide6.QtWidgets import QGraphicsView, QMenu
 
 from .canvas_scene import CanvasScene
 from ..graphics.port_item import SIDE_INPUT, SIDE_OUTPUT
@@ -80,6 +80,9 @@ class CanvasView(QGraphicsView):
         # 平移状态
         self._panning = False
         self._pan_start = QPoint()
+        # v0.9.0：右键"点一下"与"拖拽平移"的区分（松手时判断）
+        self._press_pos = QPoint()       # 本次按下的位置
+        self._press_dragged = False      # 按下后有没有真的拖过
         # 空格键按住时，左键也当平移（白板习惯）
         self._space_down = False
 
@@ -167,6 +170,10 @@ class CanvasView(QGraphicsView):
                 or (event.button() == Qt.LeftButton and self._space_down)):
             self._panning = True
             self._pan_start = event.position().toPoint()
+            # v0.9.0：右键还要兼任"空白处菜单"。这里先记下**按下点**与"按下后有没有
+            # 真的拖过"，松手时若没超过阈值就当"点了一下"，弹菜单而不是平移。
+            self._press_pos = self._pan_start
+            self._press_dragged = False
             self.viewport().setCursor(Qt.ClosedHandCursor)
             event.accept()
             return
@@ -198,6 +205,10 @@ class CanvasView(QGraphicsView):
             now = event.position().toPoint()
             delta = now - self._pan_start
             self._pan_start = now
+            # 超出阈值就认定是"拖拽平移"，不是"点一下"（阈值取 4px，与工具箱拖拽同口径）
+            if (abs(now.x() - self._press_pos.x()) > 4
+                    or abs(now.y() - self._press_pos.y()) > 4):
+                self._press_dragged = True
             self.translate_scene_by(delta)
             event.accept()
             return
@@ -213,9 +224,86 @@ class CanvasView(QGraphicsView):
                                                 Qt.LeftButton):
             self._panning = False
             self.viewport().setCursor(Qt.ArrowCursor)
+            # v0.9.0：右键在**空白处**点了一下（没拖动）→ 弹设置菜单；拖动过就是平移，不弹。
+            if (event.button() == Qt.RightButton and not self._press_dragged
+                    and self._is_blank_at(event.position().toPoint())):
+                self._show_canvas_menu(event.globalPosition().toPoint())
             event.accept()
             return
         super().mouseReleaseEvent(event)
+
+    # ---------------- 画布右键菜单（v0.9.0）---------------- #
+    def _is_blank_at(self, view_pos):
+        """这个位置是不是"空白处"——即没点到节点、端口、连线。
+
+        判据用 `scene.items()` 里有没有这几类物件，而不是"有没有 item"：
+        网格是画在 `drawBackground` 里的、不是 item，所以空白处确实没有 item。
+        """
+        sc = self.scene()
+        if sc is None:
+            return True
+        from ..graphics.connection_item import ConnectionItem
+        from ..graphics.node_item import NodeItem
+        from ..graphics.port_item import PortItem
+        scene_pos = self.mapToScene(view_pos)
+        for it in sc.items(scene_pos):
+            if isinstance(it, (NodeItem, PortItem, ConnectionItem)):
+                return False
+        return True
+
+    def _show_canvas_menu(self, global_pos):
+        """空白处右键菜单。当前只有「吸附到网格」一项（带勾）。"""
+        sc = self.scene()
+        if sc is None:
+            return
+        menu = QMenu(self)
+        menu.setObjectName("canvasMenu")
+
+        act = QAction("吸附到网格", menu)
+        act.setCheckable(True)
+        act.setChecked(bool(getattr(sc, "snap_enabled", False)))
+        act.toggled.connect(lambda on: self._set_snap(on))
+        menu.addAction(act)
+
+        menu.exec(global_pos)
+
+    def _set_snap(self, on):
+        """切换网格吸附。**唯一写入口**（场景属性），节点那边只读。
+
+        打开时顺手把画布上**已有节点**吸一遍：Qt 对"设成同一个坐标"的 `setPos`
+        会短路、不触发位置变更钩子，所以光改开关的话，已经摆好的节点不会自己归位，
+        用户会以为"勾了没用"。这里主动对齐一次。
+        """
+        sc = self.scene()
+        if sc is None:
+            return
+        was = bool(getattr(sc, "snap_enabled", False))
+        sc.snap_enabled = bool(on)
+        if on and not was:
+            self._snap_all_nodes()
+
+    def _snap_all_nodes(self):
+        """把画布上所有节点对齐到最近格线（打开开关时调一次）。"""
+        sc = self.scene()
+        if sc is None:
+            return
+        from ..graphics.node_item import NodeItem
+        st = sc.snap_step()
+        if not st or st <= 0:
+            return
+        for it in sc.items():
+            if not isinstance(it, NodeItem):
+                continue
+            p = it.pos()
+            tx = round(p.x() / st) * st
+            ty = round(p.y() / st) * st
+            if abs(tx - p.x()) > 1e-9 or abs(ty - p.y()) > 1e-9:
+                it.setPos(QPointF(tx, ty))
+
+    def is_snap_enabled(self):
+        """当前吸附开关状态（供外部 / 验证脚本查询）。"""
+        sc = self.scene()
+        return bool(getattr(sc, "snap_enabled", False))
 
     # ---------------- 拉线（阶段四）---------------- #
     def _begin_link(self, src_port, view_pos):

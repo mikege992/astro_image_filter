@@ -27,7 +27,8 @@
 阶段五：参数控件（已完成）。
 阶段六：缩略图预览（已完成）。
 阶段七：执行引擎框架 —— DAG / 拓扑排序 / .ssf / siril-cli（已完成）。
-阶段八：节点实现（一）—— 文件输入输出 / 裁剪 / 背景，共 11 个节点类（本阶段）。
+阶段八：节点实现（一）—— 文件输入输出 / 裁剪 / 背景，共 11 个节点类（已完成）。
+阶段九：画布交互补强（一）—— 网格吸附开关（画布空白处右键菜单勾选项）（本阶段）。
 
 仍**不做**：通道 / 拉伸 / 星点 / 增强 / GraXpert（分类树里占位）；
 RBF 背景 / SetiAstro DBE / MGC（占位不可拖，待外部依赖确定）。
@@ -57,7 +58,7 @@ from canvas_module.ui.run_bar import RunBar                              # noqa:
 from canvas_module.ui.toolbox_panel import ToolboxPanel                  # noqa: E402
 
 # 模块版本（与主程序版本号解耦：本模块独立演进，接入主程序时再统一）
-__version__ = "0.8.0"
+__version__ = "0.9.0"
 
 
 class CanvasPage(QWidget):
