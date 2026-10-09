@@ -18,7 +18,7 @@
 
    此时 `CanvasMainWindow` 会以 `CanvasPage` 为内容开一个独立窗口。
 
-当前阶段范围（阶段八）
+当前阶段范围（阶段十）
 ----------------------
 阶段一：空白画布 + 缩放平移 + 网格背景（已完成）。
 阶段二：节点图元 —— 节点框、端口、折叠展开、拖拽选中（已完成）。
@@ -28,7 +28,8 @@
 阶段六：缩略图预览（已完成）。
 阶段七：执行引擎框架 —— DAG / 拓扑排序 / .ssf / siril-cli（已完成）。
 阶段八：节点实现（一）—— 文件输入输出 / 裁剪 / 背景，共 11 个节点类（已完成）。
-阶段九：画布交互补强（一）—— 网格吸附开关（画布空白处右键菜单勾选项）（本阶段）。
+阶段九：网格吸附开关（画布空白处右键菜单勾选项）（已完成）。
+阶段十：修白边 —— 页面 / 工具箱 / 状态栏各自铺深色底（本阶段）。
 
 仍**不做**：通道 / 拉伸 / 星点 / 增强 / GraXpert（分类树里占位）；
 RBF 背景 / SetiAstro DBE / MGC（占位不可拖，待外部依赖确定）。
@@ -58,7 +59,14 @@ from canvas_module.ui.run_bar import RunBar                              # noqa:
 from canvas_module.ui.toolbox_panel import ToolboxPanel                  # noqa: E402
 
 # 模块版本（与主程序版本号解耦：本模块独立演进，接入主程序时再统一）
-__version__ = "0.9.0"
+__version__ = "0.9.1"
+
+# 页面底色（与画布 `canvas_scene.BG_COLOR` 同值）。
+# ⚠️ **必须有**：三个子控件各自铺自己的矩形，但布局缝（spacing / 状态栏上方）
+# 没有子控件覆盖，会直接透出宿主窗口的底色 —— 深色主题下 Windows/qfw 给的是
+# `#f0f0f0`（白），于是画布右边、底部执行条周围出现一圈白边（v0.9.0 用户报的）。
+# 原先「只给子控件上色」的做法不够：父控件自己不画，缝就是白的。
+PAGE_BG = "#1e1e1e"
 
 
 class CanvasPage(QWidget):
@@ -73,6 +81,11 @@ class CanvasPage(QWidget):
     def __init__(self, parent=None, isolated_config=False, siril_path=None):
         super().__init__(parent)
         self.setObjectName("canvasPage")
+        # 页面自身铺深色底 —— 盖住布局缝，别让宿主窗口的浅色透出来（见 PAGE_BG 注释）。
+        # 用 objectName 选择器（不是直接 setStyleSheet 无选择器），与项目里
+        # 「原生控件按 #objectName 上色」的既有做法一致，也不会波及子控件。
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setStyleSheet("QWidget#canvasPage { background: %s; }" % PAGE_BG)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)

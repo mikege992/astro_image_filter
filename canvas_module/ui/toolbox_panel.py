@@ -91,6 +91,10 @@ class ToolboxPanel(QWidget):
         super().__init__(parent)
         self.setObjectName("toolboxPanel")
         self.setFixedWidth(PANEL_W)
+        # 面板自身铺底：原先只给子控件（树 / 搜索框）上色，面板自己的空白区
+        # 会透出宿主窗口的浅色（深色主题下是白的）→ 出现白边（v0.9.0 用户报的）。
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setStyleSheet("QWidget#toolboxPanel { background: %s; }" % PANEL_BG)
         self._build_ui()
         self.reload()
 
