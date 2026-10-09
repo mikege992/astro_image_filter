@@ -113,6 +113,19 @@
              修法：标签**固定高 24** + 文字在标签内居中 + 标签在行里
              **顶对齐**（`rl.setAlignment(lb, Qt.AlignTop)`）→ 实测标签与
              按钮都从 y=0 起、都 24 高、文字中心都落在 y=11（差 0）。
+阶段二十：脚本头「输出：」写真实产物路径（v0.9.11）——
+          v0.9.7「加载 FITS 不产副本」之后，「加载 FITS」「星点解析」都不再写
+          引擎分配的那个 `ctx.output`，但 `_run_external()` 生成的 `.ssf`
+          **文件头注释**还在照抄 `ctx.output` → 注释指向一个根本不会出现的
+          文件（实测 `…process_files\01_加载_FITS.fit`），对着注释找产物会
+          一头雾水。
+          修法（只动注释、不动任何产物逻辑）：
+          ① `no_output_file` 为真（加载 FITS 这类就地传路径不落盘的节点）→
+             写「输出：不产出文件（产物路径原样传下游）」；
+          ② 其余节点写 `ctx.extra.get("output_path") or ctx.output` ——
+             `to_siril_command()` 先于 `_run_external()` 执行，此时
+             `extra["output_path"]` 已是真实产物（星点解析 = 就地覆盖源帧）。
+          实测：n01 头写「不产出文件」、n02 头写真实 `r_L_stacked.fit` 路径。
 
 仍**不做**：通道 / 拉伸 / 增强 / GraXpert（分类树里占位）；
 星点去除 / 星点回贴（占位）；
@@ -147,7 +160,7 @@ from canvas_module.ui.run_bar import RunBar                              # noqa:
 from canvas_module.ui.toolbox_panel import ToolboxPanel                  # noqa: E402
 
 # 模块版本（与主程序版本号解耦：本模块独立演进，接入主程序时再统一）
-__version__ = "0.9.10"
+__version__ = "0.9.11"
 
 # 页面底色（与画布 `canvas_scene.BG_COLOR` 同值）。
 # ⚠️ **必须有**：三个子控件各自铺自己的矩形，但布局缝（spacing / 状态栏上方）

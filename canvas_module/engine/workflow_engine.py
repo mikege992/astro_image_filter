@@ -636,8 +636,20 @@ class WorkflowEngine(QObject):
     def _run_external(self, key, ctx, commands):
         """生成 .ssf → 起 siril → 读输出 → 判定成败。"""
         # 1) 拼脚本
-        header = ["节点 #%d %s" % (ctx.index, ctx.name),
-                  "输出：%s" % ctx.output]
+        #
+        # `# 输出：` 要写**真实产物**，不能只写 `ctx.output`（引擎分配的路径）——
+        # 「加载 FITS」v0.9.7 起不产副本、「星点解析」就地覆盖，这两个节点的
+        # `ctx.output` 那个文件**永远不会生成**，写上去就是骗人（实测脚本里
+        # 出现过指着一个不存在的 process_files\n01_加载_FITS.fit 的注释）。
+        # 所以先看节点自己报的 `ctx.extra["output_path"]`（它在 `to_siril_command()`
+        # 里就填好了，本函数是之后才被调用的），没有才退回 `ctx.output`；
+        # 节点声明 `no_output_file` 时干脆直说"不产出文件"。
+        if ctx.extra.get("no_output_file"):
+            out_line = "输出：不产出文件（产物路径原样传下游）"
+        else:
+            real_out = ctx.extra.get("output_path") or ctx.output
+            out_line = "输出：%s" % real_out
+        header = ["节点 #%d %s" % (ctx.index, ctx.name), out_line]
         try:
             ssf.write(ctx.script, commands, work_dir=ctx.work_dir,
                       header=header)
