@@ -78,6 +78,18 @@ siril 按视场大小自动挑星表（NGC 1499 那张 4.58° 视场用的是 Ty
 
 `-platesolve`（强制重解）默认关：关着时 siril 遇到**已经解算过**的帧会直接
 跳过，所以"跑挂了一半再重跑"能接着做，不用从头来。
+
+预判：解过的帧根本不进命令列表（v0.9.8，用户口径）
+--------------------------------------------------
+siril 虽然会跳过已解算帧的**解算**，但脚本里那条 `save` 照样执行 —— 文件还是
+被**重写一次**（md5 变、内容不变）。本节点做的是就地覆盖，重写等于白碰一次
+原素材。所以**动手之前先自己看一眼**（`is_solved()` 读 FITS 头的 `PLTSOLVD`
+或 `CTYPE1=RA---*`）：解过的帧干脆不拼进命令列表，连 `save` 都不发。
+
+- 只在**「强制重解」没勾**时预判；勾了就是用户明确要重来，全部照做。
+- 读不到头（没装 astropy / 文件损坏）当"没解算过"，宁可多解一次也不漏活。
+- 全都被跳过时返回空命令列表，改用 `ctx.extra["note"]` 说明"N 帧已解算，全跳过"，
+  引擎按**成功**收尾（不报错、不中断整条流程）。
 """
 
 import os
@@ -201,6 +213,64 @@ class PlateSolveNode(BaseNode):
         return opts
 
     # ---------------------------------------------------------------- #
+    # 预判：这一帧是不是已经解算过（v0.9.8）
+    # ---------------------------------------------------------------- #
+    @staticmethod
+    def is_solved(path):
+        """看一眼 FITS 头，判断这张图是不是已经解算过（有没有 WCS）。
+
+        判据取两个（有一个就算"解过"）：
+            `PLTSOLVD` 为真 —— siril / astrometry 解完都会写这个布尔卡；
+            `CTYPE1` 里带 `RA---` —— 天球坐标系的标志（如 `RA---TAN-SIP`）。
+
+        为什么要自己判、不交给 siril：siril 遇到已解算的帧确实会跳过**解算**，
+        但脚本里紧跟着的那条 `save` 照样执行 —— 文件还是被**重写一次**
+        （md5 变、内容不变）。本节点做的是"就地覆盖"，重写就等于白碰一次
+        原素材，能避免就避免。所以**动手之前先自己看一眼**，解过的帧
+        干脆不进命令列表（连 save 都不发）。
+
+        读不到头（没装 astropy / 文件损坏 / 不是 FITS）一律当"没解算过"处理
+        —— 宁可多解一次，也别把该干的活跳过。
+        """
+        try:
+            from astropy.io import fits
+        except ImportError:
+            return False
+        try:
+            with fits.open(path, memmap=False) as hdul:
+                h = hdul[0].header
+        except Exception:                               # noqa: BLE001
+            return False
+        try:
+            if bool(h.get("PLTSOLVD", False)):
+                return True
+        except Exception:                               # noqa: BLE001
+            pass
+        ctype1 = str(h.get("CTYPE1", "") or "").upper()
+        return "RA---" in ctype1
+
+    def _pending_frames(self, ctx):
+        """从要处理的帧里挑出**还没解算过**的那些。
+
+        返回 `(待解帧列表, 跳过的帧数)`。
+
+        什么时候才预判：**「强制重解」没勾**的时候。勾了就是用户明确
+        "不管解没解、给我重来一遍"，那就不预判、全部照做（与 siril 的
+        `-platesolve` 语义一致，不多加新概念）。
+        """
+        frames = self.frames_of(ctx)
+        if bool(ctx.p("强制重解", False)):
+            return list(frames), 0
+        todo = []
+        skipped = 0
+        for src in frames:
+            if self.is_solved(src):
+                skipped += 1
+            else:
+                todo.append(src)
+        return todo, skipped
+
+    # ---------------------------------------------------------------- #
     def to_siril_command(self, ctx):
         """生成"逐帧 load + platesolve + save"的命令列表。
 
@@ -208,10 +278,29 @@ class PlateSolveNode(BaseNode):
 
         单帧时就是三条命令；多帧时是 3×N 条。**就地覆盖**：
         `save` 的目标是这一轮读进来的那个文件本身。
+
+        ★ v0.9.8 起**先做预判**（见 `is_solved()` / `_pending_frames()`）：
+        已经解算过的帧不进来，连 `save` 都不发（免得白白重写一次原文件）。
+        全都被跳过时返回**空命令列表**，并把这件事记进 `ctx.extra["solved_skip"]`
+        与 `ctx.extra["note"]`，让引擎当作**成功**收尾、日志里说清楚。
         """
-        frames = self.frames_of(ctx)
-        if not frames:
+        all_frames = self.frames_of(ctx)
+        if not all_frames:
             return []
+
+        frames, skipped = self._pending_frames(ctx)
+
+        # 全都被跳过：没有命令可发。把产物路径照常报给下游，然后**提前返回**，
+        # 别让引擎去跑一份空脚本（`ssf_generator.build()` 命令数为 0 会抛错）。
+        if not frames:
+            ctx.extra["frames"] = list(all_frames)
+            ctx.extra["output_path"] = all_frames[-1]
+            ctx.extra["solved_skip"] = skipped
+            ctx.extra["note"] = ("%d 帧已经解算过，全部跳过（要重来请勾「强制重解」）"
+                                 % skipped)
+            return []
+        if skipped:
+            ctx.extra["solved_skip"] = skipped
 
         opts = self.options(ctx)
         cmds = []
@@ -228,11 +317,38 @@ class PlateSolveNode(BaseNode):
         # 不说的话它会把一次成功的解算判成失败。
         # 多帧时报最后一帧——引擎只认一个路径做校验/给下游；
         # 完整列表放 `ctx.extra["frames"]` 让下游自己去遍历。
-        ctx.extra["frames"] = list(frames)
-        if len(frames) > 1:
-            ctx.extra["solved_frames"] = list(frames)
-        ctx.extra["output_path"] = frames[-1]
+        ctx.extra["frames"] = list(all_frames)
+        if len(all_frames) > 1:
+            ctx.extra["solved_frames"] = list(all_frames)
+        ctx.extra["output_path"] = all_frames[-1]
+        if skipped:
+            ctx.extra["note"] = ("跳过 %d 帧（已解算过），本次解算 %d 帧"
+                                 % (skipped, len(frames)))
         return cmds
+
+    # ---------------------------------------------------------------- #
+    def process(self, ctx):
+        """本地分支：**只在"所有帧都已解算、一帧都不用解"时会被走到**。
+
+        怎么走到这里的：`to_siril_command()` 发现没有一帧需要解算，返回了
+        **空命令列表** → 引擎认为"这节点不用外部软件" → 转 `_run_local()`，
+        而 `_run_local()` 第一顺位就是调本方法。
+
+        必须覆写它的原因：不覆写的话 `_run_local()` 会走到**打桩分支**
+        （有输入就 `shutil.copyfile` 到 `ctx.output`）—— 那会凭空多出一个
+        文件，正好跟"不产生新文件"的初衷相反。
+
+        这里什么都不写，只把上游产物路径原样交给下游，并留一句日志说明
+        为什么没干活。返回路径 → 引擎把 `ctx.output` 换成它。
+        """
+        src = ctx.extra.get("output_path") or ctx.first_input()
+        if not src:
+            return None
+        ctx.output = src
+        ctx.extra.setdefault(
+            "note", "%d 帧已经解算过，全部跳过（要重来请勾「强制重解」）"
+                    % int(ctx.extra.get("solved_skip") or 0))
+        return src
 
     # ---------------------------------------------------------------- #
     def validate(self):
