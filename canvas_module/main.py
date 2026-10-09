@@ -41,7 +41,12 @@
           ② 修好首帧预览"看不见 / 不居中"（根因是长文字把参数面板顶宽，
              预览被推到节点框外；见 `param_widgets._ElidedLabel`）；
           ③ 「导入素材」一行上移、紧贴标题栏（`NodeSpec.params_tight`，
-             端口不带文字的节点不必为端口行那座空白让位）（本阶段）。
+             端口不带文字的节点不必为端口行那座空白让位）（已完成）。
+阶段十四：预览区定稿（v0.9.5）——
+          ① 「放大」文字按钮改成**放大镜徽标**，**浮在预览图右上角**
+             （不再与图并排，图因此真正居中；实测偏 29px → 0px）；
+          ② 未选素材时预览行**整行收起**，节点跟着变矮（`.params_tight`
+             的空节点底部不再空一大块；高度随显隐双向联动）（本阶段）。
 
 仍**不做**：通道 / 拉伸 / 星点 / 增强 / GraXpert（分类树里占位）；
 RBF 背景 / SetiAstro DBE / MGC（占位不可拖，待外部依赖确定）。
@@ -75,7 +80,7 @@ from canvas_module.ui.run_bar import RunBar                              # noqa:
 from canvas_module.ui.toolbox_panel import ToolboxPanel                  # noqa: E402
 
 # 模块版本（与主程序版本号解耦：本模块独立演进，接入主程序时再统一）
-__version__ = "0.9.4"
+__version__ = "0.9.5"
 
 # 页面底色（与画布 `canvas_scene.BG_COLOR` 同值）。
 # ⚠️ **必须有**：三个子控件各自铺自己的矩形，但布局缝（spacing / 状态栏上方）

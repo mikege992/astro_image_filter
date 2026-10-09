@@ -52,7 +52,7 @@
 
 import os
 
-from PySide6.QtCore import QSize, Qt, Signal
+from PySide6.QtCore import QPointF, QSize, Qt, Signal
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog,
                                QHBoxLayout, QLabel, QLineEdit, QPushButton,
@@ -105,12 +105,10 @@ QPushButton#paramFileBtn {
 QPushButton#paramFileBtn:hover { border: 1px solid %(ac)s; }
 QPushButton#paramFileBtn:pressed { background: #262626; }
 QLabel#paramFileSummary { color: %(dim)s; }
+/* 放大镜浮层：**背景全透明**，圆的底与镜圈都由 `_ZoomBadge.paintEvent` 自绘 */
 QPushButton#paramFileZoom {
-    background: %(bg)s; color: %(text)s; border: 1px solid %(bd)s;
-    border-radius: 4px; padding: 0 6px;
+    background: transparent; border: none; padding: 0;
 }
-QPushButton#paramFileZoom:hover { border: 1px solid %(ac)s; }
-QPushButton#paramFileZoom:pressed { background: #262626; }
 QSlider#paramSlider::groove:horizontal {
     height: 4px; background: #4a4a4a; border-radius: 2px;
 }
@@ -356,34 +354,98 @@ class _ElidedLabel(QLabel):
 
 
 # --------------------------------------------------------------------------- #
-# "file" 控件：按钮 + 选择摘要 + 首帧预览（居中）+ 放大按钮
+# "file" 控件：按钮 + 选择摘要 + 首帧预览（居中）+ 右上角放大镜浮层
 # --------------------------------------------------------------------------- #
 # 首帧预览格尺寸（v0.9.3：多帧也只显示首帧一张，不再横排一串）
 FILE_PREV_W = 96
 FILE_PREV_H = 128
 # 摘要固定高度（**必须固定**：节点总高靠 `row_height()` 提前算，浮动高度会把预览裁掉）
 FILE_SUMMARY_H = 16
-# 预览行高（预览格 + 放大按钮那一行）
-FILE_PREV_ROW_H = FILE_PREV_H + 4
+# 预览行高（v0.9.5 起行里只有预览格本身，放大镜是浮层不占位置）
+FILE_PREV_ROW_H = FILE_PREV_H
 # tooltip 里最多列几个文件名（多帧动辄上千，全列出来 tooltip 会长到没法用）
 FILE_TIP_MAX = 20
 
+# 放大镜浮层：正方形边长 + 距预览格上/右边缘的缝隙
+ZOOM_BADGE = 22
+ZOOM_BADGE_GAP = 3
 
-def _make_file(spec, on_change):
+
+class _ZoomBadge(QPushButton):
+    """预览图右上角的圆形放大镜浮层。
+
+    为什么自绘放大镜而不写"放大"两个字
+    -----------------------------------
+    1. 图只有 96×128，右上角再塞一个 52×24 的文字按钮会把画面压掉一大块；
+       22×22 的圆章只盖住一个角，图片主体全露着。
+    2. **不依赖字体**：离屏环境下 `QFontDatabase.families()` 是空的，
+       任何文字/字体图标都会渲染成方块；`QPainter` 画出来的线不受影响。
+    3. 本模块刻意不 import 主程序的图标工具（`qt_ui_kit` / qfw `FluentIcon`），
+       否则画布模块就没法脱离主程序单独运行了。
+
+    形状：一个圆 + 圆内一道斜柄（经典放大镜）。悬停时底色提亮 + 描边转强调色。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFlat(True)
+        self.setAttribute(Qt.WA_Hover, True)
+        self._hover = False
+
+    def enterEvent(self, event):
+        self._hover = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hover = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event):
+        """画一个放大镜（圆 + 斜柄），不画任何文字。"""
+        from PySide6.QtGui import QColor, QPainter, QPen
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        s = float(min(self.width(), self.height()))
+        # 底板：半透明深色圆片（压在图上也看得清，又不挡图）
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(0, 0, 0, 150 if not self._hover else 185))
+        p.drawEllipse(0, 0, int(s), int(s))
+        # 镜圈：圆 + 斜柄。半径/柄位按边长比例算，改 ZOOM_BADGE 会自动跟着变
+        r = s * 0.26
+        cx, cy = s * 0.44, s * 0.44
+        col = QColor("#ffffff") if not self._hover else QColor(ACCENT)
+        pen = QPen(col, max(1.4, s * 0.085))
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawEllipse(QPointF(cx, cy), r, r)
+        p.drawLine(QPointF(cx + r * 0.72, cy + r * 0.72),
+                   QPointF(s * 0.80, s * 0.80))
+        p.end()
+
+
+def _make_file(spec, on_change, on_toggle=None):
     """造「导入素材」控件。
 
-    形态（自上而下，v0.9.3 起）：
-        [ 导入素材 ]                       按钮，点了弹系统选择框
-        「3 帧：Light_0001.fit、…」          一行选择摘要（名字 + 数量）
-                 [首帧预览] [放大]           **水平居中**；只有单帧/多帧的**首帧**
-                                            一张，旁边一个「放大」按钮开大图窗口
+    形态（自上而下，v0.9.5 起）：
+        [ 导入素材 ]                         按钮，点了弹系统选择框
+        「3 帧：Light_0001.fit、…」            一行选择摘要（名字 + 数量）
+                [ 首帧预览         🔍 ]        预览格**独占整行、真水平居中**；
+                                              🔍 是浮在它**右上角**的放大镜
+                                              （点它或点图本身都能开大图窗口）
 
     为什么只显示首帧（用户口径）：导入多帧时会横排一长串缩略图，把节点撑得
     很宽很花；用户要的是"知道选了哪批素材"——**首帧 + 帧数**就够判断了。
-    要看细节就点「放大」，那是另一件事（`widgets/image_dialog.py`）。
+    要看细节就点放大镜，那是另一件事（`widgets/image_dialog.py`）。
 
     为什么要预览而不是一个按钮了事：用户选完必须**看得见选中了什么**——
     只给个按钮的话，选完和没选在界面上长得一样，误操作率极高。
+
+    ⚠️ **没选素材时预览行整行不占高度**（v0.9.5）：显隐一变就通过
+    `handle["on_toggle"]` 通知 `ParamPanel` → `NodeItem` 重算节点高度，
+    否则空节点底下会空着一大块（用户报过）。
     """
     w = QWidget()
     lay = QVBoxLayout(w)
@@ -416,11 +478,17 @@ def _make_file(spec, on_change):
     summary.setFixedHeight(FILE_SUMMARY_H)
     summary.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
 
-    # ---- 首帧预览 + 放大按钮（**整行水平居中**） ----
+    # ---- 首帧预览（**整行水平居中**）+ 右上角浮层放大镜 ----
+    #
+    # v0.9.5 布局：预览行里**只有预览格本身**，所以它是真居中。
+    # 放大镜按钮不再占一行位置，而是**贴在预览格右上角当浮层**（`setParent(prev)`）。
+    # 为什么：v0.9.4 把「预览 + 放大」当一组居中，结果**预览图本身偏左 29px**
+    # （实测：图中心 69 / 面板中心 98）——用户一眼就看出"没居中"。
+    # 放大镜浮到图上之后，图独占整行、想不居中都难。
     prev_row = QWidget()
     prev_lay = QHBoxLayout(prev_row)
     prev_lay.setContentsMargins(0, 0, 0, 0)
-    prev_lay.setSpacing(6)
+    prev_lay.setSpacing(0)
 
     prev = QLabel()
     prev.setObjectName("paramFilePrev")
@@ -430,19 +498,26 @@ def _make_file(spec, on_change):
         "background:#252525; border:1px solid #454545;"
         " border-radius:3px; color:#6a6a6a;")
 
-    zoom_btn = QPushButton("放大")
-    zoom_btn.setObjectName("paramFileZoom")
-    zoom_btn.setCursor(Qt.PointingHandCursor)
-    zoom_btn.setFixedSize(52, ROW_H)
-    zoom_btn.setToolTip("在新窗口里放大查看首帧")
-
-    # 左右各加 stretch 把「预览 + 放大」这一组推到中间
+    # 左右各加 stretch 把预览格推到中间（**行里只有它一个**，所以是真的居中）
     prev_lay.addStretch(1)
     prev_lay.addWidget(prev, 0)
-    prev_lay.addWidget(zoom_btn, 0)
     prev_lay.addStretch(1)
     prev_row.setFixedHeight(FILE_PREV_ROW_H)
     prev_row.setVisible(False)
+
+    # 放大镜：**预览格的子控件**（所以坐标相对预览格），浮在右上角。
+    # 用自绘矢量放大镜而不是文字/字体图标：
+    #   1. 本模块刻意不依赖主程序（不 import `qt_ui_kit` / qfw 的 FluentIcon）；
+    #   2. 离屏环境没有字体，字体图标会变方块 —— 画出来的图形不受影响；
+    #   3. 矢量在任何缩放下都清晰（画布本身可 0.05~8 倍缩放）。
+    zoom_btn = _ZoomBadge(prev)
+    zoom_btn.setObjectName("paramFileZoom")
+    zoom_btn.setCursor(Qt.PointingHandCursor)
+    zoom_btn.setFixedSize(ZOOM_BADGE, ZOOM_BADGE)
+    # 贴在右上角（留 2px 缝，免得压着预览格的圆角边框）
+    zoom_btn.move(FILE_PREV_W - ZOOM_BADGE - ZOOM_BADGE_GAP, ZOOM_BADGE_GAP)
+    zoom_btn.raise_()
+    zoom_btn.setToolTip("在新窗口里放大查看首帧")
 
     lay.addWidget(btn)
     lay.addWidget(summary)
@@ -463,9 +538,17 @@ def _make_file(spec, on_change):
             return None
 
     def _refresh_preview():
-        """刷新首帧预览格。**只画首帧**（多帧也只画这一张）。"""
+        """刷新首帧预览格。**只画首帧**（多帧也只画这一张）。
+
+        显隐一变就通知外面（`on_toggle`）—— 预览行占不占高度，直接决定节点
+        总高。不通知的话，"没选素材"的空节点底下会空出一整行（用户报过）。
+        """
         n = len(files)
-        prev_row.setVisible(n > 0)
+        show = n > 0
+        if prev_row.isVisible() != show:
+            prev_row.setVisible(show)
+            if on_toggle is not None:
+                on_toggle()
         if n == 0:
             return
         pix = _first_pixmap()
@@ -571,14 +654,23 @@ def _make_file(spec, on_change):
                "widget": btn,
                # 首帧预览行**单独交出去**：由 `ParamPanel` 跨整行摆放，
                # 这样才能在节点里真正水平居中（挂在本容器里会被左侧标签列挤偏）。
-               "preview_row": prev_row}
+               "preview_row": prev_row,
+               # 预览行当前显不显示 —— `ParamPanel` 用它算这一块占不占高度
+               # （v0.9.5：没选素材时整行收起，节点跟着变矮）
+               "row_shown": (lambda: bool(prev_row.isVisible()))}
 
 
-def build_widget(spec, on_change):
+def build_widget(spec, on_change, on_toggle=None):
     """按声明造一个控件，返回 (外层容器, 取值/赋值句柄)。
 
     句柄是个小 dict：`get()` 读当前值、`set(v)` 写值、`widget` 是控件本身。
     这样调用方不必区分类型——`ParamPanel` 就是这么统一处理的。
+
+    Args:
+        on_change: 值变了通知外面（参数名, 新值）。
+        on_toggle: **控件显隐变化**通知外面（v0.9.5）。目前只有 `file` 用：
+            预览行的出现/收起会改变它占的高度，节点必须重算总高，
+            否则"没选素材"的空节点底下会空出一整行。
     """
     if spec.ptype == "slider":
         inner, handle = _make_slider(spec, on_change)
@@ -591,7 +683,7 @@ def build_widget(spec, on_change):
     elif spec.ptype == "check":
         inner, handle = _make_check(spec, on_change)
     elif spec.ptype == "file":
-        inner, handle = _make_file(spec, on_change)
+        inner, handle = _make_file(spec, on_change, on_toggle)
     else:
         inner, handle = _make_text(spec, on_change)
     # 兜底：控件容器**不许因为内容长而要求更宽**（v0.9.4）。
@@ -621,14 +713,20 @@ def row_height(spec):
     return ROW_H
 
 
-def row_extra_height(spec):
+def row_extra_height(spec, shown=True):
     """某个参数行**之外**额外占多高（目前只有 `file` 的首帧预览行）。
 
     与 `row_height()` 分开的理由：预览行不挂在参数行内，而是由 `ParamPanel`
     另起一行摆放（为了跨整行居中）；算总高时两笔要分别加，不能混在一个函数里
     —— 混在一起的话，摆放与计算就成了两处，早晚对不上。
+
+    Args:
+        shown: **预览行当前是否显示**（v0.9.5）。没选素材时它是收起的，
+            这时必须报 0 —— 否则空节点底下会空出一整行（用户报过）。
+            这个是"运行时状态"，只有拿到面板句柄的调用方（`ParamPanel` /
+            `NodeItem`）才知道，所以做成参数而不是写死在函数里。
     """
-    if spec.ptype == "file":
+    if spec.ptype == "file" and shown:
         return ROW_GAP + FILE_PREV_ROW_H      # 行间距 + 预览行本身
     return 0
 
@@ -638,9 +736,12 @@ class ParamPanel(QWidget):
 
     对外信号：
         value_changed(str, object) —— 用户改了某个参数（参数名, 新值）
+        layout_changed()           —— 控件的**显隐**变了、面板需要的高度变了
+                                      （v0.9.5；目前只有 `file` 的预览行会触发）
     """
 
     value_changed = Signal(str, object)
+    layout_changed = Signal()
 
     def __init__(self, specs, values=None, parent=None):
         """
@@ -680,7 +781,8 @@ class ParamPanel(QWidget):
                             | (Qt.AlignTop if spec.ptype == "file"
                                else Qt.AlignVCenter))
 
-            inner, handle = build_widget(spec, self._emit_change)
+            inner, handle = build_widget(spec, self._emit_change,
+                                         self._emit_layout_changed)
             self._handles[spec.name] = handle
 
             rl.addWidget(lb, 0)
@@ -731,7 +833,29 @@ class ParamPanel(QWidget):
     def specs(self):
         return list(self._specs)
 
+    def extra_height(self):
+        """本面板里"参数行之外"的附加块当前一共占多高（v0.9.5）。
+
+        节点算总高时用：`file` 的预览行没选素材时是收起的，那 138px 就不该算。
+        显隐状态问句柄（`row_shown`），不猜。
+        """
+        h = 0.0
+        for spec in self._specs:
+            shown = True
+            hh = self._handles.get(spec.name) or {}
+            probe = hh.get("row_shown")
+            if callable(probe):
+                shown = bool(probe())
+            h += row_extra_height(spec, shown)
+        return h
+
     def _emit_change(self, name, value):
         if self._loading:
             return
         self.value_changed.emit(name, value)
+
+    def _emit_layout_changed(self):
+        """控件显隐变了 → 通知外面重算高度（`_loading` 期间不发）。"""
+        if self._loading:
+            return
+        self.layout_changed.emit()

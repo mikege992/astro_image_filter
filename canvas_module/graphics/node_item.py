@@ -214,6 +214,12 @@ class NodeItem(QGraphicsItem, QObject):
         `row_extra_height()` 是「另起一行的附加块」（目前只有 `file` 的
         首帧预览行）——它由 `ParamPanel` 单独摆在参数行下面，不在行高里，
         所以这里要单独加一笔。
+
+        ⚠️ **这一笔要用"当前实际显隐"**（v0.9.5）：没选素材时预览行是收起的，
+        那 138px 就不该算，否则空节点底下会空出一整行（用户报过）。
+        面板已经建出来就问它（`ParamPanel.extra_height()`，句柄里查真状态）；
+        还没建（构造期 / 折叠期）就按"收起"算 —— 此时 `file` 参数的值就是
+        判断依据：空值 = 预览行不会显示。
         """
         from ..widgets.param_widgets import (ROW_GAP, row_extra_height,
                                              row_height)
@@ -221,8 +227,32 @@ class NodeItem(QGraphicsItem, QObject):
         if n == 0:
             return 0.0
         h = sum(row_height(s) for s in self._param_specs)
-        h += sum(row_extra_height(s) for s in self._param_specs)
+        h += self._extra_params_height()
         return h + (n - 1) * ROW_GAP
+
+    def _extra_params_height(self):
+        """"参数行之外"的附加块高度（显隐感知，`_params_height()` 专调）。"""
+        if self._param_panel is not None:
+            # 面板已建：直接问它（它拿的是控件的真实显隐状态）
+            return float(self._param_panel.extra_height())
+        return float(self._extra_height_from_values())
+
+    def _extra_height_from_values(self):
+        """面板还没建时，按**当前参数值**推一遍附加块高度。
+
+        只有 `file` 有附加块，而它的显隐规则很确定：**路径列表非空就显示**。
+        所以不用建控件也能算准 —— 构造节点、折叠节点时走这条路。
+        """
+        from ..widgets.param_widgets import row_extra_height
+        h = 0.0
+        for spec in self._param_specs:
+            if spec.ptype == "file":
+                val = self._param_values.get(spec.name)
+                shown = bool(str(val or "").strip())
+                h += row_extra_height(spec, shown)
+            else:
+                h += row_extra_height(spec, True)
+        return h
 
     def _thumb_height(self):
         """缩略图区高度：展开 + 有图才占位。"""
@@ -419,6 +449,8 @@ class NodeItem(QGraphicsItem, QObject):
         from ..widgets.param_widgets import ParamPanel
         panel = ParamPanel(self._param_specs, dict(self._param_values))
         panel.value_changed.connect(self._on_param_changed)
+        # 控件显隐变化（如预览行出现/收起）会改变参数区高度 → 节点要跟着长/缩
+        panel.layout_changed.connect(self._on_panel_layout_changed)
         self._param_panel = panel
         proxy = QGraphicsProxyWidget(self)
         proxy.setWidget(panel)
@@ -469,6 +501,18 @@ class NodeItem(QGraphicsItem, QObject):
         """
         self._param_values[name] = value
         self.param_changed.emit(self, name, value)
+
+    def _on_panel_layout_changed(self):
+        """参数区里的控件显隐变了 → 节点框重算高度并重新摆放。
+
+        典型场景（v0.9.5）：「导入素材」的**首帧预览行**出现/收起。
+        它占 138px，出现时节点要变高、收起时要变矮。不重算的话：
+            收起后 → 节点底下空出一整行（用户报的现象）；
+            出现后 → 预览被节点下边框裁掉一截。
+        """
+        self.prepareGeometryChange()
+        self._sync_widgets()
+        self.update()
 
     def _on_exec_clicked(self):
         """「执行」按钮被点。当前阶段只发信号，真正执行在阶段七的引擎。"""
