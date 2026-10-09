@@ -31,7 +31,7 @@
     "combo"   下拉选择（值存字符串）
     "check"   开关（值存 bool）
     "text"    单行文本（值存字符串）
-    "file"    「导入素材」按钮 + 选择摘要 +（多帧时）缩略图条
+    "file"    「导入素材」按钮 + 选择摘要 + **首帧预览（居中）+ 放大按钮**
               值存**换行分隔的完整路径列表**（单帧就是一行）。
 
 `"file"` 为什么值存"换行分隔的路径列表"
@@ -53,10 +53,10 @@
 import os
 
 from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog,
                                QHBoxLayout, QLabel, QLineEdit, QPushButton,
-                               QScrollArea, QSlider, QSpinBox, QVBoxLayout,
-                               QWidget)
+                               QSlider, QSpinBox, QVBoxLayout, QWidget)
 
 # --------------------------------------------------------------------------- #
 # 尺寸（8pt 栅格：行高 24、控件高 24、行距 6、标签宽 76）
@@ -104,9 +104,12 @@ QPushButton#paramFileBtn {
 QPushButton#paramFileBtn:hover { border: 1px solid %(ac)s; }
 QPushButton#paramFileBtn:pressed { background: #262626; }
 QLabel#paramFileSummary { color: %(dim)s; }
-QLabel#paramFileMore { color: %(dim)s; }
-QScrollArea#paramFileStrip { background: transparent; border: none; }
-QScrollArea#paramFileStrip > QWidget > QWidget { background: transparent; }
+QPushButton#paramFileZoom {
+    background: %(bg)s; color: %(text)s; border: 1px solid %(bd)s;
+    border-radius: 4px; padding: 0 6px;
+}
+QPushButton#paramFileZoom:hover { border: 1px solid %(ac)s; }
+QPushButton#paramFileZoom:pressed { background: #262626; }
 QSlider#paramSlider::groove:horizontal {
     height: 4px; background: #4a4a4a; border-radius: 2px;
 }
@@ -285,25 +288,31 @@ def _make_text(spec, on_change):
 
 
 # --------------------------------------------------------------------------- #
-# "file" 控件：按钮 + 选择摘要 +（多帧时）缩略图条
+# "file" 控件：按钮 + 选择摘要 + 首帧预览（居中）+ 放大按钮
 # --------------------------------------------------------------------------- #
-# 缩略图条的高度上限：多帧时最多占这么高，再多靠竖直滚动（节点不能被撑爆）
-FILE_STRIP_H = 72
-FILE_THUMB_W = 54
-FILE_THUMB_H = 72
-# 摘要固定高度（**必须固定**：节点总高靠 `row_height()` 提前算，浮动高度会把缩略图条裁掉）
+# 首帧预览格尺寸（v0.9.3：多帧也只显示首帧一张，不再横排一串）
+FILE_PREV_W = 96
+FILE_PREV_H = 128
+# 摘要固定高度（**必须固定**：节点总高靠 `row_height()` 提前算，浮动高度会把预览裁掉）
 FILE_SUMMARY_H = 16
+# 预览行高（预览格 + 放大按钮那一行）
+FILE_PREV_ROW_H = FILE_PREV_H + 4
 
 
 def _make_file(spec, on_change):
     """造「导入素材」控件。
 
-    形态（自上而下）：
-        [ 导入素材 ]              按钮，点了弹系统选择框
-        「3 帧 · Light_0001.fit …」 一行选择摘要（名字 + 数量）
-        [缩略图][缩略图][缩略图]…   多帧时出现（可横向滚动）
+    形态（自上而下，v0.9.3 起）：
+        [ 导入素材 ]                       按钮，点了弹系统选择框
+        「3 帧：Light_0001.fit、…」          一行选择摘要（名字 + 数量）
+                 [首帧预览] [放大]           **水平居中**；只有单帧/多帧的**首帧**
+                                            一张，旁边一个「放大」按钮开大图窗口
 
-    为什么要三段而不是一个按钮了事：用户选完必须**看得见选中了什么**——
+    为什么只显示首帧（用户口径）：导入多帧时会横排一长串缩略图，把节点撑得
+    很宽很花；用户要的是"知道选了哪批素材"——**首帧 + 帧数**就够判断了。
+    要看细节就点「放大」，那是另一件事（`widgets/image_dialog.py`）。
+
+    为什么要预览而不是一个按钮了事：用户选完必须**看得见选中了什么**——
     只给个按钮的话，选完和没选在界面上长得一样，误操作率极高。
     """
     w = QWidget()
@@ -313,6 +322,9 @@ def _make_file(spec, on_change):
 
     files = [ln.strip() for ln in str(spec.default or "").splitlines()
              if ln.strip()]
+    # 放大窗口：**由本控件持有引用**（不持有的话窗口会被回收、一闪而过）。
+    # 已开着时换图复用同一个窗口，不重复弹（用户会以为程序卡了）。
+    dlg_holder = {"dlg": None}
 
     # ---- 按钮 ----
     btn = QPushButton("导入素材")
@@ -325,34 +337,78 @@ def _make_file(spec, on_change):
     # ---- 摘要（名字 / 数量） ----
     #
     # **刻意单行 + 固定高度**（不用 setWordWrap）：多行文本的高度随内容变，
-    # 而节点的总高是靠 `row_height(spec)` 提前算出来的——算不准就会把缩略图
-    # 条裁掉一截。放不下时用省略号，全文放 tooltip 里（悬停就能看全）。
+    # 而节点的总高是靠 `row_height(spec)` 提前算出来的——算不准就会把预览
+    # 裁掉一截。放不下时用省略号，全文放 tooltip 里（悬停就能看全）。
     summary = QLabel()
     summary.setObjectName("paramFileSummary")
     summary.setFixedHeight(FILE_SUMMARY_H)
     summary.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
 
-    # ---- 缩略图条 ----
-    strip = QScrollArea()
-    strip.setObjectName("paramFileStrip")
-    strip.setWidgetResizable(True)
-    strip.setFixedHeight(FILE_STRIP_H)
-    strip.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-    strip.setVerticalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-    strip.setFrameShape(QScrollArea.NoFrame)
-    inner = QWidget()
-    inner_lay = QHBoxLayout(inner)
-    inner_lay.setContentsMargins(0, 0, 0, 0)
-    inner_lay.setSpacing(4)
-    strip.setWidget(inner)
-    strip.setVisible(False)
+    # ---- 首帧预览 + 放大按钮（**整行水平居中**） ----
+    prev_row = QWidget()
+    prev_lay = QHBoxLayout(prev_row)
+    prev_lay.setContentsMargins(0, 0, 0, 0)
+    prev_lay.setSpacing(6)
+
+    prev = QLabel()
+    prev.setObjectName("paramFilePrev")
+    prev.setFixedSize(FILE_PREV_W, FILE_PREV_H)
+    prev.setAlignment(Qt.AlignCenter)
+    prev.setStyleSheet(
+        "background:#252525; border:1px solid #454545;"
+        " border-radius:3px; color:#6a6a6a;")
+
+    zoom_btn = QPushButton("放大")
+    zoom_btn.setObjectName("paramFileZoom")
+    zoom_btn.setCursor(Qt.PointingHandCursor)
+    zoom_btn.setFixedSize(52, ROW_H)
+    zoom_btn.setToolTip("在新窗口里放大查看首帧")
+
+    # 左右各加 stretch 把「预览 + 放大」这一组推到中间
+    prev_lay.addStretch(1)
+    prev_lay.addWidget(prev, 0)
+    prev_lay.addWidget(zoom_btn, 0)
+    prev_lay.addStretch(1)
+    prev_row.setFixedHeight(FILE_PREV_ROW_H)
+    prev_row.setVisible(False)
 
     lay.addWidget(btn)
     lay.addWidget(summary)
-    lay.addWidget(strip)
+
+    def _first_pixmap():
+        """取首帧的图（拿不到真图就是占位图，接口不变）。
+
+        图来源：`data/thumbnail_cache.get_thumbnail()` —— 它当前对任意源路径
+        都返回占位图（真解码是后续阶段的事），所以这里不用等实现就能先跑通。
+        """
+        if not files:
+            return None
+        try:
+            from ..data import thumbnail_cache as tc
+            return tc.get_thumbnail(files[0], {"_file_thumb": 1},
+                                    size=(FILE_PREV_W * 2, FILE_PREV_H * 2))
+        except Exception:                               # noqa: BLE001
+            return None
+
+    def _refresh_preview():
+        """刷新首帧预览格。**只画首帧**（多帧也只画这一张）。"""
+        n = len(files)
+        prev_row.setVisible(n > 0)
+        if n == 0:
+            return
+        pix = _first_pixmap()
+        if pix is not None and not pix.isNull():
+            prev.setPixmap(pix.scaled(FILE_PREV_W - 2, FILE_PREV_H - 2,
+                                      Qt.KeepAspectRatio,
+                                      Qt.SmoothTransformation))
+        else:
+            prev.setPixmap(QPixmap())        # 清掉旧图，否则会留残影
+            prev.setText("?")
+        prev.setToolTip("第 1 帧 / 共 %d 帧\n%s"
+                        % (n, files[0]) if n > 1 else files[0])
 
     def _refresh():
-        """按当前选择刷新摘要与缩略图条。"""
+        """按当前选择刷新摘要与首帧预览。"""
         n = len(files)
         if n == 0:
             summary.setText("未选择")
@@ -368,72 +424,35 @@ def _make_file(spec, on_change):
             # 单行放不下时省略号是 QLabel 默认行为（宽度不够会自动截断），
             # 全文塞 tooltip —— 用户悬停就能看全，不必为完整名字挤压布局。
             summary.setToolTip("\n".join(files))
-        # 缩略图条：只在多帧时出现，且**懒加载**——避免构建控件时就去解码几十张图
-        strip.setVisible(n > 1)
-        if n > 1:
-            _fill_thumbs()
+        _refresh_preview()
+        # 放大窗口开着的话跟着换图（用户改了选择就应当看到新的那张）
+        dlg = dlg_holder.get("dlg")
+        if dlg is not None and dlg.isVisible():
+            _sync_dialog(dlg)
 
-    def _fill_thumbs():
-        """填缩略图（最多 20 张，再多只显示计数，防止解码几百张拖慢界面）。
+    def _sync_dialog(dlg):
+        """把当前首帧与说明同步给放大窗口。"""
+        from .image_dialog import frame_caption
+        pix = _first_pixmap()
+        dlg.set_image(pix)
+        dlg.set_title(os.path.basename(files[0]) if files else "")
+        dlg.set_caption(frame_caption(1, len(files), files[0] if files else ""))
 
-        图来源：`data/thumbnail_cache.get_thumbnail()` —— 它当前对任意源路径
-        都返回占位图（真解码是后续阶段的事），**调用方接口不变**，所以这里
-        不用等实现就能先跑通。
-        """
-        while inner_lay.count():
-            it = inner_lay.takeAt(0)
-            wdg = it.widget()
-            if wdg is not None:
-                wdg.setParent(None)
-                wdg.deleteLater()
-        try:
-            from ..data import thumbnail_cache as tc
-            shown = files[:20]
-            for i, p in enumerate(shown):
-                pix = None
-                try:
-                    pix = tc.get_thumbnail(p, {"_file_thumb": 1},
-                                           size=(FILE_THUMB_W * 2,
-                                                 FILE_THUMB_H * 2))
-                except Exception:                       # noqa: BLE001
-                    pix = None
-                lb = QLabel()
-                lb.setFixedSize(FILE_THUMB_W, FILE_THUMB_H)
-                lb.setAlignment(Qt.AlignCenter)
-                lb.setToolTip("%d/%d\n%s" % (i + 1, len(files), p))
-                lb.setStyleSheet(
-                    "background:#252525; border:1px solid #454545;"
-                    " border-radius:3px; color:#c8c8c8;")
-                if pix is not None and not pix.isNull():
-                    lb.setPixmap(pix.scaled(FILE_THUMB_W - 2, FILE_THUMB_H - 2,
-                                            Qt.KeepAspectRatio,
-                                            Qt.SmoothTransformation))
-                    # 占位图现在还是近黑的（真解码是后续阶段），光看缩略图分不清
-                    # "选了 3 张"和"什么都没有"。叠一个序号角标，让"这是第 N 帧"
-                    # 一眼可见——既诚实（没有假装有图），也不至于看成空控件。
-                    tag = QLabel("#%d" % (i + 1), lb)
-                    tag.setStyleSheet("color:#8a8a8a; background:transparent;")
-                    tag.adjustSize()          # 不设尺寸的话它会撑满整个缩略图
-                    tag.move(3, 1)
-                else:
-                    lb.setText("?")
-                inner_lay.addWidget(lb)
-            if len(files) > len(shown):
-                more = QLabel("+%d" % (len(files) - len(shown)))
-                more.setObjectName("paramFileMore")
-                more.setFixedSize(FILE_THUMB_W, FILE_THUMB_H)
-                more.setAlignment(Qt.AlignCenter)
-                more.setToolTip("还有 %d 帧（列表太长，未全部显示缩略图）"
-                                % (len(files) - len(shown)))
-                inner_lay.addWidget(more)
-            inner_lay.addStretch(1)
-            # 立刻排一次版：本控件是嵌在节点里的（不是独立窗口），
-            # 没有窗口显示事件来触发自动布局；不主动激活的话，渲染出来
-            # 缩略图条是空的（实测踩到：控件都在、几何全是 0）。
-            inner_lay.activate()
-            inner.adjustSize()
-        except Exception:                               # noqa: BLE001
-            pass
+    def _zoom():
+        """打开 / 复用放大窗口。"""
+        from .image_dialog import ImageDialog
+        dlg = dlg_holder.get("dlg")
+        if dlg is None:
+            dlg = ImageDialog(None)
+            dlg_holder["dlg"] = dlg
+        _sync_dialog(dlg)
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+
+    zoom_btn.clicked.connect(_zoom)
+    # 点预览格也能放大（用户的第一反应就是点图，不该逼他去找按钮）
+    prev.mousePressEvent = lambda ev: _zoom()
 
     def _set_files(paths, emit):
         """写入选中的路径（emit=True 时通知外面值变了）。"""
@@ -472,7 +491,10 @@ def _make_file(spec, on_change):
 
     return w, {"get": lambda: "\n".join(files),
                "set": lambda v: _set_files(spec.clamp(v).splitlines(), False),
-               "widget": btn}
+               "widget": btn,
+               # 首帧预览行**单独交出去**：由 `ParamPanel` 跨整行摆放，
+               # 这样才能在节点里真正水平居中（挂在本容器里会被左侧标签列挤偏）。
+               "preview_row": prev_row}
 
 
 def build_widget(spec, on_change):
@@ -508,10 +530,24 @@ def row_height(spec):
     `NodeItem._params_height()` 会按这个值算节点总高（两边口径必须一致）。
     """
     if spec.ptype == "file":
-        # 按钮 24 + 间距 4 + 摘要 FILE_SUMMARY_H +（多帧时）缩略图条 72 + 间距 8
+        # 按钮 24 + 间距 4 + 摘要 FILE_SUMMARY_H
+        # 预览行不在这里算——它是 `handle["preview_row"]` 单独交给 `ParamPanel`
+        # 另起一行摆放的（见 `node_item._params_height()` 的 `file_extra_h`）。
         # 各段高度全部写成常量/固定值，保证"算出来的" == "摆出来的"。
-        return ROW_H + 4 + FILE_SUMMARY_H + FILE_STRIP_H + 8
+        return ROW_H + 4 + FILE_SUMMARY_H
     return ROW_H
+
+
+def row_extra_height(spec):
+    """某个参数行**之外**额外占多高（目前只有 `file` 的首帧预览行）。
+
+    与 `row_height()` 分开的理由：预览行不挂在参数行内，而是由 `ParamPanel`
+    另起一行摆放（为了跨整行居中）；算总高时两笔要分别加，不能混在一个函数里
+    —— 混在一起的话，摆放与计算就成了两处，早晚对不上。
+    """
+    if spec.ptype == "file":
+        return ROW_GAP + FILE_PREV_ROW_H      # 行间距 + 预览行本身
+    return 0
 
 
 class ParamPanel(QWidget):
@@ -564,6 +600,12 @@ class ParamPanel(QWidget):
             # 行高按控件真实需要给（file 是多行控件，见 row_height()）
             row.setFixedHeight(row_height(spec))
             lay.addWidget(row)
+
+            # `file` 控件额外带一条「首帧预览 + 放大」行：它必须**跨整行**宽度
+            # 才能在节点里真正水平居中（挂在内侧控件里会被左侧标签列挤偏）。
+            extra = handle.get("preview_row")
+            if extra is not None:
+                lay.addWidget(extra)
 
         if values:
             self.set_values(values)

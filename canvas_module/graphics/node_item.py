@@ -198,18 +198,25 @@ class NodeItem(QGraphicsItem, QObject):
         return self._ports_rows() * PORT_ROW_H
 
     def _params_height(self):
-        """参数区高度 = 各行高度之和 + 行间距。
+        """参数区高度 = 各行高度之和 + 行间距 + 各行**之外**的额外高度。
 
         行高必须与 `widgets/param_widgets.py` 的口径一致（`row_height()`），
         否则节点框会与嵌进去的控件错位（控件是 QGraphicsProxyWidget 按
-        我们算出的矩形摆的，算错就露馅）。`file` 是多行控件（按钮 + 摘要 +
-        缩略图条），所以不能再假设"每行都是 24"。
+        我们算出的矩形摆的，算错就露馅）。`file` 是多行控件（按钮 + 摘要），
+        所以不能再假设"每行都是 24"。
+
+        `row_extra_height()` 是「另起一行的附加块」（目前只有 `file` 的
+        首帧预览行）——它由 `ParamPanel` 单独摆在参数行下面，不在行高里，
+        所以这里要单独加一笔。
         """
-        from ..widgets.param_widgets import ROW_GAP, row_height
+        from ..widgets.param_widgets import (ROW_GAP, row_extra_height,
+                                             row_height)
         n = len(self._param_specs)
         if n == 0:
             return 0.0
-        return sum(row_height(s) for s in self._param_specs) + (n - 1) * ROW_GAP
+        h = sum(row_height(s) for s in self._param_specs)
+        h += sum(row_extra_height(s) for s in self._param_specs)
+        return h + (n - 1) * ROW_GAP
 
     def _thumb_height(self):
         """缩略图区高度：展开 + 有图才占位。"""
