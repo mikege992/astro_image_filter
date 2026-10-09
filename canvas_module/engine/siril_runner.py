@@ -190,21 +190,53 @@ def build_argv(exe, script_path, extra=()):
     return [str(exe), "-s", str(script_path)] + [str(x) for x in (extra or ())]
 
 
+def build_argv_for_dir(exe, script_path, work_dir, extra=()):
+    """同 `build_argv`，但**显式带上 `-d <工作目录>`**。
+
+    为什么需要它（v0.9.12）：
+        siril **自己**会把"上次用的工作目录"记进配置，下次启动先跳过去
+        （日志里那句 `Setting CWD to '...'`）。即使我们用 `cwd=` 把**进程**
+        的工作目录设对了，siril 启动时仍会先恢复它记忆里的旧目录 ——
+        日志上看着像"跑的是别的项目"，容易误会。
+
+    加 `-d` 后：siril 启动即切到本次工作目录，`Setting CWD to ...` 打印的
+    就是**本次素材目录**，不再指向别的项目。
+
+    ⚠️ 这是**临时改**：只对这一次进程生效，**不写** siril 的记忆配置。
+    ⚠️ `-d` 必须排在 `-s` **前面**（siril 先定目录、再执行脚本；脚本里的
+       相对路径是按工作目录解析的）。
+    """
+    argv = [str(exe)]
+    if work_dir:
+        argv += ["-d", str(work_dir)]
+    argv += ["-s", str(script_path)]
+    return argv + [str(x) for x in (extra or ())]
+
+
 # --------------------------------------------------------------------------- #
 # 执行
 # --------------------------------------------------------------------------- #
-def popen(exe, script_path, extra=(), cwd=None, env=None):
+def popen(exe, script_path, extra=(), cwd=None, env=None, work_dir=None):
     """启动 siril 进程，返回 `subprocess.Popen`。
 
     调用方拿到它之后用 `iter_lines()` 读输出、用 `wait()` 收返回码。
     这里**不做任何等待**——等待是调用方（工作线程）的事。
+
+    Args:
+        work_dir: 可选。给了就**额外**带上 `-d <work_dir>`（见 `build_argv_for_dir`），
+            让 siril 启动即切到该目录，避免它先跳回自己记忆的旧目录
+            （日志里的 `Setting CWD to ...` 就不再指别处）。
+            **临时生效、不写 siril 配置**。
     """
-    argv = build_argv(exe, script_path, extra)
+    if work_dir:
+        argv = build_argv_for_dir(exe, script_path, work_dir, extra)
+    else:
+        argv = build_argv(exe, script_path, extra)
     kw = dict(
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,     # 合并两条流，保证日志时序正确
         stdin=subprocess.DEVNULL,     # siril 偶尔会等输入，直接断掉免得卡死
-        cwd=cwd or os.path.dirname(os.path.abspath(script_path)) or None,
+        cwd=cwd or work_dir or os.path.dirname(os.path.abspath(script_path)) or None,
         env=env,
         bufsize=1,                    # 行缓冲：配合逐行读，日志实时刷新
         universal_newlines=True,      # 文本模式（自动按平台解码）

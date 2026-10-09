@@ -117,7 +117,7 @@
           v0.9.7「加载 FITS 不产副本」之后，「加载 FITS」「星点解析」都不再写
           引擎分配的那个 `ctx.output`，但 `_run_external()` 生成的 `.ssf`
           **文件头注释**还在照抄 `ctx.output` → 注释指向一个根本不会出现的
-          文件（实测 `…process_files\01_加载_FITS.fit`），对着注释找产物会
+          文件（实测 `…process_files/01_加载_FITS.fit`），对着注释找产物会
           一头雾水。
           修法（只动注释、不动任何产物逻辑）：
           ① `no_output_file` 为真（加载 FITS 这类就地传路径不落盘的节点）→
@@ -126,6 +126,21 @@
              `to_siril_command()` 先于 `_run_external()` 执行，此时
              `extra["output_path"]` 已是真实产物（星点解析 = 就地覆盖源帧）。
           实测：n01 头写「不产出文件」、n02 头写真实 `r_L_stacked.fit` 路径。
+阶段二十一：siril 启动即切到本次工作目录（v0.9.12）——
+          siril **自己**会把"上次的工作目录"记进配置，下次启动先跳过去
+          （日志里那句 `Setting CWD to '...'`）。即使我们早就在起进程时
+          `cwd=work_dir`，它启动瞬间仍会先恢复记忆里的旧目录 → 日志上跳去
+          **别的项目**（实测跳 `J:/seestar/NGC7000  MOSCI`），看着像跑错了。
+          修法：`siril_runner.build_argv_for_dir()` 新出口 —— 命令行显式带上
+          `-d <工作目录>`（排在 `-s` **之前**，先定目录再跑脚本），
+          `popen(..., work_dir=)` 走这条路；引擎传 `ctx.work_dir`。
+          ① **临时生效**：只对这一次进程有效，**不写** siril 的记忆配置
+             （用户明确要"临时改"）；
+          ② 工作目录为空 → 退化成不带 `-d`（不传空串给 siril）；
+          ③ **不美化**任何日志文案（siril 自己打印的那行改不了，让它跳对
+             目录即可 —— 用户明确"不用美化"）。
+          实测（真机 siril-cli）：改前 `Setting CWD ... 'J:/seestar/NGC7000  MOSCI'`，
+          改后 `Setting CWD ... 'J:/seestar'`（= 我们给的目标目录）。
 
 仍**不做**：通道 / 拉伸 / 增强 / GraXpert（分类树里占位）；
 星点去除 / 星点回贴（占位）；
@@ -160,7 +175,7 @@ from canvas_module.ui.run_bar import RunBar                              # noqa:
 from canvas_module.ui.toolbox_panel import ToolboxPanel                  # noqa: E402
 
 # 模块版本（与主程序版本号解耦：本模块独立演进，接入主程序时再统一）
-__version__ = "0.9.11"
+__version__ = "0.9.12"
 
 # 页面底色（与画布 `canvas_scene.BG_COLOR` 同值）。
 # ⚠️ **必须有**：三个子控件各自铺自己的矩形，但布局缝（spacing / 状态栏上方）

@@ -669,7 +669,8 @@ class WorkflowEngine(QObject):
 
         # 3) 起进程 + 逐行读输出
         try:
-            proc = sr.popen(exe, ctx.script, cwd=ctx.work_dir)
+            proc = sr.popen(exe, ctx.script, cwd=ctx.work_dir,
+                            work_dir=ctx.work_dir)
         except OSError as e:
             raise NodeFailed(key, "启动 siril 失败", str(e))
 

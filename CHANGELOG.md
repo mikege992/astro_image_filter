@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.4**（堆栈引擎 `astro_stack.py` 至 v1.23.0；无限画布模块 `canvas_module/` 至 v0.9.11） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.4**（堆栈引擎 `astro_stack.py` 至 v1.23.0；无限画布模块 `canvas_module/` 至 v0.9.12） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -1942,6 +1942,50 @@ v3.0.58 已归档的两处历史遗留（3031 / 3035）外全绿。
 **两处历史遗留失败与本轮无关**（已用「还原改动后再跑」法逐一排除）：
 `_selftest_3031` 的「开关右缘 == 输入控件右缘」13/14、
 `_selftest_3035` 的「封面流内找到正圆」32/33 —— 还原本轮改动后跑，结果完全相同。
+
+### 画布模块 v0.9.12 — 2026-10-09 「阶段二十一：siril 启动即切到本次工作目录（临时，不写它的记忆）」
+
+（无限画布模块 `canvas_module/` 独立演进，版本号与主程序解耦；本次仍未接入主程序。）
+
+**动机**：用户看执行日志时注意到 siril 打印
+
+```
+Setting CWD (Current Working Directory) to 'J:\seestar\NGC7000  MOSCI'
+```
+
+跳去的是**别的项目**，看着像跑了错的素材。查明：siril **自己**会把"上次的工作目录"
+记进配置，下次启动**先跳过去**。即使引擎早就在起进程时 `cwd=work_dir`（进程工作
+目录本来就对），siril 启动瞬间仍会先恢复它记忆里的旧目录 —— 那一行日志就是它的
+自我恢复动作。
+
+用户要求：**临时改**工作目录，让日志那句不再产生误解；**不美化**文案（siril 自己
+打印的那行改不了，跳对目录即可）。
+
+**改动**（`engine/siril_runner.py` + `engine/workflow_engine.py`）
+
+| 项 | 内容 |
+|---|---|
+| 新出口 | `build_argv_for_dir(exe, script_path, work_dir, extra=())` —— 命令行显式带 `-d <工作目录>` |
+| 参数顺序 | `exe -d <目录> -s <脚本>` —— **`-d` 必须排在 `-s` 前**（先定目录、再跑脚本；脚本里的相对路径按工作目录解析） |
+| 调用链 | `popen(..., work_dir=)` 时走 `build_argv_for_dir`；引擎传 `work_dir=ctx.work_dir` |
+| 空目录 | `work_dir` 为空 → 退化成旧的 `build_argv`（不带 `-d`，不传空串给 siril） |
+| 兼容 | 不传 `work_dir` 时命令行**一字不变**（`build_argv` 原样保留） |
+
+**临时生效**：`-d` 只对这一次进程有效，**不写** siril 的记忆配置 —— 正是用户要的
+"临时改"。想永久改只能去 siril 图形界面改一次工作目录。
+
+**实测**（真机 siril-cli，同一素材）：
+
+- 改前（只设 `cwd`）：`Setting CWD ... to 'J:\seestar\NGC7000  MOSCI'` ← 旧目录
+- 改后（带 `-d`）：`Setting CWD ... to 'J:/seestar'` ← 本次目录
+
+**验证**：`_dev/_check_canvas_io.py` 新增 **6c 节 6 项**（`-d` 位置 / 空格保留 /
+空目录退化 / 额外参数排最后 / 旧写法回归）→ **147 → 153 全绿**；回归
+`_check_canvas_star.py` **80/80**。
+
+**涉及文件**：`engine/siril_runner.py`（新增 `build_argv_for_dir` + `popen` 加
+`work_dir` 参数）、`engine/workflow_engine.py`（调用处传 `work_dir`）、`main.py`
+（版本 + 阶段二十一）、`_dev/_check_canvas_io.py`（新增 6c 节）。
 
 ### 画布模块 v0.9.11 — 2026-10-09 「阶段二十：脚本头『输出：』写真实产物路径」
 
