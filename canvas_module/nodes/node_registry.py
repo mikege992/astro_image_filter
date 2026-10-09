@@ -57,6 +57,8 @@ from .background.setiastro_dbe import SetiAstroDBENode
 from .background.manual_dbe import ManualDBENode
 from .background.mgc import MGCNode
 from .background.background_neutralize import BackgroundNeutralizeNode
+# 星点处理
+from .star.plate_solve import PlateSolveNode
 
 # 全部节点类，**按工具箱里希望出现的顺序**排（同一分类内就是拖动顺序）
 NODE_CLASSES = [
@@ -74,6 +76,8 @@ NODE_CLASSES = [
     ManualDBENode,
     MGCNode,
     BackgroundNeutralizeNode,
+    # 星点处理
+    PlateSolveNode,
 ]
 
 # 建类索引：node_type → 类（存盘后重开工作流时靠它找回实现）
@@ -89,7 +93,10 @@ for _cls in NODE_CLASSES:
 _PLACEHOLDER_PLAN = [
     (CAT_CHANNEL, ["分离通道", "通道合成", "抽亮度"]),
     (CAT_STRETCH, ["自动拉伸", "直方图拉伸", "曲线调整"]),
-    (CAT_STAR, ["星点检测", "星点去除", "星点回贴"]),
+    # 星点处理：v0.9.6 起「星点检测」升级成真节点并改名「星点解析」
+    # （它做的就是解算星场、得出天球坐标，叫"检测"容易和"找星点位置"混淆），
+    # 所以这里不再给它留占位；剩两个等后续阶段实现。
+    (CAT_STAR, ["星点去除", "星点回贴"]),
     (CAT_ENHANCE, ["去噪", "锐化", "饱和度"]),
     (CAT_GRAXPERT, ["背景提取（GraXpert）", "去噪（GraXpert）"]),
 ]

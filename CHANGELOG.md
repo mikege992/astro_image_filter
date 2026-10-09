@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.4**（堆栈引擎 `astro_stack.py` 至 v1.23.0；无限画布模块 `canvas_module/` 至 v0.9.5） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.4**（堆栈引擎 `astro_stack.py` 至 v1.23.0；无限画布模块 `canvas_module/` 至 v0.9.6） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -1942,6 +1942,75 @@ v3.0.58 已归档的两处历史遗留（3031 / 3035）外全绿。
 **两处历史遗留失败与本轮无关**（已用「还原改动后再跑」法逐一排除）：
 `_selftest_3031` 的「开关右缘 == 输入控件右缘」13/14、
 `_selftest_3035` 的「封面流内找到正圆」32/33 —— 还原本轮改动后跑，结果完全相同。
+
+### 画布模块 v0.9.6 — 2026-10-09 「阶段十五：新增真节点『星点解析』（siril platesolve）」
+
+（无限画布模块 `canvas_module/` 独立演进，版本号与主程序解耦；本次仍未接入主程序。）
+
+用户要求：**新增一个叫「星点解析」的节点**，底层跑 siril 的 `platesolve`。
+它替代了「星点处理」分类下原本的占位条目「星点检测」（改名的理由：这个节点做的是
+"解算星场、得出天球坐标"，叫"检测"容易和"找星点位置"混淆）。
+
+**节点规格**
+
+| 项 | 值 |
+|---|---|
+| `node_type` | `star/plate_solve` |
+| 标题 / 分类 | 星点解析 / 星点处理（`CAT_STAR`） |
+| 输入 / 输出 | 图像（必需） / 图像（带 WCS 的那份） |
+| 参数 | 中心坐标（text）/ 焦距（text）/ 像素尺寸（text）/ 星表（combo）/ 强制重解（check）/ 不翻转（check） |
+| `params_tight` | `True`（两侧端口都不画文字，参数区紧贴标题） |
+
+**★ 实测：`platesolve` 不跟 `save` 就什么都不落盘**（本节点开发时用真实素材测的）
+
+| 步骤 | 结果 |
+|---|---|
+| 只有 `load + platesolve`（解算成功） | 原文件 **md5 完全不变**、时间戳不变、FITS 卡片数 43 张不变、头里**没有** WCS |
+| 加一条 `save` | 卡片数 43 → **106 张**，WCS 全套写入：`CTYPE1=RA---TAN-SIP`、`CRVAL1/2`、`CRPIX1/2`、`CD` 矩阵、`PLTSOLVD=True`、`OBJCTRA/OBJCTDEC`。**像素数据不变** |
+
+原因：`load` 把文件读进**内存**，`platesolve` 改的是内存里那份图像的头；脚本跑完
+进程退出、内存释放，没落盘就全没了。**这是 siril 的设计，不是 bug。**
+
+**就地覆盖（用户口径）**：`save` 的目标就是这一轮读进来的那个文件本身 ——
+`load A / platesolve / save A`。跑完素材目录里**文件数不变**，只是每个文件头里多了 WCS。
+
+- 单帧：上游「加载 FITS」交给下游的是它存在 `process_files/` 里的**副本**
+  （见 `load_fits.py` 的说明），所以就地覆盖碰不到用户的原始素材。
+- 多帧：**逐帧各解算一遍**，每帧一组 `load + platesolve + save`，全部串在**同一份 `.ssf`** 里
+  （引擎仍只起一次 siril —— 不用给引擎加"节点可被调用多次"的新机制，改动面为零）。
+  ⚠️ 注意：多帧时 `ctx.extra["frames"]` 里装的是**原始素材的绝对路径**，所以逐帧就地覆盖
+  **会直接改写原素材**（用户在知悉风险后明确选择"就覆盖原素材"）。
+- 中途失败可以放心重跑：`-platesolve`（强制重解）默认**关着**，siril 遇到**已解算过**的帧
+  会直接跳过，所以断在中途再跑一遍能接着做，不会重复解、不会解坏。
+
+**怎么让引擎接受"产物不是它分配的路径"**：引擎跑完外部命令会校验 `ctx.output` 在不在，
+不在就报「siril 报告成功，但输出文件没生成」。就地覆盖时 `ctx.output`（`n02_星点解析.fit`）
+永远不会被创建，所以节点主动报备 `ctx.extra["output_path"] = 上游路径` ——
+引擎本来就有这个口子（`_run_external`：`want = ctx.extra.get("output_path") or ctx.output`），
+**不需要改引擎一行代码**。
+
+**实测到的另外两条 siril 行为**（写在这里免得后人再踩）
+1. **头里没有坐标就不干活**：既没 `RA`/`DEC`、参数里也没给中心坐标时报
+   `Cannot plate solve, no target coordinates passed and image header doesn't contain any either`。
+   Seestar 这类设备素材头里天生带 `RA`/`DEC`，默认参数（中心坐标留空）就能直接解。
+2. **会联网**：siril 按视场大小自动挑星表（4.58° 视场→Tycho-2；测试图→NOMAD），
+   **要联网下载星表**，单张约 **3.4 秒**。它还会把解出的焦距/像素尺寸**写回 siril 自己的全局设置**
+   （日志里那句 "Saved focal length 162.71 and pixel size 2.90 as default values"）——
+   这是 siril 自身行为，脚本层拦不住，也无害。
+
+**`-catalog=` / `-focal=` / `-pixelsize=` 的拼装**：`焦距`/`像素尺寸` 用 `text` 控件
+（要能表达"留空"——留空就用图像头里的 `FOCALLEN`/`XPIXSZ`；`float` 控件表达不了"空"）。
+留空或填了非数字 → 当作"没填"跳过该选项，绝不拼一个 `-focal=` 出去让 siril 报参数错。
+
+**验证**：新增 `_dev/_check_canvas_star.py`（节点规格 / 参数默认值 / 各参数组合的命令拼装 /
+单帧三段命令 / 多帧 3×N 命令 / `output_path` 报备 / 无输入返回空 / `validate` /
+注册表登记与占位清理）。回归 `_dev/_check_canvas_p1to6.py`（节点数从 11 → 12）。
+
+**涉及文件**
+- 新建 `canvas_module/nodes/star/__init__.py`、`canvas_module/nodes/star/plate_solve.py`
+- `canvas_module/nodes/node_registry.py`：import + 登记 `NODE_CLASSES`；
+  `_PLACEHOLDER_PLAN` 里 `CAT_STAR` 从 `["星点检测", "星点去除", "星点回贴"]` 收成 `["星点去除", "星点回贴"]`
+- `canvas_module/main.py`：`__version__` 0.9.5 → **0.9.6** + 阶段十五说明
 
 ### 画布模块 v0.9.5 — 2026-10-09 「阶段十四：放大镜浮在预览图右上角 + 未选素材不留空」
 

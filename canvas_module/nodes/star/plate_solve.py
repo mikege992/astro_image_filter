@@ -1,0 +1,244 @@
+# -*- coding: utf-8 -*-
+"""星点解析 —— 给图像解算出它在天上的坐标（siril `platesolve`）。
+
+做什么
+------
+读取图像里的星点分布，跟在线星表比对，算出这张图**在天球上的位置与朝向**，
+把结果（WCS）写进 FITS 头。之后 siril 就能拿它做星表标注、测光定标（`pcc`）、
+像素坐标 ↔ 天球坐标互换等事。
+
+siril 命令（**1.4.4 实测，不是猜的**）
+--------------------------------------
+    load "a.fit"
+    platesolve [中心坐标] [-focal=] [-pixelsize=] [-catalog=]
+               [-platesolve] [-noflip] [-downscale]
+    save "a"                    ← **必须跟一条 save，见下**
+
+### ★ 实测：`platesolve` 不会自己改文件，必须 `save` 才落盘
+
+本节点开发时用真实素材（NGC 1499，含 RA/DEC 头）实测过：
+
+    只有 load + platesolve → 原文件 md5 **完全不变**、时间戳不变、
+                              FITS 卡片数不变（还是 43 张）、头里没有 WCS。
+    加了 save 之后         → 卡片数 43 → **106 张**，WCS 全套写进去了：
+                              CTYPE1=RA---TAN-SIP、CRVAL1/2、CRPIX1/2、
+                              CD 矩阵、PLTSOLVD=True、OBJCTRA/OBJCTDEC。
+
+原因：`load` 把文件读进**内存**，`platesolve` 改的是**内存里那份图像的头**；
+脚本跑完进程退出，内存一释放，没落盘就全没了。这是 siril 的设计，不是 bug。
+
+### 实测：没有坐标就不干活
+
+头里既没有 `RA`/`DEC`、参数里也没给中心坐标时，siril 直接报：
+
+    Cannot plate solve, no target coordinates passed and image header
+    doesn't contain any either
+
+Seestar 这类设备的素材头里天生带 `RA`/`DEC`，所以默认参数（中心坐标留空）
+就能直接解。手工拍/裁剪过的图没有坐标，就得在「中心坐标」里填一个大致值。
+
+### 实测：会联网
+
+siril 按视场大小自动挑星表（NGC 1499 那张 4.58° 视场用的是 Tycho-2，
+1200×800 的测试图用的是 NOMAD），**要联网下载星表**，单张约 **3.4 秒**。
+它还会把解出来的焦距/像素尺寸**写回 siril 自己的全局设置**
+（日志里那句 "Saved focal length 162.71 and pixel size 2.90 as default values"）
+—— 这是 siril 自身行为，脚本层拦不住，也无害。
+
+就地覆盖，不产生新文件（用户口径）
+----------------------------------
+`s save` 的目标是**上游产物自己**（不是引擎分配的新路径），跑完素材目录里
+文件数不变，只是每个文件头里多了 WCS。
+
+安全性：上游「加载 FITS」交给下游的**不是用户的原始素材**，而是它存在
+`process_files/` 里的**副本**（见 `load_fits.py` 的说明——那样"改了参数重跑"
+才不会把原图覆盖掉）。所以就地覆盖**碰不到** J 盘 / K 盘上的原始素材。
+
+怎么让引擎接受"产物不是它分配的那个路径"
+----------------------------------------
+引擎跑完外部命令会校验 `ctx.output` 这个文件在不在，不在就报
+「siril 报告成功，但输出文件没生成」。就地覆盖时 `ctx.output`
+（引擎分配的 `n02_星点解析.fit`）永远不会被创建，所以要主动报备：
+
+    ctx.extra["output_path"] = 上游路径
+
+引擎本来就有这个口子（`workflow_engine._run_external`：
+`want = ctx.extra.get("output_path") or ctx.output`），报备后它拿上游路径去
+校验（文件当然在）、并把它交给下游。**不需要改引擎一行代码**。
+
+多帧：一帧一组命令，串在同一份脚本里（用户口径）
+------------------------------------------------
+上游给多帧时（选了文件夹 / 多个文件），为**每一帧**拼一组
+`load + platesolve + save`，全塞进同一份 `.ssf`。
+
+为什么不用"引擎逐帧各起一次 siril"：那要给引擎加一条"节点可被调用多次"的
+新机制，而引擎是 12 个节点共用的，改动影响面大。串在一份脚本里零风险，
+代价是中途某帧失败会整批停下（重跑时已解过的帧会因"已解算"被自动跳过，
+不会白跑——见下一条）。
+
+`-platesolve`（强制重解）默认关：关着时 siril 遇到**已经解算过**的帧会直接
+跳过，所以"跑挂了一半再重跑"能接着做，不用从头来。
+"""
+
+import os
+
+from ...graphics.port_item import COLOR_FITS, GENERIC
+from ...widgets.param_widgets import ParamSpec
+from ..base import BaseNode
+from ..base_node import CAT_STAR
+
+# 星表候选（`-catalog=` 的合法值，实测文档口径）。
+# 第一个是"自动"——不等于任何星表名，所以拼命令时要跳过它。
+CATALOG_AUTO = "自动"
+CATALOGS = [CATALOG_AUTO, "tycho2", "nomad", "gaia", "ppmxl",
+            "brightstars", "apass"]
+
+
+class PlateSolveNode(BaseNode):
+
+    node_type = "star/plate_solve"
+    title = "星点解析"
+    category = CAT_STAR
+
+    # 第 5 项 False = 只画圆点、不画"图像"两个字（本节点输入输出都是图，
+    # 名字写不写都懂；省下的横向空间给参数区）。
+    inputs = [
+        ("图像", COLOR_FITS, False, True, False),
+    ]
+    outputs = [
+        ("图像", COLOR_FITS, True, False, False),
+    ]
+
+    params = [
+        # 中心坐标：留空 = 用头里的 RA/DEC（Seestar 素材天生就有）。
+        # 格式两种都收：`20:58:00 +44:20:00` 或十进制度数 `314.5 +44.33`。
+        ParamSpec("中心坐标", "text", default=""),
+        # 焦距 / 像素尺寸：留空 = 用头里的 FOCALLEN / XPIXSZ；填了就覆盖。
+        # 用 text 而不是 float：要能表达"留空"，float 控件表达不了。
+        ParamSpec("焦距", "text", default="", suffix=" mm"),
+        ParamSpec("像素尺寸", "text", default="", suffix=" µm"),
+        ParamSpec("星表", "combo", default=CATALOG_AUTO, choices=CATALOGS),
+        # 强制重解：关（默认）= 已解算过的帧跳过；开 = 重新解一遍。
+        ParamSpec("强制重解", "check", default=False),
+        # 不翻转：siril 默认会把"倒置"的图翻正（会改像素），开这个就不翻。
+        ParamSpec("不翻转", "check", default=False),
+    ]
+
+    # 两侧端口都不画文字 → 参数区可以紧贴标题（v0.9.4 的机制）
+    params_tight = True
+
+    description = ("把图像与在线星表比对，解算出它在天上的坐标与朝向，"
+                   "WCS 结果写回图像文件（就地覆盖，不产生新文件）")
+
+    # ---------------------------------------------------------------- #
+    # 取"这一轮要处理哪些帧"
+    # ---------------------------------------------------------------- #
+    def frames_of(self, ctx):
+        """要处理的帧列表。
+
+        多帧信息由上游「加载 FITS」塞进 `ctx.extra["frames"]`
+        （见那边 `prepare()`）；拿不到就退回单帧（`first_input()`）。
+
+        用 `ctx.extra` 而不是自己解析参数：这样"多帧怎么在节点之间传递"
+        只有一个来源，将来换规范只改一处。
+        """
+        fs = ctx.extra.get("frames") if isinstance(ctx.extra, dict) else None
+        if isinstance(fs, (list, tuple)) and fs:
+            return [str(f) for f in fs if str(f).strip()]
+        one = ctx.first_input()
+        return [one] if one else []
+
+    # ---------------------------------------------------------------- #
+    # 参数 → 命令行片段（纯函数，便于单测）
+    # ---------------------------------------------------------------- #
+    @staticmethod
+    def _number(text):
+        """参数里填的数值 → float；留空 / 填了非数字返回 None。
+
+        为什么要手动转：这两个参数用 `text` 控件（要能表达"留空"），
+        值可能是空的、可能带空格。siril 那边只认真实数字，
+        与其拼一个 `-focal=` 让 siril 报参数错，不如当作"没填"跳过。
+        """
+        s = str(text or "").strip()
+        if not s:
+            return None
+        try:
+            return float(s)
+        except ValueError:
+            return None
+
+    def options(self, ctx):
+        """把参数翻译成 `platesolve` 的命令行片段列表。
+
+        拆出来单独一个方法，是因为"多帧时每一帧都要用同一份选项"——
+        写在 `to_siril_command()` 里循环时容易漏掉某一帧的某个参数。
+        """
+        opts = []
+
+        # 中心坐标：可留空（留空则用头里的 RA/DEC）。
+        # **原样原样传给 siril**（不加引号）：siril 要的是 `20:58:00 +44:20:00`
+        # 这种两段式写法，用 shlex 那样拆开它会当成两个参数。
+        center = str(ctx.p("中心坐标", "") or "").strip()
+        if center:
+            opts.append(center)
+
+        focal = self._number(ctx.p("焦距"))
+        if focal is not None:
+            opts.append("-focal=%g" % focal)
+
+        pix = self._number(ctx.p("像素尺寸"))
+        if pix is not None:
+            opts.append("-pixelsize=%g" % pix)
+
+        cat = str(ctx.p("星表", CATALOG_AUTO) or "").strip()
+        if cat and cat != CATALOG_AUTO:
+            opts.append("-catalog=%s" % cat)
+
+        if bool(ctx.p("强制重解", False)):
+            opts.append("-platesolve")
+        if bool(ctx.p("不翻转", False)):
+            opts.append("-noflip")
+        return opts
+
+    # ---------------------------------------------------------------- #
+    def to_siril_command(self, ctx):
+        """生成"逐帧 load + platesolve + save"的命令列表。
+
+        没有上游输入 → 返回空（引擎走本地分支，原样传下去，不报错）。
+
+        单帧时就是三条命令；多帧时是 3×N 条。**就地覆盖**：
+        `save` 的目标是这一轮读进来的那个文件本身。
+        """
+        frames = self.frames_of(ctx)
+        if not frames:
+            return []
+
+        opts = self.options(ctx)
+        cmds = []
+        for src in frames:
+            cmds.append(("load", src))
+            cmds.append(("platesolve",) + tuple(opts) if opts
+                        else ("platesolve",))
+            # save 自己补 .fit，传带扩展名的路径会得到 a.fit.fit（实测踩过）。
+            # 所以把扩展名剥掉再给它 —— 剥完正好就是源文件本体（就地覆盖）。
+            stem = os.path.splitext(src)[0]
+            cmds.append(("save", stem))
+
+        # 报备"产物实际在哪"：就地覆盖时引擎分配的路径永远不会存在，
+        # 不说的话它会把一次成功的解算判成失败。
+        # 多帧时报最后一帧——引擎只认一个路径做校验/给下游；
+        # 完整列表放 `ctx.extra["frames"]` 让下游自己去遍历。
+        ctx.extra["frames"] = list(frames)
+        if len(frames) > 1:
+            ctx.extra["solved_frames"] = list(frames)
+        ctx.extra["output_path"] = frames[-1]
+        return cmds
+
+    # ---------------------------------------------------------------- #
+    def validate(self):
+        """参数自检：只拦"填了但填错"的情况，留空一律放行。"""
+        for name in ("焦距", "像素尺寸"):
+            raw = str(self.default_params().get(name, "") or "").strip()
+            if raw and self._number(raw) is None:
+                return "%s 只能是数字（也可以留空，留空就用图像头里的值）" % name
+        return None
