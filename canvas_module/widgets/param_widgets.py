@@ -31,7 +31,7 @@
     "combo"   下拉选择（值存字符串）
     "check"   开关（值存 bool）
     "text"    单行文本（值存字符串）
-    "file"    「导入素材」按钮 + 选择摘要 + **首帧预览（居中）+ 放大按钮**
+    "file"    「选择文件」按钮 + 选择摘要 + **首帧预览（居中）+ 放大按钮**
               值存**换行分隔的完整路径列表**（单帧就是一行）。
 
 `"file"` 为什么值存"换行分隔的路径列表"
@@ -427,10 +427,10 @@ class _ZoomBadge(QPushButton):
 
 
 def _make_file(spec, on_change, on_toggle=None):
-    """造「导入素材」控件。
+    """造 `file` 类型控件（「加载 FITS」的参数「导入素材」用的就是它）。
 
     形态（自上而下，v0.9.5 起）：
-        [ 导入素材 ]                         按钮，点了弹系统选择框
+        [ 选择文件 ]                         按钮，点了弹系统选择框
         「3 帧：Light_0001.fit、…」            一行选择摘要（名字 + 数量）
                 [ 首帧预览         🔍 ]        预览格**独占整行、真水平居中**；
                                               🔍 是浮在它**右上角**的放大镜
@@ -459,7 +459,10 @@ def _make_file(spec, on_change, on_toggle=None):
     dlg_holder = {"dlg": None}
 
     # ---- 按钮 ----
-    btn = QPushButton("导入素材")
+    # 文字用「选择文件」而不是参数名「导入素材」（v0.9.10 用户口径）：
+    # 左侧标签已经写着「导入素材」，按钮再写一遍就重名了，看起来像两个标签、
+    # 不知道哪个能点。改成动词短语「选择文件」，一眼就知道右边这个是可以点的。
+    btn = QPushButton("选择文件")
     btn.setObjectName("paramFileBtn")
     btn.setCursor(Qt.PointingHandCursor)
     btn.setFixedHeight(ROW_H)
@@ -776,10 +779,18 @@ class ParamPanel(QWidget):
             lb = QLabel(spec.name, row)
             lb.setObjectName("paramLabel")
             lb.setFixedWidth(LABEL_W)
-            # 多行控件（file）的标签要顶着上边，垂直居中会漂到控件中间
-            lb.setAlignment(Qt.AlignLeft
-                            | (Qt.AlignTop if spec.ptype == "file"
-                               else Qt.AlignVCenter))
+            # 标签文字与右侧控件的**首行**在同一水平线上居中（v0.9.10 用户报错）。
+            #
+            # 之前 `file` 行用的是文字 `AlignTop`：标签会被拉伸到**整行**高度，文字
+            # 顶在行最上沿 —— 而右侧按钮的文字是在自己的 24px 里竖直居中的，
+            # 两者对不齐（截图里"导入素材"和按钮文字没在一条水平线上）。
+            # 现在：标签**固定高 24**（= ROW_H，跟按钮一样高）+ 文字在标签内居中，
+            # 并且把**标签控件本身**在行里**顶对齐**（`rl.setAlignment(lb, AlignTop)`）——
+            # 这一步是关键：`file` 行整体比 24 高（按钮+摘要+预览），QHBoxLayout 默认
+            # 会把控件**竖直居中**到整行 → 标签就被挤到行中间（实测 y=10），跟顶部的
+            # 按钮错开。顶对齐后标签 y=0，与按钮同一条水平线。
+            lb.setFixedHeight(ROW_H)
+            lb.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
 
             inner, handle = build_widget(spec, self._emit_change,
                                          self._emit_layout_changed)
@@ -787,6 +798,8 @@ class ParamPanel(QWidget):
 
             rl.addWidget(lb, 0)
             rl.addWidget(inner, 1)
+            # 标签顶对齐整行（见上）；右侧控件容器保持默认（它自带 24px 按钮在顶部）。
+            rl.setAlignment(lb, Qt.AlignTop)
             # 行容器同样不许按内容要宽度（同上，v0.9.4）
             row.setMinimumWidth(0)
             row.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
