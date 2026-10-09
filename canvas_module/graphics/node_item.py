@@ -44,7 +44,8 @@ from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QPainterPath, QPen
 from PySide6.QtWidgets import QGraphicsItem
 
-from .port_item import (SIDE_INPUT, SIDE_OUTPUT, PortItem, color_for)
+from .port_item import (PORT_EDGE_GAP, SIDE_INPUT, SIDE_OUTPUT, PortItem,
+                        color_for)
 
 # --------------------------------------------------------------------------- #
 # 外观常量（本应用只有深色主题，写死色值，不做 isDarkTheme 分支）
@@ -55,7 +56,19 @@ PORT_ROW_H = 24.0              # 每个端口占一行（用户指定间距 24px
 PAD_X = 12.0                   # 节点内左右留白
 PAD_Y = 8.0                    # 参数区上下留白
 COLLAPSE_DOT_R = 5.0           # 左上角折叠圆点半径
-STATUS_DOT_R = 4.0             # 右上角状态圆点半径
+# 右上角状态灯（v0.9.7 起从"圆点"改成"竖长胶囊"——用户要求）
+#
+# 为什么改形状：原来是个 8×8 的实心圆，在 32px 高的标题栏里跟左侧的折叠圆点
+# 在同一水平线上，两个圆容易让人以为右边那个也是可点的按钮。改成竖长条之后
+# 形状语言明显不同（一个是圈、一个是条），不会再混。
+STATUS_PILL_W = 6.0            # 胶囊宽
+STATUS_PILL_H = 18.0           # 胶囊高
+STATUS_PILL_GAP = 6.0          # 胶囊右缘离节点右边缘的距离
+STATUS_PILL_R = 3.0            # 胶囊倒角半径（= 宽的一半，也就是完整胶囊两端）
+# 折叠态避让：节点只剩标题栏时，输出端口的圆点也挤在这条 32px 的中线上，
+# 会跟胶囊撞在一起（实测两者横向重叠 209~214）。所以折叠态把该侧端口
+# 往内缩，缩到"胶囊左缘再让开一段"为止。
+STATUS_PILL_CLEAR = 8.0        # 胶囊左缘与折叠态输出端口圆心之间的净距
 CORNER_R = 8.0                 # 节点圆角
 PORT_LABEL_GAP = 10.0          # 端口圆点 → 端口文字的距离
 PORT_LABEL_W = 78.0            # 端口文字可用宽度（超出省略）
@@ -330,8 +343,9 @@ class NodeItem(QGraphicsItem, QObject):
         折叠态：节点只剩标题栏（高 32），端口必须**留在标题栏的中线上**——
         否则端口会浮在收起来的节点外面，连线也跟着连到"空气"里。
         （阶段二只画节点时看不出来，阶段四有了连线才暴露。）
+        折叠态右侧还要**躲开右上角的状态灯**（v0.9.7）：横向位置由
+        `_collapsed_port_x()` 统一算（与绘制共用同一份几何）。
         """
-        from .port_item import PORT_EDGE_GAP
         if self._collapsed:
             # 折叠态：端口挤在标题栏中线上。多端口时左右错开一点，
             # 免得同侧好几个圆点完全重叠看不出数量（净距 4px，仍在 32px 内）。
@@ -339,8 +353,9 @@ class NodeItem(QGraphicsItem, QObject):
             span = min(COLLAPSED_PORT_GAP * (rows - 1), TITLE_H - 10.0)
             y0 = TITLE_H / 2.0 - span / 2.0
             y = y0 + port.index * COLLAPSED_PORT_GAP
-        else:
-            y = TITLE_H + PORT_ROW_H / 2.0 + port.index * PORT_ROW_H
+            x = self._collapsed_port_x(port)
+            return QPointF(x, y)
+        y = TITLE_H + PORT_ROW_H / 2.0 + port.index * PORT_ROW_H
         if port.side == SIDE_INPUT:
             x = PORT_EDGE_GAP
         else:
@@ -542,9 +557,46 @@ class NodeItem(QGraphicsItem, QObject):
         cy = TITLE_H / 2.0
         return QRectF(cx - 8.0, cy - 8.0, 16.0, 16.0)
 
+    # ---------------- 状态灯几何（绘制与端口避让共用，唯一出处）---------- #
+    def _status_pill_rect(self):
+        """右上角状态灯（竖长胶囊）的矩形（节点局部坐标）。
+
+        绘制与"折叠态端口该躲到哪"都用它，保证两边口径一致——
+        分两处各算一遍，改了宽度忘了同步就会又撞上。
+        """
+        right = NODE_W - STATUS_PILL_GAP
+        top = (TITLE_H - STATUS_PILL_H) / 2.0
+        return QRectF(right - STATUS_PILL_W, top, STATUS_PILL_W, STATUS_PILL_H)
+
+    def _paint_status_pill(self, painter):
+        """画右上角的状态灯：竖长方形 + 倒圆角（v0.9.7 用户口径）。
+
+        颜色唯一来自 `STATUS_COLORS[self._status]`；形状从旧的 `drawEllipse`
+        换成 `drawRoundedRect`，半径取 `STATUS_PILL_R`（= 宽的一半，
+        两端因此是完整的半圆，也就是一粒"胶囊"）。
+        """
+        r = self._status_pill_rect()
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QBrush(STATUS_COLORS[self._status]))
+        painter.drawRoundedRect(r, STATUS_PILL_R, STATUS_PILL_R)
+
+    def _collapsed_port_x(self, port):
+        """折叠态下端口圆心该放在哪条竖线上。
+
+        折叠后节点只剩标题栏（32px），输入口贴左、输出口贴右。
+        **右侧会撞上状态灯**（实测横向重叠 209~214），所以有状态灯那一侧的
+        端口要往里缩：缩到"状态灯左缘再让开 STATUS_PILL_CLEAR"为止。
+
+        左侧没有状态灯，照旧贴边。
+        """
+        if port.side == SIDE_INPUT:
+            return PORT_EDGE_GAP
+        pill = self._status_pill_rect()
+        return pill.left() - STATUS_PILL_CLEAR
+
     # ---------------- 状态 ---------------- #
     def set_status(self, status):
-        """设置状态圆点（idle / ready / running / done / error）。"""
+        """设置状态灯（idle / ready / running / done / error）。"""
         if status not in STATUS_COLORS:
             status = "idle"
         if status == self._status:
@@ -728,15 +780,16 @@ class NodeItem(QGraphicsItem, QObject):
         painter.setFont(f)
         painter.setPen(QPen(TEXT_COLOR))
         text_x = PAD_X * 0.5 + COLLAPSE_DOT_R * 2 + 8.0
-        text_w = NODE_W - text_x - PAD_X - STATUS_DOT_R * 2 - 6.0
+        # 给右上角的胶囊状态灯让位（v0.9.7：原来按圆点直径 8 算，现在按胶囊宽算）
+        text_w = (NODE_W - text_x - PAD_X - STATUS_PILL_GAP - STATUS_PILL_W
+                  - 6.0)
         painter.drawText(QRectF(text_x, 0.0, text_w, TITLE_H),
                          Qt.AlignLeft | Qt.AlignVCenter, self.node_name)
 
-        # ---- 状态圆点（右上角）----
-        sc = QPointF(NODE_W - PAD_X * 0.5 - STATUS_DOT_R, TITLE_H / 2.0)
-        painter.setPen(Qt.NoPen)
-        painter.setBrush(QBrush(STATUS_COLORS[self._status]))
-        painter.drawEllipse(sc, STATUS_DOT_R, STATUS_DOT_R)
+        # ---- 状态灯（右上角，竖长胶囊）----
+        # 形状是"竖长方形 + 倒圆角"（用户口径 v0.9.7）；颜色仍唯一来自
+        # `STATUS_COLORS`（引擎侧注释也指着这里，改色只改那张表）。
+        self._paint_status_pill(painter)
 
         if self._collapsed:
             return

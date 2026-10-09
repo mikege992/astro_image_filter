@@ -690,12 +690,25 @@ class WorkflowEngine(QObject):
         # 再看引擎默认算出的 `ctx.output`。为什么不能只看后者——
         # 「保存图像」选 PNG 时写的是 `n04_保存图像.png`，而引擎默认给的是
         # `.fit`；只看默认路径会把一次成功的保存判成失败（实测踩到）。
+        #
+        # ★ v0.9.7 起：**"不产出文件"是合法行为**。
+        # 有些节点本来就不产生新文件——最典型的是「加载 FITS」：它只把用户选好
+        # 的素材路径**传下去**，没必要为此在过程目录里存一份副本（用户口径）。
+        # 这类节点在 `to_siril_command()` 里主动声明：
+        #     ctx.extra["no_output_file"] = True      # 我这一轮不写文件
+        #     ctx.extra["output_path"] = <要传给下游的路径>
+        # 引擎看到声明就**跳过存在性校验**，但仍把 `output_path` 当产物交给下游
+        # （它指向的是上游/原素材路径，本来就在）。
+        # 注意：声明为真时**不再报"输出文件没生成"**——那是它自己要求的。
         want = ctx.extra.get("output_path") or ctx.output
-        if want and not os.path.exists(want):
+        no_file = bool(ctx.extra.get("no_output_file"))
+        if want and not no_file and not os.path.exists(want):
             raise NodeFailed(key, "siril 报告成功，但输出文件没生成",
                              "期望：%s\n脚本：%s" % (want, ctx.script))
         if want:
             ctx.output = want            # 交给下游节点的是**真实存在**的路径
+        if no_file:
+            return "siril 完成（%d 行输出，本节点不产出文件）" % len(lines)
         return "siril 完成（%d 行输出）" % len(lines)
 
     # ---------------- 本地分支 ---------------- #
