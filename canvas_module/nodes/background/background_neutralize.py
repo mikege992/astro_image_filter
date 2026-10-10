@@ -29,7 +29,7 @@ siril-cli **1.4.4 里没有"背景中和"这条命令**。siril GUI 里对应的
 把 `to_siril_command()` 换成对应的命令即可，节点名与参数都不用改。
 """
 
-from ...graphics.port_item import COLOR_FITS, GENERIC, MONO_FITS
+from ...graphics.port_item import GENERIC
 from ...widgets.param_widgets import ParamSpec
 from ..base import BaseNode
 from ..base_node import CAT_BG

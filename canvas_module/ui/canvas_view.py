@@ -35,7 +35,6 @@ UE 蓝图的共同选择，用户迁移成本最低。
 - 缩放变化时调 `scene.set_zoom()`，让网格换档。
 """
 
-import math
 
 from PySide6.QtCore import QPoint, QPointF, Qt
 from PySide6.QtGui import QAction, QPainter

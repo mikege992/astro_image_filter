@@ -1,0 +1,159 @@
+# PROJECT_MAP.md — 项目地图（**接手第一份读这个**）
+
+> 一页纸讲清：这是什么、代码在哪、怎么验证、改码有什么铁律。
+> 需要更深细节再按 §7 指针跳转。**本文件是唯一「始终同步」的入口**；
+> `AGENTS.md` 的 §2 文件表停留在 v3.0.57，已过期，只作历史参考。
+
+| 项 | 值 |
+|---|---|
+| 项目 | AstroImageFilter —— 天文摄影「筛选 + 对齐堆栈」工具 |
+| 项目根 | `H:\astro_image_filter`（git，分支 `master`） |
+| 主程序版本 | **v3.1.4**（`astro_filter_gui_qt.py` / `stack_page_qt.py` / `project_lib_qt.py` 三处 `__version__` + `启动_GUI.bat` 标题） |
+| 画布模块版本 | **v0.9.25**（独立版本线，唯一出处 `canvas_module/main.py` 的 `__version__`） |
+| 引擎版本 | 识别引擎 **v2.10.2**、堆栈引擎 **v1.23.0**（⚠️ **两者冻结**，见 §5） |
+| 更新日期 | 2026-10-11 |
+| 最近整改 | 见根目录 **`REFACTOR_LOG.md`** |
+
+---
+
+## 1. 这是什么
+
+一个天文摄影工具，两套代码**同仓并存、互不依赖**：
+
+| 代码 | 位置 | 状态 | 说明 |
+|---|---|---|---|
+| **主程序** | 根目录 `*.py` | 稳定，**不常动** | PySide6 + qfluentwidgets 的四页 GUI：项目库 / 筛选识别 / 对齐堆栈 / 全局设置。调用两个引擎做筛选与堆栈 |
+| **无限画布** | `canvas_module/` | **当前主线，常动** | ComfyUI 风格节点式后期处理，独立版本线。⚠️ **尚未接入主程序**（零引用），用 `python canvas_module/main.py` 单独启动 |
+
+> 判断「该改哪边」：画布相关的功能改 `canvas_module/`；主程序界面/项目库/设置改根目录那几个 `*_qt.py`。
+
+---
+
+## 2. 目录地图
+
+```
+astro_image_filter/
+├─ dev.py                  ★ 唯一开发入口（验证/编译/冒烟/检查，见 §3）
+├─ canvas_module/          ★ 当前主线（节点式后期）
+├─ project_lib_qt.py       主程序·项目库界面层
+├─ project_model.py        主程序·数据层（无 Qt 依赖）
+├─ astro_filter_gui_qt.py  主程序·主窗口 + 筛选识别页
+├─ stack_page_qt.py        主程序·对齐堆栈页
+├─ settings_page_qt.py     主程序·全局设置页
+├─ pipeline_runner.py      主程序·后台执行器（FIFO 队列）
+├─ qt_ui_kit.py            主程序·控件/主题小工具（唯一入口）
+├─ ui_metrics.py           主程序·8pt 间距令牌（唯一出处）
+├─ applog.py               主程序·日志唯一出口
+├─ catalog.py / gear_presets.py / run_ledger.py   主程序·纯数据
+├─ astro_image_filter.py   ⚠️ 引擎·筛选（冻结）
+├─ astro_stack.py          ⚠️ 引擎·堆栈（冻结）
+│
+├─ _selftest_*.py          版本护栏自检（沿版本累积；由 dev.py 统一调度）
+├─ _dev/_check_canvas_*.py 画布模块回归自检
+├─ _archive/               历史归档（⚠️ 已 .gitignore，不进版本库）
+│    └─ refactor-20261011/  2026-10-11 架构整改归档（一次性脚本/过期护栏/停用文档）
+├─ _shots/                 截图取证图（已 .gitignore）
+├─ .devcache/              dev.py 的本机缓存（耗时统计 / lint venv，已 .gitignore）
+│
+├─ PROJECT_MAP.md          ★ 本文件（首读）
+├─ REFACTOR_LOG.md         ★ 架构整改日志（决策/验证/提交）
+├─ CHANGELOG.md            版本变更记录（体量大，按需检索）
+├─ AGENTS.md               改码铁律与禁区（§2 文件表已过期）
+├─ ARCHITECTURE.md         分层/调用链/线程模型
+├─ GOTCHAS.md              踩坑记录（现象/原因/解法）
+├─ DEV_GUIDE.md            环境、启动、打包、验证
+├─ PRD.md / README.md      产品需求 / 面向用户说明
+└─ FILE_LAYOUT.md          目录分区规则
+```
+
+---
+
+## 3. 怎么验证（★ 最重要）
+
+**唯一入口：`python dev.py`**（不要再去人工挑一堆脚本跑）
+
+```bash
+python dev.py verify          # 默认：快速集（约 25 秒，6 个核心用例）
+python dev.py verify --all    # 全量（27 个用例，约 60 秒）
+python dev.py verify --only canvas     # 只跑名字含 canvas 的
+python dev.py verify --list   # 列出全部用例、分级与最近耗时
+python dev.py compile         # 生产源码一次 py_compile
+python dev.py lint            # 静态检查（未定义名/未用导入等真实问题）
+python dev.py smoke           # 离屏启动冒烟（主程序 + 画布）
+python dev.py check           # compile + lint + verify(fast) 一把梭
+python dev.py setup           # 一次性：装 lint 工具（隔离 venv，不污染全局）
+```
+
+要点：
+
+- 自动用**真机解释器**（`C:\Users\Administrator\AppData\Local\Python\bin\python.exe`，
+  带 PySide6/numpy/cv2/astropy）。系统默认 `python` **没有 PySide6**，别用。
+- 每个用例都在**离屏 + 隔离配置目录**下跑，不弹窗、不污染真实配置。
+- 每个用例有**硬超时**，超时会杀掉整棵进程树——不会像以前那样把 `pythonw.exe` 堆住。
+- 并行 4 路，所以「改一行代码」的常规验证是**几十秒**，不是半小时。
+
+---
+
+## 4. 改完代码的交付清单
+
+1. `python dev.py compile` 通过。
+2. `python dev.py lint` 全绿。
+3. `python dev.py verify` 通过（改动波及大时用 `--all`）。
+4. 版本号按 §5-R1 递增（**仅当确实改了行为**；纯内部清理不升）。
+5. 改动文件头部按既有格式补一条修订记录。
+6. 文档同步：`CHANGELOG.md` 追加条目；影响接口的补 `PRD.md` / `README.md`。
+
+---
+
+## 5. 改码铁律（违反视为破坏性改动，节选自 `AGENTS.md` §4）
+
+| 编号 | 铁律 |
+|---|---|
+| R1 | **版本号递增**：改了 GUI 行为 → GUI 版本 +0.0.1，并同步各 `__version__` 声明、`启动_GUI.bat` 标题、窗口标题、`CHANGELOG.md`。**纯内部清理（等价重构）不升版** |
+| R2 | **补文件头修订记录**：版本号 + 日期 + 逐点「改了什么、为什么」 |
+| R3 | **引擎一行不动**：`astro_image_filter.py` / `astro_stack.py` **禁止修改**（要新能力就报需求）。它们也**不纳入静态检查**（`ruff.toml` 已排除） |
+| R4 | 只改该改的层，别顺手重构无关模块 |
+| R5 | **中文日志**：面向用户的日志/提示/错误一律中文 |
+| R6 | **配置兼容**：`config.json` 键名与取值**只增不改**，缺失回退默认值 |
+| R7 | **不阻塞界面**：耗时活放 `QThread`，信号回主线程 |
+| R8 | **删除可逆**：用户文件删除走回收站，禁止 `os.remove` 直删 |
+| R9 | **路径与日期**：文档/代码里路径用反斜杠风格；`strftime()` 格式串**禁止写中文** |
+| R10 | **取值与 Tk 版逐项一致**（见 `PRD.md` §6.4），不要自创口径 |
+
+### 禁区速记
+
+- 改/删系统目录；改引擎；改历史留档（`*.bak_*`、`_archive/` 里的东西）。
+- 用系统默认 `python` 跑 Qt 代码。
+- 自检时用真实配置目录（必须隔离）。
+- 在根目录新建一次性脚本/截图（放 `_dev/` 或 `_shots/`，见 `FILE_LAYOUT.md`）。
+
+---
+
+## 6. 常见坑（详细见 `GOTCHAS.md`）
+
+- **换行符**：`project_lib_qt.py` / `astro_filter_gui_qt.py` / `stack_page_qt.py` / `启动_GUI.bat`
+  是 **CRLF**；`canvas_module/` 全 **LF**。改完用 `git ls-files --eol <file>` 核对。
+  `启动_GUI.bat` 还是 **GBK 编码**，绝不能用文本模式读写（会截成 0 字节）。
+- **离屏渲染没有字体**：测带文字的布局必须用真机解释器且**不要**设 `QT_QPA_PLATFORM`。
+- **`canvas_module/main.py` 的 docstring 是普通 `"""`**：里面路径一律写正斜杠。
+- 画布自检的 `ck()` 是**静默累积**（结尾打总数），不要以为没输出就是没跑。
+
+---
+
+## 7. 我该读哪份
+
+| 我想知道… | 读 |
+|---|---|
+| 项目怎么跑、怎么验证、有什么铁律 | **本文件** |
+| 这次架构整改改了什么、为什么、怎么回退 | **`REFACTOR_LOG.md`** |
+| 某个版本改了什么 | `CHANGELOG.md` |
+| 模块怎么分层、线程/多进程模型 | `ARCHITECTURE.md` |
+| 踩过的坑 | `GOTCHAS.md` |
+| 环境安装 / 打包 exe | `DEV_GUIDE.md` |
+| 产品功能与默认参数 | `PRD.md` / `README.md` |
+| 新建文件放哪 | `FILE_LAYOUT.md` |
+| 改码细节铁律与禁区（更细） | `AGENTS.md` §4 / §5 |
+
+---
+
+*（本文件由架构整改引入，随代码同步维护；发现与现状不符请直接改这里。）*

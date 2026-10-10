@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.4**（堆栈引擎 `astro_stack.py` 至 v1.23.0；无限画布模块 `canvas_module/` 至 v0.9.24） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.4**（堆栈引擎 `astro_stack.py` 至 v1.23.0；无限画布模块 `canvas_module/` 至 v0.9.25） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -1942,6 +1942,40 @@ v3.0.58 已归档的两处历史遗留（3031 / 3035）外全绿。
 **两处历史遗留失败与本轮无关**（已用「还原改动后再跑」法逐一排除）：
 `_selftest_3031` 的「开关右缘 == 输入控件右缘」13/14、
 `_selftest_3035` 的「封面流内找到正圆」32/33 —— 还原本轮改动后跑，结果完全相同。
+
+### 画布模块 v0.9.25 — 2026-10-11 「架构整改（阶段三十四）：修 `_commands_for` 作用域 bug + 未用导入清理」
+
+（无限画布模块 `canvas_module/` 独立演进，版本号与主程序解耦；本次仍未接入主程序。）
+
+**背景**：本轮做的是**项目级架构整改**（详见项目根 `REFACTOR_LOG.md`），不改功能。
+引入静态检查基线（`ruff.toml` + `python dev.py lint`，只启用 pyflakes F 类规则）后，
+扫出本模块一处**真实缺陷**：
+
+**① `WorkflowEngine._commands_for()` 里的 `key` 不在作用域内**
+
+```python
+def _commands_for(self, ctx):          # ← 签名里没有 key
+    ...
+    except Exception as e:
+        raise NodeFailed(key, "节点生成命令失败", repr(e))   # ← 这里引用了 key
+```
+
+该分支只有在「节点生成命令时抛出非 `TypeError` 异常」时才会走到。届时本该
+报出「节点生成命令失败 + 具体原因」，实际却先炸
+`NameError: name 'key' is not defined`，**把真正的失败原因整个盖掉**——
+属于最难查的一类错误（错误信息指向引擎自身，而不是出错的那个节点）。
+
+**修法**（最小改动，2 行）：签名改为 `_commands_for(self, key, ctx)`，
+调用点 `_run_node()` 里同步传 `key`（`key` 本来就在该函数作用域内）。
+
+**② 清理未用导入** —— 静态检查扫出的 F401 一律删除；`auto_crop._image_size()` 里
+`import numpy as np` 是**可用性探测**（有意不使用），保留并加 `# noqa: F401` 注明。
+
+**验证**：`python dev.py lint` 全绿；`python dev.py verify --all` 27/27 通过；
+`python dev.py smoke`（离屏启动主程序 + 构建 CanvasPage）通过。
+
+**改动文件**：`canvas_module/engine/workflow_engine.py`、`canvas_module/main.py`
+（0.9.24 → **0.9.25**）、以及本模块内若干文件的未用导入（`ruff --fix`）。
 
 ### 画布模块 v0.9.24 — 2026-10-11 「阶段三十三：坐标框清提示 · 日志精简 · 去白启 · 星点解析显示焦距/像素」
 

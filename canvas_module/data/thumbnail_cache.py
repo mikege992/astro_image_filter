@@ -37,7 +37,6 @@
 import hashlib
 import os
 import sys
-import time
 
 # 缩略图默认尺寸（节点里的显示框是 220-24=196 宽 × 140 高，
 # 这里生成 2 倍图，兼顾高分屏清晰度与体积）

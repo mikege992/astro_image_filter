@@ -846,28 +846,22 @@ import time
 import traceback
 import weakref
 
-from PySide6.QtCore import (Qt, QTimer, QRect, QRectF, QPoint, QPointF, QSize,
-                            Signal, QPropertyAnimation, QEasingCurve, Property,
-                            QThread, QEvent)
-from PySide6.QtGui import (QPainter, QPixmap, QColor, QPalette, QLinearGradient,
+from PySide6.QtCore import (Qt, QTimer, QRectF, QPointF, QSize,
+                            Signal, QThread)
+from PySide6.QtGui import (QPainter, QPixmap, QColor, QLinearGradient,
                            QFont,
-                           QPen, QBrush, QRadialGradient, QImage, QTransform, QPainterPath,
-                           QPolygonF, QIcon, QIntValidator, QDoubleValidator,
-                           QImageReader, QFontMetricsF, QCursor)
+                           QPen, QRadialGradient, QImage, QTransform, QPainterPath,
+                           QPolygonF, QIcon, QImageReader, QFontMetricsF, QCursor)
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
-                               QFrame, QSizePolicy, QFileDialog, QScrollArea,
-                               QLabel, QStackedWidget, QAbstractItemView,
-                               QHeaderView, QTableWidgetItem, QSplitter,
-                               QTreeWidget, QTreeWidgetItem, QListWidget,
+                               QFrame, QSizePolicy, QFileDialog, QLabel, QStackedWidget, QAbstractItemView,
+                               QHeaderView, QTreeWidget, QTreeWidgetItem, QListWidget,
                                QListWidgetItem, QDialog, QProgressBar,
                                QStyledItemDelegate, QStyle,
                                QStyleOptionViewItem)
 from qfluentwidgets import (CardWidget, StrongBodyLabel, BodyLabel, CaptionLabel,
                             ComboBox, LineEdit, SpinBox, DoubleSpinBox,
-                            SwitchButton, PushButton, PrimaryPushButton,
-                            TableWidget, FluentIcon,
-                            MessageBox, InfoBar, InfoBarPosition, isDarkTheme,
-                            ToolTipFilter, ToolTipPosition,
+                            SwitchButton, PushButton, FluentIcon,
+                            InfoBar, InfoBarPosition, isDarkTheme,
                             MaskDialogBase, RoundMenu, Action)
 from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, accent_text_color,
                        make_scroll_area, install_fluent_scrollbars,
@@ -2007,7 +2001,7 @@ class CoverFlowView(QWidget):
             return []
         cx = self.width() / 2.0
         cy = self._block_top() + COVER_H * self._k() / 2.0   # v3.0.40：卡带垂直居中
-        max_tilt = self._MAX_TILT            # v3.0.40：60°→68°，侧卡更侧立（经典观感）
+        # v3.0.40：倾角 60°→68°，侧卡更侧立（经典观感）；实际取值见 `_ring_geom()`
         floor = self._floor_y()
         out = []
         for i in range(n):

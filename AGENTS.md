@@ -9,18 +9,21 @@ AIGC:
     ReservedCode2: 8WiQnslWK8id6jE94KReUHP0cynbWJLcl7j2sH0jQE8JPHiWSREORe720KR5JX1vYmTavLgCccEMn0430gblnw4KIsR1pKuCWRmAWb1EXM53Wk/r54VVUf40sV4dqiCbCrJV3CWoYl5hUMmxpYq5R1ChOMx5Xxe3bK1IjZFP2fuOpYB/iBVHnX6WT9A=
 ---
 
-# AGENTS.md — 面向 AI Agent 的项目入口上下文
+# AGENTS.md — 改码铁律与禁区（更细的工程约定）
 
-> 本文件是接手的 AI Agent **第一份要读的文档**。读完本文件即可安全地开始改代码；需要更深细节再按 §8 的指针跳转。
-> ⚠️ **并行协作场景的开工顺序（见 §9）**：先读根目录 `HANDOFF_LIVE.md`（跨对话共享交接板：版本号占用 / 最近改动 / 给下一个对话的提醒 / 待办）
-> → 再读本文件 §9 → 再动手；**收尾必须回写 `HANDOFF_LIVE.md`（C9）**。各对话的 `.workbuddy/memory` 相互隔离，靠不上。
+> ⚠️ **入口已迁移**：接手的 Agent 请**先读根目录 `PROJECT_MAP.md`**（一页纸项目地图：
+> 代码在哪、怎么验证、改码清单、常见坑）。本文件的 **§2 文件表停留在 v3.0.57，已过期**，
+> 只作历史参考；**仍然生效的是 §4 改码铁律与 §5 禁区**。
+> ⚠️ **§9 的「多 Agent 并行协作」约定自 2026-10-03 起停用**；其落地文档
+> `HANDOFF_LIVE.md` / `HANDOFF_PROMPT.md` 已于 2026-10-11 归档到
+> `_archive/refactor-20261011/docs/`（不再需要开工必读 / 收尾必写）。
 
 | 项目 | 内容 |
 |---|---|
 | 项目 | AstroImageFilter |
-| 当前版本 | GUI **v3.0.57**（2026-10-02）／ 识别引擎 v2.10.2 ／ 堆栈引擎 v1.19.2 |
-| 项目根目录（下称 `<ROOT>`） | `H:\astro_image_filter`（2026-09-30 由 AppData 下的 workspace 长路径整体迁来；最长路径 305 → 169 字符，不再受 MAX_PATH 260 限制） |
-| 本文件更新 | 2026-10-02 |
+| 当前版本（2026-10-11） | GUI **v3.1.4** ／ 识别引擎 v2.10.2 ／ 堆栈引擎 v1.23.0 ／ 无限画布模块 v0.9.25 |
+| 项目根目录（下称 `<ROOT>`） | `H:\astro_image_filter` |
+| 本文件更新 | 2026-10-11（同步版本与入口；§2 文件表未逐行复核，以 `PROJECT_MAP.md` 为准） |
 
 ---
 
@@ -103,6 +106,19 @@ cd <ROOT>
 ```
 
 ### 3.2 改完代码的最低校验（每次都做）
+
+> **首选**：项目已统一开发入口，一条命令搞定（详见 `PROJECT_MAP.md` §3）：
+
+```powershell
+cd <ROOT>
+& "C:\Users\Administrator\AppData\Local\Python\bin\python.exe" dev.py check   # 编译 + 静态检查 + 快速验证集
+# 或分开跑：
+& $py dev.py compile      # 生产源码一次 py_compile
+& $py dev.py lint         # 静态检查（未定义名 / 未用导入等真实问题）
+& $py dev.py verify       # 快速验证集（约 25 秒）；--all 跑全量
+```
+
+> 下面这条是**等价的手工最小校验**，保留备查：
 
 ```powershell
 cd <ROOT>
@@ -216,6 +232,8 @@ Get-ChildItem PRD.md,AGENTS.md,ARCHITECTURE.md,DEV_GUIDE.md,CHANGELOG.md,GOTCHAS
 
 | 我想知道… | 读这份 |
 |---|---|
+| 代码在哪、怎么验证、改码清单（**首读**） | **`PROJECT_MAP.md`** |
+| 本轮架构整改改了什么、为什么、怎么回退 | **`REFACTOR_LOG.md`** |
 | 产品是什么、有哪些功能、参数默认值、验收标准 | `PRD.md` |
 | 我能改什么、版本号规则、禁区、常用命令 | **`AGENTS.md`（本文件）** |
 | 模块怎么分层、调用链、线程与多进程模型、config.json 结构 | `ARCHITECTURE.md` |

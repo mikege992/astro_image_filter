@@ -433,6 +433,15 @@
              → 引擎新信号 `node_result(key, text)` → `NodeItem.set_result_text()`
              在参数区下方画一行只读的「解析结果」。⚠️ 新跑一轮前会先清空这一行。
 
+阶段三十四：架构整改（v0.9.25）——**不改功能，只修结构**：
+          ① 修 `WorkflowEngine._commands_for()` 里 `raise NodeFailed(key, …)` 的
+             **`key` 未在作用域内**（该函数签名是 `(self, ctx)`，没有 `key`）。
+             影响：节点在生成命令阶段抛非 TypeError 异常时，本该给出
+             「节点生成命令失败 + 原因」，实际会先炸 `NameError: name 'key' …`，
+             **把真正的失败原因盖掉**。修法：签名改为 `_commands_for(self, key, ctx)`，
+             调用点同步传 `key`（`key` 在 `_run_node()` 里本来就有）。
+          ② 清理各文件的未用导入（静态检查基线，见项目根 `dev.py lint`）。
+
 仍**不做**：通道 / 拉伸 / 增强 / GraXpert（分类树里占位）；
 星点去除 / 星点回贴（占位）；
 RBF 背景 / SetiAstro DBE / MGC（占位不可拖，待外部依赖确定）。
@@ -466,7 +475,7 @@ from canvas_module.ui.run_bar import RunBar                              # noqa:
 from canvas_module.ui.toolbox_panel import ToolboxPanel                  # noqa: E402
 
 # 模块版本（与主程序版本号解耦：本模块独立演进，接入主程序时再统一）
-__version__ = "0.9.24"
+__version__ = "0.9.25"
 
 # 页面底色（与画布 `canvas_scene.BG_COLOR` 同值）。
 # ⚠️ **必须有**：三个子控件各自铺自己的矩形，但布局缝（spacing / 状态栏上方）

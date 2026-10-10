@@ -22,7 +22,7 @@ MGC（Multi-scale Gradient Correction）不是 siril 自带命令，它的实现
 `to_siril_command()`，界面与引擎都不用动。
 """
 
-from ...graphics.port_item import COLOR_FITS, GENERIC, MONO_FITS
+from ...graphics.port_item import GENERIC
 from ...widgets.param_widgets import ParamSpec
 from ..base import BaseNode
 from ..base_node import CAT_BG

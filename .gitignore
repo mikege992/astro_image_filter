@@ -26,3 +26,9 @@ config/
 
 # 重构产物
 _archive_refactor/
+
+# dev.py 的本机缓存（耗时统计 / lint venv）
+.devcache/
+
+# 护栏/探针运行期生成的临时素材目录
+_st3035_src/

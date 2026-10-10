@@ -504,7 +504,7 @@ class WorkflowEngine(QObject):
             self.node_log.emit(key, "  输入：（上游无产物，按源图处理）")
 
         try:
-            commands = self._commands_for(ctx)
+            commands = self._commands_for(key, ctx)
             if commands:
                 detail = self._run_external(key, ctx, commands)
             else:
@@ -529,7 +529,7 @@ class WorkflowEngine(QObject):
         return True, note
 
     # ---------------- 命令来源 ---------------- #
-    def _commands_for(self, ctx):
+    def _commands_for(self, key, ctx):
         """问节点要命令列表；返回空表示"不需要外部软件"。
 
         四条来源，按优先级：
