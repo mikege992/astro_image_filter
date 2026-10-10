@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.4**（堆栈引擎 `astro_stack.py` 至 v1.23.0；无限画布模块 `canvas_module/` 至 v0.9.23） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.4**（堆栈引擎 `astro_stack.py` 至 v1.23.0；无限画布模块 `canvas_module/` 至 v0.9.24） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -1942,6 +1942,53 @@ v3.0.58 已归档的两处历史遗留（3031 / 3035）外全绿。
 **两处历史遗留失败与本轮无关**（已用「还原改动后再跑」法逐一排除）：
 `_selftest_3031` 的「开关右缘 == 输入控件右缘」13/14、
 `_selftest_3035` 的「封面流内找到正圆」32/33 —— 还原本轮改动后跑，结果完全相同。
+
+### 画布模块 v0.9.24 — 2026-10-11 「阶段三十三：坐标框清提示 · 日志精简 · 去白启 · 星点解析显示焦距/像素」
+
+（无限画布模块 `canvas_module/` 独立演进，版本号与主程序解耦；本次仍未接入主程序。）
+
+**起因**：用户换了素材重泡一次后反馈四件事（附截图）：
+① 「中心坐标的框里有历史数据没清理」② 「日志消息太复杂，精简一下」
+③ 「看到多次从头调 siril，调用流程能不能优化」④ 「星点解析完成之后怎么不显示焦距和像素尺寸」。
+逐条核实后由用户定口径：①**去掉提示** ②**只留结果与错误** ③**只去掉白启那次** ④**只在节点上显示只读结果**。
+
+**① 坐标框「历史数据」** —— 实测是**误判**：框里真值是空串，看到的是**灰色占位提示**
+（格式示例）。真机离屏渲染确认：整条 hint 放不进窄框，被 `elidedText` 截成 `20:58:00…`
+**长得像一条历史数据**。改法：`_make_coord()` **删掉 `setPlaceholderText`**，只保留 tooltip
+（鼠标悬停仍能看到格式）。
+
+**② 日志精简** —— `siril_runner.py` 新增 `clean_line / is_noise_line / display_line / display_lines`，
+**用拉黑不用白名单**（白名单会把以后 siril 新增的措辞一起吞掉）：横幅 / 支持类型清单 /
+色彩管理 / `正在运行命令：` / `progress:` / `closing pipes` / `总执行时间` / `HDU 1: type=` 等。
+`workflow_engine._run_external()` 逐行读时：`lines` **仍收原始行**（判成败、失败诊断走它），
+只有推给界面日志的走 `display_line()`。✅ **判定成败与诊断不受过滤影响**。
+
+**③ 去掉一次白启 siril** —— 「加载 FITS」节点原来会发一句 `load`，脚本里 **load 拿不到东西**，
+等于**白启一次进程**。改法（只动本节点）：`to_siril_command()` **恒返回 `[]`**；新增 `process()`
+直接把第 1 帧当输出交给下游（单帧「已加载 X」/ 多帧「已选中 N 帧…」写 `note`）。
+⚠️ **必须覆写 `process()`** —— 否则掉进基类的打桩 `shutil.copyfile`，会凭空多出一份文件。
+
+**④ 星点解析显示焦距/像素（只读，不写回输入框）** —— 新增「只读结果」通道，**三条都到位**：
+- `nodes/base.py` 新增钩子 `after_run(ctx, lines, ok)`（默认 `None`）；
+- `plate_solve.after_run()` 解析 siril 输出里的**最后一条** `焦距：` / `像素尺寸：`
+  （取最后一条是为了避开前面「使用图像中的焦距：160.00」的初值）；
+- `workflow_engine` 新增信号 `node_result(key, text)`，`_after_run()` 里发；
+  `main.py` 新槽 `_on_node_result` → 写进节点；
+- `node_item.py` 新增**只读结果块**（"解析结果" 标签 + 逐行数值），夹在参数区与缩略图之间。
+⚠️ **刻意不写回输入框**：换素材时输入框的旧值会被当成用户覆盖值传给 siril，反而出错。
+⚠️ 结果文案 `焦距 162.78 mm ／ 像素 2.90 µm` 单行实测 **164px > 可用 114px** → 改为
+**标签 + 按 `／` 拆两行**（最宽行 81px），真机渲染确认两个数字完整。
+
+**验证**：`_dev/_check_canvas_io.py` 新增第 20 节（坐标框无 placeholder / tooltip 仍在 /
+结果块高度·折叠·清空·超长 / 引擎 `_after_run` → `node_result` 信号）→ **271 → 277 全绿**；
+`_dev/_check_canvas_star.py` 新增第 8 节（照抄用户真实日志测 `parse_result` + `after_run`）与
+第 9 节（`display_line` 该掐 21 项 / 该留 7 项）→ **97 → 133 全绿**。
+
+**改动文件**：`canvas_module/widgets/param_widgets.py`、`canvas_module/engine/siril_runner.py`、
+`canvas_module/engine/workflow_engine.py`、`canvas_module/nodes/base.py`、
+`canvas_module/nodes/io/load_fits.py`、`canvas_module/nodes/star/plate_solve.py`、
+`canvas_module/graphics/node_item.py`、`canvas_module/main.py`（0.9.23 → **0.9.24**）、
+`_dev/_check_canvas_io.py`、`_dev/_check_canvas_star.py`。
 
 ### 画布模块 v0.9.23 — 2026-10-10 「阶段三十二：修『星点解析』save 的扩展名 bug（素材名不是小写 .fit 时写偏）」
 

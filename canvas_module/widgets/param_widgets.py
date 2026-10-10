@@ -450,8 +450,12 @@ def _make_coord(spec, on_change):
         box = QLineEdit(row)
         box.setObjectName("paramEdit")
         box.setFixedHeight(ROW_H)
+        # ⚠️ **框里刻意不放灰色提示**（v0.9.24 用户口径）。
+        # 原因：提示原文是 `20:58:00 或 314.5（十进制度数）`，框里装不下会被
+        # 省略成 `20:58:00…` —— 那样子跟"上次跑剩下的真实坐标"一模一样，
+        # 用户会误以为值没被清掉（他截图问过）。格式说明改挂在 tooltip 上，
+        # 悬停才出现，不占框、不会被误认。
         box.setToolTip("%s：%s" % (cap, hint))
-        box.setPlaceholderText(hint)
         # 输入框**不许按内容要宽度**（跟其它控件一个口径）：内容长时靠
         # 光标滚动，而不是把节点撑破。
         box.setMinimumWidth(0)

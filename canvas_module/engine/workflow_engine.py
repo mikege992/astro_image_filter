@@ -324,6 +324,7 @@ class WorkflowEngine(QObject):
         started(int)                  流程开始（参数 = 节点总数）
         node_started(str, str)        (key, 节点名)
         node_log(str, str)            (key, 一行日志)
+        node_result(str, str)         (key, 一行只读结果)；v0.9.24
         node_finished(str, bool, str) (key, 是否成功, 说明)
         progress(int, int)            (已结束, 总数)
         finished(bool, str)           (整体是否成功, 一句话总结)
@@ -332,6 +333,7 @@ class WorkflowEngine(QObject):
     started = Signal(int)
     node_started = Signal(str, str)
     node_log = Signal(str, str)
+    node_result = Signal(str, str)
     node_finished = Signal(str, bool, str)
     progress = Signal(int, int)
     finished = Signal(bool, str)
@@ -568,6 +570,11 @@ class WorkflowEngine(QObject):
             # （实测踩到：脚本跑"成功"但一个产物都没有，最难查的一类 bug）。
             self._prepare(ctx, impl)
 
+            # 记下"这次是哪个实现类在跑"：`_run_external()` 跑完之后要回来
+            # 调它的 `after_run()`（v0.9.24，把外部软件算出的关键数值做成
+            # 一行只读结果）。空命令分支也要用，所以**统一在这里挂一次**。
+            ctx.extra["impl"] = impl
+
             cmds = []
             try:
                 cmds = impl.to_siril_command(ctx)
@@ -580,7 +587,6 @@ class WorkflowEngine(QObject):
                 return _with_load(list(cmds), ctx)
             # 命令为空**不直接返回**：可能这个节点本来就是纯本地处理
             # （比如占位节点），让它继续往下走到本地分支更合适。
-            ctx.extra["impl"] = impl
 
         spec = getattr(node, "spec", None) or getattr(node, "node_spec", None)
         tpl = getattr(spec, "commands", None) if spec is not None else None
@@ -679,8 +685,13 @@ class WorkflowEngine(QObject):
         lines = []
         try:
             for line in sr.iter_lines(proc, cancel_event=self._cancel):
+                # ⚠️ `lines` 收的是**未过滤的原始行**（判定成败、失败诊断、
+                # 节点抠结果都靠它）；`node_log` 只推**给人看**的那些
+                # （v0.9.24 精简：掐掉横幅/命令回显/进度等跑腿话）。
                 lines.append(line)
-                self.node_log.emit(key, "  " + line)
+                shown = sr.display_line(line)
+                if shown is not None:
+                    self.node_log.emit(key, "  " + shown)
                 if self._cancel.is_set():
                     sr.terminate(proc)
                     raise NodeFailed(key, "已取消", "用户中止")
@@ -720,9 +731,33 @@ class WorkflowEngine(QObject):
                              "期望：%s\n脚本：%s" % (want, ctx.script))
         if want:
             ctx.output = want            # 交给下游节点的是**真实存在**的路径
+
+        # 4) 跑成功之后，回到节点自己的 `after_run()`（v0.9.24）
+        #
+        # 用途：把外部软件**算出来的关键数值**从日志里抠出来，做成节点上的
+        # 一行只读结果（「星点解析」的焦距/像素尺寸就是这条）。用户口径是
+        # "只显示、不写回输入框"，所以节点往 `ctx.extra["result"]` 塞一句话，
+        # 由引擎用 `node_result` 信号发给界面（信号跨线程，界面收到时已在主线程）。
+        #
+        # 节点在这里出错**绝不能拖垮流程**：抠不到就当没有。
+        self._after_run(key, ctx, lines, True)
+
         if no_file:
             return "siril 完成（%d 行输出，本节点不产出文件）" % len(lines)
         return "siril 完成（%d 行输出）" % len(lines)
+
+    def _after_run(self, key, ctx, lines, ok):
+        """调节点的 `after_run()`，并把结果转成 `node_result` 信号。"""
+        impl = ctx.extra.get("impl")
+        fn = getattr(impl, "after_run", None)
+        if callable(fn):
+            try:
+                fn(ctx, lines, ok)
+            except Exception:                       # noqa: BLE001
+                pass
+        res = ctx.extra.get("result")
+        if isinstance(res, str) and res.strip():
+            self.node_result.emit(key, res.strip())
 
     # ---------------- 本地分支 ---------------- #
     def _run_local(self, key, ctx):
@@ -1011,6 +1046,11 @@ class WorkflowController(QObject):
         for nd in graph.node_of.values():
             if hasattr(nd, "set_status"):
                 nd.set_status("idle")
+            # 上一轮的"只读结果"也清掉（v0.9.24）：这一轮要是失败了，
+            # 留着上一轮的数字会让人以为"刚跑出来的就是这个"。
+            clear = getattr(nd, "set_result_text", None)
+            if callable(clear):
+                clear("")
 
     def node_of(self, key):
         """按 key 找回画布节点（key 里带序号，能唯一定位）。"""

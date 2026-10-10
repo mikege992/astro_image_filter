@@ -108,6 +108,7 @@ siril 虽然会跳过已解算帧的**解算**，但脚本里那条 `save` 照�
 """
 
 import os
+import re
 
 from ...graphics.port_item import COLOR_FITS, GENERIC
 from ...widgets.param_widgets import ParamSpec
@@ -119,6 +120,21 @@ from ..base_node import CAT_STAR
 CATALOG_AUTO = "自动"
 CATALOGS = [CATALOG_AUTO, "tycho2", "nomad", "gaia", "ppmxl",
             "brightstars", "apass"]
+
+# --------------------------------------------------------------------------- #
+# 从 siril 输出里抠解算结果（v0.9.24）
+# --------------------------------------------------------------------------- #
+# 解算成功后 siril 会打这么两行（**冒号是全角**，实测）：
+#     焦距： 162.78 mm
+#     像素尺寸： 2.90 µm
+#
+# ⚠️ 这两行的数字**必须取最后一条匹配**，不能取第一条：解算开始前它还会打
+#     `使用图像中的焦距：160.00` / `使用图像中的像素尺寸：2.90`
+# —— 那是"头里的初值"，不是解算结果。两处措辞都含「焦距：」「像素尺寸：」，
+# 按出现顺序取最后一条正好是解算结果（它在日志里靠后）。
+# 另外 `将焦距162.78和像素尺寸2.90保存为缺省值` 这句**没有冒号**，不会误match。
+_RESULT_FOCAL_RE = re.compile(r"焦距[：:]\s*([0-9]+(?:\.[0-9]+)?)")
+_RESULT_PIXEL_RE = re.compile(r"像素尺寸[：:]\s*([0-9]+(?:\.[0-9]+)?)")
 
 
 class PlateSolveNode(BaseNode):
@@ -321,6 +337,59 @@ class PlateSolveNode(BaseNode):
             else:
                 todo.append(src)
         return todo, skipped
+
+    # ---------------------------------------------------------------- #
+    # 解算完：把焦距 / 像素尺寸抠出来，做成一行只读结果（v0.9.24）
+    # ---------------------------------------------------------------- #
+    @staticmethod
+    def parse_result(lines):
+        """从 siril 的**完整原始输出**里抠出解算结果。
+
+        Returns:
+            `{"focal": float, "pixel": float}` —— 抠不到的那一项不出现；
+            一行都对不上就是空 dict。
+
+        ⚠️ **取最后一条匹配**（不是第一条）：解算开始前 siril 会先打
+        `使用图像中的焦距：160.00` / `使用图像中的像素尺寸：2.90`（那是**初值**），
+        解算结果那两行在日志里更靠后。详见上面的正则注释。
+        """
+        text = "\n".join(str(x) for x in (lines or ()))
+        out = {}
+        for key, rx in (("focal", _RESULT_FOCAL_RE), ("pixel", _RESULT_PIXEL_RE)):
+            hits = rx.findall(text)
+            if not hits:
+                continue
+            try:
+                out[key] = float(hits[-1])
+            except (TypeError, ValueError):
+                pass
+        return out
+
+    def after_run(self, ctx, lines, ok):
+        """解算成功后，把结果做成一行的只读文本交给界面（v0.9.24）。
+
+        用户口径（2026-10-10）：**不写回「焦距」「像素尺寸」两个输入框**。
+        那两个框的身份是"给 siril 的覆盖值"，把解算结果写回去，等用户换成
+        另一套不同焦距的素材时，旧值会被当成用户设定传下去 —— 反而添乱。
+        所以只在节点上多显示一行只读的「解析结果」。
+
+        写法：`ctx.extra["result"] = "焦距 162.78 mm ／ 像素 2.90 µm"`
+        （引擎转成 `node_result` 信号，`NodeItem.set_result_text()` 画在节点上）
+
+        抠不到（老版本 siril 措辞变了 / 输出被截断）就**什么都不做**：节点上
+        不会出现那一行，但流程照常成功 —— 这属于"锦上添花"，不该拖垮流程。
+        """
+        if not ok:
+            return None
+        got = self.parse_result(lines)
+        parts = []
+        if "focal" in got:
+            parts.append("焦距 %.2f mm" % got["focal"])
+        if "pixel" in got:
+            parts.append("像素 %.2f µm" % got["pixel"])
+        if parts:
+            ctx.extra["result"] = " ／ ".join(parts)
+        return None
 
     # ---------------------------------------------------------------- #
     def to_siril_command(self, ctx):

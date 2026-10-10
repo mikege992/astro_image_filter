@@ -18,7 +18,7 @@
 
    此时 `CanvasMainWindow` 会以 `CanvasPage` 为内容开一个独立窗口。
 
-当前阶段范围（阶段三十二）
+当前阶段范围（阶段三十三）
 ------------------------
 阶段一：空白画布 + 缩放平移 + 网格背景（已完成）。
 阶段二：节点图元 —— 节点框、端口、折叠展开、拖拽选中（已完成）。
@@ -408,6 +408,31 @@
           **验证**：`_dev/_check_canvas_star.py` 第 3/4 节改断言 + **新增第 7 节 17 项**
           → **80 → 97 全绿**。
 
+阶段三十三：星点解析的四件收尾（v0.9.24）——
+          用户一口气提了四条，逐条对齐后各选了一个口径：
+          ① **「中心坐标」框里的"历史数据"其实不是数据，是灰色提示**。提示原文
+             `20:58:00 或 314.5（十进制度数）` 装不下、被省略成 `20:58:00…`，
+             看着跟上次跑剩的坐标一模一样（真机渲染确认框里值是空串）。
+             → 用户选「**去掉提示**」：框里不再放任何灰字，格式说明留在 tooltip。
+          ② **日志太啰嗦** → 用户选「只留结果与错误」：新增
+             `siril_runner.display_line()/is_noise_line()`，把启动横幅、支持的文件
+             类型、色彩管理、`正在运行命令：xxx`、进度百分比、`closing pipes`、
+             脚本注释回显等**跑腿行**过滤掉；解算结果、保存了什么文件、失败行全留。
+             ⚠️ **拉黑而不是白名单**（白名单会让 siril 换措辞后的新信息被静默吞掉）；
+             ⚠️ **只影响显示** —— 判定成败与失败诊断用的仍是**未过滤的原始行**。
+          ③ **重复启动 siril** → 用户选「只去掉白启那次」：`load_fits.to_siril_command()`
+             恒返回空（不再发那句谁也拿不到的 `load`），改由新增的 `process()` 把
+             素材路径直接交给下游。省一次进程启动 + 一次读盘 + 一整个节点的日志。
+             ⚠️ 必须覆写 `process()`：本地分支第一顺位是它，不覆写会掉进打桩分支
+             （`shutil.copyfile`）凭空多出副本文件。
+          ④ **解算完不显示焦距/像素尺寸** → 用户选「**只在节点上显示只读结果**」
+             （不写回输入框，避免换素材时旧值被当覆盖值传下去）：
+             `BaseNode` 新增钩子 `after_run(ctx, lines, ok)`；「星点解析」从 siril
+             日志里抠 `焦距： 162.78 mm` / `像素尺寸： 2.90 µm`（**取最后一条匹配**，
+             前面那两行 `使用图像中的…` 是初值不是结果）→ `ctx.extra["result"]`
+             → 引擎新信号 `node_result(key, text)` → `NodeItem.set_result_text()`
+             在参数区下方画一行只读的「解析结果」。⚠️ 新跑一轮前会先清空这一行。
+
 仍**不做**：通道 / 拉伸 / 增强 / GraXpert（分类树里占位）；
 星点去除 / 星点回贴（占位）；
 RBF 背景 / SetiAstro DBE / MGC（占位不可拖，待外部依赖确定）。
@@ -441,7 +466,7 @@ from canvas_module.ui.run_bar import RunBar                              # noqa:
 from canvas_module.ui.toolbox_panel import ToolboxPanel                  # noqa: E402
 
 # 模块版本（与主程序版本号解耦：本模块独立演进，接入主程序时再统一）
-__version__ = "0.9.23"
+__version__ = "0.9.24"
 
 # 页面底色（与画布 `canvas_scene.BG_COLOR` 同值）。
 # ⚠️ **必须有**：三个子控件各自铺自己的矩形，但布局缝（spacing / 状态栏上方）
@@ -530,8 +555,24 @@ class CanvasPage(QWidget):
             lambda key, name: bar.append_log("▶ %s" % name))
         ctl.engine.progress.connect(bar.set_progress)
         ctl.engine.finished.connect(self._on_engine_finished)
+        # 「只读结果」→ 贴在节点上（v0.9.24；目前只有「星点解析」用）
+        ctl.engine.node_result.connect(self._on_node_result)
         # 状态变化 → 刷节点颜色（颜色唯一出处是 node_item.STATUS_COLORS）
         ctl.status.node_changed.connect(self._on_node_status)
+
+    def _on_node_result(self, key, text):
+        """引擎报来一行只读结果 → 写到对应节点上（v0.9.24）。
+
+        为什么走信号而不是直接改节点：引擎跑在**工作线程**里，节点是界面对象，
+        跨线程直接改会出随机崩。信号从工作线程发出、在**主线程**被收到
+        （Qt 自动排队），这就是安全的那条路。
+        """
+        if self.controller is None:
+            return
+        node = self.controller.node_of(key)
+        setter = getattr(node, "set_result_text", None)
+        if callable(setter):
+            setter(text)
 
     def _on_node_status(self, key, state, message):
         """引擎报状态 → 找到对应节点改颜色。"""

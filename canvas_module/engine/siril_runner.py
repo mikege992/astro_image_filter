@@ -42,6 +42,7 @@ siril 在部分错误下仍返回 0（例如脚本里的命令名拼错，它只
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -74,6 +75,89 @@ def _looks_like_error(line):
         if w in low:
             return False
     return any(k in low for k in ERROR_KEYWORDS)
+
+
+# --------------------------------------------------------------------------- #
+# 输出精简（v0.9.24）
+# --------------------------------------------------------------------------- #
+# 用户口径（2026-10-10）：「日志里的消息有点太复杂了，精简一些」。
+#
+# siril 每跑一次会刷 25~56 行，绝大多数是**跑腿话**：启动横幅、支持的文件
+# 类型、色彩管理、`正在运行命令：xxx`、进度百分比、退出前的 `closing pipes`…
+# 真正有用的就几行（解算结果、保存了哪个文件、失败原因），埋在里面反而看不见。
+#
+# 这里的做法是**拉黑**（不是白名单）：只掐掉确知无用的行，其余（包括所有
+# 错误与警告）一律照旧显示 —— 用了白名单，siril 一旦改了措辞，新出现的
+# 重要信息就会被静默吞掉，那种错最难查。
+#
+# ⚠️ **只影响"显示"**：判定成败（`judge()`）与失败时贴给用户的诊断信息
+# 用的都是**未经过滤的原始行**，所以精简不会让任何错误逃掉。
+_ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")      # 终端控制序列
+# 只剩控制串的残行：`[A[2KT`（光标上移 / 清行 + 一个残留字母）。
+# 允许末尾挂**一个**字母 —— siril 的进度刷新会吐出这种东西。
+_CTRL_ONLY_RE = re.compile(r"^(?:\[[0-9;?]*[A-Za-z])*[A-Za-z]?$")
+
+NOISE_HINTS = (
+    "welcome to siril",                    # 启动横幅
+    "支持的文件类型",
+    "设置当前工作目录",                     # 引擎已用 -d 指定，日志里刷 2~3 次
+    "并行计算已启用",
+    "启用色彩管理",
+    "支持 jpeg icc",
+    "正在运行命令：",                       # 命令回显（引擎自己已打印 `| cmd`）
+    "running command ",
+    "恭喜！此脚本在当前版本的",              # requires 校验通过
+    "脚本执行成功完成",
+    "closing pipes",
+    "正在准备python虚拟环境",
+    "正在检查 python 模块是否是最新的",
+    "python模块已是最新",
+    "hdu 1: type=",
+    "总执行时间",                          # 与引擎自己报的"完成（N 秒）"重复
+)
+
+
+def clean_line(line):
+    """去掉终端控制字符与首尾空白，返回可读文本（可能为空串）。"""
+    s = _ANSI_RE.sub("", str(line if line is not None else ""))
+    # 丢掉除制表符以外的控制字符（siril 的进度条会吐 \r 之类）
+    s = "".join(ch for ch in s if ch == "\t" or ch >= " ")
+    return s.strip()
+
+
+def is_noise_line(line):
+    """这行是不是"跑腿话"（该从界面日志里过滤掉）。"""
+    s = clean_line(line)
+    if len(s) < 2:                           # 空行 / 只剩一个字符的控制残渣
+        return True
+    if _CTRL_ONLY_RE.match(s):
+        return True
+    low = s.lower()
+    if low.startswith("progress:"):          # 进度条（引擎有自己的进度）
+        return True
+    if s.startswith("#"):                    # 脚本注释被 siril 回显
+        return True
+    return any(h in low for h in NOISE_HINTS)
+
+
+def display_line(line):
+    """一行 siril 输出 → 给人看的文本；该过滤的返回 None。
+
+    调用方（`workflow_engine._run_external`）拿它决定要不要往界面日志里推。
+    """
+    if is_noise_line(line):
+        return None
+    return clean_line(line)
+
+
+def display_lines(lines):
+    """批量版（自检 / 离线分析用）。"""
+    out = []
+    for ln in lines or ():
+        s = display_line(ln)
+        if s is not None:
+            out.append(s)
+    return out
 
 
 class SirilNotFound(Exception):

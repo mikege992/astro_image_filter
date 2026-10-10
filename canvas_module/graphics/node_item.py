@@ -110,6 +110,23 @@ THUMB_GAP = 6.0
 ACTION_H = 28.0                # 展开态执行按钮高度
 ACTION_GAP = 6.0
 
+# 「解析结果」只读行（v0.9.24）
+#
+# 有些节点跑完会从外部软件的日志里抠出关键数值贴出来（「星点解析」的
+# 焦距 / 像素尺寸就是这样）。**它不是参数**：不可编辑、不进存盘、不传给 siril，
+# 所以不走参数面板那套，而是由节点自己在 paint() 里画。
+#
+# ⚠️ **为什么是"标签 + 两行数值"而不是一行**（实测量过）：节点内宽 196px，
+# 标签列 76px 之后只剩 114px；而 `焦距 162.78 mm ／ 像素 2.90 µm` 整串宽
+# **164px** —— 一行必然被省略号截掉一半。按 `／` 拆成两行后，最宽的一行
+# （`焦距 162.78 mm`）只有 81px，两个数字都能完整显示。
+RESULT_LABEL = "解析结果"
+RESULT_ROW_H = 24.0
+RESULT_LINE_GAP = 4.0          # 多行数值之间的行距（与 coord 的 COORD_GAP 同口径）
+RESULT_LABEL_GAP = 6.0         # 标签与数值之间的净距（与参数面板的 rl.spacing 同口径）
+# 结果文字里的分隔符：按它拆成多行（**唯一出处**，节点侧拼串也用这个）
+RESULT_SPLIT = "／"
+
 # 配色
 BG_NORMAL = QColor("#313131")      # 节点底
 BG_SELECTED = QColor("#3a3a3a")    # 选中时略亮
@@ -180,6 +197,9 @@ class NodeItem(QGraphicsItem, QObject):
         self._params_tight = bool(params_tight)
         self._thumb_pixmap = None      # 缩略图（QPixmap，由 set_thumbnail 填入）
         self._param_values = {}        # 参数名 → 当前值（**脱离界面也存在**）
+        # 「解析结果」只读行（v0.9.24）：空串 = 不显示这一行。由引擎在节点
+        # 跑完后调 `set_result_text()` 填（例如「星点解析」的焦距/像素尺寸）。
+        self._result_text = ""
 
         # 参数声明：params 优先，否则把 param_labels 包装成 0~1 滑块
         if params:
@@ -336,6 +356,48 @@ class NodeItem(QGraphicsItem, QObject):
         """缩略图区高度：展开 + 有图才占位。"""
         return THUMB_H + THUMB_GAP if (not self._collapsed and self._thumb_pixmap) else 0.0
 
+    # ---------------- 「解析结果」只读行（v0.9.24）---------------- #
+    def _result_shown(self):
+        """这一行现在该不该显示（折叠态 / 没结果时都不显示）。"""
+        return (not self._collapsed) and bool(self._result_text)
+
+    def _result_lines(self):
+        """结果文字拆成的若干行（按 `RESULT_SPLIT` 拆；空段丢掉）。"""
+        if not self._result_text:
+            return []
+        return [p.strip() for p in str(self._result_text).split(RESULT_SPLIT)
+                if p.strip()]
+
+    def _result_height(self):
+        """这块占多高（含它上方那段留白）；不显示时 0。"""
+        n = len(self._result_lines())
+        if self._collapsed or n == 0:
+            return 0.0
+        return (n * RESULT_ROW_H + (n - 1) * RESULT_LINE_GAP) + PAD_Y
+
+    def set_result_text(self, text):
+        """设置 / 清空「解析结果」只读块（传空串 = 收起这一块）。
+
+        由引擎在节点跑完后调用（见 `engine.workflow_engine._after_run`），
+        界面侧唯一入口在 `canvas_module/main.py` 的 `_on_node_result`。
+
+        文字里的 `／` 会被拆成多行显示（见 `RESULT_SPLIT` 的说明）。
+
+        为什么要 `prepareGeometryChange()` + `_relayout()`：这一块的显隐与
+        行数都会**改变节点总高**（`body_height()` 里算它），不重排的话节点框
+        不会变、新画出来的行会压到缩略图上。
+        """
+        text = str(text or "")
+        if text == self._result_text:
+            return
+        self.prepareGeometryChange()
+        self._result_text = text
+        self._relayout()
+
+    def result_text(self):
+        """当前结果文字（空串 = 没有）。自检 / 调试用。"""
+        return self._result_text
+
     def _action_height(self):
         """执行按钮区高度：展开 + 有图才显示（按钮在缩略图下方，用户要求）。"""
         return ACTION_H + ACTION_GAP if (not self._collapsed and self._thumb_pixmap) else 0.0
@@ -382,6 +444,7 @@ class NodeItem(QGraphicsItem, QObject):
         ph = self._params_height()
         if ph > 0:
             h += ph + PAD_Y
+        h += self._result_height()
         h += self._thumb_height()
         h += self._action_height()
         return h
@@ -440,7 +503,7 @@ class NodeItem(QGraphicsItem, QObject):
     def _section_y(self):
         """算出主体各段的纵向起点（与 paint() 共用，必须口径一致）。
 
-        返回 (params_top, thumb_top, action_top)：
+        返回 (params_top, result_top, thumb_top, action_top)：
         某段高度为 0 时，其 top 为 None。
 
         参数区起点分两种（`_tight()` 决定，与 `body_height()` 同一口径）：
@@ -456,11 +519,15 @@ class NodeItem(QGraphicsItem, QObject):
         y += self._params_height()
         if params_top is not None:
             y += PAD_Y
+        # 「解析结果」只读行夹在参数区与缩略图之间（v0.9.24）
+        result_top = y if self._result_shown() else None
+        if result_top is not None:
+            y += self._result_height()
         thumb_top = y if self._thumb_height() > 0 else None
         if thumb_top is not None:
             y += THUMB_H + THUMB_GAP
         action_top = y if self._action_height() > 0 else None
-        return params_top, thumb_top, action_top
+        return params_top, result_top, thumb_top, action_top
 
     def _sync_widgets(self):
         """按当前状态创建 / 摆放 / 销毁内嵌控件。
@@ -481,7 +548,7 @@ class NodeItem(QGraphicsItem, QObject):
         need_preview = (not self._collapsed) and (self._thumb_pixmap is not None)
         need_action = need_preview          # 执行按钮只在缩略图下方（用户要求）
 
-        params_top, thumb_top, action_top = self._section_y()
+        params_top, result_top, thumb_top, action_top = self._section_y()
 
         # ---- 参数控件 ----
         if need_params and self._param_panel is None:
@@ -1012,7 +1079,36 @@ class NodeItem(QGraphicsItem, QObject):
                              Qt.AlignRight | Qt.AlignVCenter, p.name)
 
         # ---- 主体各段 y 起点 ----
-        params_top, thumb_top, action_top = self._section_y()
+        params_top, result_top, thumb_top, action_top = self._section_y()
+
+        # ---- 「解析结果」只读块（v0.9.24）----
+        #
+        # 它不是参数（不可编辑、不进存盘、不传给 siril），所以不走参数面板，
+        # 直接画：左边一个「解析结果」标签（宽度与参数标签列同口径），右边
+        # 逐行数值。数值**超宽就省略号**（长数字串不能顶破节点框）。
+        if result_top is not None:
+            from ..widgets.param_widgets import LABEL_W
+            lines = self._result_lines()
+            painter.setFont(pf)
+            top = result_top
+            for i, line in enumerate(lines):
+                row = QRectF(PAD_X, top, self._node_width() - PAD_X * 2,
+                             RESULT_ROW_H)
+                # 标签只画在**第一行**左边，后面几行的数值与它左对齐
+                if i == 0:
+                    painter.setPen(QPen(TEXT_DIM))
+                    painter.drawText(QRectF(row.left(), row.top(), LABEL_W,
+                                            row.height()),
+                                     Qt.AlignLeft | Qt.AlignVCenter,
+                                     RESULT_LABEL)
+                vx = row.left() + LABEL_W + RESULT_LABEL_GAP
+                vw = max(0.0, row.right() - vx)
+                painter.setPen(QPen(TEXT_COLOR))
+                painter.drawText(QRectF(vx, row.top(), vw, row.height()),
+                                 Qt.AlignLeft | Qt.AlignVCenter,
+                                 QFontMetricsF(pf).elidedText(
+                                     line, Qt.ElideRight, vw))
+                top += RESULT_ROW_H + RESULT_LINE_GAP
 
         # ---- 参数区 / 缩略图区 / 执行按钮 ----
         # 这三段现在由**真 QWidget**（QGraphicsProxyWidget）占据，这里只画底框，
