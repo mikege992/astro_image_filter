@@ -118,6 +118,13 @@ class SaveImageNode(BaseNode):
         ("保存路径", GENERIC, True, False, False),
     ]
 
+    # 参数区紧贴标题（v0.9.18，用户口径「布局按你推荐的调整」）：
+    # 本节点两侧端口都不画文字（输入第 5 项、输出第 5 项都是 False），
+    # 端口那一行 24px 里空空如也 —— 参数区没必要在它下面等着，直接顶上去。
+    # 端口圆点位置不动（贴边、与第一行参数并排），连线与命中不受影响。
+    # 效果：节点整体矮 24px + PAD_Y，参数区从原来的"端口行下方"上移到标题下沿。
+    params_tight = True
+
     params = [
         ParamSpec("格式", "combo", default="FITS", choices=FORMAT_CHOICES),
         # ---- 位深 / 选项：**只在对应格式下显示**（v0.9.16 用户口径） ----
