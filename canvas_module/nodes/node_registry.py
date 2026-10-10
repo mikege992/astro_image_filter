@@ -36,8 +36,8 @@
 零 Qt 依赖：本模块可在无 QApplication 环境下导入（验证脚本依赖这点）。
 """
 
-from .base_node import (CAT_BG, CAT_CHANNEL, CAT_CROP, CAT_ENHANCE,
-                        CAT_GRAXPERT, CAT_IO, CAT_STAR, CAT_STRETCH,
+from .base_node import (CAT_CHANNEL, CAT_ENHANCE,
+                        CAT_GRAXPERT, CAT_STAR, CAT_STRETCH,
                         CATEGORIES, NodeSpec)
 
 # --------------------------------------------------------------------------- #

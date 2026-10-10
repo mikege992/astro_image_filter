@@ -17,7 +17,7 @@ FITS 的像素坐标原点在**左上角**（与常见图像一致），y 向下
 这和天文图"南北"无关，纯粹是像素网格的方向。
 """
 
-from ...graphics.port_item import COLOR_FITS, GENERIC, MONO_FITS
+from ...graphics.port_item import GENERIC
 from ...widgets.param_widgets import ParamSpec
 from ..base import BaseNode
 from ..base_node import CAT_CROP

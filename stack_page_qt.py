@@ -350,25 +350,19 @@ import applog                  # v3.0.70：全项目唯一的日志出口（本�
 import project_model as pm     # v3.0.23：kappa 清洗统一走数据层，避免实现漂移
 
 from PySide6.QtCore import Qt, QTimer, Signal, QThread
-from PySide6.QtGui import QImage, QPixmap, QPainter, QColor, QFont
+from PySide6.QtGui import QImage, QPixmap, QPainter, QColor
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QSplitter, QFileDialog,
     QSizePolicy, QTableWidgetItem, QHeaderView, QAbstractItemView,
-    QScrollArea,
 )
 from qfluentwidgets import (
-    CardWidget, StrongBodyLabel, BodyLabel, CaptionLabel, TitleLabel,
-    ComboBox, EditableComboBox, LineEdit, PushButton, PrimaryPushButton, TransparentPushButton,
-    SwitchButton, Slider, TableWidget, PlainTextEdit, ProgressBar, ScrollArea,
-    ToolTipFilter, ToolTipPosition, FluentIcon, InfoBar, InfoBarPosition,
-    isDarkTheme,
+    CardWidget, StrongBodyLabel, BodyLabel, CaptionLabel, ComboBox, EditableComboBox, SwitchButton, Slider, TableWidget, PlainTextEdit, ProgressBar, ToolTipFilter, ToolTipPosition, FluentIcon, isDarkTheme,
 )
-from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
-                       apply_splitter_style, make_scroll_theme_aware,
+from qt_ui_kit import (PBtn, Edit, Lbl, apply_splitter_style, make_scroll_theme_aware,
                        make_scroll_area,
                        install_wheel_relay,
                        ask as ask_box, warn as warn_box,
-                       err as err_box, info as info_box)
+                       err as err_box)
 import ui_metrics as M      # v3.0.29：8pt 栅格间距令牌（界面间距的唯一出处）
 
 from PIL import Image

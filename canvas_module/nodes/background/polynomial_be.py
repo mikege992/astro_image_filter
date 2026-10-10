@@ -20,7 +20,7 @@
 界面上不用警告弹窗，把范围限制住就够了。
 """
 
-from ...graphics.port_item import COLOR_FITS, GENERIC, MONO_FITS
+from ...graphics.port_item import GENERIC
 from ...widgets.param_widgets import ParamSpec
 from ..base import BaseNode
 from ..base_node import CAT_BG

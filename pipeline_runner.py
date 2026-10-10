@@ -379,16 +379,6 @@ def pan_core_dir(paths):
     if len(dirs) == 1:
         return dirs[0]
     return "%s 等 %d 个文件夹" % (dirs[0], len(dirs))
-    if len(groups) < 2:
-        return []
-    total = len(sess)
-    for i, g in enumerate(groups, 1):
-        g["seq"] = i
-        # 只有一个分组时用「整组」；多个时标「第N片」——与拆分 note 呼应
-        g["label"] = "第%d片" % i if len(groups) > 1 else "整组"
-        g["n_groups"] = len(groups)
-        g["n_sessions"] = total
-    return groups
 
 
 # --------------------------------------------------------------------------- #

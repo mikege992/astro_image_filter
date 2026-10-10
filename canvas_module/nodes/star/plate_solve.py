@@ -110,7 +110,7 @@ siril 虽然会跳过已解算帧的**解算**，但脚本里那条 `save` 照�
 import os
 import re
 
-from ...graphics.port_item import COLOR_FITS, GENERIC
+from ...graphics.port_item import COLOR_FITS
 from ...widgets.param_widgets import ParamSpec
 from ..base import BaseNode
 from ..base_node import CAT_STAR

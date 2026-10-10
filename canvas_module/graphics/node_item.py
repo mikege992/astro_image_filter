@@ -48,7 +48,7 @@ from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetricsF, QPainterPath,
 from PySide6.QtWidgets import QGraphicsItem
 
 from .port_item import (PORT_EDGE_GAP, PORT_RADIUS, PORT_RING, SIDE_INPUT,
-                        SIDE_OUTPUT, PortItem, color_for)
+                        SIDE_OUTPUT, PortItem)
 
 # --------------------------------------------------------------------------- #
 # 上游"源素材名"的识别（v0.9.22）

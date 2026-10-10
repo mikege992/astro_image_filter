@@ -24,7 +24,7 @@
 `保留边缘` 是安全垫：检测完再往回收几个像素，避免切到星光晕。
 """
 
-from ...graphics.port_item import COLOR_FITS, GENERIC, MONO_FITS
+from ...graphics.port_item import GENERIC
 from ...widgets.param_widgets import ParamSpec
 from ..base import BaseNode
 from ..base_node import CAT_CROP
@@ -223,7 +223,7 @@ class AutoCropNode(BaseNode):
     def _image_size(path):
         """不读数据、只要 (宽, 高)；拿不到返回 None。"""
         try:
-            import numpy as np
+            import numpy as np  # noqa: F401  # 仅作可用性探测（astropy 依赖它）
         except ImportError:
             return None
         try:

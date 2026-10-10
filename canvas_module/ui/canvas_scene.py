@@ -31,7 +31,7 @@
 """
 
 from PySide6.QtCore import QPointF as PointF
-from PySide6.QtCore import QRectF, Qt
+from PySide6.QtCore import QRectF
 from PySide6.QtGui import QColor, QPen
 from PySide6.QtWidgets import QGraphicsScene
 

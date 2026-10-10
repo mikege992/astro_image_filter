@@ -24,7 +24,6 @@ ComfyUI / Blender 这类节点工具的惯例：底部横条离画布最近、�
 - 只依赖 `ui_metrics` 的间距常量，不自己发明数值。
 """
 
-import os
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QFont

@@ -60,7 +60,7 @@ siril 的 `save` 参数就是文件名，写死才能保证文件出现在我们
 
 import os
 
-from ...graphics.port_item import COLOR_FITS, GENERIC, MONO_FITS
+from ...graphics.port_item import GENERIC
 from ...widgets.param_widgets import ParamSpec
 from ..base import BaseNode
 from ..base_node import CAT_IO

@@ -568,28 +568,25 @@ except Exception:                 # pragma: no cover
     pm = None
     traceback.print_exc()
 
-from PIL import Image, ImageDraw
+from PIL import Image
 
-from PySide6.QtCore import (Qt, QTimer, QThread, Signal, QEvent, QRect, QRectF,
+from PySide6.QtCore import (Qt, QTimer, QThread, Signal, QRect, QRectF,
                             QSize, QPoint, QPointF)
 from PySide6.QtGui import (QColor, QGuiApplication, QImage, QPixmap, QPainter,
                            QPalette, QBrush, QPen, QFont, QFontMetricsF)
 from PySide6.QtWidgets import (
-    QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QSplitter, QFileDialog,
-    QSizePolicy, QComboBox, QLineEdit,
-    QPlainTextEdit, QTextEdit, QTableWidgetItem, QHeaderView, QAbstractItemView,
-    QScrollArea, QLabel, QMenu, QApplication, QStyledItemDelegate,
-    QGraphicsDropShadowEffect, QToolTip,
+    QWidget, QVBoxLayout, QHBoxLayout, QSplitter, QFileDialog,
+    QTableWidgetItem, QHeaderView, QAbstractItemView,
+    QMenu, QApplication, QStyledItemDelegate,
+    QGraphicsDropShadowEffect,
 )
 from qfluentwidgets import (
-    FluentWindow, NavigationItemPosition, FluentIcon, Theme, setTheme,
-    CardWidget, StrongBodyLabel, BodyLabel, CaptionLabel, ComboBox, LineEdit,
-    CheckBox,
-    PushButton, PrimaryPushButton, SwitchButton, Slider,
-    TableWidget, ProgressBar, ScrollArea, ToolTipFilter, ToolTipPosition,
-    InfoBar, InfoBarPosition, SegmentedWidget, isDarkTheme, qconfig,
+    FluentWindow, FluentIcon, Theme, setTheme,
+    CardWidget, StrongBodyLabel, BodyLabel, CaptionLabel, ComboBox, CheckBox,
+    SwitchButton, TableWidget, ProgressBar, ToolTipFilter, ToolTipPosition,
+    InfoBar, InfoBarPosition, SegmentedWidget, isDarkTheme,
 )
-from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, HSlider, accent_text_color,
+from qt_ui_kit import (PBtn, TTBtn, Edit, Lbl, accent_text_color,
                        fmt_param_text,
                        apply_splitter_style, make_scroll_theme_aware,
                        make_scroll_area,

@@ -19,6 +19,12 @@ ignore = [
     "E501",
 ]
 
+# ⚠️ 冻结引擎（项目铁律 R3 / 协作约定 C4）：`astro_image_filter.py` 与
+# `astro_stack.py` 禁止修改，因此**不纳入静态检查**——它们里面有若干
+# 历史遗留的未定义名/未用变量，属于「已知但按约定不动」。
+# 需要动引擎时必须先取得用户明确许可，届时再单独评估。
+exclude = ["astro_image_filter.py", "astro_stack.py"]
+
 [lint.per-file-ignores]
 # 包内 __init__ 常做「再导出」，允许未用导入
 "**/__init__.py" = ["F401"]

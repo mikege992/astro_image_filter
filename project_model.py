@@ -279,7 +279,6 @@ import os
 import re
 import sys
 import time
-from collections import Counter
 
 import gear_presets as gp
 
@@ -3145,7 +3144,6 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):
 
     # 4) 每片天区合成一个大组（继承第一帧所属组的类型 / 滤镜 / 曝光等）
     out = []
-    used_owner = set()
     for i, paths in enumerate(clusters, 1):
         fr = [frame_by_key[_frame_key(p)] for p in paths
               if _frame_key(p) in frame_by_key]

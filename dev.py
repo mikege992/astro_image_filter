@@ -322,6 +322,9 @@ PRODUCTION_SOURCES = [
 ]
 CANVAS_SOURCES = sorted(str(p.relative_to(ROOT)) for p in (ROOT / "canvas_module").rglob("*.py"))
 
+# 冻结引擎（项目铁律 R3 / 协作约定 C4）：禁止修改，也不纳入静态检查。
+FROZEN_ENGINES = {"astro_image_filter.py", "astro_stack.py"}
+
 
 def cmd_compile(args) -> int:
     python = pick_python(args.py)
@@ -378,7 +381,8 @@ def cmd_lint(args) -> int:
     if not vp.exists():
         print("lint 环境未就绪 —— 先跑：python dev.py setup")
         return 0  # 不让 lint 缺环境阻塞流程
-    targets = [f for f in PRODUCTION_SOURCES] + ["canvas_module"]
+    # 冻结引擎（铁律 R3）不纳入检查；理由见 ruff.toml
+    targets = [f for f in PRODUCTION_SOURCES if f not in FROZEN_ENGINES] + ["canvas_module"]
     p = subprocess.run(
         [str(vp), "-m", "ruff", "check", *targets],
         cwd=str(ROOT), text=True, encoding="utf-8", errors="replace",
