@@ -21,11 +21,26 @@
 
 siril 命令（**1.4.4 实测，不是猜的**）
 --------------------------------------
-    save    "out"            → 写 out.fit（siril 自己补 .fit 扩展名，
-                               **不要**自己带扩展名，否则会变成 out.fit.fit）
-    savetif  out             → 写 out.tif
-    savejpg  out 90          → 写 out.jpg，品质是 **0~100 的百分数**
-    savepng  out             → 写 out.png
+    save     "out"            → 写 out.fit（siril 自己补 .fit 扩展名，
+                              **不要**自己带扩展名，否则会变成 out.fit.fit）
+    savetif   out [-astro] [-deflate]   → 写 out.tif，**16bit**
+    savetif8  out [-astro] [-deflate]   → 写 out.tif，**8bit**
+    savetif32 out [-astro] [-deflate]   → 写 out.tif，**32bit（浮点）**
+    savejpg   out 90          → 写 out.jpg，品质是 **0~100 的百分数**
+    savepng   out             → 写 out.png
+
+位深 / 品质到底谁认（v0.9.16 逐条实测，见 `_write_fits_depth` 的换算口径）
+----------------------------------------------------------------------------
+| 格式 | 位深 | 符号 | 品质 | 其它 |
+|---|---|---|---|---|
+| FITS | 跟随源图：源 16bit→16bit 整数、源 32bit→32bit 浮点 | 无符号整数 或 IEEE 浮点 | 无 | 扩展名由 SETEXT 定；`-chksum` 写校验和；可 `setcompress` 压缩 |
+| TIFF | 8 / 16 / 32 三档**可选** | 8/16 无符号整数、32 是浮点 | 无 | `-astro` 存带 WCS 的天文 TIFF；`-deflate` 压缩 |
+| JPG  | 固定 8bit | 无符号 | **有**：1~100，默认 100 | 有损 |
+| PNG  | 跟随源图：源 16/32bit→16bit、源 8bit→8bit | 无符号 | **没有** | 无损 |
+
+⚠️ **siril 的 `set16bits` / `set32bits` 不要用**：实测（1.4.4）把它们写进
+脚本，`save` 出来的 FITS 位深**照样跟随源图**（加一步运算也一样）。所以
+本节点要"按用户指定换 FITS 位深"时，**只能自己读写**（`_write_fits_depth`）。
 
 实测踩到的两处坑（写在这里免得后人再踩）：
 1. `savejpg out 0.9` 报错 —— 它要的是 90 这种百分数，不是 0.9 的小数；
@@ -59,6 +74,15 @@ FORMATS = {
 
 # 中文别名：界面上写中文更好懂，参数值仍用英文键（存盘稳定）
 FORMAT_CHOICES = ["FITS", "TIFF", "JPG", "PNG"]
+
+# ---- 位深（v0.9.16） ----
+# FITS 多一档"跟随源图"：siril 的 save 本来就跟随源图，保持现状最省事。
+FITS_BITS_CHOICES = ["跟随源图", "16bit", "32bit"]
+FOLLOW_SRC = FITS_BITS_CHOICES[0]
+# TIFF 三档都能真选（siril 有三个对应命令）
+TIFF_BITS_CHOICES = ["8bit", "16bit", "32bit"]
+TIFF_BITS_CMD = {"8bit": "savetif8", "16bit": "savetif", "32bit": "savetif32"}
+TIFF_BITS_DEFAULT = "16bit"          # siril 的 savetif 就是 16bit，跟默认命令一致
 
 # 多帧保存的上限（保护磁盘：误选上千帧的文件夹时不要一口气全写出来）
 MAX_FRAMES = 200
@@ -96,15 +120,30 @@ class SaveImageNode(BaseNode):
 
     params = [
         ParamSpec("格式", "combo", default="FITS", choices=FORMAT_CHOICES),
-        # 品质是百分数（1.4.4 实测口径），图标滑 0.9 会直接报错
+        # ---- 位深 / 选项：**只在对应格式下显示**（v0.9.16 用户口径） ----
+        # 用两个独立的「位深」参数而不是一个动态候选的下拉：候选随另一个参数
+        # 变会让控件工厂多一层"候选可调用"的机制，而这里本来就只有两种格式
+        # 各用各的——拆开写，候选固定、判断简单，界面上同一时刻也只出现一个。
+        ParamSpec("FITS 位深", "combo", default=FOLLOW_SRC,
+                  choices=FITS_BITS_CHOICES, show_when=("格式", ("FITS",))),
+        ParamSpec("TIFF 位深", "combo", default=TIFF_BITS_DEFAULT,
+                  choices=TIFF_BITS_CHOICES, show_when=("格式", ("TIFF",))),
+        ParamSpec("Astro-TIFF", "check", default=False,
+                  show_when=("格式", ("TIFF",))),
+        ParamSpec("TIFF 压缩", "check", default=False,
+                  show_when=("格式", ("TIFF",))),
+        # 品质是百分数（1.4.4 实测口径），图标滑 0.9 会直接报错。
+        # ⚠️ **只有 JPG 用得上**：PNG 是无损（siril 的 savepng 不收品质），
+        # FITS / TIFF 也没有品质。所以这一行只在格式=JPG 时出现。
         ParamSpec("品质", "slider", default=90, minimum=1, maximum=100,
-                  decimals=0),
+                  decimals=0, show_when=("格式", ("JPG",))),
         ParamSpec("文件名", "text", default=""),
         # 加在输出文件名前面的前缀（用户口径），留空则不加
         ParamSpec("前缀", "text", default=DEFAULT_PREFIX),
     ]
 
     description = ("把上游图像写成图片文件（FITS / TIFF / JPG / PNG）；"
+                   "TIFF 可选 8/16/32 位深，JPG 可调品质；"
                    "上游给多帧时逐帧各存一个文件，统一加前缀")
 
     # ---------------------------------------------------------------- #
@@ -180,19 +219,71 @@ class SaveImageNode(BaseNode):
         return [one] if one else []
 
     # ---------------------------------------------------------------- #
+    # ---------------------------------------------------------------- #
+    # 位深 / 选项读数（**唯一出处**：命令、本地分支、校验都从这里取）
+    # ---------------------------------------------------------------- #
+    def fits_bits(self, ctx):
+        """「FITS 位深」当前值；认不出来就退回"跟随源图"。"""
+        v = str(ctx.p("FITS 位深", FOLLOW_SRC) or FOLLOW_SRC)
+        return v if v in FITS_BITS_CHOICES else FOLLOW_SRC
+
+    def tiff_bits(self, ctx):
+        """「TIFF 位深」当前值；认不出来就退回默认档。"""
+        v = str(ctx.p("TIFF 位深", TIFF_BITS_DEFAULT) or TIFF_BITS_DEFAULT)
+        return v if v in TIFF_BITS_CHOICES else TIFF_BITS_DEFAULT
+
+    def tiff_extra(self, ctx):
+        """TIFF 的附加选项：`-astro`（带 WCS 的天文 TIFF）、`-deflate`（压缩）。"""
+        out = []
+        if bool(ctx.p("Astro-TIFF", False)):
+            out.append("-astro")
+        if bool(ctx.p("TIFF 压缩", False)):
+            out.append("-deflate")
+        return out
+
+    def tiff_command(self, ctx):
+        """TIFF 用哪条 siril 命令（位深三档各有各的命令名）。"""
+        return TIFF_BITS_CMD.get(self.tiff_bits(ctx), "savetif")
+
+    @staticmethod
+    def source_fits_bits(src):
+        """读源 FITS 的 BITPIX → "16bit" / "32bit"；读不到返回空串。
+
+        只读文件头（不碰数据），代价可以忽略。用途：判断"用户要的位深是不是
+        本来就跟源图一样"——是的话直接用 siril 的 `save`（等价、还快）。
+        """
+        try:
+            from astropy.io import fits
+            with fits.open(src) as hdul:
+                bitpix = int(hdul[0].header.get("BITPIX", 0))
+        except Exception:                               # noqa: BLE001
+            return ""
+        if bitpix == 16:
+            return "16bit"
+        if bitpix == -32:
+            return "32bit"
+        return ""
+
+    # ---------------------------------------------------------------- #
     def to_siril_command(self, ctx):
         """生成保存命令。上游没接东西时不生成（没什么可存的）。
 
         多帧时**刻意返回空**：`.ssf` 是"一条命令处理一张当前图"的模型，
         逐帧各存一个文件用它表达不了（而且 siril 一次只 load 一张）。
         返回空 → 引擎走本地分支 → 我们自己在 `_save_frames()` 里逐帧复制。
+
+        v0.9.16 起：
+        - **TIFF** 按「TIFF 位深」挑 `savetif8` / `savetif` / `savetif32`，
+          再按两个开关追加 `-astro` / `-deflate`；
+        - **FITS** 选「跟随源图」（或选的档位跟源图本来就一样）→ 照旧 `save`；
+          选了跟源图**不同**的位深 → 返回空命令，改由 `process()` 自己读写
+          （siril 的 `set16bits`/`set32bits` 实测不改变 `save` 的位深）。
         """
         if len(self.frames_of(ctx)) > 1:
             return []
         if not ctx.first_input():
             return []
         fmt = str(ctx.p("格式", "FITS")).upper()
-        cmd, _ext = FORMATS.get(fmt, FORMATS["FITS"])
         stem = self.output_stem(ctx)
         dst = self.target_path(ctx)
 
@@ -201,10 +292,21 @@ class SaveImageNode(BaseNode):
         # 把一次成功的保存判成失败，而且下游节点也拿不到正确的路径。
         ctx.extra["output_path"] = dst
 
-        if cmd == "save":
-            # save 自己补 .fit，传带扩展名的路径会得到 out.fit.fit（实测踩过）
-            return [("save", stem)]
+        if fmt == "TIFF":
+            args = [stem] + self.tiff_extra(ctx)
+            return [(self.tiff_command(ctx),) + tuple(args)]
+
+        if fmt == "FITS":
+            want = self.fits_bits(ctx)
+            if want == FOLLOW_SRC or want == self.source_fits_bits(ctx.first_input()):
+                return [("save", stem)]
+            # 要真换位深 → 空命令 → 引擎走本地分支 → `process()` 自己写
+            ctx.extra["fits_bits"] = want
+            return []
+
+        cmd, _ext = FORMATS.get(fmt, FORMATS["FITS"])
         if cmd == "savejpg":
+            # 品质**只有 JPG 用得上**：PNG 无损、FITS/TIFF 也没有这个参数。
             quality = int(round(float(ctx.p("品质", 90) or 90)))
             quality = max(1, min(100, quality))
             return [("savejpg", stem, quality)]
@@ -239,6 +341,17 @@ class SaveImageNode(BaseNode):
             # 要真转码 → 让引擎走 siril 分支（to_siril_command 已经生成好了）
             return None
         dst = self.target_path(ctx)
+        # FITS 指定了 16bit/32bit 时，`to_siril_command()` 会返回空命令，
+        # 于是走到这里 —— 由我们自己读写一遍换位深（siril 不认那个开关）。
+        want = self.fits_bits(ctx)
+        if want in ("16bit", "32bit"):
+            ok, note = self._write_fits_depth(src, dst, want)
+            if not ok:
+                ctx.extra["note"] = note
+                return None
+            ctx.extra["output_path"] = dst
+            ctx.extra["note"] = note
+            return dst
         if not self._copy(src, dst):
             return None
         # 告诉引擎"产物实际在这个路径"（扩展名可能跟默认的 .fit 不一样）
@@ -263,6 +376,69 @@ class SaveImageNode(BaseNode):
             return False
         return True
 
+    @staticmethod
+    def _write_fits_depth(src, dst, bits):
+        """把 FITS 重新写成指定 16bit / 32bit。返回 `(成功?, 一句话说明)`。
+
+        为什么要自己写：siril 的 `save` **位深跟随源图**，而
+        `set16bits` / `set32bits` 实测（1.4.4）改不动它（写进脚本也一样）。
+        所以"按用户指定换位深"只能自己读一遍、写一遍。
+
+        换算口径**照抄 siril**（实测出来的一对一关系）：
+            16bit 存 **0~65535 整数**  ↔  32bit 存 **0~1 浮点**
+            → 16bit 转 32bit 除 65535；32bit 转 16bit 乘 65535（超出范围截断）
+        这样"转过去再转回来"跟原文件一致，跟 siril 自己存出来的也对得上。
+
+        图像头原样带走（WCS 等都在里面）；BITPIX / NAXIS* 清掉交给 astropy
+        按新数据重算，BZERO / BSCALE 也清掉（那是"整数伪装成有符号"的老把戏，
+        留着会跟新位深打架）。
+        """
+        try:
+            import numpy as np
+            from astropy.io import fits
+        except ImportError:
+            return False, "本机没有 astropy，无法换 FITS 位深"
+        try:
+            with fits.open(src, memmap=False) as hdul:
+                data = hdul[0].data
+                header = hdul[0].header.copy()
+                rest = [h.copy() for h in hdul[1:]]
+        except Exception as e:                          # noqa: BLE001
+            return False, "读源 FITS 失败：%s" % e
+        if data is None:
+            return False, "源 FITS 里没有图像数据"
+
+        arr = np.asarray(data)
+        clipped = 0
+        if bits == "16bit":
+            if np.issubdtype(arr.dtype, np.integer):
+                out = np.clip(arr, 0, 65535).astype(np.uint16)
+            else:
+                f = np.asarray(arr, dtype=np.float64) * 65535.0
+                clipped = int(np.count_nonzero((f < 0.0) | (f > 65535.0)))
+                out = np.clip(f, 0.0, 65535.0).round().astype(np.uint16)
+        elif np.issubdtype(arr.dtype, np.floating):
+            out = np.asarray(arr, dtype=np.float32)
+        else:
+            out = (np.asarray(arr, dtype=np.float64) / 65535.0).astype(np.float32)
+
+        for k in ("BITPIX", "NAXIS", "NAXIS1", "NAXIS2", "NAXIS3", "NAXIS4",
+                  "BZERO", "BSCALE", "DATAMIN", "DATAMAX"):
+            header.pop(k, None)
+        try:
+            d = os.path.dirname(os.path.abspath(dst))
+            if d:
+                os.makedirs(d, exist_ok=True)
+            hdu = fits.PrimaryHDU(data=out, header=header)
+            fits.HDUList([hdu] + rest).writeto(dst, overwrite=True)
+        except Exception as e:                          # noqa: BLE001
+            return False, "写 FITS 失败：%s" % e
+
+        note = "已按 %s 写出 %s" % (bits, os.path.basename(dst))
+        if clipped:
+            note += "（%d 个像素超出 0~65535 被截断）" % clipped
+        return True, note
+
     def _save_frames(self, ctx, frames):
         """多帧：逐帧各存一个文件（v0.9.2 用户口径 B①）。
 
@@ -273,12 +449,19 @@ class SaveImageNode(BaseNode):
         - 格式不是 FITS 时**不做假转码**：按源扩展名原样落盘，在 note 里
           说明"该格式需要 siril，本次按原文件复制"——绝不写一个
           扩展名是 .png 内容却是 FITS 的假文件出去；
+        - FITS 且指定了 16bit / 32bit 时，逐帧走 `_write_fits_depth()`
+          真换位深（逐帧读写比复制慢，但用户选了就得照做）；
         - `ctx.extra["output_path"]` 报第一个文件（引擎只认一个路径做校验），
           `ctx.extra["saved_frames"]` 报全部，下游想要完整列表从这里取。
         """
         fmt = str(ctx.p("格式", "FITS")).upper()
         _cmd, want_ext = FORMATS.get(fmt, FORMATS["FITS"])
         fit_like = fmt == "FITS"
+        # FITS 指定了跟"跟随源图"不同的档位 → 逐帧重写位深
+        convert = None
+        if fit_like:
+            want = self.fits_bits(ctx)
+            convert = want if want in ("16bit", "32bit") else None
 
         todo = list(frames)[:MAX_FRAMES]
         skipped = len(frames) - len(todo)
@@ -305,7 +488,13 @@ class SaveImageNode(BaseNode):
                     n += 1
                 taken.add(cand.lower())
                 dst = cand
-            if self._copy(src, dst):
+            if convert:
+                ok, _note = self._write_fits_depth(src, dst, convert)
+                if not ok:
+                    failed += 1
+                else:
+                    saved.append(dst)
+            elif self._copy(src, dst):
                 saved.append(dst)
             else:
                 failed += 1
@@ -315,6 +504,8 @@ class SaveImageNode(BaseNode):
 
         notes = ["已保存 %d 帧（前缀 %r）"
                  % (len(saved), str(ctx.p("前缀", DEFAULT_PREFIX) or ""))]
+        if convert:
+            notes.append("FITS 位深已换成 %s" % convert)
         if skipped > 0:
             notes.append("超过上限 %d，只保存了前 %d 帧，还有 %d 帧未保存"
                          % (MAX_FRAMES, len(todo), skipped))
@@ -333,12 +524,27 @@ class SaveImageNode(BaseNode):
     def validate(self):
         """静态检查（引擎在跑之前调）。
 
-        目前能查的只有"格式键写对了没"——格式是下拉框选的，正常不会错，
-        但项目文件是文本可改的，改坏了要有个明确报错，而不是静默落到 FITS。
+        查三样：格式、FITS 位深、TIFF 位深的下拉值写对了没 —— 都是下拉选的，
+        正常不会错；但项目文件是文本可改的，改坏了要有个明确报错，
+        而不是静默落到默认档。
         帧数为 0（上游没接东西）**不在这里拦**：那是"还没连好"，不是错误，
         引擎自己会跳过。
+
+        ⚠️ 取默认值用 `default_params()`（**类方法**，画布这条版本线上叫这个）。
+        原先这里写的是 `default_values()`，那个名字只存在于旧的 `base_node.py`，
+        在 `base.py` 这条线上没有 —— 也就是说这个方法一调就抛 AttributeError，
+        从来没真正跑过。v0.9.16 顺手改正。
         """
-        fmt = str(self.default_values().get("格式", "FITS")).upper()
+        d = self.default_params()
+        fmt = str(d.get("格式", "FITS")).upper()
         if fmt not in FORMATS:
             return "不支持的格式：%s（可选：%s）" % (fmt, " / ".join(FORMAT_CHOICES))
+        fb = str(d.get("FITS 位深", FOLLOW_SRC))
+        if fb not in FITS_BITS_CHOICES:
+            return ("不支持的 FITS 位深：%s（可选：%s）"
+                    % (fb, " / ".join(FITS_BITS_CHOICES)))
+        tb = str(d.get("TIFF 位深", TIFF_BITS_DEFAULT))
+        if tb not in TIFF_BITS_CHOICES:
+            return ("不支持的 TIFF 位深：%s（可选：%s）"
+                    % (tb, " / ".join(TIFF_BITS_CHOICES)))
         return None

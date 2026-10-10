@@ -209,6 +209,72 @@
           72×128、显示真实彩色星云；横版素材 → 预览格 188×106 横向铺开；
           节点高度保持 218 不变。
 
+阶段二十五：保存图像 —— 位深 / 品质按格式显隐 + FITS 自己换位深（v0.9.16）——
+          起因：用户问「FITS 支持哪些位深、分不分有符号，TIFF 是否也有位深
+          规则，品质是不是只对 JPG/PNG 有效」，并要求据此优化「保存图像」节点。
+          ① **先逐条实测 siril 1.4.4**（不是照文档抄）：
+             - `save` 的位深**跟随源图**（源 16bit → uint16/BITPIX=16，
+               源 32bit → float32/BITPIX=-32）；
+             - ⚠️ `set16bits` / `set32bits` **改不动 `save` 的位深**（写进
+               `.ssf`、跨进程、中间加一步运算都试过，一律无效）——这一点
+               **与 siril 官方 help 的文字矛盾，以实测为准**；
+             - `savetif` = 16bit、`savetif8` = 8bit、`savetif32` = 32bit（浮点），
+               三者都收 `-astro`（带 WCS 的天文 TIFF）与 `-deflate`（压缩）；
+             - `savejpg filename [quality]` → 固定 8bit，quality 是 **1~100
+               百分数**（默认 100，写 0.9 会直接报错）；
+             - `savepng filename` → 源 16/32bit 出 16bit、源 8bit 出 8bit，
+               **根本没有 quality 参数**。
+             → 结论：品质**只对 JPG 有效**（TIFF / FITS 没有，PNG 无损也不收）。
+          ② **参数显隐机制**（`widgets/param_widgets.py`，通用不专属于本节点）：
+             `ParamSpec` 新增 `show_when = (另一个参数名, 允许的值序列)`；
+             新增 `param_visible(spec, values)`、`rows_height(specs, values)`；
+             `ParamPanel` 新增 `_rows` / `_hidden` / `_build_rows()` /
+             `_apply_visibility()` / `row_visible()` / `row_visible_values()`。
+             隐藏**只改可见性、不清值**（换回该格式时用户填过的还在）。
+             ⚠️ 两个坑当场踩过并修掉：
+             - 建行过程中 `QComboBox.addItem` 会触发 `currentTextChanged` →
+               `_apply_visibility()` 在"行还没建完"时就算出 `_hidden` 并
+               "没变就 return"，导致**该藏的行没藏**（8 行全画出来，伸到框外）。
+               修法 = 建行全程包在 `self._loading` 里，建完统一算一次；
+             - 不可编辑的 `QComboBox` 用 `setCurrentText()` 会留下**"文字被
+               选中"的深蓝高亮**（`setCurrentIndex()` 没有这个副作用）→
+               新增唯一出口 `_combo_select()`（`findText` + `setCurrentIndex`），
+               控件默认值与 set 回调全改走它。
+          ③ 「保存图像」参数由 4 个扩到 **8 个**：`格式` / `FITS 位深`（只在
+             FITS 显示）/ `TIFF 位深`、`Astro-TIFF`、`TIFF 压缩`（只在 TIFF
+             显示）/ `品质`（只在 JPG 显示）/ `文件名` / `前缀`。
+             TIFF 的位深做成**三档真选**（之前想存 8bit/32bit 只能改代码），
+             命令按档位换成 `savetif8` / `savetif` / `savetif32`。
+          ④ **FITS 换位深只能自己读写**（siril 不认那个开关）：新增
+             `source_fits_bits()` 读源图 BITPIX；选的档位是「跟随源图」或
+             本来就与源图一致 → 照旧交给 siril 的 `save`（等价还快）；
+             真的要换 → `to_siril_command()` 返回空命令（引擎转本地分支）
+             → `_write_fits_depth()` 用 astropy 读一遍写一遍。
+             换算口径**照抄 siril 自己**（实测出来的一对一关系）：
+             16bit 存 0~65535 整数 ↔ 32bit 存 0~1 浮点，即 ×65535 / ÷65535，
+             超范围截断并在 note 里报出被截断的像素数。图像头原样带走（WCS
+             等都在里面），只清掉 BITPIX/NAXIS*/BZERO/BSCALE/DATAMIN/DATAMAX。
+             多帧路径 `_save_frames()` 同样支持逐帧换位深。
+          ⑤ 顺手修掉一个**从未真正跑过**的方法：`validate()` 里写的是
+             `self.default_values()`，而画布这条版本线的 `BaseNode` 只有
+             `default_params()`（`default_values` 在旧的 `nodes/base_node.py`
+             上）→ 一调就 AttributeError。改成 `default_params()`，并补上
+             FITS 位深 / TIFF 位深的值校验。
+          实测（真机解释器 + 真机 siril）：
+          - 参数面板行高随格式变：FITS 4 行 186 / TIFF 6 行 246 / JPG 4 行
+            186 / PNG 3 行 156；隐藏行 `isHidden()` 确为真；换格式不清值；
+          - 端到端「加载 FITS → 保存图像」8 组（TIFF 三档、TIFF+astro+deflate、
+            FITS 跟随/32bit、JPG、PNG）**全部成功**，落盘位深逐个核对
+            （TIFF 8bit mode=L / 16bit mode=I;16 / 32bit mode=F；
+            FITS uint16 BITPIX=16 与 float32 BITPIX=-32）；
+          - 32bit → 16bit → 32bit 往返偏差 ≤ 1/65535；
+          - 另：一度怀疑 `TIFF/32bit + -astro + -deflate` 端到端会失败
+            （上一轮探针报 `siril 退出码 1`）。单独直跑 12 组命令
+            （单层/彩色 × 四种选项组合）**全部退出码 0**，端到端换干净过程
+            目录与共享过程目录各跑一遍也都成功 → **复现不出来**，判定是那次
+            探针自身的偶发（旧探针没清过程目录），**命令拼装本身没有问题**，
+            因此未做任何"绕开 -astro/-deflate"的改动。
+
 仍**不做**：通道 / 拉伸 / 增强 / GraXpert（分类树里占位）；
 星点去除 / 星点回贴（占位）；
 RBF 背景 / SetiAstro DBE / MGC（占位不可拖，待外部依赖确定）。
@@ -242,7 +308,7 @@ from canvas_module.ui.run_bar import RunBar                              # noqa:
 from canvas_module.ui.toolbox_panel import ToolboxPanel                  # noqa: E402
 
 # 模块版本（与主程序版本号解耦：本模块独立演进，接入主程序时再统一）
-__version__ = "0.9.15"
+__version__ = "0.9.16"
 
 # 页面底色（与画布 `canvas_scene.BG_COLOR` 同值）。
 # ⚠️ **必须有**：三个子控件各自铺自己的矩形，但布局缝（spacing / 状态栏上方）

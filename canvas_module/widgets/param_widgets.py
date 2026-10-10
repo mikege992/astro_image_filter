@@ -127,11 +127,12 @@ class ParamSpec(object):
     """一个参数的声明（纯数据）。"""
 
     __slots__ = ("name", "ptype", "default", "minimum", "maximum", "step",
-                 "choices", "decimals", "suffix", "file_mode", "file_filter")
+                 "choices", "decimals", "suffix", "file_mode", "file_filter",
+                 "show_when")
 
     def __init__(self, name, ptype="slider", default=0.0, minimum=0.0,
                  maximum=1.0, step=1.0, choices=(), decimals=2, suffix="",
-                 file_mode="both", file_filter=""):
+                 file_mode="both", file_filter="", show_when=None):
         """
         Args:
             name: 参数名（存盘用的键，也显示在左侧）。
@@ -146,6 +147,12 @@ class ParamSpec(object):
                 "file" 只选文件 / "dir" 只选文件夹 / "both" 两者都行。
             file_filter: 仅 `ptype="file"` 用，文件选择框的扩展名过滤串
                 （如 `"图像文件 (*.fit *.fits *.fts *.tif *.tiff *.png *.jpg)"`）。
+            show_when: 本行**什么时候才显示**（v0.9.16）。
+                `None`（默认）= 一直显示。
+                写成 `(其它参数名, 允许的值序列)`，例如
+                `show_when=("格式", ("JPG",))` = 只有「格式」选了 JPG 才显示。
+                隐藏的行**值照旧留着**（跟"开关关掉变灰不清值"一个口径），
+                节点自己按需要读哪一项——隐藏不等于清零。
         """
         self.name = name
         self.ptype = ptype
@@ -158,6 +165,7 @@ class ParamSpec(object):
         self.suffix = suffix
         self.file_mode = str(file_mode or "both").lower()
         self.file_filter = str(file_filter or "")
+        self.show_when = show_when
 
     def clamp(self, value):
         """把一个值夹进合法范围并按类型归一（存盘 / 执行前统一走这里）。"""
@@ -253,16 +261,30 @@ def _make_spin(spec, on_change, is_float):
                  "widget": box}
 
 
+def _combo_select(box, value):
+    """按值选中下拉项 —— **必须走这个，别直接用 `setCurrentText`**。
+
+    为什么（v0.9.16 实测）：本控件是**不可编辑**的 QComboBox，
+    `setCurrentText()` 之后那行文字会一直带"被选中"的高亮（深蓝底），
+    在节点里看着像被人点了一下（「FITS 位深」显示「跟随源图」时最明显）。
+    `setCurrentIndex()` 没有这个副作用。
+
+    另一个好处：它是按位置选，语义明确 —— 找不到就退回第 0 项，
+    不会像 `setCurrentText` 那样"悄悄不生效"。
+    """
+    i = box.findText(str(value))
+    box.setCurrentIndex(i if i >= 0 else 0)
+
+
 def _make_combo(spec, on_change):
     box = QComboBox()
     box.setObjectName("paramEdit")
     for c in spec.choices:
         box.addItem(str(c))
-    if spec.default in spec.choices:
-        box.setCurrentText(str(spec.default))
     box.currentTextChanged.connect(lambda t: on_change(spec.name, t))
+    _combo_select(box, spec.default)
     return box, {"get": lambda: box.currentText(),
-                 "set": lambda v: box.setCurrentText(str(spec.clamp(v))),
+                 "set": lambda v: _combo_select(box, spec.clamp(v)),
                  "widget": box}
 
 
@@ -783,6 +805,61 @@ def row_extra_height(spec, shown=True):
     return 0
 
 
+def param_visible(spec, values):
+    """这一行参数**当前该不该显示**（v0.9.16，唯一判据）。
+
+    规则只看 `spec.show_when`：
+        None                 → 永远显示（绝大多数参数）；
+        (其它参数名, 允许值)  → 那个参数的**当前值**在允许值里才显示。
+
+    拿不到那个参数的值时**按显示处理**：宁可多显示一行，也不要因为
+    "值还没填好"把行藏没了（藏没了用户就没法改回来）。
+
+    ⚠️ 隐藏**不清值** —— 被藏起来的参数值照旧留在面板里，切回该格式时
+    原样回来。节点侧读不到"这个参数值是哪次填的"，所以**不要**用隐藏
+    来表达"这次不生效、请当成空"。要表达"不生效"，在节点里按格式判断。
+    """
+    cond = getattr(spec, "show_when", None)
+    if not cond:
+        return True
+    try:
+        other, allowed = cond
+    except (TypeError, ValueError):
+        return True
+    if not isinstance(values, dict):
+        return True
+    cur = values.get(str(other), None)
+    if cur is None:
+        return True
+    try:
+        return str(cur) in tuple(str(a) for a in allowed)
+    except TypeError:
+        return True
+
+
+def rows_height(specs, values=None, visible=None):
+    """参数行区该占多高（**只算当前显示的行**，v0.9.16）。
+
+    与 `row_height()` / `row_extra_height()` 同一套口径，是"行区高度"的
+    唯一出处：`ParamPanel.rows_height()` 与 `NodeItem._params_height()`
+    都从这里取，避免两处各算一遍、显隐一变就对不上。
+
+    Args:
+        specs: ParamSpec 列表。
+        values: 参数名 → 当前值（用来判断显隐）。`visible` 给了就忽略它。
+        visible: 可选的 `fn(参数名) -> bool`；给了就以它为准（面板用它问
+            控件的真实状态）。
+    """
+    if visible is None:
+        vis = [s for s in specs if param_visible(s, values)]
+    else:
+        vis = [s for s in specs if visible(s.name)]
+    if not vis:
+        return 0.0
+    h = sum(row_height(s) for s in vis)
+    return h + (len(vis) - 1) * ROW_GAP
+
+
 class ParamPanel(QWidget):
     """一组参数控件的容器（左标签 + 右控件，每行一个参数）。
 
@@ -811,6 +888,8 @@ class ParamPanel(QWidget):
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         self._specs = list(specs)
         self._handles = {}
+        self._rows = {}                # 参数名 → 该行的容器控件
+        self._hidden = set()           # 当前被隐藏的参数名（v0.9.16）
         # 防止 set_values() 批量回填时把 value_changed 疯发一轮（会污染节点状态）
         self._loading = False
 
@@ -819,6 +898,30 @@ class ParamPanel(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(ROW_GAP)
 
+        # ⚠️ **建行的全过程按"正在装载"处理**（v0.9.16 实测踩到）。
+        #
+        # 控件一造出来就会发信号：`QComboBox.addItem()` 会把 currentIndex
+        # 从 -1 顶到 0 → `currentTextChanged` → `_emit_change` → 这里会顺带
+        # 调一次 `_apply_visibility()`。问题是那时候**行才建了一两个**：
+        # 它照样把 8 个参数该不该显示全算了出来（值只读得到已建好的那几个），
+        # 于是 `_hidden` 提前定死；等最后真正那次调用时状态"没变"、直接返回,
+        # **后建的行永远没被藏起来** —— 现象是「保存图像」选 FITS 时
+        # 8 行全画了出来（节点框只有 4 行高，下面几行伸到框外）。
+        # 所以这里把整段循环挡在 `_loading` 后面，最后统一算一次显隐。
+        self._loading = True
+        try:
+            self._build_rows(lay)
+        finally:
+            self._loading = False
+
+        if values:
+            self.set_values(values)
+        # 初始显隐：**不发信号**（这时候是构造期，外面的代理还没摆好；
+        # 高度由 `rows_height()` 现算，不需要谁来通知）
+        self._apply_visibility(emit=False)
+
+    def _build_rows(self, lay):
+        """把每个参数造成"标签 + 控件"一行，按序放进 `lay`。"""
         for spec in self._specs:
             row = QWidget(self)
             rl = QHBoxLayout(row)
@@ -844,6 +947,7 @@ class ParamPanel(QWidget):
             inner, handle = build_widget(spec, self._emit_change,
                                          self._emit_layout_changed)
             self._handles[spec.name] = handle
+            self._rows[spec.name] = row
 
             rl.addWidget(lb, 0)
             rl.addWidget(inner, 1)
@@ -864,13 +968,27 @@ class ParamPanel(QWidget):
                 extra.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
                 lay.addWidget(extra)
 
-        if values:
-            self.set_values(values)
-
     # ---------------- 读数 / 写数 ---------------- #
     def values(self):
-        """读全部参数（参数名 → 值）。"""
+        """读全部参数（参数名 → 值）。**含隐藏的行**——隐藏不等于清零。"""
         return {name: h["get"]() for name, h in self._handles.items()}
+
+    def values_visible(self):
+        """只读**当前显示**的参数（给"界面上能看见的就是这些"用）。"""
+        return {n: v for n, v in self.values().items() if n not in self._hidden}
+
+    def rows_height(self):
+        """当前**实际显示**的参数行区占多高（v0.9.16）。
+
+        节点算总高时用这个，而不是"把每行都算上"。跟 `NodeItem._params_height()`
+        是同一口径（都走 `rows_height()`），显隐一变两边一起变。
+        """
+        return rows_height(self._specs,
+                           visible=lambda n: n not in self._hidden)
+
+    def row_visible(self, name):
+        """某个参数行现在显示着没（外部/自检查状态用）。"""
+        return name not in self._hidden
 
     def set_values(self, values):
         """批量回填（不会触发 value_changed）。"""
@@ -881,6 +999,8 @@ class ParamPanel(QWidget):
                     h["set"](values[name])
         finally:
             self._loading = False
+        # 值变了可能改变谁该显示（比如「格式」从 FITS 换成 JPG）
+        self._apply_visibility(emit=False)
 
     def set_value(self, name, value):
         """回填单个参数。"""
@@ -891,6 +1011,8 @@ class ParamPanel(QWidget):
                 h["set"](value)
             finally:
                 self._loading = False
+        # 同上：这个值可能是别人的显隐开关（例如「格式」）
+        self._apply_visibility(emit=True)
 
     def specs(self):
         return list(self._specs)
@@ -903,6 +1025,8 @@ class ParamPanel(QWidget):
         """
         h = 0.0
         for spec in self._specs:
+            if spec.name in self._hidden:
+                continue
             shown = True
             hh = self._handles.get(spec.name) or {}
             probe = hh.get("row_shown")
@@ -911,10 +1035,38 @@ class ParamPanel(QWidget):
             h += row_extra_height(spec, shown)
         return h
 
+    def _apply_visibility(self, emit=True):
+        """按当前值重算"谁该显示"，藏起/放回对应的行（v0.9.16）。
+
+        行容器一 `setVisible(False)` 就自动退出布局占位，所以不需要额外的
+        占位逻辑；但**节点总高是我们自己算的**，必须告诉外面重算一次，
+        否则行藏了、节点框还留着那块高度（用户报过预览行的同类问题）。
+
+        `emit=False` 用于构造/批量回填：这时候外面还没准备好接信号，
+        高度反正由 `rows_height()` 现算，没人接也不会错。
+        """
+        want_hidden = set()
+        vals = self.values()
+        for spec in self._specs:
+            if not param_visible(spec, vals):
+                want_hidden.add(spec.name)
+        if want_hidden == self._hidden:
+            return
+        self._hidden = want_hidden
+        for name, row in self._rows.items():
+            # ⚠️ **无条件**设一次，不要用 `row.isVisible() != show` 去"省"这一次调用：
+            # 面板还没显示出来时 `isVisible()` 恒为 False（它看的是整条祖先链），
+            # 于是 `show=False` 也判成"没变化"→ 该藏的行根本没藏（实测踩到）。
+            row.setVisible(name not in want_hidden)
+        if emit and not self._loading:
+            self.layout_changed.emit()
+
     def _emit_change(self, name, value):
         if self._loading:
             return
         self.value_changed.emit(name, value)
+        # 值可能决定别人的显隐（「格式」就是这样）→ 先更新显隐，再报布局变了
+        self._apply_visibility()
 
     def _emit_layout_changed(self):
         """控件显隐变了 → 通知外面重算高度（`_loading` 期间不发）。"""

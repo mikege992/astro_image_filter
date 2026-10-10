@@ -270,14 +270,19 @@ class NodeItem(QGraphicsItem, QObject):
         还没建（构造期 / 折叠期）就按"收起"算 —— 此时 `file` 参数的值就是
         判断依据：空值 = 预览行不会显示。
         """
-        from ..widgets.param_widgets import (ROW_GAP, row_extra_height,
-                                             row_height)
+        from ..widgets.param_widgets import rows_height
         n = len(self._param_specs)
         if n == 0:
             return 0.0
-        h = sum(row_height(s) for s in self._param_specs)
-        h += self._extra_params_height()
-        return h + (n - 1) * ROW_GAP
+        # 行区高度**只算当前显示的行**（v0.9.16）：参数可以按别的参数值隐藏
+        # （「保存图像」的「品质」只在格式=JPG 时出现）。口径唯一出处是
+        # `param_widgets.rows_height()`，面板建好就直接问它（它拿控件的真实状态）；
+        # 还没建（构造期 / 折叠期）就按当前参数值推一遍 —— 两条路同一个函数。
+        if self._param_panel is not None:
+            h = float(self._param_panel.rows_height())
+        else:
+            h = float(rows_height(self._param_specs, self._param_values))
+        return h + self._extra_params_height()
 
     def _extra_params_height(self):
         """"参数行之外"的附加块高度（显隐感知，`_params_height()` 专调）。"""
@@ -292,9 +297,11 @@ class NodeItem(QGraphicsItem, QObject):
         只有 `file` 有附加块，而它的显隐规则很确定：**路径列表非空就显示**。
         所以不用建控件也能算准 —— 构造节点、折叠节点时走这条路。
         """
-        from ..widgets.param_widgets import row_extra_height
+        from ..widgets.param_widgets import param_visible, row_extra_height
         h = 0.0
         for spec in self._param_specs:
+            if not param_visible(spec, self._param_values):
+                continue            # 藏起来的行不占高度（v0.9.16）
             if spec.ptype == "file":
                 val = self._param_values.get(spec.name)
                 shown = bool(str(val or "").strip())

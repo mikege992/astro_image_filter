@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.4**（堆栈引擎 `astro_stack.py` 至 v1.23.0；无限画布模块 `canvas_module/` 至 v0.9.15） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.4**（堆栈引擎 `astro_stack.py` 至 v1.23.0；无限画布模块 `canvas_module/` 至 v0.9.16） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -1942,6 +1942,113 @@ v3.0.58 已归档的两处历史遗留（3031 / 3035）外全绿。
 **两处历史遗留失败与本轮无关**（已用「还原改动后再跑」法逐一排除）：
 `_selftest_3031` 的「开关右缘 == 输入控件右缘」13/14、
 `_selftest_3035` 的「封面流内找到正圆」32/33 —— 还原本轮改动后跑，结果完全相同。
+
+### 画布模块 v0.9.16 — 2026-10-10 「阶段二十五：保存图像 —— 位深/品质按格式显隐 + FITS 自己换位深」
+
+（无限画布模块 `canvas_module/` 独立演进，版本号与主程序解耦；本次仍未接入主程序。）
+
+用户提问：FITS 保存支持哪些位深、分不分有符号；TIFF 是否也有位深/符号规则；
+品质（quality）是不是只对 JPEG/PNG 有效。并要求据此**优化「保存图像」节点**。
+
+**一、先逐条实测 siril 1.4.4（不是照官方文档抄）**
+
+| 格式 | 位深 | 符号 | 品质 | 其它 |
+|---|---|---|---|---|
+| FITS | **跟随源图**：源 16bit → uint16(BITPIX=16)、源 32bit → float32(BITPIX=-32) | 16bit 无符号整数，32bit IEEE 浮点 | 无 | 扩展名由 `SETEXT` 定；`-chksum` 写校验和；可用 `setcompress` 压缩 |
+| TIFF | **8 / 16 / 32 三档可选** | 8/16 无符号整数、32 是浮点 | 无 | `savetif8` / `savetif` / `savetif32`；都可带 `-astro`（带 WCS 的天文 TIFF）与 `-deflate`（压缩） |
+| JPG | 固定 8bit | 无符号 | **有**：1~100 百分数（默认 100） | 有损；写 `0.9` 会直接报错 |
+| PNG | 跟随源图：源 16/32bit → 16bit、源 8bit → 8bit | 无符号 | **没有** | 无损，`savepng` 不收 quality |
+
+⚠️ **`set16bits` / `set32bits` 改不动 `save` 的位深**：把它们写进 `.ssf`、
+跨进程重跑、中间加一步运算，`save` 出来的位深**一律还是跟随源图**。
+这点**与 siril 官方 help 的文字矛盾，以实测为准**。所以"按用户指定的位深存
+FITS"只能自己读写文件。
+
+**二、参数显隐机制（`widgets/param_widgets.py`，通用）**
+
+- `ParamSpec` 新增 `show_when = (另一个参数名, 允许的值序列)`；
+  新增 `param_visible(spec, values)`、`rows_height(specs, values)`；
+  `ParamPanel` 新增 `_rows` / `_hidden` / `_build_rows()` / `_apply_visibility()`
+  / `row_visible()` / `rows_height()` / `values_visible()`。
+- 隐藏**只改可见性、不清值** —— 换回该格式时用户填过的参数还在。
+- 节点高度联动走既有的"行高 → `layout_changed` → `NodeItem._params_height()`"
+  那条链；`_extra_height_from_values()` 跳过隐藏行。
+
+⚠️ 过程中踩到并修掉的两个真 bug（都写在这里免得再踩）：
+
+1. **「该藏的行没藏」**：建行时 `QComboBox.addItem` 会触发 `currentTextChanged`
+   → `_apply_visibility()` 在"参数行还没建完"时就被调到，此时只读得到已建好的
+   一两行，却把 8 个参数该不该显示全算了一遍 → `_hidden` 提前定死；等最后真正
+   那次调用时状态"没变"、直接 return。症状 = 选了 FITS 却 8 行全画出来，下面
+   几行伸到节点框外。**修法**：建行全程包在 `self._loading = True/False` 里，
+   建完统一算一次。
+2. **下拉框"文字被选中"的深蓝高亮**：不可编辑的 `QComboBox` 用
+   `setCurrentText()` 会留下持久的选中高亮（`setCurrentIndex()` 没有这个副作用）。
+   **修法**：新增唯一出口 `_combo_select()`（`findText` → `setCurrentIndex`），
+   控件的默认值与 set 回调全部改走它。
+
+**三、「保存图像」参数 4 → 8 个**
+
+`格式` / `FITS 位深`（只在 FITS 显示）/ `TIFF 位深`、`Astro-TIFF`、`TIFF 压缩`
+（只在 TIFF 显示）/ `品质`（只在 JPG 显示）/ `文件名` / `前缀`。
+TIFF 位深做成**三档真选**（之前想存 8bit/32bit 只能改代码），命令按档位换成
+`savetif8` / `savetif` / `savetif32`。
+
+**四、FITS 换位深只能自己读写**
+
+- 新增 `source_fits_bits(src)` 读源图 BITPIX（16 → "16bit"、-32 → "32bit"）；
+- 选的档位是「跟随源图」**或**本来就与源图一致 → 照旧交给 siril 的 `save`
+  （等价、还快）；
+- 真的要换 → `to_siril_command()` 返回空命令（引擎转本地分支）→
+  `_write_fits_depth()` 用 astropy 读一遍写一遍；
+- 换算口径**照抄 siril 自己**（实测出来的一对一关系）：
+  **16bit 存 0~65535 整数 ↔ 32bit 存 0~1 浮点**，即 ×65535 / ÷65535，
+  超范围截断并在 `note` 里报出被截断的像素数；
+- 图像头原样带走（WCS 等都在里面），只清掉
+  `BITPIX/NAXIS*/BZERO/BSCALE/DATAMIN/DATAMAX`；
+- 多帧路径 `_save_frames()` 同样支持逐帧换位深。
+
+**五、顺手修掉一个从未真正跑过的方法**
+
+`validate()` 里写的是 `self.default_values()`，而画布这条版本线的 `BaseNode`
+只有 `default_params()`（`default_values` 在旧的 `nodes/base_node.py` 上）——
+也就是这个方法**一调就 AttributeError**。改成 `default_params()`，并补上
+FITS 位深 / TIFF 位深的值校验。
+
+**六、实测**
+
+- 参数面板行高随格式变：FITS **4 行 186** / TIFF **6 行 246** / JPG **4 行 186**
+  / PNG **3 行 156**；隐藏行 `isHidden()` 确为真；换格式不清值；下拉框无选中高亮。
+- 端到端「加载 FITS → 保存图像」**8 组全部成功**（TIFF 8/16/32、TIFF+astro+deflate、
+  FITS 跟随源图 / 32bit、JPG、PNG），落盘位深逐个核对：
+  TIFF `mode=L` / `mode=I;16` / `mode=F`；FITS `uint16 BITPIX=16` 与
+  `float32 BITPIX=-32`；JPG `mode=L`；PNG `mode=I;16`。
+- 32bit → 16bit → 32bit **往返偏差 ≤ 1/65535**。
+- 另：一度怀疑 `TIFF/32bit + -astro + -deflate` 端到端会失败（上一轮探针报
+  `siril 退出码 1：Script execution failed.`）。单独直跑 **12 组命令**
+  （单层/彩色 × 四种选项组合）**全部退出码 0**；端到端换成"每轮清空过程目录"
+  与"共享过程目录"各跑一遍也都成功 → **复现不出来**。判定是上一轮那次探针
+  自身的偶发（旧探针没清过程目录）。**命令拼装本身没有问题**，因此**没有**做
+  任何"绕开 `-astro` / `-deflate`"的改动。
+
+**改动的文件**
+
+- `canvas_module/widgets/param_widgets.py`：`ParamSpec.show_when`、
+  `param_visible()`、`rows_height()`、`_combo_select()`、
+  `ParamPanel._rows/_hidden/_build_rows()/_apply_visibility()/row_visible()/
+  rows_height()/values_visible()`、`extra_height()` 跳过隐藏行。
+- `canvas_module/graphics/node_item.py`：`_params_height()` 改走
+  `rows_height()`；`_extra_height_from_values()` 跳过隐藏行。
+- `canvas_module/nodes/io/save_image.py`：8 个参数、`fits_bits()` /
+  `tiff_bits()` / `tiff_extra()` / `tiff_command()` / `source_fits_bits()` /
+  `_write_fits_depth()`，`to_siril_command()` / `process()` / `_save_frames()` /
+  `validate()` 全部更新。
+- `canvas_module/main.py`：`__version__` 0.9.15 → **0.9.16** + 阶段二十五说明。
+- `_dev/_check_canvas_io.py`：15 节参数个数 4 → 8；新增第 18 节（31 条）。
+- `_dev/_shot_saveimage.py`（新增）：出 FITS/TIFF/JPG/PNG 四种格式的节点截图。
+
+回归：`_check_canvas_io.py` **210/210**、`_check_canvas_star.py` 80/80、
+`_check_canvas_snap.py` 39/39、`_check_canvas_p1to6.py` 151/151。
 
 ### 画布模块 v0.9.15 — 2026-10-10 「阶段二十四：缩略图真读源图 + 预览格按素材宽高比」
 
