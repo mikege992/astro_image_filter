@@ -9,18 +9,20 @@
 ------------------------
 - 上游给**单帧** → 存一个文件（行为与旧版一致）；
 - 上游给**多帧**（`ctx.extra["frames"]` 非空，由「加载 FITS」选了一堆素材
-  或一个文件夹时填的）→ **逐帧各存一个文件**，文件名 = `out_` + 源名。
+  或一个文件夹时填的）→ **逐帧各存一个文件**，文件名 = 前缀 + 源名。
   上限 `MAX_FRAMES`（200）保护：误选一个上千帧的文件夹时不会当场写爆磁盘，
   超出部分在日志里明确说"只保存了前 N 帧"。
 
-落盘位置 / 命名（v0.9.20，用户口径）
+落盘位置 / 命名（v0.9.21，用户口径）
 -------------------------------------
 成品落**素材目录**（源帧所在那一层），不再落在 `process_files/` 子目录里
 （中间节点的临时产物仍留在 `process_files/`）。
 命名 = **`out_` + 源文件主干**：`Light_0001.fit` → `out_Light_0001.fit`。
 这个前缀干两件事：① 一眼认出是"处理过的"；② **保证输出名 ≠ 源名** →
 不会覆盖原始素材。「保存文件名」框里默认就写着 `out_`，运行时自动接源名；
-用户想自己起名就直接改掉它 —— **一个输入框解决，跟 siril 的 `save` 一个路子**。
+**用户只能改前缀**（v0.9.21 口径：下划线后面的源素材名不要改）——
+填 `SS_` 就得到 `SS_Light_0001.fit`；填 `SS` 会自动补成 `SS_`；
+清空则回到默认 `out_`。**一个输入框解决，跟 siril 的 `save` 一个路子**。
 
 siril 命令（**1.4.4 实测，不是猜的**）
 --------------------------------------
@@ -90,12 +92,11 @@ TIFF_BITS_DEFAULT = "16bit"          # siril 的 savetif 就是 16bit，跟默�
 # 多帧保存的上限（保护磁盘：误选上千帧的文件夹时不要一口气全写出来）
 MAX_FRAMES = 200
 
-# 输出文件名前缀（v0.9.20 用户口径：「保存文件名」框里默认显示它，
-# 运行时后面自动接上源素材名）。
-# 规则：输出 = **这个前缀 + 源文件主干**，例如
-#       `Light_0001.fit` → `out_Light_0001.fit`。
-# 前缀保证**输出名永远 ≠ 源名**（哪怕源本来就叫 out_xxx.fit，也会得到
-# out_out_xxx.fit）→ 不可能覆盖原始素材。
+# 输出文件名的**默认前缀**（v0.9.21 用户口径：框里只改前缀，下划线后面的
+# 源素材名不要改）。「保存文件名」框里默认显示它，运行时后面自动接源素材名，
+# 例如 `Light_0001.fit` → `out_Light_0001.fit`。
+# ⚠️ 实际取前缀走 `prefix_of(ctx)`（唯一出处）：清空回到这里、末尾没 `_` 会补上。
+# 前缀恒非空、恒以 `_` 结尾 → 输出名一定长于源名主干 → **不可能覆盖原始素材**。
 OUT_PREFIX = "out_"
 
 
@@ -139,15 +140,15 @@ class SaveImageNode(BaseNode):
         # FITS / TIFF 也没有品质。所以这一行只在格式=JPG 时出现。
         ParamSpec("品质", "slider", default=90, minimum=1, maximum=100,
                   decimals=0, show_when=("格式", ("JPG",))),
-        # 「保存文件名」（v0.9.20 改名 + 默认值）：
-        # 框里默认写着 `out_`，运行时自动接上源素材名 → `out_Light_0001`。
-        # 用户想自己起名就直接把它改掉（相对路径按素材目录算）。
-        # 值等于 `out_`（或留空）→ 走自动命名；否则按用户填的来。
+        # 「保存文件名」= **输出文件名前缀**（v0.9.21 用户口径：框里只能改前缀、
+        # 下划线后面的源素材名不要改）。默认 `out_`，末尾没 `_` 会自动补。
+        # 运行时输出 = 前缀 + 源素材名主干 → `SS_` + `Light_0001.fit`
+        # = `SS_Light_0001.fit`。清空 = 回到 `out_`（见 `prefix_of()`）。
         ParamSpec("保存文件名", "text", default=OUT_PREFIX),
     ]
 
     description = ("把上游图像写成图片文件（FITS / TIFF / JPG / PNG）；"
-                   "默认存到素材目录、文件名用「out_ + 源素材名」；"
+                   "默认存到素材目录、文件名用「前缀 + 源素材名」（框里只改前缀）；"
                    "TIFF 可选 8/16/32 位深，JPG 可调品质；"
                    "上游给多帧时逐帧各存一个文件")
 
@@ -171,24 +172,34 @@ class SaveImageNode(BaseNode):
             return os.path.dirname(os.path.abspath(wd)) or os.path.abspath(wd)
         return wd
 
+    def prefix_of(self, ctx):
+        """「保存文件名」框里的内容 = 输出文件名**前缀**（v0.9.21，**唯一出处**）。
+
+        用户口径（2026-10-10）：**框里只能改前缀，下划线后面的源素材名
+        永远由程序补**——用户填 `SS_`，源 `Light_0001.fit` → `SS_Light_0001.fit`。
+        规则：
+          1. **清空** → 用默认 `OUT_PREFIX`（`out_`）—— 保证输出名 ≠ 源名；
+          2. 末尾**不是 `_` 就自动补一个**（`SS` → `SS_`；`SS_` 保持原样）；
+          3. 路径分隔符换成 `_`：框里只该填前缀，混进 `/` `\\` 会写到别处去。
+        因为前缀恒非空且恒以 `_` 结尾，输出名**一定长于**源名主干 →
+        **永远不可能等于源名** → 不可能覆盖原始素材。
+        """
+        p = str(ctx.p("保存文件名") or "").strip()
+        if not p:
+            p = OUT_PREFIX
+        p = p.replace("/", "_").replace("\\", "_")
+        if not p.endswith("_"):
+            p += "_"
+        return p
+
     def output_stem(self, ctx):
         """算出"不带扩展名的保存路径"（**唯一出处**）。
 
-        v0.9.20 起（用户口径「改名保存文件名 + 框里默认 out_ + 源名跟在后面」）：
-        1. **框里是默认的 `out_`（或留空）** → 自动命名 = **`out_` + 源文件主干**，
-           落素材目录：`Light_0001.fit` → `<素材目录>/out_Light_0001`；
-        2. **用户改成了别的** → 用它；相对路径按**素材目录**算；扩展名一律由
-           「格式」决定（填了 `.png` 也会被剥掉 —— 免得出现 `a.png.jpg`）。
+        v0.9.21 起（用户口径「框里只改前缀，下划线后面的源素材名不要改」）：
+        输出名 = **`prefix_of(ctx)` + 源文件主干**，落**素材目录**
+        （`Light_0001.fit` → `<素材目录>/out_Light_0001`）。
         单帧、多帧都走同一套"素材目录"取法（`default_output_dir()`）。
         """
-        name = str(ctx.p("保存文件名") or "").strip()
-        if name and name != OUT_PREFIX:
-            # 用户可能只写了文件名，也可能写了路径（相对路径按素材目录算）
-            if not os.path.isabs(name) and not (len(name) > 1
-                                                and name[1] == ":"):
-                name = os.path.join(self.default_output_dir(ctx), name)
-            stem, _ext = os.path.splitext(name)
-            return stem
         src = ctx.first_input()
         if src:
             base = os.path.splitext(os.path.basename(str(src)))[0]
@@ -196,7 +207,7 @@ class SaveImageNode(BaseNode):
             # 没有源输入时退回引擎序号名（此时也没东西可存，仅为路径完整）
             base = os.path.splitext(os.path.basename(str(ctx.output or "")))[0]
         return os.path.join(self.default_output_dir(ctx),
-                            OUT_PREFIX + (base or "output"))
+                            self.prefix_of(ctx) + (base or "output"))
 
     def target_path(self, ctx):
         """本节点最终写出的文件路径（带扩展名）。"""
@@ -207,8 +218,9 @@ class SaveImageNode(BaseNode):
     def frame_target(self, ctx, src, taken=None):
         """多帧时"某一帧"的落盘路径（v0.9.19）。
 
-        命名：`<素材目录>/out_<源文件主干><格式扩展名>`
-        例：源 `Light_0001.fit`、格式 FITS → `<素材目录>/out_Light_0001.fit`
+        命名：`<素材目录>/<前缀><源文件主干><格式扩展名>`（前缀见 `prefix_of()`）
+        例：前缀 `out_`、源 `Light_0001.fit`、格式 FITS
+            → `<素材目录>/out_Light_0001.fit`
 
         `taken` 传一个 set 用来去重（不同目录下的同名源帧撞在一起时
         加 `_2` / `_3`），避免后写的把先写的覆盖掉。
@@ -216,7 +228,7 @@ class SaveImageNode(BaseNode):
         _cmd, ext = FORMATS.get(str(ctx.p("格式", "FITS")).upper(),
                                 FORMATS["FITS"])
         base = os.path.splitext(os.path.basename(str(src or "")))[0]
-        stem = OUT_PREFIX + (base or "frame")
+        stem = self.prefix_of(ctx) + (base or "frame")
         folder = self.default_output_dir(ctx)
         cand = os.path.join(folder, stem + ext)
         if taken is not None:
@@ -467,8 +479,8 @@ class SaveImageNode(BaseNode):
 
         - 上限 `MAX_FRAMES`（200）：误选上千帧的文件夹时不写爆磁盘，
           超出部分在 `ctx.extra["note"]` 里明确说明；
-        - 文件名 = `out_` + 源名去扩展名 + 格式扩展名，落在**素材目录**
-          （`default_output_dir()`）；
+        - 文件名 = 前缀（见 `prefix_of()`）+ 源名去扩展名 + 格式扩展名，
+          落在**素材目录**（`default_output_dir()`）；
         - 格式不是 FITS 时**不做假转码**：按源扩展名原样落盘，在 note 里
           说明"该格式需要 siril，本次按原文件复制"——绝不写一个
           扩展名是 .png 内容却是 FITS 的假文件出去；
@@ -503,7 +515,7 @@ class SaveImageNode(BaseNode):
                 src_ext = os.path.splitext(src)[1] or want_ext
                 base = os.path.splitext(os.path.basename(src))[0] or "frame"
                 folder = self.default_output_dir(ctx)
-                stem = OUT_PREFIX + base
+                stem = self.prefix_of(ctx) + base
                 cand = os.path.join(folder, stem + src_ext)
                 n = 2
                 while cand.lower() in taken:
@@ -526,7 +538,7 @@ class SaveImageNode(BaseNode):
             return None
 
         notes = ["已保存 %d 帧（文件名 = %r + 源名，落素材目录）"
-                 % (len(saved), OUT_PREFIX)]
+                 % (len(saved), self.prefix_of(ctx))]
         if convert:
             notes.append("FITS 位深已换成 %s" % convert)
         if skipped > 0:
