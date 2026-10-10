@@ -1,5 +1,7 @@
 # 历史归档与发布包（875MB，不入仓）
 _archive/
+_old_version/
+old_version/
 *.zip
 AstroImageFilter_*_exe/
 dist_*/
@@ -18,3 +20,9 @@ AstroImageFilter_v*/
 
 # v3.0.56 文件分区：截图产物目录（一次性取证图，不入仓；历史副本仍在 commit 里可回溯）
 _shots/
+
+# 本机运行期配置（无任何代码引用，属本地开发残留）
+config/
+
+# 重构产物
+_archive_refactor/
