@@ -45,14 +45,29 @@ siril 按视场大小自动挑星表（NGC 1499 那张 4.58° 视场用的是 Ty
 （日志里那句 "Saved focal length 162.71 and pixel size 2.90 as default values"）
 —— 这是 siril 自身行为，脚本层拦不住，也无害。
 
-就地覆盖，不产生新文件（用户口径）
-----------------------------------
-`s save` 的目标是**上游产物自己**（不是引擎分配的新路径），跑完素材目录里
-文件数不变，只是每个文件头里多了 WCS。
+就地覆盖（用户口径）
+--------------------
+`save` 的目标是**上游产物自己**（不是引擎分配的新路径），跑完目录里文件数不变，
+只是文件头里多了 WCS。
 
-安全性：上游「加载 FITS」交给下游的**不是用户的原始素材**，而是它存在
-`process_files/` 里的**副本**（见 `load_fits.py` 的说明——那样"改了参数重跑"
-才不会把原图覆盖掉）。所以就地覆盖**碰不到** J 盘 / K 盘上的原始素材。
+⚠️ **安全边界在 v0.9.7 变了**：上游「加载 FITS」**不再存副本**，直接把用户选的
+原素材路径传下来 —— 所以就地覆盖**碰的就是 J 盘上的原始素材本体**（多帧时逐帧
+都覆盖）。这是用户明确选择的行为（"就覆盖原素材"），写在这里当警示。
+
+### ★ 实测：`save` 的扩展名规则（1.4.4，2026-10-10 真机）
+
+    save "o.fit"    →  o.fit          ┐ 以小写 .fit/.fits/.fts 结尾
+    save "o.fits"   →  o.fits         ├ → **原样使用**（就地覆盖能成立）
+    save "o.fts"    →  o.fts          ┘
+    save "o3"       →  o3.fit         ┐ 其它一律**追加 .fit**
+    save "o2.tif"   →  o2.tif.fit     ├ （大小写敏感：大写 .FITS → .FITS.fit）
+    save "o6.FITS"  →  o6.FITS.fit    ┘
+
+结论：**"就地覆盖"只在源名是小写 FITS 后缀时成立** —— 把**原路径原样**交给 siril，
+它就写回原文件。旧写法一律剥掉扩展名，靠 `.fit` 源"碰巧对"；换成 `.fits` 源它会
+写到**另一个** `<主干>.fit` 去 —— 原文件根本没解算，而引擎拿原文件去校验（文件在）
+会**判成功**，下游拿到的是没有 WCS 的原图。**静默出错，最坏的一种**。
+现在的取法见 `save_paths()`。
 
 怎么让引擎接受"产物不是它分配的那个路径"
 ----------------------------------------
@@ -60,7 +75,7 @@ siril 按视场大小自动挑星表（NGC 1499 那张 4.58° 视场用的是 Ty
 「siril 报告成功，但输出文件没生成」。就地覆盖时 `ctx.output`
 （引擎分配的 `n02_星点解析.fit`）永远不会被创建，所以要主动报备：
 
-    ctx.extra["output_path"] = 上游路径
+    ctx.extra["output_path"] = 实际落盘的那个路径     # 就地覆盖时 = 上游路径
 
 引擎本来就有这个口子（`workflow_engine._run_external`：
 `want = ctx.extra.get("output_path") or ctx.output`），报备后它拿上游路径去
@@ -222,6 +237,34 @@ class PlateSolveNode(BaseNode):
         return opts
 
     # ---------------------------------------------------------------- #
+    # save 该写到哪（扩展名规则见模块文档，2026-10-10 真机实测）
+    # ---------------------------------------------------------------- #
+    # 这几个后缀（**必须小写**），siril 会原样使用 → 真·就地覆盖；
+    # 其它后缀 / 没后缀，siril 一律在后面追加 `.fit`（写成另一个文件）。
+    SAVE_KEEP_EXTS = (".fit", ".fits", ".fts")
+
+    def save_paths(self, src):
+        """这一帧的 `save` 怎么拼 —— 返回 `(交给 siril 的名字, 实际落盘路径)`。
+
+        - 源名是小写 `.fit`/`.fits`/`.fts` → 两个都是**源路径本身**（就地覆盖）。
+        - 其它（大写后缀 / `.tif` / `.png` / 没后缀…）→ 剥掉原后缀交给 siril
+          （它补 `.fit`），**实际落盘 = `<主干>.fit`，不是原文件** —— 所以
+          报备给引擎、传下游的路径都必须是它，否则下游读到的还是没有 WCS 的原图。
+
+        为什么要分这两种（而不是像旧版那样一律剥扩展名）：旧写法只在源名正好
+        是 `.fit` 时碰巧覆盖对了源文件，`.fits`/`.fts`/大写 都会静默写偏 ——
+        原文件没解算，而原文件存在 → 引擎判成功。详见模块文档的实测表。
+        """
+        # ⚠️ **不能把整条路径转小写再判**（`str(src).lower().endswith(...)`）：
+        # siril 是**大小写敏感**的，大写 `.FIT` 会被它写成 `.FIT.fit` ——
+        # 转小写就把这种情况误判成"能就地覆盖"了，等于把要修的 bug 又带回来。
+        # 只取扩展名本身跟**小写**名单比。
+        stem, ext = os.path.splitext(str(src))
+        if ext in self.SAVE_KEEP_EXTS:
+            return src, src
+        return stem, stem + ".fit"
+
+    # ---------------------------------------------------------------- #
     # 预判：这一帧是不是已经解算过（v0.9.8）
     # ---------------------------------------------------------------- #
     @staticmethod
@@ -313,26 +356,41 @@ class PlateSolveNode(BaseNode):
 
         opts = self.options(ctx)
         cmds = []
+        landed = []                                  # 每帧**真实**落盘路径
         for src in frames:
             cmds.append(("load", src))
             cmds.append(("platesolve",) + tuple(opts) if opts
                         else ("platesolve",))
-            # save 自己补 .fit，传带扩展名的路径会得到 a.fit.fit（实测踩过）。
-            # 所以把扩展名剥掉再给它 —— 剥完正好就是源文件本体（就地覆盖）。
-            stem = os.path.splitext(src)[0]
-            cmds.append(("save", stem))
+            # 小写 FITS 后缀 → 给 siril 原路径，它写回原文件（就地覆盖）；
+            # 其它后缀 → 去掉原后缀交给它（它补 .fit），实际落盘是 `<主干>.fit`。
+            # 规则与理由见 `save_paths()` 与模块文档的实测表。
+            target, real = self.save_paths(src)
+            cmds.append(("save", target))
+            landed.append(real)
 
         # 报备"产物实际在哪"：就地覆盖时引擎分配的路径永远不会存在，
         # 不说的话它会把一次成功的解算判成失败。
         # 多帧时报最后一帧——引擎只认一个路径做校验/给下游；
         # 完整列表放 `ctx.extra["frames"]` 让下游自己去遍历。
-        ctx.extra["frames"] = list(all_frames)
+        # ⚠️ 报给下游的必须是**真实落盘**的路径：源名不是小写 FITS 后缀时
+        # siril 写的是另一个 `<主干>.fit`，还报原路径的话下游读到的没 WCS。
+        real_of = dict(zip(frames, landed))
+        solved_paths = [real_of.get(f, f) for f in all_frames]
+        ctx.extra["frames"] = solved_paths
         if len(all_frames) > 1:
-            ctx.extra["solved_frames"] = list(all_frames)
-        ctx.extra["output_path"] = all_frames[-1]
+            ctx.extra["solved_frames"] = solved_paths
+        ctx.extra["output_path"] = landed[-1]
+
+        notes = []
         if skipped:
-            ctx.extra["note"] = ("跳过 %d 帧（已解算过），本次解算 %d 帧"
-                                 % (skipped, len(frames)))
+            notes.append("跳过 %d 帧（已解算过），本次解算 %d 帧"
+                         % (skipped, len(frames)))
+        moved = [p for p in landed if p not in frames]
+        if moved:
+            notes.append("源名不是小写 FITS 后缀，解算结果另存为 %s"
+                         % os.path.basename(moved[-1]))
+        if notes:
+            ctx.extra["note"] = "；".join(notes)
         return cmds
 
     # ---------------------------------------------------------------- #
