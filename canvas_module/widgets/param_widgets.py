@@ -66,6 +66,13 @@ ROW_H = 24
 LABEL_W = 76
 ROW_GAP = 6
 
+# 「两行参数」用的小标签宽与行间距（目前只有 `coord` 用，v0.9.17）。
+# 实测：可用内宽 = 196 - 76 - 6 = 114px；「赤经」24px、「赤纬」24px →
+# 小标签给 30px、间距 4px，输入框还剩 80px。「20:58:00.00」量出来 65px，
+# 够放；再长（如带两位小数的时角）也不会像原来那样把开头裁掉。
+COORD_SUB_W = 30
+COORD_GAP = 4
+
 # 滑块内部用整数刻度换浮点值：Qt 的 QSlider 只有整数，浮点靠换算
 SLIDER_TICKS = 1000
 
@@ -136,7 +143,9 @@ class ParamSpec(object):
         """
         Args:
             name: 参数名（存盘用的键，也显示在左侧）。
-            ptype: 取 slider / int / float / combo / check / text / file。
+            ptype: 取 slider / int / float / combo / check / text / file / coord。
+                `coord` = 一个参数、**上下两行**显示（赤经 / 赤纬），
+                值仍是空格分隔的一串文本（v0.9.17，见 `_make_coord()`）。
             default: 默认值。
             minimum / maximum: 数值型范围。
             step: 步进（int / float 用）。
@@ -179,6 +188,11 @@ class ParamSpec(object):
                 return s
             if self.ptype == "text":
                 return str(value)
+            if self.ptype == "coord":
+                # 归一成"两段、单个空格分隔"（与传给 siril 的写法一致）。
+                # 只有一段时也算合法 —— 用户可以只填赤经，另一段留空，
+                # 由 `split_coord()` 决定怎么解读。
+                return " ".join(str(value or "").split())
             if self.ptype == "file":
                 # 值统一成"换行分隔的路径列表"（见模块文档）。
                 if isinstance(value, (list, tuple)):
@@ -306,6 +320,111 @@ def _make_text(spec, on_change):
     return box, {"get": lambda: box.text(),
                  "set": lambda v: box.setText(str(spec.clamp(v))),
                  "widget": box}
+
+
+# --------------------------------------------------------------------------- #
+# 坐标（两行显示，但仍是一个参数）
+# --------------------------------------------------------------------------- #
+def split_coord(text):
+    """把「中心坐标」的一串文本拆成 `(赤经, 赤纬)` 两段（**唯一出口**）。
+
+    值的写法与传给 siril 的完全一致：两段、空格分隔，例如
+    `"20:58:00 +44:20:00"` 或 `"314.5 +44.33"`。
+
+    只按**第一个空白**拆，最多两段：
+        ""                     → ("",     "")         空
+        "314.5"                → ("314.5","")         只填了赤经
+        "20:58:00 +44:20:00"   → ("20:58:00","+44:20:00")
+
+    为什么只拆第一段（不拆成 3 段以上）：赤纬里绝不会出现空格，而用户可能
+    手滑多打空格，多出来的部分原样并进赤纬 —— 宁可让 siril 去报错，
+    也不要我们**悄悄丢掉**用户输入的内容。
+    """
+    parts = str(text or "").split(None, 1)
+    ra = parts[0] if len(parts) > 0 else ""
+    # 第二段要把尾部空白去掉（`split(None, 1)` 会把剩下的原样留着）
+    dec = parts[1].strip() if len(parts) > 1 else ""
+    return ra, dec
+
+
+def join_coord(ra, dec):
+    """把两段拼回一串文本（`split_coord()` 的逆操作，**唯一出口**）。
+
+    两段都空 → 空串（表示"用图里的 RA/DEC"，与原来"留空"的语义完全一致）；
+    只填一段 → 就只出那一段。
+    """
+    return " ".join(p for p in (str(ra or "").strip(), str(dec or "").strip())
+                    if p)
+
+
+def _make_coord(spec, on_change):
+    """「赤经 / 赤纬」上下两行的文本控件（v0.9.17，用户要求）。
+
+    为什么要两行（用户报的现象）：坐标写成一行 `20:58:00 +44:20:00` 时，
+    文字宽 109px 而输入框可用宽只有 102px → **开头那两个字符被裁掉**，
+    用户看不见自己填了什么。而标签列缩不了（全项目 38 个参数名里最长的
+    两个正好要 72px，`LABEL_W`=76 只剩 4px 余量），所以只能让这个参数
+    自己占两行。
+
+    ⚠️ **它仍然是一个参数、一个值**：`get()` 把两行拼回 `"RA DEC"`，
+    `set()` 拆开填进两行。参数名、默认值、传给 siril 的写法**都没变**——
+    这样命令生成、校验、存盘一律不用动（用户口径："其他地方不动"）。
+    """
+    outer = QWidget()
+    lay = QVBoxLayout(outer)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(COORD_GAP)
+
+    boxes = {}
+    for key, cap, hint in (("ra", "赤经", "20:58:00 或 314.5（十进制度数）"),
+                           ("dec", "赤纬", "+44:20:00 或 +44.33")):
+        row = QWidget(outer)
+        rl = QHBoxLayout(row)
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.setSpacing(COORD_GAP)
+
+        lb = QLabel(cap, row)
+        lb.setObjectName("paramLabel")
+        lb.setFixedWidth(COORD_SUB_W)
+        lb.setFixedHeight(ROW_H)
+        lb.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+
+        box = QLineEdit(row)
+        box.setObjectName("paramEdit")
+        box.setFixedHeight(ROW_H)
+        box.setToolTip("%s：%s" % (cap, hint))
+        box.setPlaceholderText(hint)
+        # 输入框**不许按内容要宽度**（跟其它控件一个口径）：内容长时靠
+        # 光标滚动，而不是把节点撑破。
+        box.setMinimumWidth(0)
+        box.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+
+        rl.addWidget(lb, 0)
+        rl.addWidget(box, 1)
+        row.setFixedHeight(ROW_H)
+        lay.addWidget(row)
+        boxes[key] = box
+
+    def _on_edit(_t):
+        on_change(spec.name, join_coord(boxes["ra"].text(), boxes["dec"].text()))
+
+    boxes["ra"].textChanged.connect(_on_edit)
+    boxes["dec"].textChanged.connect(_on_edit)
+
+    def _set(v):
+        ra, dec = split_coord(spec.clamp(v))
+        # 只在真的不一样时才 setText —— 避免"设置值 → 发信号 → 又被设置"
+        # 这种来回抖动（虽然 `_loading` 已经挡住了对外信号，但省下无谓的重排）。
+        if boxes["ra"].text() != ra:
+            boxes["ra"].setText(ra)
+        if boxes["dec"].text() != dec:
+            boxes["dec"].setText(dec)
+
+    return outer, {"get": lambda: join_coord(boxes["ra"].text(),
+                                            boxes["dec"].text()),
+                   "set": _set,
+                   "widget": boxes["ra"],
+                   "ra": boxes["ra"], "dec": boxes["dec"]}
 
 
 class _ElidedLabel(QLabel):
@@ -758,6 +877,8 @@ def build_widget(spec, on_change, on_toggle=None):
         inner, handle = _make_check(spec, on_change)
     elif spec.ptype == "file":
         inner, handle = _make_file(spec, on_change, on_toggle)
+    elif spec.ptype == "coord":
+        inner, handle = _make_coord(spec, on_change)
     else:
         inner, handle = _make_text(spec, on_change)
     # 兜底：控件容器**不许因为内容长而要求更宽**（v0.9.4）。
@@ -784,6 +905,11 @@ def row_height(spec):
         # 另起一行摆放的（见 `node_item._params_height()` 的 `file_extra_h`）。
         # 各段高度全部写成常量/固定值，保证"算出来的" == "摆出来的"。
         return ROW_H + 4 + FILE_SUMMARY_H
+    if spec.ptype == "coord":
+        # 上下两行（赤经 / 赤纬），每行 24 + 中间间距（v0.9.17）。
+        # ⚠️ 与 `_make_coord()` 里摆出来的必须一模一样：两行各 `ROW_H`、
+        # `lay.setSpacing(COORD_GAP)`。
+        return ROW_H * 2 + COORD_GAP
     return ROW_H
 
 
@@ -1058,6 +1184,19 @@ class ParamPanel(QWidget):
             # 面板还没显示出来时 `isVisible()` 恒为 False（它看的是整条祖先链），
             # 于是 `show=False` 也判成"没变化"→ 该藏的行根本没藏（实测踩到）。
             row.setVisible(name not in want_hidden)
+
+        # ⚠️ **必须先把布局立刻重算一遍，再通知外面**（v0.9.16 实测踩到）。
+        #
+        # 刚 `setVisible(False)` 的行，此刻**还挂在布局的"最小高度"里**（Qt 把
+        # 布局重算排成了延后事件）。外面收到 `layout_changed` 去 `resize()` 时
+        # 就会被这个陈旧的最小高度顶住、**缩不下去** —— 现象是：该收的行确实收了、
+        # 节点框也确实变矮了（高度是我们自己算的），但面板本身还是旧高度、
+        # 行被摊开摆，**最后一行露到节点框外面**（用户报的 PNG 那张截图就是这个）。
+        # `activate()` 让布局立即按新显隐重算，外面再 resize 就能缩到位。
+        lay = self.layout()
+        if lay is not None:
+            lay.activate()
+
         if emit and not self._loading:
             self.layout_changed.emit()
 

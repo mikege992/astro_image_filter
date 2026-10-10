@@ -122,9 +122,18 @@ class PlateSolveNode(BaseNode):
     ]
 
     params = [
-        # 中心坐标：留空 = 用头里的 RA/DEC（Seestar 素材天生就有）。
+        # 中心坐标：**在节点里显示成上下两行（赤经 / 赤纬）**，但仍是一个参数、
+        # 一个值 —— 取出来是空格分隔的一串（`20:58:00 +44:20:00`），与传给
+        # siril 的写法完全一致（见 `param_widgets._make_coord()`）。
+        #
+        # 为什么拆两行显示（v0.9.17，用户要求）：写成一串时文字宽 109px，
+        # 而输入框可用宽只有 102px → **开头两个字符被裁掉**，用户看不见自己
+        # 填了什么。标签列又缩不了（最长参数名要 72px，`LABEL_W`=76 只剩 4px），
+        # 所以只能让它自己占两行。
+        #
         # 格式两种都收：`20:58:00 +44:20:00` 或十进制度数 `314.5 +44.33`。
-        ParamSpec("中心坐标", "text", default=""),
+        # 两行都留空 = 用头里的 RA/DEC（Seestar 素材天生就有）。
+        ParamSpec("中心坐标", "coord", default=""),
         # 焦距 / 像素尺寸：留空 = 用头里的 FOCALLEN / XPIXSZ；填了就覆盖。
         # 用 text 而不是 float：要能表达"留空"，float 控件表达不了。
         ParamSpec("焦距", "text", default="", suffix=" mm"),
