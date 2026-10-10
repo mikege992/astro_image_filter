@@ -164,6 +164,26 @@
           同样从"往内缩 4px"变成"跨在边缘上"）；收拢态状态灯位置随之右移
           4px（`_collapsed_pill_right()` 公式没动，跟着 `PORT_EDGE_GAP` 走）。
           实测（真机渲染，301 字体）：收拢态左端放大特写确认两圆分开。
+阶段二十三：折叠态宽度自适应 + 只显示已连线的端口（v0.9.14）——
+          用户要"照 ComfyUI 整改"这两条（上一轮列为"ComfyUI 有、我们没抄"）。
+          ① **宽度自适应**：折叠后节点宽度不再固定 `NODE_W`(220)，改成
+             `min(NODE_W, 标题文字宽 + TITLE_H×2)` —— 照 litegraph 的
+             `_collapsed_width = min(size[0], measureText(title) +
+             TITLE_HEIGHT*2)`（左右各留一个"标题高"的边，中间正好装标题）。
+             新增唯一出口 `_collapsed_width()` / `_node_width()` 与共用字体
+             `_title_font()`；`boundingRect()`、`paint()` 的底/标题栏/分隔线、
+             输出端口 x、收拢态状态灯右缘**全部改走它**。另给下限
+             `COLLAPSED_MIN_W`（极短标题兜底，别把节点压得放不下灯和端口）。
+             实测：标题「星点解析」→ 折叠宽 **116**（原 220）。
+          ② **只显示已连线的端口**：新增 `NodeItem.refresh_port_visibility()`
+             —— 展开态全部显示；折叠态**只显示挂在线上的端口**，没连线的不画
+             （照 litegraph 折叠时只留"这条边真的有线"的槽）。连线增删后由
+             `CanvasScene._refresh_ports_visibility()` 通知两端节点重算；进场景
+             那一刻也补一次。
+             ⚠️ 隐藏的端口收不到鼠标事件 → **折叠态没法从空端口拉新线**，
+             要加线得先展开（与 ComfyUI 一致）。
+          实测（真机渲染）：收拢未连线节点两个端口全隐；连线后上游只显输出、
+          下游只显输入；孤立节点全隐。
 
 仍**不做**：通道 / 拉伸 / 增强 / GraXpert（分类树里占位）；
 星点去除 / 星点回贴（占位）；
@@ -198,7 +218,7 @@ from canvas_module.ui.run_bar import RunBar                              # noqa:
 from canvas_module.ui.toolbox_panel import ToolboxPanel                  # noqa: E402
 
 # 模块版本（与主程序版本号解耦：本模块独立演进，接入主程序时再统一）
-__version__ = "0.9.13"
+__version__ = "0.9.14"
 
 # 页面底色（与画布 `canvas_scene.BG_COLOR` 同值）。
 # ⚠️ **必须有**：三个子控件各自铺自己的矩形，但布局缝（spacing / 状态栏上方）

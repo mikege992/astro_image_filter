@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.4**（堆栈引擎 `astro_stack.py` 至 v1.23.0；无限画布模块 `canvas_module/` 至 v0.9.13） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.4**（堆栈引擎 `astro_stack.py` 至 v1.23.0；无限画布模块 `canvas_module/` 至 v0.9.14） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -1942,6 +1942,68 @@ v3.0.58 已归档的两处历史遗留（3031 / 3035）外全绿。
 **两处历史遗留失败与本轮无关**（已用「还原改动后再跑」法逐一排除）：
 `_selftest_3031` 的「开关右缘 == 输入控件右缘」13/14、
 `_selftest_3035` 的「封面流内找到正圆」32/33 —— 还原本轮改动后跑，结果完全相同。
+
+### 画布模块 v0.9.14 — 2026-10-10 「阶段二十三：折叠态宽度自适应 + 只显示已连线的端口」
+
+（无限画布模块 `canvas_module/` 独立演进，版本号与主程序解耦；本次仍未接入主程序。）
+
+用户要「照 ComfyUI 整改」这两条（上一轮列为"ComfyUI 有、我们没抄"）。
+
+**① 折叠态宽度自适应**
+
+折叠后节点不再固定 220 宽，改成按标题文字宽度算：
+
+```
+折叠宽度 = min(NODE_W, 标题文字宽 + TITLE_H × 2)
+```
+
+取自 litegraph 源码（`drawNode` 内）：
+
+```js
+node._collapsed_width = Math.min(
+    node.size[0],
+    ctx.measureText(title).width + LiteGraph.NODE_TITLE_HEIGHT * 2
+);
+```
+
+左右各留一个"标题高"的边（左边给折叠圆点、右边给端口），中间正好装下标题。
+
+| 项 | 改前 | 改后 |
+|---|---|---|
+| 折叠宽度 | 固定 `NODE_W` = 220 | `min(220, 标题宽 + 64)`（下限 `COLLAPSED_MIN_W` = 96） |
+
+实测：标题「星点解析」→ 折叠宽 **116**。
+
+新增唯一出口：`NodeItem._collapsed_width()`（算宽度）、`_node_width()`（分两态）、
+`_title_font()`（绘制与量宽度共用同一份字体）。`boundingRect()`、`paint()` 的
+节点底 / 标题栏 / 分隔线、输出端口 x、收拢态状态灯右缘**全部改走它**。
+
+**② 折叠态只显示已连线的端口**
+
+新增 `NodeItem.refresh_port_visibility()`：
+
+- **展开态**：所有端口都显示（与以前一样）；
+- **折叠态**：只显示"挂在线上的"端口，没连线的直接不画（照 litegraph 折叠时
+  只保留"这条边真的有线"的槽）。
+
+连线增删后由 `CanvasScene._refresh_ports_visibility()` 通知两端节点重算；节点
+进场景那一刻也补一次（构造时还没有 scene，查不到连线）。
+
+⚠️ 隐藏的端口收不到鼠标事件 → **折叠态没法从空端口拉新线**，要加线得先展开
+（与 ComfyUI 一致）。
+
+**验证**：`_dev/_check_canvas_io.py` 新增 **6e 节 9 项** + 改 1 条旧断言
+（收拢态输出口改按自适应宽度）→ **159 → 168 全绿**；回归
+`_check_canvas_p1to6.py` **151**、`_check_canvas_snap.py` **39**、
+`_check_canvas_star.py` **80** 全绿。另用真机渲染 3 张图核对外观：收拢变窄、
+「上游只显输出 / 下游只显输入 / 孤立全隐」。
+
+**涉及文件**：`graphics/node_item.py`（`COLLAPSED_MIN_W`、`_title_font()`、
+`_collapsed_width()`、`_node_width()`、`refresh_port_visibility()`、
+`boundingRect()` / `paint()` / `_collapsed_port_x()` / `_collapsed_pill_right()`
+/ `set_collapsed()` / `itemChange()`）、`ui/canvas_scene.py`
+（`_refresh_ports_visibility()`、`add_connection()`、`delete_selected()`）、
+`main.py`（版本 + 阶段二十三）、`_dev/_check_canvas_io.py`（新增 6e 节）。
 
 ### 画布模块 v0.9.13 — 2026-10-10 「阶段二十二：收拢态折叠圆点与输入端口不再重叠」
 

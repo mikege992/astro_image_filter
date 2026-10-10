@@ -175,6 +175,8 @@ class CanvasScene(QGraphicsScene):
             return None
         conn = ConnectionItem(src_port, dst_port)
         self.addItem(conn)
+        # 新连线让"折叠态下本来隐藏的端口"变成"已连线" → 该端口要立刻显出来。
+        self._refresh_ports_visibility(src_port, dst_port)
         return conn
 
     def refresh_connections(self):
@@ -193,6 +195,23 @@ class CanvasScene(QGraphicsScene):
         return [it for it in self.items()
                 if isinstance(it, ConnectionItem)
                 and (it.src_port is port or it.dst_port is port)]
+
+    def _refresh_ports_visibility(self, *ports):
+        """连线增删后，让涉及的节点重算端口显隐。
+
+        折叠态下"没连线的端口"是藏起来的（见
+        `NodeItem.refresh_port_visibility`），所以一旦有线接上 / 拆掉，
+        两端节点要立刻重算一次，否则会出现"线还在、点却没了"（或反过来）。
+        """
+        nodes = set()
+        for p in ports:
+            nd = p.parentItem() if p is not None else None
+            if nd is not None:
+                nodes.add(nd)
+        for nd in nodes:
+            fn = getattr(nd, "refresh_port_visibility", None)
+            if callable(fn):
+                fn()
 
     def remove_node(self, node):
         """删掉一个节点，并连带删掉挂在它所有端口上的连线。
@@ -225,13 +244,17 @@ class CanvasScene(QGraphicsScene):
         for nd in nodes:
             n_conn += self.remove_node(nd)
         removed_ids = set(id(c) for c in conns)
+        touched = []
         for c in conns:
             if id(c) not in removed_ids:
                 continue
             # 可能已被 remove_node 连带删掉，用 scene() 判存活
             if c.scene() is self:
+                touched.extend([c.src_port, c.dst_port])
                 self.removeItem(c)
                 n_conn += 1
+        # 删线后，"只连着这根线"的端口在折叠态下要重新藏起来
+        self._refresh_ports_visibility(*touched)
         return len(nodes), n_conn
 
     def add_demo_nodes(self):

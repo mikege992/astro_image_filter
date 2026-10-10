@@ -41,7 +41,8 @@ ProxyWidget 会让「实时拖拽 + 缩放」变得极慢（每个 QWidget 都�
 """
 
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QPainterPath, QPen
+from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetricsF, QPainterPath,
+                           QPen)
 from PySide6.QtWidgets import QGraphicsItem
 
 from .port_item import (PORT_EDGE_GAP, PORT_RADIUS, PORT_RING, SIDE_INPUT,
@@ -76,6 +77,10 @@ CORNER_R = 8.0                 # 节点圆角
 PORT_LABEL_GAP = 10.0          # 端口圆点 → 端口文字的距离
 PORT_LABEL_W = 78.0            # 端口文字可用宽度（超出省略）
 COLLAPSED_PORT_GAP = 4.0       # 折叠态下相邻端口圆点的净距（避免完全重叠）
+# 折叠态宽度下限：折叠后节点宽度不再固定 NODE_W，改成"标题文字宽 + 标题高×2"
+# （照 ComfyUI litegraph，见 `_collapsed_width()`）。极短的标题（一两个字）
+# 会算得太窄，留个下限兜底，保证"折叠圆点 + 状态灯 + 输出端口"仍排得下。
+COLLAPSED_MIN_W = 96.0
 
 # 参数区 / 缩略图区 / 执行按钮（尺寸与 widgets/param_widgets.py 口径对齐）
 THUMB_H = 140.0                # 展开态缩略图高度
@@ -212,6 +217,34 @@ class NodeItem(QGraphicsItem, QObject):
                         show_label=show_label)
 
     # ---------------- 几何 / 尺寸自适应 ---------------- #
+    def _title_font(self):
+        """标题文字用的字体（绘制与"折叠态量标题宽度"共用，必须同一份）。"""
+        f = QFont()
+        f.setPointSizeF(9.5)
+        f.setBold(True)
+        return f
+
+    def _collapsed_width(self):
+        """折叠态节点宽度 —— 照 ComfyUI（litegraph）自适应。
+
+        litegraph 折叠时的宽度是
+            `min(原宽, measureText(标题).width + 标题高 × 2)`：
+        左右各留出一个"标题高"的边（左边给折叠圆点、右边给端口），
+        中间正好装下标题。所以折叠后节点**不再占满 220**，而是缩到内容宽。
+
+        这里额外兜一个下限 `COLLAPSED_MIN_W`：标题只有一两个字时，
+        光靠"文字宽 + 64"会把节点压得放不下"折叠点 + 状态灯 + 输出端口"。
+        """
+        fm = QFontMetricsF(self._title_font())
+        tw = fm.horizontalAdvance(self.node_name or "")
+        return min(NODE_W, max(tw + TITLE_H * 2.0, COLLAPSED_MIN_W))
+
+    def _node_width(self):
+        """当前节点宽度：展开态固定 `NODE_W`；折叠态自适应（见 `_collapsed_width`）。"""
+        if self._collapsed:
+            return self._collapsed_width()
+        return NODE_W
+
     def _ports_rows(self):
         """端口区占几行 = 两侧中较多的一侧（左右并列，不叠加）。"""
         return max(len(self.inputs), len(self.outputs))
@@ -329,7 +362,8 @@ class NodeItem(QGraphicsItem, QObject):
         return TITLE_H + self.body_height()
 
     def boundingRect(self):
-        return QRectF(0.0, 0.0, NODE_W, self.total_height())
+        # 折叠态宽度自适应（见 `_node_width()`），展开态仍是固定 NODE_W。
+        return QRectF(0.0, 0.0, self._node_width(), self.total_height())
 
     def shape(self):
         """命中区域：圆角矩形（比外接矩形贴合外观，连线不会误点到节点）。"""
@@ -549,7 +583,31 @@ class NodeItem(QGraphicsItem, QObject):
         self._relayout()
         # 折叠会让端口位置变化（端口本身被"收进去"），挂在端口上的连线要跟上
         self._refresh_attached_connections()
+        # 折叠态只显示"已连线"的端口，展开态全部恢复 —— 照 ComfyUI（litegraph）
+        self.refresh_port_visibility()
         self.update()
+
+    def refresh_port_visibility(self):
+        """按当前折叠状态刷新每个端口的显隐。
+
+        口径（照 ComfyUI litegraph 的折叠绘制）：
+            展开态：所有端口都显示（跟以前一样）；
+            折叠态：**只显示"挂在线上的"端口**，没连线的直接不画。
+
+        为什么折叠时要藏：折叠后节点只剩一条标题栏、端口全挤在中线上，此时
+        把没连线的端口也画出来，就是一堆看不出用途的空圆点。ComfyUI 折叠时
+        只保留"这条边真的有线"的槽 —— 有线的还在、没线的不显示。
+
+        ⚠️ 隐藏的端口收不到鼠标事件，所以**折叠态没法从空端口拉新线**，要加新
+        连线得先展开。这与 ComfyUI 一致（它折叠时也不能拉线）。
+        """
+        sc = self.scene()
+        for p in self.ports():
+            if not self._collapsed:
+                p.setVisible(True)
+            else:
+                linked = bool(sc is not None and sc.connections_of(p))
+                p.setVisible(linked)
 
     def toggle_collapsed(self):
         self.set_collapsed(not self._collapsed)
@@ -588,7 +646,8 @@ class NodeItem(QGraphicsItem, QObject):
         端口左缘 = 端口圆心 - (半径 + 描边) —— 描边占位要算进去，不然灯会压到
         圆点外圈那圈描边上（`PORT_RADIUS + PORT_RING`）。
         """
-        port_center = NODE_W - PORT_EDGE_GAP
+        # 收拢态宽度自适应（`_collapsed_width()`）：灯跟着**新的右缘**一起左移。
+        port_center = self._collapsed_width() - PORT_EDGE_GAP
         port_left = port_center - (PORT_RADIUS + PORT_RING)
         return port_left - STATUS_PILL_CLEAR
 
@@ -637,7 +696,8 @@ class NodeItem(QGraphicsItem, QObject):
         """
         if port.side == SIDE_INPUT:
             return PORT_EDGE_GAP
-        return NODE_W - PORT_EDGE_GAP
+        # 折叠态宽度自适应（`_collapsed_width()`），输出端口贴着**新的右缘**。
+        return self._collapsed_width() - PORT_EDGE_GAP
 
     # ---------------- 状态 ---------------- #
     def set_status(self, status):
@@ -731,6 +791,8 @@ class NodeItem(QGraphicsItem, QObject):
             # （QGraphicsProxyWidget 必须挂在场景里）。所以进场景这一刻要**再同步一次**，
             # 否则"加进画布的展开节点"永远没有参数控件。
             self._sync_widgets()
+            # 进场景后才知道挂在自己端口上的连线 → 补一次端口显隐（折叠态用）
+            self.refresh_port_visibility()
         return super().itemChange(change, value)
 
     def is_snap_enabled(self):
@@ -775,7 +837,9 @@ class NodeItem(QGraphicsItem, QObject):
         painter.setRenderHint(painter.RenderHint.TextAntialiasing, True)
 
         total_h = self.total_height()
-        full = QRectF(0.0, 0.0, NODE_W, total_h)
+        # 折叠态宽度自适应（`_node_width()`）：整块底、标题栏、分隔线都跟着缩。
+        node_w = self._node_width()
+        full = QRectF(0.0, 0.0, node_w, total_h)
 
         # ---- 节点底 + 边框 ----
         border = BORDER_SELECTED if self._selected else BORDER_NORMAL
@@ -793,10 +857,10 @@ class NodeItem(QGraphicsItem, QObject):
         painter.setClipPath(clip)
         painter.setPen(Qt.NoPen)
         painter.setBrush(QBrush(TITLE_BG_SEL if self._selected else TITLE_BG))
-        painter.drawRect(QRectF(0.0, 0.0, NODE_W, TITLE_H))
+        painter.drawRect(QRectF(0.0, 0.0, node_w, TITLE_H))
         # 标题栏与主体之间的分隔线
         painter.setPen(QPen(QColor("#2a2a2a"), 1.0))
-        painter.drawLine(QPointF(0.0, TITLE_H), QPointF(NODE_W, TITLE_H))
+        painter.drawLine(QPointF(0.0, TITLE_H), QPointF(node_w, TITLE_H))
         painter.restore()
 
         # ---- 折叠圆点（左上角；折叠时画实心，展开时空心）----
@@ -819,10 +883,9 @@ class NodeItem(QGraphicsItem, QObject):
                              QPointF(dot_c.x(), dot_c.y() + 2.4))
 
         # ---- 标题文字 ----
-        f = QFont()
-        f.setPointSizeF(9.5)
-        f.setBold(True)
-        painter.setFont(f)
+        # 字体走 `_title_font()`（与"折叠态量标题宽度"共用一份）——
+        # 否则算出的宽度和实际画的字宽对不上，折叠态会把标题裁掉一截。
+        painter.setFont(self._title_font())
         painter.setPen(QPen(TEXT_COLOR))
         # 标题文字起点 = 标题栏高（= 32），照 ComfyUI 的 `title_height` 口径。
         # 折叠圆点圆心在 16、半径 5（外加 1.6 描边）→ 右缘约 21.8，仍留约 10px。
