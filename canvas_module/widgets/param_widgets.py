@@ -357,12 +357,43 @@ class _ElidedLabel(QLabel):
 # "file" 控件：按钮 + 选择摘要 + 首帧预览（居中）+ 右上角放大镜浮层
 # --------------------------------------------------------------------------- #
 # 首帧预览格尺寸（v0.9.3：多帧也只显示首帧一张，不再横排一串）
-FILE_PREV_W = 96
-FILE_PREV_H = 128
+FILE_PREV_W = 96            # 竖版素材时的宽；也是"没图可读"时的兜底尺寸
+FILE_PREV_H = 128           # 预览格**高度上限**，同时就是预览行的固定行高
+# 预览格**宽度上限**：参数面板内宽 196，两边各留 4px。v0.9.15 起横版素材
+# 会横向铺开到这么宽（见 `preview_box()`）。
+FILE_PREV_MAX_W = 188
 # 摘要固定高度（**必须固定**：节点总高靠 `row_height()` 提前算，浮动高度会把预览裁掉）
 FILE_SUMMARY_H = 16
 # 预览行高（v0.9.5 起行里只有预览格本身，放大镜是浮层不占位置）
+#
+# ⚠️ **行高恒为 FILE_PREV_H**（v0.9.15）：预览格按素材宽高比变宽变高，但
+# "高度上限"就是它 —— 所以行高永远不会变。这样 `row_extra_height()` 的
+# 口径完全不用动，节点总高的算法一行都没改。横版素材高度比 128 小，
+# 由 `QHBoxLayout` 自动在行里竖直居中。
 FILE_PREV_ROW_H = FILE_PREV_H
+
+# 放大窗口里的取图尺寸（比预览格大得多：预览格才 188 宽，直接用它会糊）
+DIALOG_THUMB_SIZE = (1600, 1200)
+
+
+def preview_box(pw, ph):
+    """按源图宽高比算预览格该占多大（长边顶到上限，另一边按比例缩）。
+
+    - 竖版 / 方形素材 → 高顶到 `FILE_PREV_H`，宽按比例（不超过上限）；
+    - 横版素材       → 宽顶到 `FILE_PREV_MAX_W`，高按比例（必然小于行高）。
+
+    兜底保证**算出来的高度永远 ≤ `FILE_PREV_ROW_H`** —— 节点总高是按行高
+    提前算死的，高过它预览就会被裁掉。
+    """
+    pw = max(1, int(pw))
+    ph = max(1, int(ph))
+    if pw / float(ph) >= FILE_PREV_MAX_W / float(FILE_PREV_H):
+        w = FILE_PREV_MAX_W
+        h = max(1, int(round(w * ph / float(pw))))
+    else:
+        h = FILE_PREV_H
+        w = max(1, int(round(h * pw / float(ph))))
+    return w, h
 # tooltip 里最多列几个文件名（多帧动辄上千，全列出来 tooltip 会长到没法用）
 FILE_TIP_MAX = 20
 
@@ -525,18 +556,24 @@ def _make_file(spec, on_change, on_toggle=None):
     lay.addWidget(btn)
     lay.addWidget(summary)
 
-    def _first_pixmap():
-        """取首帧的图（拿不到真图就是占位图，接口不变）。
+    def _first_pixmap(size=None):
+        """取首帧的图（v0.9.15 起是**真图**：读源文件 → 自动拉伸）。
 
-        图来源：`data/thumbnail_cache.get_thumbnail()` —— 它当前对任意源路径
-        都返回占位图（真解码是后续阶段的事），所以这里不用等实现就能先跑通。
+        Args:
+            size: 目标盒子尺寸；默认按预览格给（2 倍图，兼顾高分屏清晰度）。
+                放大窗口传更大的尺寸（`DIALOG_THUMB_SIZE`），否则放大后糊。
+
+        图来源：`data/thumbnail_cache.get_thumbnail()`。返回的图**自带源图
+        宽高比** —— 调用方靠它给预览格定尺寸（`preview_box()`）。
+        源文件读不到时那边会退回占位图；连占位图都拿不到才是 None。
         """
         if not files:
             return None
         try:
             from ..data import thumbnail_cache as tc
-            return tc.get_thumbnail(files[0], {"_file_thumb": 1},
-                                    size=(FILE_PREV_W * 2, FILE_PREV_H * 2))
+            return tc.get_thumbnail(
+                files[0], {"_file_thumb": 1},
+                size=size or (FILE_PREV_MAX_W * 2, FILE_PREV_H * 2))
         except Exception:                               # noqa: BLE001
             return None
 
@@ -556,10 +593,18 @@ def _make_file(spec, on_change, on_toggle=None):
             return
         pix = _first_pixmap()
         if pix is not None and not pix.isNull():
-            prev.setPixmap(pix.scaled(FILE_PREV_W - 2, FILE_PREV_H - 2,
+            # 预览格尺寸**跟着素材宽高比走**（v0.9.15 用户口径）：竖版就竖着
+            # 站满、横版就横向铺开。行高恒为 FILE_PREV_ROW_H，所以节点总高
+            # 不受影响（`preview_box()` 保证算出的高度不超过行高）。
+            pw, ph = preview_box(pix.width(), pix.height())
+            prev.setFixedSize(pw, ph)
+            zoom_btn.move(pw - ZOOM_BADGE - ZOOM_BADGE_GAP, ZOOM_BADGE_GAP)
+            zoom_btn.raise_()
+            prev.setPixmap(pix.scaled(max(1, pw - 2), max(1, ph - 2),
                                       Qt.KeepAspectRatio,
                                       Qt.SmoothTransformation))
         else:
+            prev.setFixedSize(FILE_PREV_W, FILE_PREV_H)
             prev.setPixmap(QPixmap())        # 清掉旧图，否则会留残影
             prev.setText("?")
         prev.setToolTip("第 1 帧 / 共 %d 帧\n%s"
@@ -594,9 +639,13 @@ def _make_file(spec, on_change, on_toggle=None):
             _sync_dialog(dlg)
 
     def _sync_dialog(dlg):
-        """把当前首帧与说明同步给放大窗口。"""
+        """把当前首帧与说明同步给放大窗口。
+
+        取图用**更大的尺寸**（`DIALOG_THUMB_SIZE`）：预览格最宽才 188，
+        直接拿它铺满放大窗口会糊成一团。
+        """
         from .image_dialog import frame_caption
-        pix = _first_pixmap()
+        pix = _first_pixmap(DIALOG_THUMB_SIZE)
         dlg.set_image(pix)
         dlg.set_title(os.path.basename(files[0]) if files else "")
         dlg.set_caption(frame_caption(1, len(files), files[0] if files else ""))

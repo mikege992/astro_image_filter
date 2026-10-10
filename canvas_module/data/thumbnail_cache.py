@@ -58,7 +58,10 @@ CACHE_MAX_FILES = 800
 
 # 缓存版本号：改了生成算法（如换了拉伸方式）时 +1，老的缓存自动失效。
 # **不要**指望用户手动清缓存。
-CACHE_VERSION = 1
+#
+# v2（v0.9.15）：改成"真读源图"（之前是随机占位图）；彩色 FITS 保留颜色
+# （之前把通道平均成了灰度）。老缓存必须全部作废。
+CACHE_VERSION = 2
 
 
 def config_dir():
@@ -216,18 +219,155 @@ def make_placeholder(width=THUMB_W, height=THUMB_H, seed=0, label=""):
     return QPixmap.fromImage(qi)
 
 
+# --------------------------------------------------------------------------- #
+# 真图：读源图 → 抽稀 → 自动拉伸 → 按比例缩进盒子
+# --------------------------------------------------------------------------- #
+# 源图可能很大（Seestar 单帧 3840×2160 ≈ 830 万像素）。自动拉伸要算分位数
+# （等价于排序），全量排一次要几百毫秒 —— 缩略图用不着那个精度，先等间隔
+# 抽稀到 ~40 万像素再算，快一个数量级、肉眼看不出差别。
+MAX_SAMPLE_PX = 400000
+
+FITS_EXT = (".fit", ".fits", ".fts")
+
+
+def _normalize_shape(arr):
+    """把数组整成"能直接画"的形状：单色 (H, W)、彩色 (H, W, 3)。
+
+    FITS 存彩色时通道在**最前面**（(3, H, W)），而 Qt 要的是 (H, W, 3)——
+    不搬的话整张图会被当成"高只有 3 像素"，画面完全不对。
+
+    **不做灰度化**：彩色素材就该显示彩色（`stretch_to_8bit` 本身支持 3 通道，
+    三个通道共用一个拉伸区间）。之前这里把通道平均掉，彩色堆栈在预览里
+    成了灰的。
+    """
+    import numpy as np
+    a = np.asarray(arr, dtype=np.float32)
+    if a.ndim == 2:
+        return a
+    if a.ndim > 3:
+        return _normalize_shape(a[0])
+    # ndim == 3：通道在最前（3 或 4 个）就搬到末尾
+    if (a.shape[0] in (3, 4) and a.shape[0] <= a.shape[1]
+            and a.shape[0] <= a.shape[2]):
+        return np.ascontiguousarray(np.transpose(a, (1, 2, 0)))
+    return a
+
+
+def _read_fits(path):
+    """读 FITS 里第一份二维以上的数据 → float32 灰度；读不到返回 None。
+
+    为什么用 astropy 而不是 Qt：Qt 不认识 FITS；而且 16/32 位的线性数据
+    必须原样拿到手才能做自动拉伸（先转 8bit 再拉伸就没救了）。
+    没装 astropy 时返回 None，由调用方退回占位图。
+    """
+    try:
+        from astropy.io import fits
+    except ImportError:
+        return None
+    try:
+        with fits.open(str(path), memmap=False) as hdul:
+            data = None
+            for hdu in hdul:
+                d = getattr(hdu, "data", None)
+                if d is not None and getattr(d, "ndim", 0) >= 2:
+                    data = d
+                    break
+    except Exception:                                   # noqa: BLE001
+        return None
+    if data is None:
+        return None
+    return _normalize_shape(data)
+
+
+def _read_raster(path):
+    """读普通位图（png/jpg/tif…）→ float32 灰度；读不到返回 None。"""
+    try:
+        from PySide6.QtGui import QImage
+        import numpy as np
+        img = QImage(str(path))
+        if img.isNull():
+            return None
+        img = img.convertToFormat(QImage.Format_RGB888)
+        w, h = img.width(), img.height()
+        if w <= 0 or h <= 0:
+            return None
+        buf = img.constBits()
+        a = np.frombuffer(buf, dtype=np.uint8, count=h * img.bytesPerLine())
+        a = a.reshape(h, img.bytesPerLine())[:, :w * 3].reshape(h, w, 3)
+        return np.asarray(a, dtype=np.float32)
+    except Exception:                                   # noqa: BLE001
+        return None
+
+
+def read_source_array(path):
+    """源图路径 → float32 数组（单色 (H,W) 或彩色 (H,W,3)）；读不到返回 None。
+
+    FITS 走 astropy，其余交给 Qt 解码；两条路都不行就 None，
+    调用方据此退回占位图（界面不白屏，但也绝不把假图当真图用）。
+    """
+    if not path:
+        return None
+    ext = os.path.splitext(str(path))[1].lower()
+    if ext in FITS_EXT:
+        return _read_fits(path)
+    return _read_raster(path)
+
+
+def _downsample(arr, max_px=MAX_SAMPLE_PX):
+    """等间隔抽稀到不超过 max_px 个像素（只为提速，不做抗锯齿）。"""
+    h, w = arr.shape[:2]
+    if h * w <= max_px:
+        return arr
+    import math
+    k = int(math.ceil(math.sqrt(h * w / float(max_px))))
+    if k < 2:
+        return arr
+    return arr[::k, ::k]
+
+
+def generate_from_source(src_path, size):
+    """读源图 → 自动拉伸 → 按比例缩进 `size` 盒子 → QPixmap。
+
+    读不到（路径不存在 / 格式不认识 / 没装 astropy / 文件损坏）返回
+    **null QPixmap**，由 `generate()` 决定怎么兜底。
+
+    返回的图**保留源图的宽高比**（用 `KeepAspectRatio` 缩进盒子）——
+    调用方靠它反推"该给预览格分配多宽多高"。
+    """
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QPixmap
+    arr = read_source_array(src_path)
+    if arr is None:
+        return QPixmap()
+    # 拉伸算法与显示层同一份（`widgets/image_preview.py`），避免两处口径不一。
+    # 延迟 import：本模块要能脱离 PySide6/numpy 被 import（例如只查缓存键）。
+    from ..widgets.image_preview import qimage_from_array, stretch_to_8bit
+    img = qimage_from_array(stretch_to_8bit(_downsample(arr)))
+    if img.isNull():
+        return QPixmap()
+    pix = QPixmap.fromImage(img)
+    W, H = max(1, int(size[0])), max(1, int(size[1]))
+    return pix.scaled(W, H, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+
+
 def generate(src_path=None, params=None, size=(THUMB_W, THUMB_H), seed=0):
     """生成缩略图。
 
-    现在：不管 src_path 是什么，都先给一张按 `seed` 变化的占位图
-    （阶段六的目标是打通显示+缓存链路）。
-    将来：这里改为「读源图 → 按 params 拉伸 → 缩放」，
-    **调用方接口不变**，所以 `image_preview.py` 不用改。
+    v0.9.15 起**真读源图**：FITS 走 astropy、位图走 Qt，自动拉伸后按比例
+    缩进 `size` 盒子。
+
+    读不到才退回占位图（`make_placeholder`）—— 这样界面不会白屏；
+    但**只要读得到就一定显示真图**，不会再出现"显示的是随机假星空、
+    跟素材毫无关系"的情况。
+
+    调用方接口不变（还是 `get_thumbnail(...)` → QPixmap），
+    所以 `widgets/` 那边不用改。
     """
-    from PySide6.QtGui import QPixmap
+    pix = generate_from_source(src_path, size)
+    if pix is not None and not pix.isNull():
+        return pix
     w, h = size
-    pix = make_placeholder(w, h, seed=seed)
-    return pix
+    return make_placeholder(w, h, seed=seed)
 
 
 # --------------------------------------------------------------------------- #
