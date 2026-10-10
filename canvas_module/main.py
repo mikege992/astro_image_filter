@@ -98,6 +98,9 @@
           ① `_collapsed_pill_right()`：收拢态灯右缘 = 输出端口圆点**左缘**
              再让开 `STATUS_PILL_CLEAR`（端口左缘要算上描边 `PORT_RADIUS +
              PORT_RING`）。实测灯占 [195..201]、端口占 [209..223]，不相交。
+             ⚠️ 那两个数字是**当时**的（`PORT_EDGE_GAP` 还是 4）；v0.9.13 起
+             端口圆心移到边缘（gap = 0），灯随之变成 [199..205]、端口
+             [213..227] —— 公式一字未改，仍然不相交。
           ② `_collapsed_port_x()`：输出端口**恢复贴右边缘**（不再内缩 ——
              v0.9.7 的内缩是因为当时灯在最右，现在灯挪走了，没必要缩）。
           ③ **展开态不动**：灯仍在右上角（`_status_pill_rect()` 按 `_collapsed`
@@ -141,6 +144,26 @@
              目录即可 —— 用户明确"不用美化"）。
           实测（真机 siril-cli）：改前 `Setting CWD ... 'J:/seestar/NGC7000  MOSCI'`，
           改后 `Setting CWD ... 'J:/seestar'`（= 我们给的目标目录）。
+阶段二十二：收拢态折叠圆点与输入端口不再重叠（v0.9.13）——
+          用户报「图标重叠了」（附截图）：收拢态节点**左上角**，输入端口圆点
+          与折叠圆点（那个「＋」号）糊成一团。
+          根因（量出来的，不是猜的）：端口圆心离左边缘 4px（占 [-1, 9]）、
+          折叠圆点圆心 11（占 [6, 16]），两个半径都是 5 → **横向叠约 4px**。
+          修法 = 照 ComfyUI（litegraph）的排法，两边各让一半：
+          ① `port_item.PORT_EDGE_GAP` 由 `PORT_RADIUS - 1`(4) 改成 **0** ——
+             圆心**正好落在边缘线上**，圆的一半露在节点外。这正是 litegraph
+             的做法：`getConnectionPos()` 折叠态输入取 `pos[0]`、输出取
+             `pos[0] + w`，圆心就在边缘上（读的是它的源码，不是印象）。
+          ② 折叠圆点圆心 11 → **16**（= `TITLE_H * 0.5`），照 litegraph 的
+             `title_height * 0.5`；新增唯一出处 `_collapse_dot_center()`，
+             绘制与命中区共用（原来两处各写一遍同一个表达式）。
+          ③ 标题文字起点 24 → **32**（= `TITLE_H`），照 litegraph 的
+             `title_height`。
+          → 端口圆占 [-7, 7]、折叠圆点占 [10.2, 21.8]，净距约 3px，不再重叠。
+          ⚠️ 影响面：端口贴边对**所有节点、两种状态**都生效（展开态的端口
+          同样从"往内缩 4px"变成"跨在边缘上"）；收拢态状态灯位置随之右移
+          4px（`_collapsed_pill_right()` 公式没动，跟着 `PORT_EDGE_GAP` 走）。
+          实测（真机渲染，301 字体）：收拢态左端放大特写确认两圆分开。
 
 仍**不做**：通道 / 拉伸 / 增强 / GraXpert（分类树里占位）；
 星点去除 / 星点回贴（占位）；
@@ -175,7 +198,7 @@ from canvas_module.ui.run_bar import RunBar                              # noqa:
 from canvas_module.ui.toolbox_panel import ToolboxPanel                  # noqa: E402
 
 # 模块版本（与主程序版本号解耦：本模块独立演进，接入主程序时再统一）
-__version__ = "0.9.12"
+__version__ = "0.9.13"
 
 # 页面底色（与画布 `canvas_scene.BG_COLOR` 同值）。
 # ⚠️ **必须有**：三个子控件各自铺自己的矩形，但布局缝（spacing / 状态栏上方）

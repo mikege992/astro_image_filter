@@ -55,7 +55,7 @@ TITLE_H = 32.0                 # 标题栏高度
 PORT_ROW_H = 24.0              # 每个端口占一行（用户指定间距 24px）
 PAD_X = 12.0                   # 节点内左右留白
 PAD_Y = 8.0                    # 参数区上下留白
-COLLAPSE_DOT_R = 5.0           # 左上角折叠圆点半径
+COLLAPSE_DOT_R = 5.0           # 折叠圆点半径（圆心见 `_collapse_dot_center()`）
 # 状态灯（v0.9.7 起从"圆点"改成"竖长胶囊"——用户要求）
 #
 # 为什么改形状：原来是个 8×8 的实心圆，在 32px 高的标题栏里跟左侧的折叠圆点
@@ -554,11 +554,26 @@ class NodeItem(QGraphicsItem, QObject):
     def toggle_collapsed(self):
         self.set_collapsed(not self._collapsed)
 
+    def _collapse_dot_center(self):
+        """折叠圆点的圆心（节点局部坐标）—— 绘制与命中区**共用这一处**。
+
+        水平位置 = 标题栏高的一半（`TITLE_H * 0.5` = 16），照 ComfyUI（litegraph）
+        的排法：它把标题小圆点画在 `title_height * 0.5`，而端口圆点画在节点
+        **边缘上**（`getConnectionPos()` 折叠态取 `pos[0]` / `pos[0] + w`），
+        两者因此天然隔开，不会挤在一起。
+
+        ⚠️ v0.9.12 前这里是 `PAD_X * 0.5 + COLLAPSE_DOT_R`（= 11），离左边缘
+        太近；而端口圆心那时又缩在边缘内 4px —— 两边一凑，收拢态下两个圆点
+        横向叠了约 4px（圆心 4 与 11、半径都是 5）。v0.9.13 同时改这里与
+        `PORT_EDGE_GAP`（4 → 0），合起来就是 ComfyUI 的排法。
+        """
+        c = TITLE_H * 0.5
+        return QPointF(c, c)
+
     def _collapse_dot_rect(self):
-        """左上角折叠圆点的命中方框（放宽到 16px 见方，好点）。"""
-        cx = PAD_X * 0.5 + COLLAPSE_DOT_R
-        cy = TITLE_H / 2.0
-        return QRectF(cx - 8.0, cy - 8.0, 16.0, 16.0)
+        """折叠圆点的命中方框（放宽到 16px 见方，好点）。"""
+        c = self._collapse_dot_center()
+        return QRectF(c.x() - 8.0, c.y() - 8.0, 16.0, 16.0)
 
     # ---------------- 状态灯几何（绘制与端口避让共用，唯一出处）---------- #
     def _collapsed_pill_right(self):
@@ -615,6 +630,10 @@ class NodeItem(QGraphicsItem, QObject):
         v0.9.7 曾让输出口往里缩，是因为当时状态灯贴在**最右**、会跟端口撞
         （实测横向重叠 209~214）。v0.9.9 起状态灯挪到**输出端口左边**，
         端口回到最右贴边，两者不再抢位置。
+
+        v0.9.13：`PORT_EDGE_GAP` 由 4 改成 0 —— 圆心**正好落在边缘线上**，
+        圆的一半露在节点外（照 ComfyUI）。这同时解决了收拢态下：输入口圆点
+        与左上角折叠圆点横向叠 4px 的问题（见 `_collapse_dot_center()`）。
         """
         if port.side == SIDE_INPUT:
             return PORT_EDGE_GAP
@@ -781,7 +800,7 @@ class NodeItem(QGraphicsItem, QObject):
         painter.restore()
 
         # ---- 折叠圆点（左上角；折叠时画实心，展开时空心）----
-        dot_c = QPointF(PAD_X * 0.5 + COLLAPSE_DOT_R, TITLE_H / 2.0)
+        dot_c = self._collapse_dot_center()
         dp = QPen(QColor("#d0d0d0"))
         dp.setWidthF(1.6)
         dp.setCosmetic(True)
@@ -805,7 +824,9 @@ class NodeItem(QGraphicsItem, QObject):
         f.setBold(True)
         painter.setFont(f)
         painter.setPen(QPen(TEXT_COLOR))
-        text_x = PAD_X * 0.5 + COLLAPSE_DOT_R * 2 + 8.0
+        # 标题文字起点 = 标题栏高（= 32），照 ComfyUI 的 `title_height` 口径。
+        # 折叠圆点圆心在 16、半径 5（外加 1.6 描边）→ 右缘约 21.8，仍留约 10px。
+        text_x = TITLE_H
         # 给右侧的状态灯让位（v0.9.7：按胶囊宽算；v0.9.9：收拢态灯更靠左，
         # 让位边界跟着灯的实际左缘走，否则标题会写到灯上）。
         text_right = self._status_pill_rect().left() - 6.0
