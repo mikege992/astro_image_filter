@@ -1,0 +1,30 @@
+# ruff.toml —— 静态检查基线（只挑「真实问题」，不做风格洁癖）
+#
+# 设计原则：
+#   1. 只启用 pyflakes 的 F 类规则 —— 未定义名、重复定义、未用导入/变量。
+#      这些是**能在提交前抓住的真实错误**（而不是缩进/引号风格）。
+#   2. 不启用任何格式化规则，**绝不自动改代码**（避免破坏既有行为）。
+#   3. 通过 `python dev.py lint` 调用（隔离 venv 内的 ruff），不进运行时依赖。
+
+target-version = "py39"
+line-length = 120
+
+[lint]
+select = [
+    "F",   # pyflakes：真实错误
+]
+
+ignore = [
+    # 允许「宽 except 后接注释」的既有写法；不强制 specific exception
+    "E501",
+]
+
+[lint.per-file-ignores]
+# 包内 __init__ 常做「再导出」，允许未用导入
+"**/__init__.py" = ["F401"]
+# 画布模块各节点文件常有「为接口完整性」的未用形参
+"canvas_module/**" = ["F841"]
+
+[format]
+# 明确不参与格式化（本项目有自己的排版风格）
+quote-style = "preserve"
