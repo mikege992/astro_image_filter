@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.4**（堆栈引擎 `astro_stack.py` 至 v1.23.0；无限画布模块 `canvas_module/` 至 v0.9.21） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.4**（堆栈引擎 `astro_stack.py` 至 v1.23.0；无限画布模块 `canvas_module/` 至 v0.9.22） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -1942,6 +1942,42 @@ v3.0.58 已归档的两处历史遗留（3031 / 3035）外全绿。
 **两处历史遗留失败与本轮无关**（已用「还原改动后再跑」法逐一排除）：
 `_selftest_3031` 的「开关右缘 == 输入控件右缘」13/14、
 `_selftest_3035` 的「封面流内找到正圆」32/33 —— 还原本轮改动后跑，结果完全相同。
+
+### 画布模块 v0.9.22 — 2026-10-10 「阶段三十一：『保存文件名』框里显示 out_ + 素材名」
+
+（无限画布模块 `canvas_module/` 独立演进，版本号与主程序解耦；本次仍未接入主程序。）
+
+起因：用户口径 —— 「原素材文件名用什么文字代替一下，光显示一个 out_ 有点奇怪；
+要么就把原始素材的文件名加在下划线后面显示，**如果超出输入框长度了就用 `...` 代替**」。
+
+**一、框的默认值改为空，提示文字写进 `ParamSpec.placeholder`**
+
+- 值留空（空 = 运行时用默认 `out_`，行为不变）；`placeholder="out_{src}"`；
+- 有值时灰色提示本来就不显示 —— 这正是"光显示一个 out_"的由来，所以默认值必须空。
+
+**二、`{src}` = 上游素材名（`NodeItem.upstream_source_name()`）**
+
+- 沿输入口找上游节点 → 读它的参数值 → 挑第一个"像素材路径"的
+  （`_looks_like_source`：带路径分隔符、或以图像扩展名结尾）→ 取文件名主干；
+- **取不到就用「原素材名」四个字兜底**，提示永远不会半截；
+- 连线增删时自动重刷（`canvas_scene._refresh_ports_visibility` 里顺带调
+  `NodeItem._sync_param_hints`）。实测：连线前 `out_原素材名` → 连线后
+  `out_Light_0001`。
+
+**三、新增 `_HintEdit`：超长提示用 `…` 省略**
+
+- Qt 自带的占位提示在宽度不够时是**直接裁掉右边、不给省略号**，用户要 `...`，
+  所以这里记住原文、按可用宽度 `elidedText()` 一次；
+- ⚠️ 宽度**由调用方给**（`NODE_W - 2*PAD_X - LABEL_W - ROW_GAP`），不能靠控件
+  自身的 `width()`：proxy 里的控件在真正显示前**不派发 `resizeEvent`**
+  （实测 `resize()` 后 `placeholderText()` 纹丝不动，会算出假宽度）。
+
+**改动文件**：`canvas_module/widgets/param_widgets.py`、`canvas_module/graphics/node_item.py`、
+`canvas_module/ui/canvas_scene.py`、`canvas_module/nodes/io/save_image.py`、
+`canvas_module/main.py`（0.9.21 → **0.9.22**）。
+
+**回归**：`_check_canvas_io.py` **258/258**（第 7 节改为断言默认值空 + 提示文字；
+新增第 9b 节：素材路径识别 / 省略行为 / `set_hint` 开关）。
 
 ### 画布模块 v0.9.21 — 2026-10-10 「阶段三十：『保存文件名』框里只能改前缀」
 

@@ -135,11 +135,12 @@ class ParamSpec(object):
 
     __slots__ = ("name", "ptype", "default", "minimum", "maximum", "step",
                  "choices", "decimals", "suffix", "file_mode", "file_filter",
-                 "show_when")
+                 "show_when", "placeholder")
 
     def __init__(self, name, ptype="slider", default=0.0, minimum=0.0,
                  maximum=1.0, step=1.0, choices=(), decimals=2, suffix="",
-                 file_mode="both", file_filter="", show_when=None):
+                 file_mode="both", file_filter="", show_when=None,
+                 placeholder=""):
         """
         Args:
             name: 参数名（存盘用的键，也显示在左侧）。
@@ -162,6 +163,10 @@ class ParamSpec(object):
                 `show_when=("格式", ("JPG",))` = 只有「格式」选了 JPG 才显示。
                 隐藏的行**值照旧留着**（跟"开关关掉变灰不清值"一个口径），
                 节点自己按需要读哪一项——隐藏不等于清零。
+            placeholder: 仅 `ptype="text"` 用 —— 框里**没内容时**显示的灰色提示
+                （v0.9.22）。宽度不够会按 `...` 省略（见 `_HintEdit`）。
+                支持 `{src}` 占位符：由 `NodeItem._sync_param_hints()` 换成
+                "上游源素材名"（拿不到就用「原素材名」）。
         """
         self.name = name
         self.ptype = ptype
@@ -175,6 +180,7 @@ class ParamSpec(object):
         self.file_mode = str(file_mode or "both").lower()
         self.file_filter = str(file_filter or "")
         self.show_when = show_when
+        self.placeholder = str(placeholder or "")
 
     def clamp(self, value):
         """把一个值夹进合法范围并按类型归一（存盘 / 执行前统一走这里）。"""
@@ -312,13 +318,65 @@ def _make_check(spec, on_change):
                  "widget": box}
 
 
+class _HintEdit(QLineEdit):
+    """框里没内容时显示灰色提示的输入框（v0.9.22）。
+
+    为什么要子类化：`QLineEdit.setPlaceholderText()` 在宽度不够时是**直接裁掉
+    右边**、不给省略号；用户明确要求"超出输入框长度时用 `...` 代替"。所以这里
+    记住原始提示文字，每次尺寸变化都按当前可用宽度重新 `elidedText()` 一次。
+    """
+
+    HINT_PAD = 12          # 没给可用宽度时，按自身宽度减这个数估算
+
+    def __init__(self, hint="", parent=None):
+        super().__init__(parent)
+        self._hint = str(hint or "")
+        self._avail = 0.0      # 外部给的可用宽度（0 = 按自身宽度估）
+        self._apply_hint()
+
+    def setHint(self, hint, avail=None):
+        """更新提示文字（`avail` = 可用宽度，给了就按它省略）。
+
+        ⚠️ 为什么需要外部给宽度：`QGraphicsProxyWidget` 里的控件在**真正显示
+        之前**不派发 `resizeEvent`（实测：`resize()` 后 `placeholderText()`
+        纹丝不动），只靠自身宽度会算出"框很宽、不用省略"的假结论。
+        """
+        hint = str(hint or "")
+        if avail is not None:
+            self._avail = float(avail)
+        if hint == self._hint and avail is None:
+            return
+        self._hint = hint
+        self._apply_hint()
+
+    def hint(self):
+        return self._hint
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self._apply_hint()
+
+    def _apply_hint(self):
+        if not self._hint:
+            super().setPlaceholderText("")
+            return
+        w = self._avail or (self.width() - self.HINT_PAD)
+        if w <= 0:
+            # 宽度还不知道（控件刚建好）→ 先原样放上，等有宽度了再省略
+            super().setPlaceholderText(self._hint)
+            return
+        super().setPlaceholderText(
+            self.fontMetrics().elidedText(self._hint, Qt.ElideRight, w))
+
+
 def _make_text(spec, on_change):
-    box = QLineEdit()
+    box = _HintEdit(spec.placeholder)
     box.setObjectName("paramEdit")
     box.setText(str(spec.default))
     box.textChanged.connect(lambda t: on_change(spec.name, t))
     return box, {"get": lambda: box.text(),
                  "set": lambda v: box.setText(str(spec.clamp(v))),
+                 "hint": box.setHint,
                  "widget": box}
 
 
@@ -1115,6 +1173,28 @@ class ParamPanel(QWidget):
     def row_visible(self, name):
         """某个参数行现在显示着没（外部/自检查状态用）。"""
         return name not in self._hidden
+
+    def set_hint(self, name, text, avail=None):
+        """更新某个参数的灰色提示（v0.9.22）。
+
+        `avail` = 控件可用宽度（px），给了就按它把过长的提示省略成 `…`。
+        只有带提示的输入框（`_HintEdit`）认这个；别的控件返回 False，
+        **不算错误** —— 调用方（`NodeItem._sync_param_hints`）只是挨个试。
+        """
+        h = self._handles.get(name)
+        if h is not None and "hint" in h:
+            h["hint"](text, avail)
+            return True
+        return False
+
+    def hint_of(self, name):
+        """取某个参数当前的提示文字（自检 / 调试用）。空串 = 没有提示。"""
+        h = self._handles.get(name)
+        if h is not None and "widget" in h:
+            fn = getattr(h["widget"], "hint", None)
+            if callable(fn):
+                return fn()
+        return ""
 
     def set_values(self, values):
         """批量回填（不会触发 value_changed）。"""

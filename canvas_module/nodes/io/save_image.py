@@ -141,10 +141,13 @@ class SaveImageNode(BaseNode):
         ParamSpec("品质", "slider", default=90, minimum=1, maximum=100,
                   decimals=0, show_when=("格式", ("JPG",))),
         # 「保存文件名」= **输出文件名前缀**（v0.9.21 用户口径：框里只能改前缀、
-        # 下划线后面的源素材名不要改）。默认 `out_`，末尾没 `_` 会自动补。
-        # 运行时输出 = 前缀 + 源素材名主干 → `SS_` + `Light_0001.fit`
-        # = `SS_Light_0001.fit`。清空 = 回到 `out_`（见 `prefix_of()`）。
-        ParamSpec("保存文件名", "text", default=OUT_PREFIX),
+        # 下划线后面的源素材名不要改）。
+        # 默认值**留空**（空 = 用默认 `out_`，见 `prefix_of()`），因为框里要显示
+        # 灰色提示 `out_<素材名>` —— 有值时提示是不显示的（v0.9.22 用户口径：
+        # "光显示一个 out_ 有点奇怪，把素材名接在后面显示，超长就用 ... 代替"）。
+        # `{src}` 由 `NodeItem._sync_param_hints()` 换成上游素材名（拿不到就用
+        # 「原素材名」四个字），超长由 `_HintEdit` 自动按 `...` 省略。
+        ParamSpec("保存文件名", "text", default="", placeholder="out_{src}"),
     ]
 
     description = ("把上游图像写成图片文件（FITS / TIFF / JPG / PNG）；"

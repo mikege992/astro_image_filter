@@ -366,6 +366,26 @@
           改为**只能改前缀** —— 用户明确要求。因为前缀恒非空、恒以 `_` 结尾，
           输出名一定长于源名主干 → **仍不可能覆盖原始素材**。
 
+阶段三十一：「保存文件名」框里显示灰色提示 `out_` + 素材名（v0.9.22）——
+          用户口径：「原素材文件名用什么文字代替一下，光显示一个 out_ 有点奇怪；
+          要么就把原始素材的文件名加在下划线后面显示，如果超出输入框长度了就用
+          `...` 代替」。
+          ① 框的**默认值改为空**（有值时灰色提示是不显示的，这正是"光显示一个
+             out_"的由来）；提示写在 `ParamSpec.placeholder = "out_{src}"`，
+             `{src}` = 上游素材名。
+          ② `NodeItem.upstream_source_name()`：沿输入口找上游节点 → 读它的参数 →
+             挑第一个"像素材路径"的值（`_looks_like_source`）→ 取文件名主干。
+             **取不到就用「原素材名」四个字兜底**，提示永远不会是半截。
+             连线增删时自动重刷（`canvas_scene._refresh_ports_visibility` 里顺带
+             调 `NodeItem._sync_param_hints`）。
+          ③ 新增 `_HintEdit`（`QLineEdit` 子类）：Qt 自带的占位提示在宽度不够时是
+             **直接裁掉右边、不给省略号**，用户要 `...`，所以这里记住原文、按可用
+             宽度 `elidedText()`。
+             ⚠️ 宽度**由调用方给**（`NODE_W - 2*PAD_X - LABEL_W - ROW_GAP`）——
+             不能靠控件自身的 `width()`：proxy 里的控件在真正显示前**不派发
+             `resizeEvent`**（实测 `resize()` 后 `placeholderText()` 纹丝不动，
+             会算出"框很宽、不用省略"的假结论）。
+
 仍**不做**：通道 / 拉伸 / 增强 / GraXpert（分类树里占位）；
 星点去除 / 星点回贴（占位）；
 RBF 背景 / SetiAstro DBE / MGC（占位不可拖，待外部依赖确定）。
@@ -399,7 +419,7 @@ from canvas_module.ui.run_bar import RunBar                              # noqa:
 from canvas_module.ui.toolbox_panel import ToolboxPanel                  # noqa: E402
 
 # 模块版本（与主程序版本号解耦：本模块独立演进，接入主程序时再统一）
-__version__ = "0.9.21"
+__version__ = "0.9.22"
 
 # 页面底色（与画布 `canvas_scene.BG_COLOR` 同值）。
 # ⚠️ **必须有**：三个子控件各自铺自己的矩形，但布局缝（spacing / 状态栏上方）

@@ -41,12 +41,34 @@ ProxyWidget 会让「实时拖拽 + 缩放」变得极慢（每个 QWidget 都�
 """
 
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
+import os
+
 from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetricsF, QPainterPath,
                            QPen)
 from PySide6.QtWidgets import QGraphicsItem
 
 from .port_item import (PORT_EDGE_GAP, PORT_RADIUS, PORT_RING, SIDE_INPUT,
                         SIDE_OUTPUT, PortItem, color_for)
+
+# --------------------------------------------------------------------------- #
+# 上游"源素材名"的识别（v0.9.22）
+# --------------------------------------------------------------------------- #
+# 用途只有一个：给参数的灰色提示（`ParamSpec.placeholder` 里的 `{src}`）填上
+# 上游素材的名字。**纯界面提示**——判错、判不出都不影响任何功能。
+# 判据：值里出现路径分隔符，或以图像扩展名结尾 → 当成一个素材路径。
+_SOURCE_EXTS = (".fit", ".fits", ".fts", ".tif", ".tiff",
+                ".png", ".jpg", ".jpeg", ".bmp")
+
+
+def _looks_like_source(value):
+    """从参数值里挑出"像素材路径"的第一行（没有就返回空串）。"""
+    lines = [ln.strip() for ln in str(value or "").splitlines() if ln.strip()]
+    if not lines:
+        return ""
+    first = lines[0]
+    if first.lower().endswith(_SOURCE_EXTS) or "/" in first or "\\" in first:
+        return first
+    return ""
 
 # --------------------------------------------------------------------------- #
 # 外观常量（本应用只有深色主题，写死色值，不做 isDarkTheme 分支）
@@ -515,6 +537,8 @@ class NodeItem(QGraphicsItem, QObject):
         proxy.setWidget(panel)
         proxy.setZValue(1.5)        # 在节点底之上、端口之下
         self._proxy = proxy
+        # 面板刚建好 → 把上游素材名填进灰色提示（v0.9.22）
+        self._sync_param_hints()
 
     def _create_preview(self):
         """造缩略图控件并挂上代理。"""
@@ -615,6 +639,57 @@ class NodeItem(QGraphicsItem, QObject):
             else:
                 linked = bool(sc is not None and sc.connections_of(p))
                 p.setVisible(linked)
+
+    def upstream_source_name(self):
+        """顺着"输入口连着的上游节点"找出**源素材名主干**（v0.9.22）。
+
+        用途：给「保存文件名」这种参数的灰色提示填上真实素材名
+        （用户口径：框里光一个 `out_` 太奇怪，要把素材名接在后面显示）。
+        做法：沿每个输入口找上游节点 → 读它的参数值 → 挑第一个"像素材路径"的
+        （见 `_looks_like_source`）→ 取文件名主干。找不到返回空串。
+
+        ⚠️ **只是界面提示**：场景没挂、上游不是加载类节点、链路更深（加载→对齐
+        →保存）时都可能取不到 —— 那也没关系，调用方会退化成「原素材名」四个字。
+        这里**绝不抛异常**（`getattr` + 判空，缺了就返回空串）。
+        """
+        sc = self.scene()
+        fn = getattr(sc, "connections_of", None)
+        if not callable(fn):
+            return ""
+        for port in self.inputs:
+            for conn in fn(port) or ():
+                src_item = conn.src_port.parentItem()
+                if src_item is None or src_item is self:
+                    continue
+                params = getattr(src_item, "params", None)
+                if not callable(params):
+                    continue
+                for value in (params() or {}).values():
+                    hit = _looks_like_source(value)
+                    if hit:
+                        return os.path.splitext(os.path.basename(hit))[0]
+        return ""
+
+    def _sync_param_hints(self):
+        """把上游素材名填进参数提示（`{src}` 占位，v0.9.22）。
+
+        面板不在（折叠态 / 还没建）时什么都不做 —— 下次建面板会再调一次。
+        取不到上游源名 → 用「原素材名」四个字兜底，保证提示**永远不是半截**
+        （`out_` 光秃秃看着奇怪，正是用户提出的问题）。
+        """
+        panel = self._param_panel
+        if panel is None:
+            return
+        from ..widgets.param_widgets import LABEL_W, ROW_GAP
+        # 输入框的实际可用宽度：节点内宽 - 标签列 - 行间距。
+        # 为什么不靠控件自己的 `width()`：proxy 里的控件**显示前不派发
+        # `resizeEvent`**（实测），那时算出来的是假宽度 → 该省略的没省略。
+        avail = NODE_W - PAD_X * 2 - LABEL_W - ROW_GAP
+        src = self.upstream_source_name() or "原素材名"
+        for spec in self._param_specs:
+            ph = getattr(spec, "placeholder", "") or ""
+            if "{src}" in ph:
+                panel.set_hint(spec.name, ph.replace("{src}", src), avail)
 
     def toggle_collapsed(self):
         self.set_collapsed(not self._collapsed)

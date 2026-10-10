@@ -212,6 +212,10 @@ class CanvasScene(QGraphicsScene):
             fn = getattr(nd, "refresh_port_visibility", None)
             if callable(fn):
                 fn()
+            # 连线一变，"上游素材名"也跟着变 → 参数的灰色提示要重刷（v0.9.22）
+            fn2 = getattr(nd, "_sync_param_hints", None)
+            if callable(fn2):
+                fn2()
 
     def remove_node(self, node):
         """删掉一个节点，并连带删掉挂在它所有端口上的连线。
