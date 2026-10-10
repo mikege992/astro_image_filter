@@ -73,43 +73,155 @@ git reset --hard backup-before-refactor-20261011-012932   # 回到重构前那�
 
 - **改了什么**：`.gitignore` 增补 `_old_version/`、`old_version/`、`config/`、`_archive_refactor/`；提交基线。
 - **为什么**：先把当前完整状态固化，后续每步都可回退。
-- **验证**：`git log --oneline -2`、`git tag`、`git branch` 均存在；物理归档 1.1 MB 已生成。
-- **提交**：`6337359`（master），分支 `refactor/architecture-optimization`。
+- **验证**：
+  ```
+  git log --oneline -2   → 6337359 chore: 重构前基线快照
+  git tag                → backup-before-refactor-20261011-012932
+  git branch             → refactor/architecture-optimization
+  ls _archive_refactor/  → source-before-refactor-20261011-012940.tar.gz  1,175,410 字节
+  ```
+- **提交**：`6337359`（master 上的基线）。
 
 ### O6 归档目录 `.gitignore` 收口 ✅
 
-- **改了什么**：见 O1。
-- **验证**：`git status --short` 不再出现 `_old_version/`、`config/`。
+- **改了什么**：`_old_version/`(668 MB)、`old_version/`(空)、`config/`(无代码引用)、
+  `_archive_refactor/`、`.devcache/`、`_st3035_src/` 全部加入 `.gitignore`。
+- **为什么**：`_old_version/` 是手工归档目录，误提交会把仓库撑爆。
+- **验证**：`git status --short` 不再出现这些目录；`git add -A` 后 `git diff --cached --name-only | grep _old_version` 为空。
 
 ### O2 统一验证入口 `dev.py` ✅
 
-- **改了什么**：新增根目录 `dev.py`（单文件入口，Agent 只需记一个命令）。
-  - `python dev.py verify` —— **默认跑快速集**（几十秒级）。
-  - `python dev.py verify --all` —— 全量。
-  - `python dev.py verify --only <关键字>` —— 只跑名字含关键字的用例。
-  - `python dev.py verify --list` —— 列清单与分级。
-  - `python dev.py compile` —— 生产源码一次 `py_compile`。
-  - `python dev.py smoke` —— 离屏启动主程序 + 画布模块冒烟。
-  - 每个用例：**真机解释器 + 离屏 + 隔离配置目录 + 硬超时 + 超时杀进程树**；默认并行 4。
-- **为什么**：直接解决「改一行跑半小时」。定向只跑相关用例；硬超时防止后台假死；并行缩短总时长。
-- **验证**：（见 §5 汇总）
+- **改了什么**：新增根目录 `dev.py`（509 行，单文件入口，Agent 只需记一个命令）。
+  子命令：`verify` / `compile` / `smoke` / `lint` / `setup` / `check`。
+  - `verify` 默认跑**快速集**；`--all` 全量；`--only/--exclude <关键字>` 定向；`--list` 列清单。
+  - 每个用例：**真机解释器 + 离屏 + 独立隔离配置目录 + 硬超时 + 超时杀进程树**；默认并行 4。
+  - 实测耗时缓存到 `.devcache/timings.json`，`--list` 按耗时排序。
+- **为什么**：直接解决「改一行跑半小时」。定向只跑相关用例；硬超时防止后台假死
+  （历史问题：`sys.exit()` 脚本在离屏挂死，批量跑堆了几十个 `pythonw.exe`）。
+- **验证命令与实际结果**：
+  ```
+  python dev.py verify           → 6 个用例，通过 6，用时 25.6s
+  python dev.py verify --all     → 27 个用例，通过 27，用时 56.6s
+  python dev.py compile          → py_compile OK —— 59 个文件
+  python dev.py smoke            → [1/2] 主程序自检 OK   [2/2] CanvasPage OK
+  ```
+- **提交**：`4bada78`。
 
 ### O3 归档一次性脚本与死代码 ✅
 
-- **改了什么**：把一次性探针/截图/过期校验脚本、Tk 旧版文件、停用文档移入 `_archive/`（分区归档，可回溯）。
-- **为什么**：目录噪音是 Agent 误判的主要来源。
-- **验证**：归档后 `dev.py verify` 仍全绿；主程序/画布启动冒烟通过。
-
-### O4 文档刷新 ✅
-
-- **改了什么**：`AGENTS.md` 对齐当前版本与目录；新增 `PROJECT_MAP.md`（一页纸项目地图，Agent 首读）。
-- **为什么**：文档过期比没有文档更危险。
+- **改了什么**：新建 `_archive/refactor-20261011/`，分三个子目录归档 **68 个文件（508 KB）**：
+  - `dev_scripts/`：`_dev/` 下的一次性脚本 —— `_probe_*`(30) `_shot_*`(16)
+    `_verify_*`(22) `_scan_*`(2) `_bench_*`(1) `_run_all_selftests.py` `*.out`(2)。
+  - `selftests_obsolete/`：**6 个过期护栏**
+    - `3014`（断言的分组计数已被 v3.1.2 三级分组重写推翻，且被 3015 完全覆盖）
+    - `3035`（渲染探针找「红圆」，强调色早已更换 → 恒失败；历史已知失败项）
+    - `3036`（断言 v3.0.92 已**明确废弃**的「铺满优先」行为）
+    - `3026` / `3031` / `3052`（依赖**模态对话框**交互，离屏无人点击必挂死）
+  - `docs/`：`HANDOFF_LIVE.md`、`HANDOFF_PROMPT.md`（并行协作流程 2026-10-03 已停用）、
+    `_release_check_v3033.md`（一次性发布检查记录）。
+- **为什么**：目录噪音是 Agent 误判的主要来源；挂死用例是「跑半小时」的直接元凶。
+- **验证命令与实际结果**（归档前 → 归档后）：
+  ```
+  python dev.py verify --all -j4 --timeout 150
+    归档前：51 个用例，通过 39，异常 12（含 3 个 150s 超时），用时 189.4s
+    归档后：27 个用例，通过 27，异常  0，              用时  56.6s
+  ```
+- **提交**：`4bada78`；随后 `dba168c` 清理护栏运行产物 `_st3035_src/`。
+- **回退**：归档件仍在磁盘（`_archive/refactor-20261011/`）+ git 历史 + tar 备份。
+  手工重跑设 `PYTHONPATH=<ROOT>` 即可。
 
 ### O5 静态检查基线 ✅
 
-- **改了什么**：隔离 venv 装 `ruff`，新增 `ruff.toml`（仅 `F` 类：未定义名 / 未用导入等真实问题），`dev.py lint` 调用。
-- **为什么**：`F821 undefined name` 能在提交前抓住拼写错误。仅取真实问题规则，避免噪音。
+- **改了什么**：`ruff.toml`（**只启用 pyflakes F 类**：未定义名 / 未用导入 / 未用变量；
+  **不启用任何格式化规则，绝不自动改风格**）+ `dev.py setup`（隔离 venv 装 ruff，
+  不污染全局环境）+ `dev.py lint`。
+- **为什么**：`F821 undefined name` 能在提交前抓住真实错误。只取真实问题规则，避免噪音。
+- **扫出的真实缺陷（本次已修）**：
+  1. ⭐ **`canvas_module/engine/workflow_engine.py` — `key` 不在作用域**
+     `_commands_for(self, ctx)` 里却 `raise NodeFailed(key, …)`。该分支只在
+     「节点生成命令时抛非 `TypeError` 异常」时走到，届时会先炸
+     `NameError: name 'key' …`，**把真正的失败原因盖掉**。
+     修法：签名改 `(self, key, ctx)`，调用点 `_run_node()` 同步传 `key`（2 行）。
+     → canvas 版本 0.9.24 → **0.9.25**（+ `CHANGELOG.md` 条目）。
+  2. ⭐ **`pipeline_runner.py::pan_core_dir()` — `return` 之后 9 行死代码**，
+     里面引用了未定义的 `groups` / `sess`（一旦真被执行就是 `NameError`）→ 删除。
+  3. `project_lib_qt.py` / `project_model.py` 各 1 处死赋值（未用局部变量）→ 删除。
+  4. **85 处未用导入** → `ruff --fix` 批量清理。
+     `canvas_module/nodes/crop/auto_crop.py` 的 `import numpy as np` 是**可用性探测**
+     （有意不使用）→ 保留 + `# noqa: F401` 注明。
+- **冻结引擎的处理**：`astro_image_filter.py` / `astro_stack.py` 里还有 7 处同类问题，
+  但它们是**项目铁律 R3 的冻结文件**——**不改它们，改为不纳入检查**
+  （`ruff.toml` 的 `exclude` + `dev.py` 的 `FROZEN_ENGINES`）。
+  本次已用 `git diff --stat` 确认这两个文件**零改动**。
+- **验证命令与实际结果**：
+  ```
+  python dev.py lint      → All checks passed!（此前 94~101 项）
+  python dev.py verify --all → 27/27 通过
+  python dev.py smoke     → 全 OK
+  ```
+- **提交**：`5e1f35a`。
+
+### O4 文档刷新 ✅
+
+- **改了什么**：
+  - 新增 `PROJECT_MAP.md` —— **一页纸项目地图**（Agent 首读）：两套代码在哪、
+    `dev.py` 怎么用、改完交付清单、铁律 R1~R10、常见坑、文档索引。
+  - `AGENTS.md`：顶部加「**入口已迁移到 `PROJECT_MAP.md`**」横幅；
+    修正过期版本（v3.0.57 → **v3.1.4**，引擎 v1.19.2 → v1.23.0）；
+    §3.2 校验命令改以 `dev.py` 为首选；§8 文档地图补两行。
+  - `FILE_LAYOUT.md`：分区表纳入 `dev.py` / `.devcache/` / `_archive/refactor-*`；
+    硬规则由 3 条扩为 4 条；写明 `_selftest_*` 的**归档判据**、
+    Tk 旧版为何**评估后仍保留**。
+- **为什么**：**过期文档比没有文档更危险**（Agent 会照着 v3.0.57 的信息行动）。
+- **验证**：Markdown 渲染无异常；文中引用的路径/命令逐条实测过。
+- **提交**：`18bcc8a`。
 
 ---
 
-## 5. 汇总（见文末「最终汇报」段）
+## 5. 最终汇报
+
+### 5.1 备份与回退点
+
+| 项 | 值 |
+|---|---|
+| 重构前基线提交 | `6337359` |
+| 备份标签 | `backup-before-refactor-20261011-012932` |
+| 备份分支 | `refactor/architecture-optimization`（全部整改在这里） |
+| 物理源码归档 | `_archive_refactor/source-before-refactor-20261011-012940.tar.gz` |
+| 归档目录 | `_archive/refactor-20261011/`（68 个文件，508 KB） |
+
+**回退**：`git checkout master` / `git reset --hard backup-before-refactor-20261011-012932` /
+解压物理归档，三选一。
+
+### 5.2 提交列表（本分支）
+
+```
+18bcc8a  refactor(O4): 刷新文档入口，新增 PROJECT_MAP.md（Agent 首读）
+5e1f35a  refactor(O5): 引入静态检查基线并修 2 处真实缺陷
+dba168c  chore: 移除误提交的护栏运行产物 _st3035_src/ 并加入 .gitignore
+4bada78  refactor(O3): 归档一次性脚本与过期护栏，收敛验证集 51→27
+6337359  chore: 重构前基线快照
+```
+
+### 5.3 量化效果
+
+| 指标 | 整改前 | 整改后 |
+|---|---|---|
+| 全量验证用时 | 189.4 s | **56.6 s** |
+| 全量验证异常数 | 12（含 3 个挂死超时） | **0** |
+| 常规改动的验证 | 人工挑脚本 / 全量跑半小时 | **`python dev.py verify` ≈ 26 s** |
+| 挂死风险 | `pythonw.exe` 堆积、后台任务假死 | **硬超时 + 杀进程树，零残留** |
+| 静态检查 | 无 | **`dev.py lint` 全绿**（并因此修掉 2 处真缺陷） |
+| 一次性脚本 | 与在用脚本混在 `_dev/` | 归档到 `_archive/refactor-20261011/` |
+| Agent 首读文档 | `AGENTS.md`（版本停留在 v3.0.57） | `PROJECT_MAP.md`（当前状态，一页纸） |
+
+### 5.4 遗留风险与后续建议
+
+| 项 | 说明 |
+|---|---|
+| **A9 无包结构** | `project_lib_qt.py`(5774 行) / `astro_filter_gui_qt.py`(4437 行) / `project_model.py`(3672 行) 仍是单文件巨模块。**本次明确不做**：拆分要动运行链路，与「最小改动 / 可回退 / 不动功能」冲突。**建议**：将来按「数据层 → 视图层」逐步抽子模块，每次只抽一个内聚类，抽完立刻跑 `dev.py verify`。 |
+| 3 个挂死护栏的能力缺口 | `3026` / `3031` / `3052` 归档后，它们守的那部分行为（详情页离开确认、删除后焦点、封面缓存失效）**暂时没有等价回归**。**建议**：将来把对话框改成可注入的桩（`QTimer.singleShot` 自动点击）后重写为离屏可跑的用例。 |
+| Tk 旧版未归档 | `astro_filter_gui.py` / `stack_page.py` 仍是 macOS 启动脚本的唯一落点，未动。 |
+| 冻结引擎的历史问题 | `astro_image_filter.py` / `astro_stack.py` 内有 7 处未定义名/未用变量，属「已知但按 R3 不动」。 |
+| `CHANGELOG.md` 体积 | 358 KB / 单文件。本次未拆（拆分会让历史检索变麻烦），若要拆建议按「主程序 / 画布」分两文件。 |
+
