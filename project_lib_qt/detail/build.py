@@ -69,6 +69,16 @@ class _BuildMixin:
         self.head_name.setStyleSheet("color:#e6e6e6;background:transparent;")
         hl.addWidget(self.head_name)
 
+        # v3.1.10：项目名可改 —— 名字右边一个小铅笔按钮（用户：「新建项目之后，
+        # 项目名好像没有入口修改」；v3.0.30 改版把名称输入框撤了之后就没入口了）。
+        # 尺寸与封面按钮同一规格；改名动作在 _rename_project（loadsave.py）。
+        self.b_rename = TTBtn(_icon("EDIT"), parent=self)
+        self.b_rename.setObjectName("btnRenameProject")   # 供自检定位
+        self.b_rename.setToolTip("修改项目名称")
+        self.b_rename.setFixedSize(FORM_ICON_W, FORM_CTRL_H)
+        self.b_rename.clicked.connect(self._rename_project)
+        hl.addWidget(self.b_rename)
+
         # 拍摄设备名（次级色）：新建卡片里填的 gear.telescope，本页只显示不编辑
         self.head_gear = QLabel("", self)
         self.head_gear.setStyleSheet("color:#9a9a9a;background:transparent;")

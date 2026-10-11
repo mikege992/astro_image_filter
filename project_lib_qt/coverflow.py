@@ -33,6 +33,7 @@ class CoverFlowView(QWidget):
 
     itemActivated = Signal(int)      # 双击 / 点中间项 → 打开详情
     currentChanged = Signal(int)     # 当前项变化
+    contextRequested = Signal(int)   # v3.1.10：右键某张卡 → 索引（<0 表示空白处）
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -802,6 +803,19 @@ class CoverFlowView(QWidget):
         if i >= 0:
             self.set_current_index(i, animate=False)
             self.itemActivated.emit(i)
+
+    def contextMenuEvent(self, ev):
+        """右键某张封面 → `contextRequested(索引)`（v3.1.10）。
+
+        本控件是自绘 QWidget，没有 Qt 现成的右键菜单通道；菜单内容由项目库页
+        决定（只有它知道索引对应哪个项目），这里只负责「命中哪张卡」并把它切到
+        中间 + 选中；空白处右键不发信号。
+        """
+        i = self._hit_test(ev.pos())
+        if i < 0:
+            return
+        self.set_current_index(i, animate=False)
+        self.contextRequested.emit(i)
 
     def leaveEvent(self, ev):
         self._hover = -1

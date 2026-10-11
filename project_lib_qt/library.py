@@ -8,11 +8,11 @@ import time
 import traceback
 
 from PySide6.QtCore import QSize, Qt
-from PySide6.QtGui import QColor, QIcon, QPixmap
+from PySide6.QtGui import QColor, QCursor, QIcon, QPixmap
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QListWidget, QListWidgetItem,
                                QStackedWidget, QVBoxLayout, QWidget)
-from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, ComboBox, FluentIcon,
-                            InfoBar, InfoBarPosition)
+from qfluentwidgets import (Action, BodyLabel, CaptionLabel, CardWidget, ComboBox,
+                            FluentIcon, InfoBar, InfoBarPosition, RoundMenu)
 from qt_ui_kit import Edit, Lbl, PBtn, install_fluent_scrollbars, make_message_box
 
 import catalog as cat
@@ -25,7 +25,7 @@ from .coverflow import CoverFlowView
 from .detail import ProjectDetailView
 from .newproject import NewProjectDialog
 from .style import COVER_H, COVER_W
-from .widgets import TileItemDelegate
+from .widgets import TileItemDelegate, ask_name
 
 class ProjectLibraryPage(QWidget):
     """① 项目库页。外部通过 app 访问主窗口（筛选页 / 堆栈页）。"""
@@ -112,6 +112,8 @@ class ProjectLibraryPage(QWidget):
         self.flow = CoverFlowView(self)
         self.flow.currentChanged.connect(self._on_current_changed)
         self.flow.itemActivated.connect(self.open_detail)
+        # v3.1.10：封面流里右键某张卡 → 项目菜单（重命名 / 复制 / 删除）
+        self.flow.contextRequested.connect(self._flow_menu)
         self.view_stack.addWidget(self.flow)
         # 平铺视图：网格缩略图
         self.tiles = QListWidget(self)
@@ -122,6 +124,9 @@ class ProjectLibraryPage(QWidget):
         self.tiles.setMovement(QListWidget.Static)
         self.tiles.setIconSize(QSize(M.TILE_COVER_W, M.TILE_COVER_H))
         self.tiles.itemActivated.connect(self._on_tile_activated)
+        # v3.1.10：平铺视图右键 → 同一个项目菜单（封面流那侧走 contextRequested）
+        self.tiles.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tiles.customContextMenuRequested.connect(self._tiles_menu)
         # v3.0.52：平铺选中 → 同步给封面流。旧版只有双击（itemActivated）才带索引，
         # 单击选中根本没同步，于是「删除」删的是封面流当前项，不是点中的那个。
         self.tiles.currentItemChanged.connect(self._on_tile_current_changed)
@@ -533,6 +538,64 @@ class ProjectLibraryPage(QWidget):
                 break
         self.flow.set_current_index(k, animate=False)
         self.open_detail(k, auto_scan=True)
+
+    # ---------------- 右键菜单与重命名（v3.1.10） ---------------- #
+    def _tiles_menu(self, pos):
+        """平铺视图右键 → 项目菜单（先定位到被右击的那一格）。"""
+        it = self.tiles.itemAt(pos)
+        if it is None:
+            return
+        idx = it.data(Qt.UserRole)
+        if isinstance(idx, int):
+            self.tiles.setCurrentRow(idx)   # 让 _selected_project() 指向它
+            self._project_menu(self.tiles.viewport().mapToGlobal(pos))
+
+    def _flow_menu(self, index):
+        """封面流右键 → 项目菜单（控件已把该卡切到中间并选中）。"""
+        if index >= 0:
+            self._project_menu(QCursor.pos())
+
+    def _project_menu(self, gpos):
+        """项目操作菜单（v3.1.10）。
+
+        菜单项操作的都是「当前选中的项目」（`_selected_project()`），两个视图
+        的选中由 `_on_tile_current_changed` / coverflow 信号保持同步，所以从
+        哪个视图右键都作用在同一张卡上。
+        """
+        p = self._selected_project()
+        if p is None:
+            return
+        menu = RoundMenu(parent=self)
+        menu.addAction(Action("重命名", triggered=self.rename_project))
+        menu.addAction(Action("复制项目", triggered=self.duplicate_project))
+        menu.addAction(Action("删除项目", triggered=self.delete_project))
+        try:
+            menu.exec(gpos)
+        except Exception:
+            traceback.print_exc()
+
+    def rename_project(self):
+        """重命名当前选中的项目（v3.1.10）。
+
+        用户诉求（2026-10-11）：「新建项目之后，项目名称好像没有入口修改」——
+        v3.0.30 改版把项目名输入框撤了，此后全程序没有改名入口。本方法是
+        项目库侧的入口（详情页页头另有一个铅笔按钮，两处弹同一个框）。
+
+        **只改库内记录，不动磁盘上的任何文件夹**；名字会用于封面缩略图文件名、
+        一键执行的日志与报告抬头等，故改完立刻落库并刷新（与复制 / 删除同一风格）。
+        """
+        p = self._selected_project()
+        if p is None:
+            return
+        cur = (p.get("name") or "").strip()
+        new = ask_name(self, cur, title="修改项目名称")
+        if not new or new == cur:
+            return
+        p["name"] = new
+        p["modified"] = time.strftime("%Y-%m-%d %H:%M")
+        self._save()
+        # 按 id 定位焦点：默认按 modified 降序，改完名字的项目会排到最前
+        self.refresh(keep_index=True, focus_pid=p.get("id"))
 
     def duplicate_project(self):
         src = self._selected_project()

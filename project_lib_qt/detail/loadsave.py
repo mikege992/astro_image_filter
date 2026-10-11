@@ -16,6 +16,8 @@ from qfluentwidgets import PushButton
 
 import project_model as pm
 
+from ..widgets import ask_name
+
 
 class _LoadSaveMixin:
     """载入 / 收集 / 保存 / 脏标记 / 离开确认 / 封面提示。"""
@@ -91,8 +93,10 @@ class _LoadSaveMixin:
         if not self.is_dirty():
             return True
         name = "未命名项目"
+        # v3.1.10：改读项目数据本身 —— v3.0.30 撤掉名称输入框后，`self._w["name"]`
+        # 已不存在，这里一直静默取不到、对话框里的名字永远是「未命名项目」。
         try:
-            name = self._w["name"].text().strip() or name
+            name = (self.proj or {}).get("name") or name
         except Exception:
             pass
         box = self._msgbox("未保存的修改", "「%s」的配置有改动，是否保存？" % name,
@@ -126,6 +130,29 @@ class _LoadSaveMixin:
             self.save()
             return True
         return choice["v"] == "discard"
+
+    def _rename_project(self):
+        """改项目名（v3.1.10）：页头项目名旁边那个铅笔按钮的落点。
+
+        用户诉求（2026-10-11）：「新建项目之后，项目名称好像没有入口修改」——
+        v3.0.30 改版把项目名输入框撤了，此后全程序没有改名入口。项目库侧另有
+        一个右键「重命名」，两处弹的是同一个输入框（`widgets.ask_name`）。
+
+        改完立刻走 `save()`（与点「保存」同一条路），名字即时落到项目库、页头
+        标题同步刷新；**不动磁盘上的任何文件夹**。
+        """
+        if self.proj is None:
+            return
+        cur = (self.proj.get("name") or "").strip()
+        new = ask_name(self, cur, title="修改项目名称")
+        if not new or new == cur:
+            return
+        self.proj["name"] = new
+        try:
+            self.head_name.setText(new)
+        except Exception:
+            traceback.print_exc()
+        self.save()
 
     def _refresh_cover_hint(self):
         """刷新封面按钮的提示（自定义封面 / 自动封面 / 星空占位）。

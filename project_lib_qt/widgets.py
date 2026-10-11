@@ -9,10 +9,11 @@
 from PySide6.QtCore import QPointF, QRectF, QSize, QThread, Qt, Signal
 from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QIcon, QPainter, QPainterPath,
                            QPen, QPixmap)
-from PySide6.QtWidgets import (QFrame, QGridLayout, QHBoxLayout, QSizePolicy, QStyle,
-                               QStyleOptionViewItem, QStyledItemDelegate, QVBoxLayout,
-                               QWidget)
-from qfluentwidgets import BodyLabel, CaptionLabel, FluentIcon, SwitchButton
+from PySide6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout,
+                               QSizePolicy, QStyle, QStyleOptionViewItem,
+                               QStyledItemDelegate, QVBoxLayout, QWidget)
+from qfluentwidgets import (BodyLabel, CaptionLabel, FluentIcon, LineEdit,
+                            MessageBoxBase, SubtitleLabel, SwitchButton)
 from qt_ui_kit import Lbl, accent_text_color
 
 import project_model as pm
@@ -208,6 +209,75 @@ class TileItemDelegate(QStyledItemDelegate):
 def _icon(name):
     """取 FluentIcon 成员，取不到返回 None（不同版本图标名可能不同，不硬崩）。"""
     return getattr(FluentIcon, name, None)
+
+
+class _NameInputDialog(MessageBoxBase):
+    """「改项目名」用的单行输入弹窗（v3.1.10）。
+
+    项目名在 v3.0.30 改版后只剩只读显示，全程序没有任何改名入口；本弹窗是
+    详情页页头铅笔按钮与项目库右键「重命名」的共同落点，两处弹的是同一个框。
+
+    用 qfluentwidgets 的 `MessageBoxBase`（与项目里其它弹窗同一套观感）——
+    「禁止裸 MessageBox」的一致性约定只管 `MessageBox` 本身，不涉及这里。
+    名字为空时「确定」按钮置灰，点不下去，省得再弹一次「不能为空」。
+    """
+
+    def __init__(self, title, text="", placeholder="项目名称", parent=None):
+        # qfluentwidgets 的 MessageBoxBase 在 parent=None 时会直接 `parent.width()`
+        # 崩掉（1.11.3 实测）——所以必须给它一个父控件：先用当前活动窗口，
+        # 还没有就临时造一个 1×1 的隐藏控件兜底（保住引用，别被回收）。
+        if parent is None:
+            try:
+                parent = QApplication.activeWindow()
+            except Exception:
+                parent = None
+        self._orphan_parent = None
+        if parent is None:
+            try:
+                parent = QWidget()
+                parent.resize(1, 1)
+                self._orphan_parent = parent
+            except Exception:
+                parent = None
+        super().__init__(parent)
+        self.name_edit = LineEdit(self)
+        self.name_edit.setPlaceholderText(placeholder)
+        self.name_edit.setText(text or "")
+        self.name_edit.setClearButtonEnabled(True)
+        self.viewLayout.addWidget(SubtitleLabel(title, self))
+        self.viewLayout.addWidget(self.name_edit)
+        self.yesButton.setText("确定")
+        self.cancelButton.setText("取消")
+        try:
+            self.widget.setMinimumWidth(380)
+        except Exception:
+            pass
+        # 空名字 / 只有空格 → 确定不可点（唯一判据就是这里的 value()）
+        self.name_edit.textChanged.connect(
+            lambda _t: self.yesButton.setEnabled(bool(self.value())))
+        self.yesButton.setEnabled(bool(self.value()))
+        try:
+            self.name_edit.setFocus()
+            self.name_edit.selectAll()
+        except Exception:
+            pass
+
+    def value(self):
+        """输入框里的名字（首尾空格已去）。"""
+        return (self.name_edit.text() or "").strip()
+
+
+def ask_name(parent=None, current="", title="修改项目名称"):
+    """弹输入框问一个新名字 → str；取消或没填 → None。
+
+    项目名 / 后续任何「改个名字」的场景都走这里，别各写一个弹窗。
+    """
+    dlg = _NameInputDialog(title, current, parent=parent)
+    if not dlg.exec():
+        return None
+    return dlg.value() or None
+
+
 class FormGrid:
     """表单栅格（v3.0.27）：把「标签 + 控件」成列对齐地铺进 QGridLayout。
 

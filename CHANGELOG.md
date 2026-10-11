@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.9**（堆栈引擎 `astro_stack.py` 至 v1.23.0；无限画布模块 `canvas_module/` 至 v0.9.25） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.10**（堆栈引擎 `astro_stack.py` 至 v1.23.0；无限画布模块 `canvas_module/` 至 v0.9.25） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -37,6 +37,39 @@ AIGC:
 ## 1. v3.x —— Qt（WinUI-Fluent）界面期
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
+
+### GUI v3.1.10 — 2026-10-11 「项目名可改：详情页页头铅笔 + 项目库右键重命名」
+
+**动机**（用户提出）：「新建项目之后，项目名称好像没有入口修改」——**属实，而且是全程序性的缺失**：
+v3.0.30 详情页改版把「项目名输入框」撤掉后，页头只剩一行**只读文字**，此后既没有
+详情页入口、也没有项目库入口（全仓库搜不到任何 rename / 重命名 代码）。项目名只在
+「新建项目」那一刻填一次，之后改不了。
+
+**同源缺陷**（一并修）：`confirm_leave()` 读的 `self._w["name"]` 自 v3.0.30 起就不存在了
+（同一个改版撤掉的控件），异常被静默吞掉 → 离开详情页时「未保存的修改」对话框里
+**项目名永远是「未命名项目」**。改为直接读 `self.proj["name"]`。
+
+**改动**：
+
+| # | 位置 | 改动 |
+|---|---|---|
+| 1 | `project_lib_qt/widgets.py` | 新增 `_NameInputDialog(MessageBoxBase)` + `ask_name()`：改名的**唯一弹窗**（两处入口共用）。名字为空/全空格时「确定」置灰；首尾空格自动去掉。⚠️ qfw 1.11.3 的 `MessageBoxBase` 在 `parent=None` 时会直接 `parent.width()` 崩 → 内部按「活动窗口 → 1×1 隐藏兜底控件」兜住 |
+| 2 | `project_lib_qt/detail/build.py` | 页头项目名右侧新增铅笔图标按钮 `b_rename`（objectName `btnRenameProject`，尺寸与封面按钮同规格，tooltip「修改项目名称」） |
+| 3 | `project_lib_qt/detail/loadsave.py` | 新增 `_rename_project()`：弹 `ask_name` → 写 `self.proj["name"]` → 刷新页头 → 走 `save()` 立即落库。**不动磁盘上任何文件夹** |
+| 4 | `project_lib_qt/detail/loadsave.py` | `confirm_leave()` 的项目名改读 `self.proj["name"]`（见上「同源缺陷」） |
+| 5 | `project_lib_qt/coverflow.py` | 新增信号 `contextRequested(int)` + `contextMenuEvent()`：自绘控件没有现成的右键通道，这里只负责「命中哪张卡」并把它切到中间；空白处右键不发信号 |
+| 6 | `project_lib_qt/library.py` | 平铺视图 `setContextMenuPolicy(CustomContextMenu)` + `_tiles_menu`；封面流接 `contextRequested` → `_flow_menu`；两者汇到 `_project_menu`（重命名 / 复制项目 / 删除项目，操作对象都是「当前选中项」） |
+| 7 | `project_lib_qt/library.py` | 新增 `rename_project()`：弹 `ask_name` → 改 `name` + 刷 `modified` → `_save()` → `refresh(focus_pid=…)` 按 id 定位焦点（默认按 modified 降序，改完名字会排到最前） |
+
+**影响面**：项目名用于项目库卡片 / 详情页页头 / 封面占位图文字 / 一键执行的日志与报告
+抬头 / 封面缩略图落盘文件名（`<项目名>.jpg`）。⚠️ 封面缩略图文件**不随改名搬动**
+（项目里存的是绝对路径，不会失联，只是文件名还留着旧名）。
+
+**实测**：改名弹窗（回填 / 空名置灰 / 去空格）、详情页改名（数据、页头、落库、取消）、
+项目库改名（数据、落库、focus_pid、modified、取消）、平铺右键命中、封面流右键索引、
+离开确认框显示真实项目名 —— 共 28 项全部通过（临时脚本用完已删）。
+相关用例 `_selftest_3015 / 3016 / 3017 / 3027 / 3030 / 3032 / 3033 / 3034 / 3053 / 3055 /
+3056 / 3067 / version` 全通过。
 
 ### GUI v3.1.9 — 2026-10-11 「帧组列表挂回一层：文件夹子行」
 
