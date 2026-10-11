@@ -227,7 +227,7 @@ dba168c  chore: 移除误提交的护栏运行产物 _st3035_src/ 并加入 .git
 
 ---
 
-## 6. 第二轮：巨型模块包化（提交里记作 O6~O9，本节简称 M1~M4）
+## 6. 第二轮：巨型模块与巨型界面类包化（提交里记作 O6~O11，本节简称 M1~M6）
 
 > **编号说明**：本文件第一轮的 `O6`/`O7` 指的是「`.gitignore` 收口」「汇总并合并回 master」
 > 两个小项；第二轮的提交沿用了 `O` 前缀（`O6`~`O9`），指的都是**巨型单文件的包化**。
@@ -313,6 +313,40 @@ M1~M4 之后 `project_lib_qt/detail.py` 仍有 1864 行、**71 个方法全挤�
 - 三条按**路径**读源码的护栏（`_selftest_3029` / `_selftest_3051` / `_selftest_3067`）
   由 `"X.py"` 改为 `"X"`（走 `_srcio`）。
 
+### 6.4c 第四批：`astro_gui/filterpage.py` → 子包（M6）
+
+M5 之后主程序最大的界面文件是 `astro_gui/filterpage.py`（1526 行、70 个方法，全是
+一个 `FilterPageQt(QWidget)`），本批继续按「职责 mixin + 基类」拆分。
+
+| 编号 | 原文件 | 结果 | 提交 |
+|---|---|---|---|
+| **M6** | `astro_gui/filterpage.py` 1526 行 | `astro_gui/filterpage/`（8 文件：`page`（`_FilterPageBase` 骨架 + 组装类）/ `build` / `level` / `run` / `table` / `viewer` / `cfg` / `__init__`） | 见下 |
+
+| 文件 | 职责 | 行数 |
+|---|---|---|
+| `page.py` | `__init__` / 主题刷新 / 参数卡容器 `_card` / 提示框转发 + 组装类 | 127 |
+| `build.py` | `_build` 主布局（左参数区+运行区 / 中结果表 / 右预览）+ 任务设置卡 / 识别参数卡 / 图例卡 + 判据折叠 | 337 |
+| `level.py` | 预设档位下拉、档位联动、微调标记、覆盖项读写、还原为全局档位 | 245 |
+| `run.py` | 输入选择 / 参数收集 / 开始暂停停止 / worker 行回填 / 统计文本 | 338 |
+| `table.py` | 结果表填充与排序 / 双击改判定 / 右键菜单 / 删除（回收站）/ 导出 CSV | 314 |
+| `viewer.py` | 选中渲染预览 / 星点标记 / 彩色模式 / 缩放适应 / 标记开关联动 | 142 |
+| `cfg.py` | `apply_config` / `collect_config` / `_save_config` / 旧配置迁移 | 149 |
+
+> ⚠️ 与 M1~M5 同一条语义变化（子模块内绑定）。本子包另有一处**必须避让**的点：
+> 子包内文件名不得与 `astro_gui/` 的兄弟模块重名——`astro_gui/__init__` 的再导出循环
+> 会把子包内每个名字（含子模块名）冒到 `astro_gui` 命名空间，若取名为 `preview` 就会把
+> `astro_gui.preview` 顶替掉。故预览混入取名 **`viewer.py`**（同理 `config` 让位为 `cfg.py`）。
+
+适配核对（M6 关键点，都是「拆包会不会踩雷」的实证）：
+
+- `mainwindow.py` 只经 `from .filterpage import FilterPageQt` 取类，**不受影响**。
+- `astro_gui/__init__` 的 `from . import (…, filterpage, …)` 照旧：`filterpage` 由模块变包，
+  取到的仍是同一个类（实测 `astro_gui.FilterPageQt is astro_gui.filterpage.FilterPageQt`）。
+- `_selftest_3034_presets.py` 用 `gq.FilterPageQt(_AppStub())` 实机构造页面，**照常可用**。
+- 子模块相对导入降一级：兄弟模块用 `from ..styles import …` / `from ..preview import …`
+  （原为 `from .styles import …`）。`dev.py` 的包展开是 `rglob` 递归，新子包自动纳入编译。
+
+
 ### 6.5 实测结果
 
 | 指标 | 结果 |
@@ -327,6 +361,10 @@ M1~M4 之后 `project_lib_qt/detail.py` 仍有 1864 行、**71 个方法全挤�
 | M5 方法核对 | `ProjectDetailView` 方法集合 **401 个完全一致**；MRO = `ProjectDetailView → _BuildMixin → _ScanMixin → _TreeMixin → _LoadSaveMixin → _DetailBase → QWidget` |
 | M5 实机等价 | 离屏构造原版与新版：`_w` 控件键 **39 个完全一致**；`collect_to_project({})` **逐键一致**；`is_dirty()` / `_tol_pct()` / `_source_root()` 均相同 |
 | M5 验证 | `compile` 105 文件 OK / `lint` 全绿 / `verify --all -j 4` **27/27 通过、0 异常** / `smoke` 两项均 OK / `_selftest_version.py` VERSION_GUARD PASS |
+| M6 名字核对 | 原 `filterpage.py` 公开名 72 → 子包 87（多出的 15 个 = 7 个子模块名 + 6 个 mixin/基类名 + `_SUBMODULES`），**零缺失** |
+| M6 方法核对 | `FilterPageQt` 方法集合 **395 个完全一致**；`__doc__` 与原版逐字相同；MRO = `FilterPageQt → _BuildMixin → _LevelMixin → _RunMixin → _TableMixin → _PreviewMixin → _ConfigMixin → _FilterPageBase → QWidget` |
+| M6 实机等价 | 离屏构造原版与新版：`params_vars` 20 / `judge_switches` 7 / `_group_rows` 3 / `_row_by_key` 27 / `_specs` 27 全一致；`collect_config()` 8 键**逐键一致**；`apply_config` 往返一致 |
+| M6 验证 | `compile` 112 文件 OK / `lint` 全绿 / `verify --all -j 4` **27/27 通过、0 异常** / `smoke` 两项均 OK / `_selftest_version.py` VERSION_GUARD PASS |
 | 顺带修掉的真缺陷 | ① `project_lib_qt/library.py` 顶层未用的 `import copy`（F811）；② M4 拆出的 `const.py` 漏导入 `af`（NameError）；③ M4 拆出的 `worker.py` 漏导入引擎 `ast`（`_StackWorker.run` 必崩） |
 
 ### 6.6 遗留
@@ -334,9 +372,8 @@ M1~M4 之后 `project_lib_qt/detail.py` 仍有 1864 行、**71 个方法全挤�
 - `astro_filter_gui.py` / `stack_page.py`（Tk 旧版）**仍未动**：它们是 macOS 启动脚本的唯一落点。
   也正因为 `stack_page.py` 还在，M4 的包只能叫 `stack_page_qt/`（不能叫 `stack_page/`，否则会顶掉 Tk 版）。
 - 第一轮 §5.4 列的其它遗留项（3 个归档护栏的能力缺口、`CHANGELOG.md` 体积）本轮未变。
-- 拆到 M5 后，主程序余下最大的界面文件是 **`astro_gui/filterpage.py`（1526 行，70 个方法）**。
-  它是「筛选识别页」，同样是一个类混着「画界面 / 跑批处理 / 删图导表 / 存取配置」四件事，
-  按同一套路可再拆一轮；本次**未做**（用户只点了 `detail.py`）。
+- 拆到 M6 后，四个巨模块与两个巨型界面类（`detail` / `filterpage`）**均已拆分完毕**，
+  主程序界面层现在最大的文件是 `project_lib_qt/detail/build.py`（526 行）。
 - **`project_model/grouping.py`（1072 行）评估后决定不拆**：它是「帧 → 按尺寸/滤镜/指向分组」这一件
   完整的事，内部簇间互调紧密且有一处环（`detect_pointing_split` → `group_frames` → `cluster_by_pointing`），
   拆开收益小于代价。详见 §6.7。
