@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.8**（堆栈引擎 `astro_stack.py` 至 v1.23.0；无限画布模块 `canvas_module/` 至 v0.9.25） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.9**（堆栈引擎 `astro_stack.py` 至 v1.23.0；无限画布模块 `canvas_module/` 至 v0.9.25） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -37,6 +37,34 @@ AIGC:
 ## 1. v3.x —— Qt（WinUI-Fluent）界面期
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
+
+### GUI v3.1.9 — 2026-10-11 「帧组列表挂回一层：文件夹子行」
+
+**动机**（用户提出）：帧组列表里每组只显示「xx 等 N 个文件夹」的概览串，看不到
+这一片天区的帧**具体来自哪几个文件夹、各贡献多少帧**。用户要求「建立一个树结构
+显示每组里含了哪个文件夹数据」，并选定方案：**两层树（分组 → 文件夹）**、
+**树高随内容长高（上限 12 行）**。
+
+**改动**（只动界面，分组算法、数据格式、存档格式一行未改）：
+
+| # | 位置 | 改动 |
+|---|---|---|
+| 1 | `project_lib_qt/detail/tree.py` | 新增 `_group_dirs(s)`：从分组自带的帧清单**现算**「文件夹 → 帧数」，按帧数降序、同数按路径排序（可比、可重复）；无帧清单的极老存档退回 `open_dir`/`dir` 字段兜底 |
+| 2 | `project_lib_qt/detail/tree.py` | 新增 `_set_dir_item(item, folder, n)`：子行只填「帧数」+「目录」两列，目录列用现有短写法（`..\名字`），完整路径进悬停提示；UserRole 存 `{"_child_dir", "count"}` 标记 |
+| 3 | `project_lib_qt/detail/tree.py` | `_fill_sessions()`：每个分组行下按 `_group_dirs` 挂子行，默认 `setExpanded(True)` |
+| 4 | `project_lib_qt/detail/tree.py` | `_sync_tree_height()`：行数口径改为「顶层分组 + 子行」（默认全展开） |
+| 5 | `project_lib_qt/detail/tree.py` | `_delete_selected()`：选中**子行**时按其所属分组处理（子行本身不可单独移除，一个文件夹不是一片天区） |
+| 6 | `project_lib_qt/detail/tree.py` | `_tree_menu()`：**文件夹子行**的右键菜单只留「打开文件夹」，定位到该文件夹本身；不给「按坐标拆分」入口 |
+| 7 | `project_lib_qt/detail/build.py` | `setRootIsDecorated(True)` / `setIndentation(16)` / `setItemsExpandable(True)` / `setExpandsOnDoubleClick(True)` —— v3.0.58 去掉的是**逐帧明细**，本次挂回的是**文件夹**，故重新允许展开 |
+| 8 | `project_lib_qt/detail/build.py` | `_tree_height_for()` 上限 8 → **12** 行（多了一层子行）；`setMaximumHeight` 同步 |
+
+**要点**：`_collect_sessions()` 仍**只读顶层行**、帧数据取自分组行 UserRole，
+所以子行纯显示 —— 保存到项目的帧清单不受影响（实测帧数、总帧数均不变）。
+
+**实测**：构造「跨 2 个文件夹的组 + 单文件夹组 + 无帧清单的老存档」三种分组，
+子行数 / 排序 / 帧数 / 短路径 / 悬停完整路径 / 树高 / 回读帧数 / 选子行移除
+共 17 项全部通过；相关用例 `_selftest_3015_project`、`_selftest_3016_project`、
+`_selftest_3038_newproj`、`_selftest_version`、`_selftest_3067_consistency` 全通过。
 
 ### GUI v3.1.8 — 2026-10-11 「一键执行不再自己算分组：去掉重复链路」
 

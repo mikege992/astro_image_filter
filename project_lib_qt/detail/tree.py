@@ -22,12 +22,14 @@ class _TreeMixin:
     """帧组树：填充 / 高度 / 目录显示 / 右键菜单 / 移除与过滤。"""
 
     def _fill_sessions(self, sessions=None):
-        """帧组树只用「分组」这一层（v3.0.58）。
+        """帧组树 = 分组行 + 文件夹子行（v3.1.9）。
 
-        旧版每个分组下面还挂一层逐帧明细（文件名 / 单帧曝光等），展开才可见；
-        明细信息量低、还把树撑得很难看，用户要求去掉——现在只列分组行。
-        `_collect_sessions()` 仍从**数据源**取 frames，不依赖树上的子节点，
-        所以去掉子层不影响保存到项目的帧数据。
+        v3.0.58 去掉的是**逐帧明细**（文件名 / 单帧曝光等，信息量低还撑树）；
+        v3.1.9 挂回来的子层不是逐帧，而是**文件夹**：一个子行 = 该片用到的
+        一个文件夹 + 它贡献的帧数。跨文件夹的组此前只显示「xx 等 N 个文件夹」
+        的概览串，看不到具体是哪几个、各多少帧，这一层就是补这个。
+        `_collect_sessions()` 仍从**数据源**取 frames、**只读顶层行**，
+        所以子行纯显示，不影响保存到项目的帧数据。
         """
         if sessions is None:
             sessions = (self.proj or {}).get("sessions", [])
@@ -35,15 +37,60 @@ class _TreeMixin:
         for s in sessions:
             top = QTreeWidgetItem(self.tree)
             self._set_group_item(top, s)
+            for folder, n in self._group_dirs(s):
+                kid = QTreeWidgetItem(top)
+                self._set_dir_item(kid, folder, n)
+            top.setExpanded(True)      # v3.1.9：默认展开，直接看到文件夹层
         self._sync_tree_height()
 
-    def _sync_tree_height(self):
-        """按当前分组数调整帧组树高度（v3.0.58）。
+    def _group_dirs(self, s):
+        """分组 → 它用到的文件夹清单 `[(文件夹, 帧数), ...]`（v3.1.9）。
 
-        分组 <=3 → 3 行；4~8 → 跟着长；>8 → 封顶 8 行，树内滚动。
+        从分组自带的帧清单现算（每帧都带完整路径），**不改数据、不改存档格式**，
+        所以老项目（没有文件夹字段的存档）照样能显示。排序按帧数降序、同数按
+        路径，保证同一份素材每次显示一致。
+        """
+        counts = {}
+        order = []
+        for f in (s or {}).get("frames") or []:
+            p = f.get("path") if isinstance(f, dict) else f
+            d = os.path.dirname(str(p or ""))
+            if not d:
+                continue
+            if d not in counts:
+                counts[d] = 0
+                order.append(d)
+            counts[d] += 1
+        if not counts:
+            # 极老的存档可能没有逐帧清单 → 退回分组自己的目录字段
+            d = str((s or {}).get("open_dir")
+                    or (s or {}).get("dir") or "").strip()
+            if d and " 等 " not in d:
+                return [(d, int((s or {}).get("count") or 0))]
+            return []
+        return sorted(((d, counts[d]) for d in order),
+                      key=lambda x: (-x[1], x[0].lower()))
+
+    def _set_dir_item(self, item, folder, n):
+        """填一个「文件夹」子行（v3.1.9）：只填「帧数」+「目录」两列。"""
+        for c in range(self.tree.columnCount()):
+            item.setText(c, "")
+        item.setText(4, str(int(n or 0)))
+        item.setText(8, self._dir_display(folder))
+        item.setToolTip(8, folder)     # 列里是短写法，完整路径进悬停提示
+        item.setData(0, Qt.UserRole, {"_child_dir": folder,
+                                      "count": int(n or 0)})
+
+    def _sync_tree_height(self):
+        """按当前**可见行数**调整帧组树高度（v3.0.58；v3.1.9 计入文件夹子行）。
+
+        分组 + 子行（默认全展开）<=3 → 3 行；再多逐行长高，**封顶 12 行**，
+        超出由树内滚动，整页不被撑高。
         """
         try:
             n = self.tree.topLevelItemCount()
+            for i in range(n):
+                n += self.tree.topLevelItem(i).childCount()
             self.tree.setFixedHeight(self._tree_height_for(n))
         except Exception:
             traceback.print_exc()
@@ -173,9 +220,18 @@ class _TreeMixin:
         if not items:
             return
         removed = 0
+        # v3.1.9：树多了「文件夹」子行，选中子行时按它所属的分组处理
+        #（子行本身不可单独移除——一个文件夹不是一片天区）。
+        seen = set()
+        tops = []
         for it in items:
-            # 树已无子层，选中项一律是顶层分组
-            idx = self.tree.indexOfTopLevelItem(it)
+            top = it.parent() or it
+            if id(top) in seen:
+                continue
+            seen.add(id(top))
+            tops.append(top)
+        for top in tops:
+            idx = self.tree.indexOfTopLevelItem(top)
             if idx >= 0:
                 self.tree.takeTopLevelItem(idx)
                 removed += 1
@@ -242,6 +298,18 @@ class _TreeMixin:
             return
         self.tree.setCurrentItem(item)
         s = item.data(0, Qt.UserRole) or {}
+        # v3.1.9：文件夹子行 → 菜单只留「打开文件夹」，定位到该文件夹本身
+        #（「按坐标拆分」对单个文件夹没有意义，不给入口）。
+        if isinstance(s, dict) and s.get("_child_dir"):
+            folder = s["_child_dir"]
+            menu = RoundMenu(parent=self)
+            menu.addAction(Action("打开文件夹",
+                                  triggered=lambda: self._open_folder(folder)))
+            try:
+                menu.exec(self.tree.viewport().mapToGlobal(pos))
+            except Exception:
+                traceback.print_exc()
+            return
         # v3.0.62：按天区重组后的组可能跨多个文件夹，`dir` 是「xx 等 N 个文件夹」
         # 这种概览串（不是真路径）；真实路径优先取 `open_dir`。
         folder = ""

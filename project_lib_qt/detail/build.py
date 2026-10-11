@@ -382,12 +382,14 @@ class _BuildMixin:
     TREE_PAD_H = 4
 
     def _tree_height_for(self, rows):
-        """按「可见分组行数」折算帧组树高度（v3.0.58）。
+        """按「可见行数」折算帧组树高度（v3.0.58；v3.1.9 上限 8 → 12 行）。
 
-        分组少时只占 3 行（保持紧凑，不白占纵向空间）；分组多时逐行长高，
-        最多 8 行——再多由树自身滚动，整页不被撑高。
+        行少时只占 3 行（保持紧凑，不白占纵向空间）；行多时逐行长高，
+        封顶 12 行——再多由树自身滚动，整页不被撑高。
+        v3.1.9 起「行数」= 分组行 + 展开后的**文件夹子行**（见 `_sync_tree_height`），
+        因为多了一层子行，上限从 8 提到 12，多数项目不用滚就能看全。
         """
-        rows = max(3, min(int(rows), 8))
+        rows = max(3, min(int(rows), 12))
         return self.TREE_HEAD_H + self.TREE_ROW_H * rows + self.TREE_PAD_H
 
     def _page_sessions(self):
@@ -481,12 +483,13 @@ class _BuildMixin:
         # v3.0.59：右键某一行 → 「打开文件夹」（资源管理器定位到该分组所在目录）
         self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._tree_menu)
-        # v3.0.58：树只列「分组」，不再展开逐帧明细——去掉展开小三角，去掉
-        # 缩进，行高不再有子层错位（用户：「分组里的详细明细不需要再显示了」）。
-        self.tree.setRootIsDecorated(False)
-        self.tree.setIndentation(0)
-        self.tree.setItemsExpandable(False)
-        self.tree.setExpandsOnDoubleClick(False)
+        # v3.0.58：树不再展开**逐帧明细**（信息量低、撑树）；v3.1.9 挂回一层
+        # **文件夹子行**（一个子行 = 该片用到的一个文件夹 + 帧数），故重新允许
+        # 展开：给展开小三角 + 16px 缩进（8pt 栅格），双击可开合。
+        self.tree.setRootIsDecorated(True)
+        self.tree.setIndentation(16)
+        self.tree.setItemsExpandable(True)
+        self.tree.setExpandsOnDoubleClick(True)
         # v3.0.24：单页紧凑布局——树限高内嵌，自身滚动，不撑高整页
         # v3.0.27：帧组卡独占整行，树约 4 行分组，超出自身滚动
         # v3.0.29：行高 26→28（半格）后树一并下调 8px，把 8pt 化新增的页内留白
@@ -494,8 +497,9 @@ class _BuildMixin:
         # v3.0.58：高度改为**随分组数自适应**——分组少（<=3）仍保持 3 行的紧凑
         #          高度；分组多则逐行长高，最多 8 行，再多由树自身滚动（不撑高
         #          整页）。此前是死高 120~132（只能露 3 行），多分组时看不全。
+        # v3.1.9：多了一层文件夹子行 → 实际上限放到 12 行（见 _tree_height_for）。
         self.tree.setMinimumHeight(self._tree_height_for(0))
-        self.tree.setMaximumHeight(self._tree_height_for(8))
+        self.tree.setMaximumHeight(self._tree_height_for(12))
         self._apply_tree_theme()   # v3.0.21：帧组列表强制深色（去掉刺眼白底）
         # v3.0.68：帧组树也是 Qt 原生 QTreeWidget，竖直滚动条同样换成 Fluent 细条
         # （只换竖直，横向不动——9 列在窄窗口下真的需要横向滚动）。
