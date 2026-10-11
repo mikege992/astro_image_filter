@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.4**（堆栈引擎 `astro_stack.py` 至 v1.23.0；无限画布模块 `canvas_module/` 至 v0.9.25） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.5**（堆栈引擎 `astro_stack.py` 至 v1.23.0；无限画布模块 `canvas_module/` 至 v0.9.25） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -28,7 +28,7 @@ AIGC:
 | 规则 | 内容 |
 |---|---|
 | 递增 | 任何代码改动都必须**递增版本号**（不得原地改而不升版） |
-| 同步 | 版本号必须同步到：`astro_filter_gui_qt.py`、`stack_page_qt.py`、`启动_GUI.bat`、窗口标题、本文件、必要时 `README.md` |
+| 同步 | 版本号必须同步到：`astro_gui/version.py`、`stack_page_qt/version.py`、`project_lib_qt/__init__.py`（v3.1.5 起三处版本声明随包化迁移到此）、`启动_GUI.bat`、窗口标题、本文件、必要时 `README.md` |
 | 留痕 | 每次改动必须在**源文件头部修订记录**补一条：版本号 + 日期 + 一句变化说明 |
 | 格式 | 文件头格式：`vX.Y.Z YYYY-MM-DD  按用户反馈/按用户要求 <做了什么>：<分点说明>` |
 
@@ -37,6 +37,43 @@ AIGC:
 ## 1. v3.x —— Qt（WinUI-Fluent）界面期
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
+
+### GUI v3.1.5 — 2026-10-11 「架构整改第二轮：四个巨型模块拆成包」
+
+**动机**（用户）：「巨型模块也要拆分」，并追加「不要写什么拆分器」——即不许用脚本
+自动生成包，改为人工逐段切分。**界面功能、界面布局、配置口径一律不变**，纯结构整改。
+
+**改动**（四个单文件 → 同名包，对外接口一字不改）
+
+| 原文件 | 结果 |
+|---|---|
+| `project_model.py`（3670 行） | `project_model/` 包（10 文件） |
+| `project_lib_qt.py`（5768 行） | `project_lib_qt/` 包（8 文件） |
+| `astro_filter_gui_qt.py`（4434 行） | `astro_gui/` 包（12 文件）+ 22 行薄壳入口（bat 启动目标不变） |
+| `stack_page_qt.py`（2595 行） | `stack_page_qt/` 包（13 文件） |
+
+- 每个包的 `__init__.py` 末尾**把子模块名字全量再导出**（含 `_StackWorker` 这类下划线名），
+  所以 `import X as x` / `x.名字` / `from X import 名字` 全部照旧。
+- ⚠️ **唯一语义变化**：子模块里的名字在**各子模块内部**绑定 —— 用「替换类/函数」打桩时
+  必须打到**使用它所在的子模块**（如 `pl.library.NewProjectDialog = 假类`），
+  写在包上的 `pl.NewProjectDialog = …` 不会回灌。
+- 新增 `_srcio.py`：护栏读「模块源码文本」时兼容单文件/包。
+- `dev.py` 新增 `PRODUCTION_PACKAGES`，编译与静态检查自动展开包内全部 `.py`。
+- **顺带修掉 3 处真缺陷**：`project_lib_qt/library.py` 顶层未用的 `import copy`；
+  `stack_page_qt/const.py` 漏导入 `af`（NameError）；`stack_page_qt/worker.py`
+  漏导入引擎 `ast`（`_StackWorker.run` 必崩）。
+
+**影响面**：`astro_filter_gui_qt.py` / `stack_page_qt.py` / `project_lib_qt.py` /
+`project_model.py` 已不存在（被同名包顶替）；`stack_page_qt.py` 与
+`astro_filter_gui_qt.py` 的**导入用法完全不变**。Tk 旧版 `astro_filter_gui.py` /
+`stack_page.py` **未动**。
+
+**验证**：`dev.py compile`（100 文件）通过；`dev.py lint` 全绿；
+`dev.py verify --all -j 4` **27/27 通过、0 异常、23.1 s**；`dev.py smoke` 两项均 OK；
+名字核对四个包均**零缺失**；`StackPageQt` 方法集合 85 个与原版完全一致，
+离屏构造两版比对 `collect_config()` 30 个键逐键一致。
+
+> 决策、行范围划分与实测数据见 `REFACTOR_LOG.md` §6。
 
 ### GUI v3.1.4 — 2026-10-09 「自动处理完成提示条加『打开输出目录』文件夹图标」
 

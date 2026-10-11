@@ -123,7 +123,8 @@ cd <ROOT>
 ```powershell
 cd <ROOT>
 $py = "C:\Users\Administrator\AppData\Local\Python\bin\python.exe"
-& $py -m py_compile astro_filter_gui_qt.py stack_page_qt.py qt_ui_kit.py
+& $py -m py_compile astro_filter_gui_qt.py qt_ui_kit.py
+& $py -m compileall -q project_model project_lib_qt astro_gui stack_page_qt
 if ($LASTEXITCODE -eq 0) { "py_compile OK" }
 ```
 
@@ -166,10 +167,10 @@ $py = "C:\Users\Administrator\AppData\Local\Python\bin\python.exe"
 
 | 编号 | 铁律 | 具体做法 |
 |---|---|---|
-| R1 | **版本号必须递增** | 任何对 GUI 的改动都要把 GUI 版本号 +0.0.1（如 v3.0.10 → v3.0.11），并**同步**改：改动文件的文件头、`astro_filter_gui_qt.py` 与 `stack_page_qt.py` 内的版本声明、`启动_GUI.bat` 内声明、窗口标题、`CHANGELOG.md`、必要时 `README.md` |
+| R1 | **版本号必须递增** | 任何对 GUI 的改动都要把 GUI 版本号 +0.0.1（如 v3.1.4 → v3.1.5），并**同步**改：改动文件的文件头、三处版本声明（`astro_gui/version.py`、`stack_page_qt/version.py`、`project_lib_qt/__init__.py`）、`启动_GUI.bat` 内声明、窗口标题、`CHANGELOG.md`、必要时 `README.md` |
 | R2 | **补文件头修订记录** | 在改动文件头部按既有格式追加一条：版本号 + 日期（`YYYY-MM-DD`）+ 逐点说明"改了什么、为什么" |
 | R3 | **引擎一行不动** | `astro_image_filter.py`（v2.10.2）与 `astro_stack.py`（v1.19.1）**禁止修改**。堆栈引擎在用户授权下破例改过两次（v1.19.1 参考帧星点数；v1.19.2 默认 Kappa 3.0→整数 3，属默认参数一致性修正，由用户明确要求「kappa 默认应为整数 3」触发）；之后再动仍需用户明确许可。需要引擎侧新能力时，报告为需求，不要顺手改 |
-| R4 | **只改 GUI 层** | 允许改：`astro_filter_gui_qt.py`、`stack_page_qt.py`、`qt_ui_kit.py`、`启动_GUI.bat`、文档 |
+| R4 | **只改 GUI 层** | 允许改：`astro_gui/`、`stack_page_qt/`、`project_lib_qt/`、`project_model/`、`qt_ui_kit.py`、`启动_GUI.bat`、文档（拆分后原 `*_qt.py` 单文件已变为**同名包**） |
 | R5 | **中文日志** | 面向用户的一切日志 / 提示 / 错误原因用中文；代码注释中文，专业术语可保留英文 |
 | R6 | **配置兼容** | `config.json` 键名与取值口径**只增不改**，新增键必须对旧配置无害、缺失时回退默认值；非法值不写盘（保留上次有效值） |
 | R7 | **不阻塞界面** | 耗时工作放 `QThread` 工作线程，通过信号回主线程；界面线程不得做重活 |
@@ -218,7 +219,7 @@ $py = "C:\Users\Administrator\AppData\Local\Python\bin\python.exe"
 ```powershell
 cd <ROOT>
 Write-Host "== 版本声明 =="
-Select-String -Path astro_filter_gui_qt.py,stack_page_qt.py,启动_GUI.bat -Pattern 'v3\.0\.\d' | Select-Object -First 12
+Select-String -Path astro_gui/version.py,stack_page_qt/version.py,project_lib_qt/__init__.py,启动_GUI.bat -Pattern '3\.\d+\.\d+' | Select-Object -First 12
 Write-Host "== 引擎版本 =="
 Select-String -Path astro_image_filter.py -Pattern 'v2\.\d+|VERSION|__version__' | Select-Object -First 6
 Select-String -Path astro_stack.py -Pattern 'v1\.\d+|__version__' | Select-Object -First 6

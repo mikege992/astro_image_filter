@@ -8,7 +8,8 @@
 
 | 位置 | 放什么 | 生命周期 | 入仓 |
 |---|---|---|---|
-| 根目录 `*.py` | **生产源码**：`astro_filter_gui_qt.py` `project_lib_qt.py` `project_model.py` `stack_page_qt.py` `settings_page_qt.py` `pipeline_runner.py` `catalog.py` `gear_presets.py` `qt_ui_kit.py` `ui_metrics.py` … | 长期 | ✅ |
+| 根目录 `*.py` | **生产源码**：入口薄壳 `astro_filter_gui_qt.py`、`settings_page_qt.py`、`pipeline_runner.py`、`catalog.py`、`gear_presets.py`、`qt_ui_kit.py`、`ui_metrics.py`、`_srcio.py` … | 长期 | ✅ |
+| 根目录 `<模块>/` | **拆分包**：`astro_gui/` `stack_page_qt/` `project_lib_qt/` `project_model/`。原巨型单文件已由同名包顶替（包自带 `__init__.py` 做全名再导出，对外接口不变） | 长期 | ✅ |
 | 根目录 `dev.py` | **唯一开发入口**（验证 / 编译 / 冒烟 / 检查）。Agent 只需记这一条命令 | 长期 | ✅ |
 | 根目录 `*.md` | **协作入口 + 主文档**：`PROJECT_MAP.md`（首读）`REFACTOR_LOG.md` `AGENTS.md` `CHANGELOG.md` `PRD.md` `README.md` `GOTCHAS.md` `ARCHITECTURE.md` `DEV_GUIDE.md` `FILE_LAYOUT.md` | 长期 | ✅ |
 | 根目录 `_selftest_<版本>_<主题>.py` | **版本护栏自检**（如 `_selftest_3056_clickfocus.py`） | 长期，随版本累积 | ✅ |
@@ -46,7 +47,7 @@
 ```
 这是长期资产吗？
 ├─ 是 → 根目录
-│        ├─ 生产源码？      → 根目录 <模块名>.py
+│        ├─ 生产源码？      → 根目录 <模块名>.py（拆出来的包用 <模块名>/，见 §1）
 │        ├─ 版本护栏自检？  → 根目录 _selftest_<版本>_<主题>.py
 │        └─ 文档？          → 根目录 *.md
 └─ 否 → 子目录

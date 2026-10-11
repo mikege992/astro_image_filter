@@ -16,7 +16,7 @@ AIGC:
 | 文档版本 | v1.1（2026-09-30） |
 | 对应产品版本 | GUI **v3.0.10** ／ 识别引擎 v2.10.2 ／ 堆栈引擎 v1.19.1 |
 | 项目根目录 | `H:\astro_image_filter` |
-| 事实来源 | 源码：`astro_filter_gui_qt.py`、`stack_page_qt.py`、`qt_ui_kit.py`、`astro_image_filter.py`、`astro_stack.py` |
+| 事实来源 | 源码：`astro_gui/`、`stack_page_qt/`、`project_lib_qt/`、`project_model/`、`qt_ui_kit.py`、`astro_image_filter.py`、`astro_stack.py` |
 
 ---
 
@@ -30,7 +30,7 @@ AIGC:
 │     │    ├─ BatchWorker(QThread)   ── 批量识别                        │
 │     │    ├─ PreviewWorker(QThread) ── 单帧预览                        │
 │     │    └─ WheelRelay / install_wheel_relay（滚轮转发）              │
-│     └─ StackPageQt (对齐堆栈页)  ← stack_page_qt.py                   │
+│     └─ StackPageQt (对齐堆栈页)  ← stack_page_qt/（包）                  │
 │          ├─ _StackWorker(QThread) ── 运行堆栈                          │
 │          ├─ PvView（预览画布：缩放 / 平移）                            │
 │          └─ _LeftWidthPolicy（左栏宽度策略）                           │
@@ -53,10 +53,13 @@ AIGC:
 
 ## 2. 模块职责表
 
+> ⚠️ 本表是 **v3.0.10 时期**的快照，行数/版本列已过期；**模块名列已按 2026-10-11 的包化整改更正**。
+> 当前状态请看 `PROJECT_MAP.md`，整改决策见 `REFACTOR_LOG.md` §6。
+
 | 模块 | 体量 | 版本 | 职责 | 关键成员 |
 |---|---|---|---|---|
-| `astro_filter_gui_qt.py` | 2622 行 | v3.0.10 | 主窗口、筛选识别页、配置读写、回收站删除、自检入口 | `MainWindow`、`FilterPageQt`、`BatchWorker`、`PreviewWorker`、`WheelRelay`、`install_wheel_relay`、`PARAM_GROUPS`、`TABLE_COLS`、`HEADERS`、`col_widths`、`load_config`/`save_config`、`config_dir`/`config_path`、`_write_error_log`、`parse_geometry`、`is_readonly`、`trash_target_ok`、`send_to_trash`、`_parse_argv`、`main` |
-| `stack_page_qt.py` | 2294 行 | v3.0.10 | 对齐堆栈页：参数区、预览、帧列表、日志、运行控制、左栏宽度策略 | `StackPageQt`、`_StackWorker`、`PvView`、`_LeftWidthPolicy`、`_left_min_panel_width`、`_WheelRelay`、`_add_to_splitter`、`fold_filename`、`pil_to_pixmap`、`collect_config`/`apply_config`、取值表 `SRC_VALUES`/`SEG_VALUES`/`ALIGN_ITEM`/`STACK_ITEM`/`REF_ITEM`/`CANVAS_ITEM`/`PAR_ITEM`/`GPU_ITEM`/`ALIGN_STRGY_ITEM` |
+| `astro_gui/`（包，入口薄壳 `astro_filter_gui_qt.py`） | 12 文件 | v3.1.5 | 主窗口、筛选识别页、配置读写、回收站删除、自检入口 | `MainWindow`、`FilterPageQt`、`BatchWorker`、`PreviewWorker`、`WheelRelay`、`install_wheel_relay`、`PARAM_GROUPS`、`TABLE_COLS`、`HEADERS`、`col_widths`、`load_config`/`save_config`、`config_dir`/`config_path`、`_write_error_log`、`parse_geometry`、`is_readonly`、`trash_target_ok`、`send_to_trash`、`_parse_argv`、`main` |
+| `stack_page_qt/`（包，13 文件） | 13 文件 | v3.1.5 | 对齐堆栈页：参数区、预览、帧列表、日志、运行控制、左栏宽度策略 | `StackPageQt`、`_StackWorker`、`PvView`、`_LeftWidthPolicy`、`_left_min_panel_width`、`_WheelRelay`、`_add_to_splitter`、`fold_filename`、`pil_to_pixmap`、`collect_config`/`apply_config`、取值表 `SRC_VALUES`/`SEG_VALUES`/`ALIGN_ITEM`/`STACK_ITEM`/`REF_ITEM`/`CANVAS_ITEM`/`PAR_ITEM`/`GPU_ITEM`/`ALIGN_STRGY_ITEM` |
 | `qt_ui_kit.py` | 111 行 | v3.0.1 特性级 | 界面层共用控件工厂与主题工具 | `PBtn`、`TTBtn`、`Edit`、`Lbl`、`HSlider`、`accent_text_color`、`make_scroll_theme_aware`、`apply_splitter_style` |
 | `astro_image_filter.py` | 1157 行 | v2.10.2 | 识别引擎：图像读取、星点检测、判据计算、批量多进程、CLI | `read_fits_array`、`load_image`、`detect_stars`、`star_aspect`、`star_aspect_intensity`、`count_peaks`、`_is_elongated`、`_trail_highpass`、`_trail_pos_ratio`、`_trail_line_stats`、`detect_trails`、`analyze_image`、`collect_files`、`cpu_physical_cores`、`auto_worker_count`、`_pool_init`、`_worker_task`、`make_error_row`、`analyze_batch`、`main` |
 | `astro_stack.py` | 3646 行 | v1.19.1 | 堆栈引擎：帧读取、对齐解算、分段、分带叠加、成品写出、过程文件与缓存、CLI | `default_params`、`normalize_params`、`FrameSource`、`read_frame_hwc`、`detect_align_stars`、`build_triangles`、`match_by_triangles`、`solve_pair`、`solve_align_parallel`、`split_segments`、`pick_ref_frame`、`resolve_manual_ref`、`combine_band`、`stretch_to_8bit`、`save_fits_stack`、`save_fits_stack16`、`save_png_preview`、`read_stack_hwc`、`downsample_hwc`、`_prepare`、`_release`、`run_stack`、`run_stack_all_segments`、`process_dir`、`process_file`、`clean_process_files`、`star_cache_path`/`load_star_cache`/`save_star_cache`、`write_reg_csv`/`load_reg_csv`、`available_memory_mb`、`auto_mem_budget_mb`、`resolve_parallel_workers`、`probe_gpu`、`resolve_gpu_backend`、`compute_bands_in_flight`、`cli_main` |
@@ -289,7 +292,7 @@ StackPageQt 上点击「开始对齐堆栈」
 |---|---|---|
 | 筛选页参数项 / 默认值 / 分组 | `astro_filter_gui_qt.py` 的 `PARAM_GROUPS` | 参数键要与引擎 `analyze_image` 口径一致；改默认值等于改产品行为，需在 CHANGELOG 说明 |
 | 结果表列 | `TABLE_COLS` / `HEADERS` / `col_widths` | 列 key 必须与引擎返回 dict 字段同名 |
-| 堆栈页控件与布局 | `stack_page_qt.py` 的 `StackPageQt` 布局段 | 左栏必须接入 `_LeftWidthPolicy`，行尾保留 `addStretch(1)`（见 `GOTCHAS.md` G07/G08） |
+| 堆栈页控件与布局 | `stack_page_qt/` 的 `StackPageQt` 布局段（`build.py` / `state.py`） | 左栏必须接入 `_LeftWidthPolicy`，行尾保留 `addStretch(1)`（见 `GOTCHAS.md` G07/G08） |
 | 界面通用控件样式 / 主题适配 | `qt_ui_kit.py` | 新增控件工厂放在这里，不要在页面里散写 QSS |
 | 配置新增持久化项 | `collect_config` / `apply_config` + 顶层键读写处 | 只增不改（`AGENTS.md` R6）；读不到时回退默认 |
 | 引擎能力（如新增判据） | **不改引擎**，作为需求上报 | 引擎冻结（R3） |

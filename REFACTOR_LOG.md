@@ -225,3 +225,74 @@ dba168c  chore: 移除误提交的护栏运行产物 _st3035_src/ 并加入 .git
 | 冻结引擎的历史问题 | `astro_image_filter.py` / `astro_stack.py` 内有 7 处未定义名/未用变量，属「已知但按 R3 不动」。 |
 | `CHANGELOG.md` 体积 | 358 KB / 单文件。本次未拆（拆分会让历史检索变麻烦），若要拆建议按「主程序 / 画布」分两文件。 |
 
+---
+
+## 6. 第二轮：巨型模块包化（提交里记作 O6~O9，本节简称 M1~M4）
+
+> **编号说明**：本文件第一轮的 `O6`/`O7` 指的是「`.gitignore` 收口」「汇总并合并回 master」
+> 两个小项；第二轮的提交沿用了 `O` 前缀（`O6`~`O9`），指的都是**巨型单文件的包化**。
+> 为免混淆，本节用 **M1~M4** 指代，并逐条给出提交号。
+
+### 6.1 为什么改做这件事
+
+第一轮 §5.4 把「A9 无包结构」列为**明确不做**（理由：拆分要动运行链路，与「最小改动 /
+可回退 / 不动功能」冲突）。用户随后明确要求「**巨型模块也要拆分**」，并追加一条
+「**不要写什么拆分器**」——即：不许用脚本自动生成包（此前自动生成过一次，产出的包
+docstring 与 `import` 挤在一行，直接 `SyntaxError`），改为**人工逐段切分**。
+
+### 6.2 每个模块都走的同一套四步动作
+
+1. **定界**：用 AST 打印顶层/类成员的**行号大纲**，把行范围划成若干块，确认**无环、
+   无遗漏**（每一行都必须落进且只落进一个块）。
+2. **切分**：按行范围把正文剪进各子模块（`sed -n 'A,Bp'`，CRLF→LF），再写
+   `__init__.py` 做**全名再导出**；原单文件删除，包顶替其名字（Python 里**包优先于同名模块**）。
+3. **核对**：用 `importlib` 同时加载「原单文件（`git show HEAD:<file>` 取得）」与「包」，
+   比对 `vars()` 键集合与 `dir(类)` 方法集合；再静态扫一遍包内「已用但未定义」的全局名。
+4. **验证**：`dev.py compile` → `dev.py lint` → `dev.py verify --all -j 4` → `dev.py smoke`。
+
+### 6.3 对外接口为什么一字不改
+
+`__init__.py` 末尾把各子模块的名字**全量写回包命名空间**（含下划线开头的内部名，
+如 `_StackWorker`），因此 `import X as x` / `x.名字` / `from X import 名字` 全部照旧。
+
+> ⚠️ **唯一语义变化**：子模块里的名字在**各子模块内部**绑定。用「替换类/函数」的方式打桩时，
+> 必须打到**使用它所在的子模块**（例：`pl.library.NewProjectDialog = 假类`）；
+> 写在包上的 `pl.NewProjectDialog = …` **不会**回灌到子模块里已经 `from .x import` 过去的绑定。
+> （第一轮拆 `project_lib_qt` 时，3 条护栏就是这样失效的，已改。）
+
+### 6.4 拆分清单
+
+| 编号 | 原文件 | 结果 | 提交 |
+|---|---|---|---|
+| **M1** | `project_model.py` 3670 行 | `project_model/`（10 文件：paths/screen/model/frames/grouping/cover/stackresult/cache/`__init__`/`__main__`） | `efb0119` |
+| **M2** | `project_lib_qt.py` 5768 行 | `project_lib_qt/`（8 文件：style/widgets/cover/coverflow/detail/newproject/library/`__init__`） | `512565f` |
+| **M3** | `astro_filter_gui_qt.py` 4434 行 | `astro_gui/`（12 文件 + `_optional`）+ 22 行薄壳入口 `astro_filter_gui_qt.py`（bat 的启动目标一字不改） | `0a3deb9` |
+| **M4** | `stack_page_qt.py` 2595 行 | `stack_page_qt/`（13 文件：const/utils/pvview/worker/layout 五个叶子 + build/state/run/cfg 四个职责 mixin + page 主类 + version/_optional/`__init__`） | `b476b21` |
+
+配套改动：
+
+- 新增 `_srcio.py`：护栏读「模块源码文本」时兼容**单文件 / 包目录**（包时按文件名排序拼接，
+  等价于拆分前的那一个文件），避免每条护栏各写一份兼容逻辑。
+- `dev.py`：新增 `PRODUCTION_PACKAGES`，编译与静态检查自动展开包内全部 `.py`。
+- `ruff.toml`：为 `project_model/__main__.py` 的星号导入加 `F405` 豁免。
+- 三条按**路径**读源码的护栏（`_selftest_3029` / `_selftest_3051` / `_selftest_3067`）
+  由 `"X.py"` 改为 `"X"`（走 `_srcio`）。
+
+### 6.5 实测结果
+
+| 指标 | 结果 |
+|---|---|
+| M1 名字核对 | 原 185 个名字 → 包 194（多出的 9 个全是子模块名），**零缺失** |
+| M2 名字核对 | 原 186 → 194，**零缺失**；`__version__` 保留 |
+| M3 名字核对 | 原 131 → 147，**零缺失**；`__version__` 保留 |
+| M4 名字核对 | 原 106 → 126，**零缺失**；`StackPageQt` 方法集合 85 个**完全一致** |
+| M4 实机等价 | 离屏构造两版并比对：`collect_config()` **30 个键逐键一致**；配置往返行为与原版相同 |
+| M4 验证 | `compile` 100 文件 OK / `lint` 全绿 / `verify --all -j 4` **27/27 通过、0 异常、23.1 s** / `smoke` 两项均 OK |
+| 顺带修掉的真缺陷 | ① `project_lib_qt/library.py` 顶层未用的 `import copy`（F811）；② M4 拆出的 `const.py` 漏导入 `af`（NameError）；③ M4 拆出的 `worker.py` 漏导入引擎 `ast`（`_StackWorker.run` 必崩） |
+
+### 6.6 遗留
+
+- `astro_filter_gui.py` / `stack_page.py`（Tk 旧版）**仍未动**：它们是 macOS 启动脚本的唯一落点。
+  也正因为 `stack_page.py` 还在，M4 的包只能叫 `stack_page_qt/`（不能叫 `stack_page/`，否则会顶掉 Tk 版）。
+- 第一轮 §5.4 列的其它遗留项（3 个归档护栏的能力缺口、`CHANGELOG.md` 体积）本轮未变。
+
