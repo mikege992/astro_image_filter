@@ -105,7 +105,7 @@ chk("14 逐段全部输出 seg_index=0", sp_all.get("seg_index") == 0, sp_all)
 
 print("== 5 界面层：段号控件与 seg_no 读写已删除（源码反向断言）==")
 s_stack = src("stack_page_qt.py")
-s_lib = src("project_lib_qt.py")
+s_lib = src("project_lib_qt")
 s_run = src("pipeline_runner.py")
 s_model = src("project_model")
 chk("15 堆栈页不再定义 SEG_ONE 常量", 'SEG_ONE = "指定段号"' not in s_stack)

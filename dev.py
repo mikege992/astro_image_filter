@@ -305,7 +305,6 @@ def cmd_verify(args) -> int:
 # 生产源码（不含测试脚本、不含旧版归档）
 PRODUCTION_SOURCES = [
     "astro_filter_gui_qt.py",
-    "project_lib_qt.py",
     "stack_page_qt.py",
     "pipeline_runner.py",
     "settings_page_qt.py",
@@ -322,8 +321,9 @@ PRODUCTION_SOURCES = [
 CANVAS_SOURCES = sorted(str(p.relative_to(ROOT)) for p in (ROOT / "canvas_module").rglob("*.py"))
 
 # 由巨型单文件拆分出来的**包**：这里写目录名，编译时展开为包内全部 .py。
-# （原 `project_model.py` 3670 行 → `project_model/` 包，对外接口不变。）
-PRODUCTION_PACKAGES = ["project_model"]
+# （原 `project_model.py` 3670 行 → `project_model/` 包；
+#   原 `project_lib_qt.py` 5768 行 → `project_lib_qt/` 包。对外接口均不变。）
+PRODUCTION_PACKAGES = ["project_model", "project_lib_qt"]
 PRODUCTION_PACKAGE_SOURCES = sorted(
     str(p.relative_to(ROOT))
     for _pkg in PRODUCTION_PACKAGES

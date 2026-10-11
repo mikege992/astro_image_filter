@@ -33,6 +33,7 @@ from qfluentwidgets import CardWidget  # noqa: E402
 import ui_metrics as M        # noqa: E402
 import project_lib_qt as pl   # noqa: E402
 import project_model as pm    # noqa: E402
+import _srcio                 # noqa: E402  （模块源码读取：兼容单文件/包）
 
 _ok = 0
 _all = 0
@@ -122,15 +123,16 @@ def scan_literals(path):
 
 def test_source():
     print("\n-- B. 源码层：间距字面量必须落在 8pt 刻度上 --")
-    for name in ("project_lib_qt.py", "astro_filter_gui_qt.py", "stack_page_qt.py"):
-        path = os.path.join(HERE, name)
-        rows = scan_literals(path)
+    for name in ("project_lib_qt", "astro_filter_gui_qt.py", "stack_page_qt.py"):
+        rows = []
+        for path in _srcio.source_files(name):
+            rows += scan_literals(path)
         bad = [(ln, call, v) for ln, call, v in rows if not M.is_on_grid(v)]
         chk("%s：%d 处间距字面量全部合规" % (name, len(rows)), not bad,
             "违规 %r" % bad[:6])
     # 令牌模块本身必须被三个界面文件引用
-    for name in ("project_lib_qt.py", "astro_filter_gui_qt.py", "stack_page_qt.py"):
-        src = open(os.path.join(HERE, name), "r", encoding="utf-8").read()
+    for name in ("project_lib_qt", "astro_filter_gui_qt.py", "stack_page_qt.py"):
+        src = _srcio.read_source(name)
         chk("%s 已 import ui_metrics" % name, "import ui_metrics as M" in src)
 
 

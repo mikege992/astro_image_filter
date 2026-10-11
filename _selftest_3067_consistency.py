@@ -9,7 +9,7 @@
 v3.0.68 扩项：用户又发现「项目库平铺视图的滚动条还是系统粗条」——滚动框统一了，
 但 QListWidget / QTreeWidget 这类**自带滚动条的视图**不归滚动框管，漏了。补上 L 组。
 
-本脚本扫 3 个 GUI 源文件（project_lib_qt.py / astro_filter_gui_qt.py /
+本脚本扫 3 个 GUI 源文件（project_lib_qt（包）/ astro_filter_gui_qt.py /
 stack_page_qt.py），检查下列「唯一入口」约定：
 
   S 滚动框  : 禁止直接 QScrollArea(...) / ScrollArea(...)；须走 qt_ui_kit.make_scroll_area
@@ -31,7 +31,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 ROOT = os.path.dirname(os.path.abspath(__file__))
 # v3.0.76：加入 settings_page_qt.py（新增的全局设置页）——它是第四个界面模块，
 # 同一套「唯一入口」约定照样管它。
-TARGETS = ["project_lib_qt.py", "astro_filter_gui_qt.py", "stack_page_qt.py",
+# 巨石模块拆分后，`project_lib_qt` 已是**包**：下面的读取器兼容「单文件 / 包目录」，
+# 包时把包内各 .py 一起扫（等价于拆分前的那一个文件）。
+import _srcio  # noqa: E402  （在 ROOT 下，紧随 sys.path.insert）
+TARGETS = ["project_lib_qt", "astro_filter_gui_qt.py", "stack_page_qt.py",
            "settings_page_qt.py"]
 
 R = []
@@ -43,36 +46,36 @@ def ck(cond, msg):
 
 def banned_calls(fn):
     """→ [(行号, 被调名字)]，只认真正的函数调用（注解里的不算）。"""
-    with open(os.path.join(ROOT, fn), encoding="utf-8") as f:
-        src = f.read()
-    tree = ast.parse(src)
     hits = []
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call):
-            f_ = node.func
-            name = None
-            if isinstance(f_, ast.Name):
-                name = f_.id
-            elif isinstance(f_, ast.Attribute):
-                name = f_.attr
-            if name:
-                hits.append((node.lineno, name))
+    for path in _srcio.source_files(fn):
+        with open(path, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                f_ = node.func
+                name = None
+                if isinstance(f_, ast.Name):
+                    name = f_.id
+                elif isinstance(f_, ast.Attribute):
+                    name = f_.attr
+                if name:
+                    hits.append((node.lineno, name))
     return hits
 
 
 def banned_defs(fn):
     """→ [(行号, 定义名)]，类/函数定义。"""
-    with open(os.path.join(ROOT, fn), encoding="utf-8") as f:
-        src = f.read()
-    tree = ast.parse(src)
     hits = []
-    for node in tree.body:
-        if isinstance(node, (ast.ClassDef, ast.FunctionDef)):
-            hits.append((node.lineno, node.name))
-        elif isinstance(node, ast.ClassDef):
-            for sub in node.body:
-                if isinstance(sub, (ast.FunctionDef, ast.ClassDef)):
-                    hits.append((sub.lineno, sub.name))
+    for path in _srcio.source_files(fn):
+        with open(path, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        for node in tree.body:
+            if isinstance(node, (ast.ClassDef, ast.FunctionDef)):
+                hits.append((node.lineno, node.name))
+            elif isinstance(node, ast.ClassDef):
+                for sub in node.body:
+                    if isinstance(sub, (ast.FunctionDef, ast.ClassDef)):
+                        hits.append((sub.lineno, sub.name))
     return hits
 
 
@@ -82,7 +85,7 @@ for fn in TARGETS:
     ck(not bad, "%s 无直接构造滚动框（%s）"
        % (fn, bad if bad else "干净"))
     okcall = any(n == "make_scroll_area" for _ln, n in banned_calls(fn))
-    if fn == "project_lib_qt.py":
+    if fn == "project_lib_qt":
         ck(okcall, "%s 有 make_scroll_area 调用点（旧 QScrollArea 已换）" % fn)
 
 print("== D 弹窗：只许走统一入口 ==")

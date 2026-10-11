@@ -1,0 +1,913 @@
+# -*- coding: utf-8 -*-
+"""project_lib_qt.library —— 项目库页（ProjectLibraryPage）：封面流/平铺切换与新建入口。
+
+（自原单文件 `project_lib_qt.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
+"""
+import os
+import time
+import traceback
+
+from PySide6.QtCore import QSize, Qt
+from PySide6.QtGui import QColor, QIcon, QPixmap
+from PySide6.QtWidgets import (QDialog, QHBoxLayout, QListWidget, QListWidgetItem,
+                               QStackedWidget, QVBoxLayout, QWidget)
+from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, ComboBox, FluentIcon,
+                            InfoBar, InfoBarPosition)
+from qt_ui_kit import Edit, Lbl, PBtn, install_fluent_scrollbars, make_message_box
+
+import catalog as cat
+import project_model as pm
+import ui_metrics as M
+
+from .cover import (_COVER_CACHE, _COVER_FILE_SINKS, _COVER_VIEWS, _cover_note,
+                    cover_file_forget, cover_file_request, cover_pixmap)
+from .coverflow import CoverFlowView
+from .detail import ProjectDetailView
+from .newproject import NewProjectDialog
+from .style import COVER_H, COVER_W
+from .widgets import TileItemDelegate
+
+class ProjectLibraryPage(QWidget):
+    """① 项目库页。外部通过 app 访问主窗口（筛选页 / 堆栈页）。"""
+
+    def __init__(self, app=None):
+        super().__init__()
+        self.app = app
+        self.projects = pm.load_library()
+        self._sort_key = "modified"
+        self._filter_text = ""
+        self._detail_index = -1
+        self._detail_pid = ""          # v3.0.52：进详情页时记项目 id，返回按 id 恢复焦点
+        self._tiles_syncing = False    # v3.0.52：平铺 ↔ 封面流互相同步时的回环守卫
+        self._build_ui()
+        self.refresh()
+
+    def _msgbox(self, title, text, yes=None, cancel=None, hide_cancel=False):
+        """本页统一的 MessageBox 构造入口（v3.0.67：不再裸写 MessageBox）。"""
+        return make_message_box(title, text, self, yes=yes, cancel=cancel,
+                                hide_cancel=hide_cancel)
+
+    # ---------------- 界面 ---------------- #
+    def _build_ui(self):
+        root = QVBoxLayout(self)
+        # v3.0.29 8pt 栅格：页面留白 = PAD_PAGE(16,8,16,8)——左右 2 格、上下 1 格
+        root.setContentsMargins(*M.PAD_PAGE)
+        root.setSpacing(M.FRAME_GAP)   # 8：页面框架级（页头 / 正文 / 底栏）
+
+        # 工具条
+        bar = QWidget(self)
+        bl = QHBoxLayout(bar)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(M.TOOL_GAP)
+        self.search_edit = Edit(parent=self, placeholder="搜索项目名 / 天体 / 标签")
+        self.search_edit.setFixedWidth(220)
+        self.search_edit.textChanged.connect(self._on_search)
+        bl.addWidget(self.search_edit)
+
+        self.sort_box = ComboBox(self)
+        self.sort_box.addItems(["最近修改", "最近创建", "名称", "总积分"])
+        self.sort_box.setFixedWidth(120)
+        self.sort_box.currentIndexChanged.connect(self._on_sort)
+        bl.addWidget(self.sort_box)
+
+        bl.addStretch(1)
+        # v3.0.15：封面流 / 平铺 视图切换
+        self.btn_view_flow = PBtn("封面流", FluentIcon.PHOTO, parent=self)
+        self.btn_view_tile = PBtn("平铺", FluentIcon.VIEW, parent=self)
+        self.btn_view_flow.setFixedHeight(M.CTRL_H)
+        self.btn_view_tile.setFixedHeight(M.CTRL_H)
+        self.btn_view_flow.clicked.connect(lambda: self._set_view("flow"))
+        self.btn_view_tile.clicked.connect(lambda: self._set_view("tiles"))
+        bl.addWidget(self.btn_view_flow)
+        bl.addWidget(self.btn_view_tile)
+        self.btn_new = PBtn("新建项目", FluentIcon.ADD, primary=True, parent=self)
+        self.btn_new.clicked.connect(self.new_project)
+        self.btn_dup = PBtn("复制", FluentIcon.COPY, parent=self)
+        self.btn_dup.clicked.connect(self.duplicate_project)
+        self.btn_del = PBtn("删除", FluentIcon.DELETE, parent=self)
+        self.btn_del.clicked.connect(self.delete_project)
+        # v3.0.26：删除「配置详情」按钮（用户要求）——打开详情仍可双击封面 / 平铺项
+        for b in (self.btn_new, self.btn_dup, self.btn_del):
+            bl.addWidget(b)
+        self.bar = bar          # v3.0.26：进详情页时整条工具条隐藏
+        root.addWidget(bar)
+
+        # 浏览 / 详情 两层
+        self.stack = QStackedWidget(self)
+        try:
+            self.stack.setAnimationEnabled(False)   # v3.0.10：全窗口统一无切页动画
+        except Exception:
+            pass
+
+        browse = QWidget(self)
+        bl2 = QVBoxLayout(browse)
+        bl2.setContentsMargins(0, 0, 0, 0)
+        bl2.setSpacing(M.SECTION_GAP)
+        # v3.0.15：封面流 与 平铺 两种预览，用 view_stack 切换
+        self.view_stack = QStackedWidget(self)
+        try:
+            self.view_stack.setAnimationEnabled(False)
+        except Exception:
+            pass
+        self.flow = CoverFlowView(self)
+        self.flow.currentChanged.connect(self._on_current_changed)
+        self.flow.itemActivated.connect(self.open_detail)
+        self.view_stack.addWidget(self.flow)
+        # 平铺视图：网格缩略图
+        self.tiles = QListWidget(self)
+        self.tiles.setObjectName("tileList")   # v3.0.15：用 #id 选择器提高 QSS 优先级
+        self.tiles.setViewMode(QListWidget.IconMode)
+        self.tiles.setResizeMode(QListWidget.Adjust)
+        self.tiles.setSpacing(M.CARD_GAP)   # 16：平铺项之间 = 卡片间距，同级
+        self.tiles.setMovement(QListWidget.Static)
+        self.tiles.setIconSize(QSize(M.TILE_COVER_W, M.TILE_COVER_H))
+        self.tiles.itemActivated.connect(self._on_tile_activated)
+        # v3.0.52：平铺选中 → 同步给封面流。旧版只有双击（itemActivated）才带索引，
+        # 单击选中根本没同步，于是「删除」删的是封面流当前项，不是点中的那个。
+        self.tiles.currentItemChanged.connect(self._on_tile_current_changed)
+        # v3.0.85：选中高亮的唯一出口 —— 不再是「铺一层填充」，
+        # 而是「在外圈描一圈边」，封面与文字一个像素都不被盖住。
+        self.tiles.setItemDelegate(TileItemDelegate(self.tiles))
+        self.view_stack.addWidget(self.tiles)
+        self._apply_tiles_theme()   # v3.0.15：平铺底色与 GUI 主题统一（去掉白底）
+        # v3.0.68：平铺是 Qt 原生 QListWidget，自带系统粗滚动条（与另两页的
+        # Fluent 细条不一样，用户实测指出）。换成 Fluent 滚动条——统一入口。
+        self.tiles_sb = install_fluent_scrollbars(self.tiles)
+        bl2.addWidget(self.view_stack, 1)
+
+        self.info_lb = Lbl(BodyLabel, "", self)
+        self.info_lb.setWordWrap(True)
+        bl2.addWidget(self.info_lb)
+
+        acts = QWidget(self)
+        al = QHBoxLayout(acts)
+        al.setContentsMargins(0, 0, 0, 0)
+        al.setSpacing(M.TOOL_GAP)
+        self.btn_to_filter = PBtn("在筛选页打开", FluentIcon.SEARCH, parent=self)
+        self.btn_to_filter.clicked.connect(self.open_in_filter_page)
+        self.btn_to_stack = PBtn("在堆栈页打开", FluentIcon.PHOTO, parent=self)
+        self.btn_to_stack.clicked.connect(self.open_in_stack_page)
+        al.addWidget(self.btn_to_filter)
+        al.addWidget(self.btn_to_stack)
+        al.addStretch(1)
+        hint = Lbl(CaptionLabel, "滚轮 / ← → 翻页；点左侧空白向左、点右侧空白向右（循环）；"
+                   "点封面选中，再点一次或双击打开详情", self)
+        al.addWidget(hint)
+        bl2.addWidget(acts)
+
+        # v3.0.15：库首页底部「系统 GPU 检测」入口
+        gpu_card = CardWidget(self)
+        gl = QHBoxLayout(gpu_card)
+        gl.setContentsMargins(*M.PAD_PANEL)
+        gl.setSpacing(M.GAP_SM)
+        self.gpu_lb = Lbl(CaptionLabel, "系统 GPU 状态：点击「检测」查看", self)
+        gl.addWidget(self.gpu_lb, 1)
+        self.btn_gpu_detect = PBtn("检测", FluentIcon.SEARCH, parent=self)
+        self.btn_gpu_detect.setFixedWidth(72)
+        self.btn_gpu_detect.setFixedHeight(M.CTRL_H)
+        self.btn_gpu_detect.clicked.connect(self._detect_gpu)
+        gl.addWidget(self.btn_gpu_detect)
+        bl2.addWidget(gpu_card)
+        # v3.0.50：整条隐藏（用户要求）——卡片本身与探测入口都保留，
+        # 恢复时只需删掉下面这行、把 _detect_gpu(silent=True) 放回。
+        # 隐藏期间不探测：省一次 OpenCV CUDA/OpenCL 枚举，库首页启动更快。
+        self.gpu_card = gpu_card
+        gpu_card.hide()
+        self.stack.addWidget(browse)
+
+        self.detail = ProjectDetailView(self)
+        self.detail.onSaved.connect(self._on_detail_saved)
+        self.detail.onBack.connect(self._on_detail_back)
+        self.stack.addWidget(self.detail)
+        # v3.0.49：封面缩略图生成完的回写出口（后台线程 → 项目记录 → 落盘）
+        _COVER_FILE_SINKS.append(self._on_cover_file_ready)
+
+        root.addWidget(self.stack, 1)
+
+    # ---------------- 数据 ---------------- #
+    def _cur_index(self):
+        return self.flow.current_index()
+
+    def _selected_index(self):
+        """当前视图里用户**真正选中**的项目索引（v3.0.52 统一出口）。
+
+        平铺视图以 tiles 当前行为准，封面流以 flow 当前项为准——两边由
+        `_on_tile_current_changed` / `_build_tiles` 双向同步，所以任意时刻都一致。
+        旧版所有入口一律读 `flow.current_project()`，平铺模式下点选项目不会同步
+        过去，于是「删除 / 复制 / 在筛选页打开 / 在堆栈页打开」全都作用在封面流
+        当前项上（多半是第一个项目），跟用户点中的那个不是同一个。
+        """
+        if self.view_stack.currentIndex() == 1:      # 1 = 平铺视图
+            row = self.tiles.currentRow()
+            if row >= 0:
+                return row
+        return self.flow.current_index()
+
+    def _selected_project(self):
+        """当前选中的项目；库页所有「对当前项目」的操作都走这里。"""
+        items = self.flow.projects()
+        i = self._selected_index()
+        return items[i] if 0 <= i < len(items) else None
+
+    def _visible_projects(self):
+        q = (self._filter_text or "").strip().lower()
+        items = self.projects
+        if q:
+            def hit(p):
+                tg = p.get("target", {}) or {}
+                blob = " ".join([str(p.get("name") or ""), str(tg.get("name") or ""),
+                                 str(tg.get("constellation") or ""),
+                                 " ".join(p.get("tags") or [])]).lower()
+                return q in blob
+            items = [p for p in items if hit(p)]
+        return pm.sort_projects(items, self._sort_key)
+
+    def refresh(self, keep_index=True, focus_pid=None):
+        # v3.0.12：重新读盘。原实现只重排内存 self.projects，磁盘上有变化
+        #（手工编辑 projects.json / 多入口写入）时界面永远不刷新。
+        # 库页所有操作都即时 _save()，内存无未落盘状态，重读安全。
+        #
+        # v3.0.52：focus_pid 指定「焦点必须落在这个 id 的项目上」。默认排序是
+        # modified 降序，详情页里一保存项目就排到列表最前，只按索引恢复必然错位。
+        self.projects = pm.load_library()
+        items = self._visible_projects()
+        idx = self._cur_index() if keep_index else 0
+        if focus_pid:
+            for _i, _p in enumerate(items):
+                if _p.get("id") == focus_pid:
+                    idx = _i
+                    break
+        for p in self.projects:
+            pm.project_stats(p)
+        # v3.0.80：封面摘要要带「堆栈累计时间」——绘制时不能读盘，先一次性预取
+        self._reload_stack_hours(self.projects)
+        self.flow.set_projects(items)
+        n = len(self.flow.projects())
+        if n:
+            idx = min(idx, n - 1)
+            self.flow.set_current_index(idx, animate=False)
+        self._update_info()
+        # v3.0.31：平铺视图不可见时不重建（切到平铺时 _set_view 会补建）。
+        # 旧版无论当前在看哪种视图都建一遍全量瓷砖，等于白做一份封面。
+        if self.view_stack.currentIndex() == 1:
+            self._build_tiles(focus_index=idx)
+        self._set_view("flow" if self.view_stack.currentIndex() == 0 else "tiles",
+                       silent=True)
+        self.btn_to_filter.setEnabled(n > 0)
+        self.btn_to_stack.setEnabled(n > 0)
+        # v3.0.54：旧封面（v3.0.53 及更早落盘的 240×320）尺寸不足 → 后台重建一次。
+        # 只在库页**首次** refresh 时扫一遍（打开详情页 / 保存后另有触发点），
+        # 否则每次返回库页都要把所有项目重查一遍尺寸。
+        if not getattr(self, "_cover_size_checked", False):
+            self._cover_size_checked = True
+            for _p in items:
+                try:
+                    if not pm.cover_file_valid(_p):
+                        cover_file_request(_p)
+                except Exception:
+                    pass
+
+    def _save(self):
+        return pm.save_library(self.projects)
+
+    # 封面摘要的「堆栈累计时间」（v3.0.80） ---------------------------- #
+    @staticmethod
+    def _stack_hours_of(proj):
+        """该项目参与堆栈的帧曝光总和（小时）——与库首页信息条**同一口径**。
+
+        出自输出目录 `stack_result.json`（`pm.load_stack_result` 自带 mtime 缓存，
+        翻页不重复读盘）；没堆栈 / 读坏一律 0.0。
+        """
+        try:
+            res = pm.load_stack_result(proj) or {}
+            return float(res.get("stack_seconds") or 0.0) / 3600.0
+        except Exception:
+            return 0.0
+
+    def _reload_stack_hours(self, items):
+        """预取封面摘要要用的「堆栈累计时间」表（v3.0.80）。
+
+        封面流那行是**绘制时现画**的，绘制里不能读盘 → 刷新 / 封面重建时算好放
+        内存（`self._stack_hours`），封面流通过 `set_stack_hours()` 收下。平铺视图
+        直接从 `self._stack_hours` 取 —— 两处**同一份数**，不会一个有一处没有。
+        """
+        m = {}
+        for p in (items or []):
+            pid = (p or {}).get("id")
+            if pid:
+                m[pid] = self._stack_hours_of(p)
+        self._stack_hours = m
+        try:
+            self.flow.set_stack_hours(m)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _sky_type(p):
+        """天体分类自动判断（v3.0.50）：项目名称 → 目标名 → 星表反查，都落空才用手填值。
+
+        旧版显示的是新建时手填的 target.type，用户基本不会填，于是常年挂个「—」。
+        星表（catalog）里 M/NGC/IC 及常见别名都带类型，按名字反查即可；查不到再退回
+        手填类型，最后兜底「未分类」。
+        """
+        tg = p.get("target", {}) or {}
+        for q in ((p.get("name") or ""), (tg.get("name") or "")):
+            q = (q or "").strip()
+            if not q:
+                continue
+            try:
+                info = cat.lookup_object(q)
+            except Exception:
+                info = None
+            if info and info.get("type"):
+                return info["type"]
+        return (tg.get("type") or "").strip() or "未分类"
+
+    def _update_info(self):
+        p = self._selected_project()
+        if p is None:
+            self.info_lb.setText("共 %d 个项目" % len(self.projects))
+            return
+        st = pm.project_stats(p)
+        gear = p.get("gear", {}) or {}
+        # v3.0.50：堆栈结果（有无 / 累计时间 / 新素材）出自输出目录的 stack_result.json，
+        # 带 mtime 缓存，滚轮翻页不会反复读盘。
+        res = pm.load_stack_result(p)
+        # v3.0.71：「已堆栈」不再只看记录在不在 —— stack_result.json 是**累计快照**，
+        # 可能记着一堆早已不存在的成品（IC 4996：界面显示已堆栈、文件夹里一个都没有）。
+        # 这里按「记录里的成品是否还有真在的」判；东西没了就如实说，不再替它圆场。
+        alive, _miss = pm.live_stack_outputs(p, res)
+        if not res:
+            st_state = "未堆栈"
+        elif alive or not (res.get("outputs") or []):
+            st_state = "已堆栈"        # 老记录没有 outputs 字段 → 按老口径，不误报
+        else:
+            st_state = "成品已不在"
+        bits = [
+            # v3.0.50：开头用项目名称 + 自动识别的天体分类（旧版是「目标：M42（发射星云）」）
+            "%s（%s）" % ((p.get("name") or "").strip() or "—", self._sky_type(p)),
+            # v3.0.50：状态 = 是否已堆栈（旧版是手填的「进行中」，跟处理进度无关）
+            st_state,
+            # v3.0.50：「总积分」改名为「素材累计时间」，并并列「堆栈累计时间」
+            "素材累计时间 %.2f h" % (st.get("light_hours", 0.0)),
+            "堆栈累计时间 %.2f h" % ((res.get("stack_seconds") or 0.0) / 3600.0),
+            "滤镜：%s" % (" / ".join(st.get("filters", [])) or "—"),
+            # v3.0.30：器材参数界面下线后，信息条改显示「拍摄设备名称」（新建时填写）
+            "器材：%s" % (gear.get("telescope") or gear.get("camera_model") or "—"),
+            "修改：%s" % (p.get("modified") or "—"),
+        ]
+        # v3.0.50：帧组里出现了上次堆栈之后的新素材 → 末尾追加提示
+        newf = pm.new_material_frames(p, res)
+        if newf:
+            bits.append("有新素材 %d 帧" % len(newf))
+        self.info_lb.setText("　｜　".join(bits))
+
+    # ---------------- 视图：封面流 / 平铺（v3.0.15） ---------------- #
+    def _set_view(self, mode, silent=False):
+        """切换封面流 / 平铺预览。"""
+        if mode == "tiles":
+            self.view_stack.setCurrentIndex(1)
+            self.btn_view_tile.setEnabled(False)
+            self.btn_view_flow.setEnabled(True)
+        else:
+            self.view_stack.setCurrentIndex(0)
+            self.btn_view_flow.setEnabled(False)
+            self.btn_view_tile.setEnabled(True)
+        if not silent:
+            self._build_tiles()
+
+    def _build_tiles(self, focus_index=None):
+        """用可见项目列表重建平铺网格（封面缩略 + 名称 + 目标 + 帧数）。
+
+        v3.0.52：重建后**恢复选中行**（缺省取当前选中索引）。旧版 clear() 之后
+        不恢复，返回详情页 / 删除项目后平铺视图的焦点一律掉回第一个。
+        """
+        if focus_index is None:
+            focus_index = self.flow.current_index()
+        _was_sync = getattr(self, "_tiles_syncing", False)
+        self.tiles.clear()
+        items = self._visible_projects()
+        for idx, p in enumerate(items):
+            # 与封面流用同一份固定比例（COVER_W×COVER_H = 3:4）源图，
+            # 平铺仅按同比例缩放显示，保证两面封面比例/清晰度一致
+            pix = cover_pixmap(p, COVER_W, COVER_H)
+            if pix.isNull():
+                pix = QPixmap(COVER_W, COVER_H)
+                pix.fill(QColor(40, 40, 40))
+            tg = p.get("target", {}) or {}
+            name = p.get("name") or "未命名"
+            sub = tg.get("name") or ""
+            # v3.0.80：与封面流同一出口（`_cover_note`）——堆栈过的项目多一项
+            # 「堆栈 x.xh」；平铺格子窄，不带滤镜
+            meta = _cover_note(
+                p, getattr(self, "_stack_hours", {}).get(p.get("id") or ""), False)
+            it = QListWidgetItem(QIcon(pix), "%s\n%s\n%s" % (name, sub, meta))
+            it.setData(Qt.UserRole, idx)
+            self.tiles.addItem(it)
+        # v3.0.52：clear() 会把选中清空，这里按 focus_index 补回去
+        if self.tiles.count():
+            self._tiles_syncing = True
+            try:
+                self.tiles.setCurrentRow(min(max(0, focus_index), self.tiles.count() - 1))
+            finally:
+                self._tiles_syncing = _was_sync
+
+    def _on_tile_current_changed(self, cur, _prev):
+        """平铺选中变化 → 同步给封面流（v3.0.52）。
+
+        同步后两个视图共享同一个「当前项目」，`_selected_project()` 在任意视图
+        下都返回用户点中的那个；封面流当前项变化又会带动信息条刷新。
+        """
+        if getattr(self, "_tiles_syncing", False) or cur is None:
+            return
+        idx = cur.data(Qt.UserRole)
+        if not isinstance(idx, int):
+            return
+        self._tiles_syncing = True
+        try:
+            self.flow.set_current_index(idx, animate=False)
+        finally:
+            self._tiles_syncing = False
+
+    def _on_tile_activated(self, item):
+        idx = item.data(Qt.UserRole)
+        if isinstance(idx, int) and 0 <= idx < len(self.flow.projects()):
+            self.open_detail(idx)
+
+    # ---------------- 系统 GPU 检测（v3.0.15） ---------------- #
+    def _detect_gpu(self, silent=False):
+        """探测本机 GPU 加速能力（CUDA / OpenCL），说明两引擎的 GPU 使用范围。
+
+        识别引擎（astro_image_filter）全程 CPU、无 GPU 路径；堆栈引擎（astro_stack）
+        有 GPU 旁路，但走 cv2.cuda，需要「带 CUDA 的 OpenCV」——pip 装的 opencv-python
+        是 CPU 版，即使有 N 卡也会报 0 个设备。
+        """
+        try:
+            import astro_stack as astack
+            info = astack.probe_gpu()
+            cuda_n = info.get("cuda_devices", 0)
+            cuda_name = info.get("cuda_name") or ""
+            ocl = "支持" if info.get("opencl") else "不支持"
+            if cuda_n > 0:
+                msg = ("CUDA 设备 %d 个（%s）→ 堆栈引擎可走 GPU 旁路；OpenCL %s。"
+                       % (cuda_n, cuda_name, ocl))
+            else:
+                msg = ("CUDA 设备 0 个 → 堆栈引擎将回退 CPU（多半是 pip 的 opencv-python "
+                       "为 CPU 版，非显卡驱动问题）。OpenCL %s。" % ocl)
+            self.gpu_lb.setText("系统 GPU 状态：%s ｜ 识别引擎 CPU-only；堆栈引擎有 GPU 旁路"
+                                % msg)
+        except Exception as exc:
+            if not silent:
+                try:
+                    InfoBar.warning("检测失败", "GPU 探测异常：%s" % exc, duration=2400,
+                                    position=InfoBarPosition.TOP, parent=self)
+                except Exception:
+                    pass
+            self.gpu_lb.setText("系统 GPU 状态：探测失败（%s）。识别引擎 CPU-only；"
+                                "堆栈引擎有 GPU 旁路（需 CUDA 版 OpenCV）" % type(exc).__name__)
+
+    # ---------------- 动作 ---------------- #
+    def _on_search(self, _t=None):
+        self._filter_text = self.search_edit.text()
+        self.refresh(keep_index=False)
+
+    def _on_sort(self, i):
+        self._sort_key = ["modified", "created", "name", "integration"][max(0, min(3, i))]
+        self.refresh(keep_index=False)
+
+    def _on_current_changed(self, _i):
+        self._update_info()
+
+    def _find_index(self, proj):
+        for i, p in enumerate(self.projects):
+            if p is proj or p.get("id") == proj.get("id"):
+                return i
+        return -1
+
+    def new_project(self):
+        """新建项目（v3.0.30）：先弹悬浮卡片问三件核心信息，再入库并进详情页。
+
+        旧版直接造一个「新建项目 N」的空项目就跳进详情页，用户还得自己找地方
+        改名、填素材目录；现在名称 / 拍摄设备名称 / 素材存放位置在卡片里一次问清，
+        创建后进详情页并**自动扫描一次**素材目录（不必再点「扫描」）。
+        """
+        dlg = NewProjectDialog(self.window())
+        if dlg.exec() != QDialog.Accepted or not dlg.data:
+            return
+        d = dlg.data
+        # 有搜索过滤时新项目可能不在可见列表里，先清掉过滤再定位（否则会打开错的项目）
+        try:
+            if self.search_edit.text():
+                self.search_edit.blockSignals(True)
+                self.search_edit.setText("")
+                self.search_edit.blockSignals(False)
+                self._filter_text = ""
+        except Exception:
+            pass
+        p = pm.default_project(d["name"])
+        p["gear"]["telescope"] = d["telescope"]    # 拍摄设备名称（本页只读显示）
+        p["raw_dir"] = d["raw_dir"]                # 素材存放位置 → 帧组卡自动扫描
+        # v3.0.47：输出目录默认取**原始素材目录**——用户要的是“成品就放在素材
+        # 目录里”，不是留空让引擎按帧组首个亮帧目录兜底。只在新建时写一次；
+        # 之后界面上改了或清空了都以界面为准，不再自动回填。
+        # v3.0.81：过程目录改为**素材目录下的 process_files 子目录**（不是素材
+        # 目录本身）——引擎的规矩是「填了就直接用该目录、不再套子目录」，填素材
+        # 目录会让星点缓存 / 对齐数据 / 运行日志 / 台账全散在素材目录根。
+        _raw = (d.get("raw_dir") or "").strip()
+        if _raw:
+            o = p.setdefault("output", {})
+            o["dir"] = _raw
+            o["process_dir"] = os.path.join(_raw, pm.PROCESS_SUBDIR)
+        self.projects.append(p)
+        self._save()
+        self.refresh(keep_index=False)
+        # v3.0.49：封面缩略图后台生成——新建完立刻进详情页，不等封面
+        cover_file_request(p)
+        # v3.0.31：按 id 在「排序 + 过滤后」的可见列表里定位刚建的项目。
+        # 旧版取列表末位（len-1），而默认按修改时间**降序**排列 → 末位恰恰是
+        # 最旧的项目，于是点「创建」后打开的是别人的项目，三要素自然「看不见」。
+        k, new_id = 0, p.get("id")
+        for i, q in enumerate(self.flow.projects()):
+            if q.get("id") == new_id:
+                k = i
+                break
+        self.flow.set_current_index(k, animate=False)
+        self.open_detail(k, auto_scan=True)
+
+    def duplicate_project(self):
+        src = self._selected_project()
+        if src is None:
+            return
+        import copy
+        dst = copy.deepcopy(src)
+        dst["id"] = pm.new_id()
+        dst["name"] = (src.get("name") or "项目") + " 副本"
+        dst["created"] = dst["modified"] = time.strftime("%Y-%m-%d %H:%M")
+        for s in dst.get("sessions", []):
+            s["id"] = "s" + pm.new_id()[1:]
+        self.projects.append(dst)
+        self._save()
+        self.refresh(keep_index=False)
+
+    def delete_project(self):
+        # v3.0.52：改取「当前视图里选中的项目」。旧版读 flow.current_project()，
+        # 平铺模式下点选项目不会同步给封面流，删掉的永远是封面流当前项。
+        p = self._selected_project()
+        if p is None:
+            return
+        box = self._msgbox("删除项目", "确定删除「%s」？\n（只删除库内记录，磁盘上的照片不受影响）"
+                          % (p.get("name") or "未命名"),
+                          yes="删除", cancel="取消")
+        if not box.exec():
+            return
+        i = self._find_index(p)
+        if i >= 0:
+            self.projects.pop(i)
+            self._save()
+            # v3.0.31：keep_index=True → 光标停在被删位置原来的序号上（即后一个
+            # 项目）；旧版 False 会把选中重置到 0，删完直接跳回第一个项目。
+            self.refresh(keep_index=True)
+
+    def open_detail(self, index, auto_scan=False):
+        """打开项目详情。
+
+        Args:
+            auto_scan: True 时详情页载入后自动扫一次帧组（新建项目首次进页用）。
+        """
+        items = self.flow.projects()
+        if not (0 <= index < len(items)):
+            return
+        proj = items[index]
+        # v3.0.81：旧项目的过程目录修正 —— v3.0.47 曾把 output.process_dir 写成
+        # 素材目录本身（过程文件因此散在素材目录根）。只改能确定是旧自动值的，
+        # 用户手填的其它目录不碰；改了才落库（幂等，第二次进来就不会再改）。
+        try:
+            if pm.migrate_process_dir(proj)[0]:
+                self._save()
+        except Exception:
+            traceback.print_exc()
+        self._detail_index = self._find_index(proj)
+        # v3.0.52：记住进的是哪个项目（按 id），返回时用它把焦点定位回去
+        self._detail_pid = proj.get("id") or ""
+        self.detail.load_project(proj, auto_scan=auto_scan)
+        # v3.0.49：旧项目（还没有或丢了封面文件）进详情页时后台补一张
+        if not pm.cover_file_valid(proj):
+            cover_file_request(proj)
+        self._enter_detail()
+
+    # ---------------- 详情 / 浏览 切换（v3.0.26） ---------------- #
+    def _enter_detail(self):
+        """进详情页：切栈 + 隐藏库页工具条（搜索/排序/视图切换/增删那一行）。"""
+        self.stack.setCurrentIndex(1)
+        try:
+            self.bar.hide()
+        except Exception:
+            pass
+
+    def _leave_detail(self):
+        """回浏览页：恢复工具条并刷新列表。
+
+        v3.0.52：把焦点恢复到**进详情页时那个项目**（按 id 定位）。旧版按索引
+        恢复，而默认排序是 modified 降序——详情页里只要保存过，项目就排到列表
+        最前，索引指向的已经不是刚进去的那个项目了。
+        """
+        self.stack.setCurrentIndex(0)
+        try:
+            self.bar.show()
+        except Exception:
+            pass
+        try:
+            self.refresh(focus_pid=getattr(self, "_detail_pid", "") or None)
+        except Exception:
+            pass
+
+    def in_detail(self):
+        """当前是否停在项目详情页。"""
+        try:
+            return self.stack.currentIndex() == 1
+        except Exception:
+            return False
+
+    def request_leave_detail(self):
+        """离开详情页前的统一出口（返回按钮 / 切页 / 关窗都走这里）。
+
+        Returns:
+            bool: True 表示可以离开（无改动、已保存或用户选择不保存）；
+                  False 表示用户取消，调用方应中止切换。
+        """
+        if not self.in_detail():
+            return True
+        try:
+            if not self.detail.confirm_leave():
+                return False
+        except Exception:
+            traceback.print_exc()
+            return True
+        self._leave_detail()
+        return True
+
+    def _on_detail_back(self):
+        """详情页返回信号（含未保存询问）。
+
+        v3.0.31：request_leave_detail() 内部已经调用 _leave_detail()，这里再调一次
+        会让 refresh() 连跑两遍——这是「返回项目库会卡」的直接原因，故去掉重复调用。
+        """
+        self.request_leave_detail()
+
+    def _on_detail_saved(self, _proj=None):
+        self._maybe_rebuild_cover(_proj)
+        for p in self.projects:
+            pm.project_stats(p)
+        self._save()
+        # v3.0.31：保存发生在详情页内，此刻库页被详情页盖住、不可见，刷新延后到
+        # _leave_detail() 统一做一次，避免「保存刷一遍 + 返回又刷一遍」。
+        # 异常分支：若保存不在详情页内发生（理论上不会），则立即刷新。
+        if not self.in_detail():
+            self.refresh()
+        try:
+            InfoBar.success("已保存", "项目配置已写入项目库", duration=1800,
+                            position=InfoBarPosition.TOP, parent=self)
+        except Exception:
+            pass
+
+    # ---------------- v3.0.79：自动封面更新（一键执行 / 手动堆栈成功后） ---------------- #
+    def refresh_auto_cover(self, proj, src=""):
+        """按 `pm.auto_cover_plan` 决定是否把封面换成最新堆栈预览图（v3.0.79）。
+
+        判定全在数据层，这里只负责「照做」——重建封面缩略图走既有的后台队列
+        （`cover_file_forget` → `cover_file_request`），生成完由
+        `_on_cover_file_ready` 回写项目记录并让界面重画。
+
+        Args:
+            proj: 项目 dict —— 必须是 self.projects 里的**真对象**，回写才生效。
+            src: 触发来源，仅用于排查（"一键执行" / "手动堆栈"）。
+
+        Returns:
+            (done, reason)：done=True 表示已排队重建封面。
+        """
+        if not isinstance(proj, dict):
+            return False, "项目对象无效"
+        try:
+            action, _path, reason = pm.auto_cover_plan(proj)
+        except Exception:
+            traceback.print_exc()
+            return False, "封面判定异常"
+        if action != pm.COVER_ACTION_UPDATE:
+            return False, reason
+        try:
+            cover_file_forget(proj)      # 允许再排队一次（否则同一项目只会生成一次）
+            cover_file_request(proj)
+        except Exception:
+            traceback.print_exc()
+            return False, "封面重建排队失败"
+        return True, reason
+
+    def _find_project(self, pid=None, out_dir=""):
+        """按项目 id 或输出目录找项目真对象（v3.0.79，两个入口的公共查找口）。"""
+        if pid:
+            for p in self.projects:
+                if (p.get("id") or "") == pid:
+                    return p
+            return None
+        if out_dir:
+            try:
+                tgt = os.path.normcase(os.path.abspath(out_dir))
+            except Exception:
+                return None
+            for p in self.projects:
+                d = ((p.get("output") or {}).get("dir") or "").strip()
+                if not d:
+                    continue
+                try:
+                    if os.path.normcase(os.path.abspath(d)) == tgt:
+                        return p
+                except Exception:
+                    continue
+        return None
+
+    def refresh_auto_cover_for_project(self, pid):
+        """一键执行成功后调用：按项目 id 更新封面（v3.0.79）。"""
+        return self.refresh_auto_cover(self._find_project(pid=pid), "一键执行")
+
+    def refresh_auto_cover_for_out_dir(self, out_dir, src="手动堆栈"):
+        """手动堆栈成功后调用：栈页不认识项目，按**输出目录**反查（v3.0.79）。"""
+        return self.refresh_auto_cover(self._find_project(out_dir=out_dir), src)
+
+    def _maybe_rebuild_cover(self, proj):
+        """详情页保存后按需重建封面（v3.0.49）。
+
+        两条：① 有自定义封面 → **每次都重新生成**（用户明确要求）；
+        ② 没有 cover_file 或文件已不在 → 补一张。都走后台，保存动作不等它。
+        """
+        if not isinstance(proj, dict):
+            return
+        if not ((proj.get("cover") or "").strip() or not pm.cover_file_valid(proj)):
+            return
+        try:
+            cover_file_forget(proj)        # 换了图 / 重新补，允许再排队一次
+            cover_file_request(proj)
+        except Exception:
+            traceback.print_exc()
+
+    def _on_cover_file_ready(self, pid, path, origin, err):
+        """封面文件生成完（后台线程）：写回项目记录 → 落盘 → 让封面流重画。"""
+        hit = None
+        for p in self.projects:
+            if (p.get("id") or "") == pid:
+                hit = p
+                break
+        if hit is None:
+            return
+        # v3.0.49：先记下详情页此刻**本来**是不是脏的。后台补封面写回的三个字段
+        # 不是用户改的——不记住就会把「刚打开、什么都没动」的详情页判成有未保存
+        # 修改，用户一按返回就被白问一句「是否保存」（自检 _selftest_3026 里更是
+        # 直接卡在模态框上）。
+        try:
+            _d = self.detail
+            _dp = (_d.proj or {}) if _d is not None else {}
+            _same = bool(self.in_detail()) and _d is not None \
+                and (_dp.get("id") or "") == pid
+            _was_dirty = bool(_same and _d.is_dirty())
+        except Exception:
+            _same, _was_dirty = False, False
+        hit["cover_file"] = path or ""
+        hit["cover_origin"] = origin or ""
+        hit["cover_error"] = err or ""
+        try:
+            self._save()
+        except Exception:
+            traceback.print_exc()
+        # 缓存键含 cover_file，键变了旧缓存自然不命中；这里主动清掉同项目的
+        # 旧键，让界面立刻换成新缩略图（不清也不会错，只是多占一点缓存）
+        for _k in [k for k in _COVER_CACHE if k and k[0] == pid]:
+            _COVER_CACHE.pop(_k, None)
+        for v in list(_COVER_VIEWS):
+            try:
+                v.update()
+            except Exception:
+                pass
+        try:
+            self.flow.update()
+        except Exception:
+            pass
+        try:
+            if self.in_detail() and self.detail is not None:
+                dp = self.detail.proj or {}
+                if (dp.get("id") or "") == pid:
+                    self.detail._refresh_cover_hint()
+        except Exception:
+            pass
+        # v3.0.80：顺手刷新该项目的「堆栈累计时间」——一键执行刚写完
+        # stack_result.json，停在库页也能立刻看到摘要多出「堆栈 x.xh」一项。
+        try:
+            hours = dict(getattr(self, "_stack_hours", {}) or {})
+            hours[pid] = self._stack_hours_of(hit)
+            self._stack_hours = hours
+            self.flow.set_stack_hours(hours)
+        except Exception:
+            traceback.print_exc()
+        if self.view_stack.currentIndex() == 1:
+            try:
+                self._build_tiles()
+            except Exception:
+                traceback.print_exc()
+        if _same and not _was_dirty:
+            # 本来干净 → 把「补了封面」这件事排除在未保存修改之外
+            try:
+                _d._baseline = _d._snapshot()
+            except Exception:
+                pass
+
+    # ---------------- 与其它页联动 ---------------- #
+    def _light_dir(self, proj):
+        """亮帧目录：优先处理页 src_dir，其次第一个亮帧组的目录。"""
+        d = (proj.get("process", {}) or {}).get("src_dir") or ""
+        if d.strip():
+            return d.strip()
+        for s in proj.get("sessions", []):
+            if s.get("kind") == "light" and (s.get("dir") or "").strip():
+                return s["dir"].strip()
+        return ""
+
+    def open_in_filter_page(self):
+        proj = self._selected_project()
+        app = self.app
+        if proj is None or app is None:
+            return
+        d = self._light_dir(proj)
+        try:
+            page = getattr(app, "filter_page", None)
+            if page is not None:
+                if d:
+                    page.input_edit.setText(d)
+                app._switch_page("filter")
+        except Exception:
+            traceback.print_exc()
+
+    def open_in_stack_page(self):
+        proj = self._selected_project()
+        app = self.app
+        if proj is None or app is None:
+            return
+        cfg = dict(proj.get("process") or {})
+        d = self._light_dir(proj)
+        if d:
+            cfg["src_mode"] = "指定目录"
+            cfg["src_dir"] = d
+        out = (proj.get("output", {}) or {}).get("dir") or ""
+        if out:
+            cfg["out_custom"] = True
+            cfg["out_dir"] = out
+        # v3.0.81：过程文件目录也一并带过去 —— 与一键执行**同一口径**（唯一出口
+        # `pm.process_dir_of`）。不带的话栈页会按「源帧文件夹\process_files」另算
+        # 一个，同一个项目在两处跑出两个过程目录。
+        _proc = pm.process_dir_of(proj)
+        if _proc:
+            cfg["process_dir"] = _proc
+        try:
+            page = getattr(app, "stack_page", None)
+            if page is not None:
+                fn = getattr(page, "apply_config", None)
+                if callable(fn):
+                    fn(cfg)
+                else:
+                    page.src_dir_edit.setText(d)
+                app._switch_page("stack")
+        except Exception:
+            traceback.print_exc()
+
+    def refresh_theme_colors(self):
+        """供主窗口主题刷新回调（本项目只保留深色，保留接口以兼容调用）。"""
+        try:
+            self.flow.update()
+            self._apply_tiles_theme()  # v3.0.15：主题切换时同步平铺底色
+            self._apply_tree_theme()   # v3.0.15：主题切换时同步帧组列表配色
+        except Exception:
+            pass
+
+    def _apply_tiles_theme(self):
+        """平铺网格底色 / 文字强制深色（v3.0.21）。
+
+        原生 QListWidget 在 IconMode 下默认白底黑字，与 Fluent 深色主题冲突；
+        用 #tileList id 选择器（优先级高于 qfluentwidgets 类型选择器）明确底色与
+        文字色，hover / 选中用半透明高亮，不破坏 Fluent 的渲染。应用只保留深色，
+        故写死深色调（不再依赖 isDarkTheme 的构造时序分支）。
+        """
+        bg = "#2b2b2b"
+        hover = "rgba(255,255,255,0.07)"
+        # v3.0.90：卡片底（常态那一块）与选中提亮都由 `TileItemDelegate` 自绘 ——
+        # 它们画在原生内容**之下**，所以这里必须把格子底色放空，否则样式表底色会
+        # 盖掉那两块底。
+        # ⚠️ **刻意不写 color**：文字色由自绘器的调色板给（常态 TILE_TEXT，选中不变）。
+        # ⚠️ 悬停那条一字未动（用户 v3.0.85 口径）。悬停 + 选中并存时 = 7% 白叠在
+        # 10% 白的底板上，仍读得清「这格被选中、鼠标正停在上面」。
+        # v3.0.88：圆角统一成一个值（`M.TILE_CARD_RADIUS`）—— 悬停底色与
+        # `TileItemDelegate` 自绘的选中底板必须同半径，否则又回到「圆角混用」。
+        # ⚠️ 撤掉 `padding`：内边距现在由委托的 `sizeHint` 自己算（`M.TILE_PAD`），
+        #    样式表再留一份会与自绘位置打架。
+        self.tiles.setStyleSheet(
+            "#tileList{background-color:%s;border:none;border-radius:%dpx;}"
+            "#tileList::item{background-color:transparent;border-radius:%dpx;}"
+            "#tileList::item:hover{background-color:%s;}"
+            "#tileList::item:selected{background-color:transparent;}"
+            % (bg, M.TILE_CARD_RADIUS, M.TILE_CARD_RADIUS, hover))

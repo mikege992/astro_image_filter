@@ -38,6 +38,7 @@ from PySide6.QtWidgets import QApplication            # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import project_lib_qt as pl                            # noqa: E402
+import _srcio                                          # noqa: E402  （源码读取：兼容包）
 
 _ok = 0
 _all = 0
@@ -60,8 +61,7 @@ def _items(n=5):
 
 app = QApplication.instance() or QApplication(sys.argv)
 
-SRC = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                        "project_lib_qt.py"), "r", encoding="utf-8").read()
+SRC = _srcio.read_source("project_lib_qt")
 
 print("\n§1 源码级：判定式与接线")
 chk("1 判定式改为「悬停 and 不在动画中」",

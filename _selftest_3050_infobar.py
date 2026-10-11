@@ -29,6 +29,7 @@ from PySide6.QtWidgets import QApplication, QWidget, QVBoxLayout   # noqa: E402
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import project_lib_qt as pl   # noqa: E402
 import project_model as pm    # noqa: E402
+import _srcio                 # noqa: E402  （模块源码读取：兼容单文件/包）
 
 _ok = 0
 _all = 0
@@ -148,7 +149,7 @@ chk("24 只比对路径、不碰磁盘（缺帧也算新增）", len(leftover) =
 print("== 3. 源码契约 ==")
 here = os.path.dirname(os.path.abspath(__file__))
 pr_src = open(os.path.join(here, "pipeline_runner.py"), encoding="utf-8").read()
-pl_src = open(os.path.join(here, "project_lib_qt.py"), encoding="utf-8").read()
+pl_src = _srcio.read_source("project_lib_qt")
 
 chk("25 pipeline 成功分支有落盘调用",
     "pm.save_stack_result(" in pr_src or "pm.merge_stack_result(" in pr_src)
