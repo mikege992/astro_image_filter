@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.5**（堆栈引擎 `astro_stack.py` 至 v1.23.0；无限画布模块 `canvas_module/` 至 v0.9.25） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.6**（堆栈引擎 `astro_stack.py` 至 v1.23.0；无限画布模块 `canvas_module/` 至 v0.9.25） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -37,6 +37,33 @@ AIGC:
 ## 1. v3.x —— Qt（WinUI-Fluent）界面期
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
+
+### GUI v3.1.6 — 2026-10-11 「架构整改第三轮：项目详情页再拆为子包」
+
+**动机**：第二轮把四个巨型单文件拆成包之后，`project_lib_qt/detail.py` 仍有 1864 行、
+71 个方法全挤在一个 `ProjectDetailView` 里，是主程序里**最大的单个文件**。本轮继续按职责拆分。
+**界面功能、界面布局、配置口径一律不变**，纯结构整改。
+
+| 原文件 | 结果 |
+|---|---|
+| `project_lib_qt/detail.py`（1864 行） | `project_lib_qt/detail/` 子包（6 文件） |
+
+| 文件 | 职责 | 行数 |
+|---|---|---|
+| `page.py` | 骨架：信号 / `STATUS` / `__init__` / 通用动作 / 表单小工具 + 组装类 | 267 |
+| `build.py` | 界面搭建：页头 / 正文 / 底栏 + 处理卡、输出卡、帧组卡 | 526 |
+| `scan.py` | 目录扫描、三级分组、按天区拆分 | 480 |
+| `tree.py` | 帧组树：填充、右键菜单、交互 | 338 |
+| `loadsave.py` | 载入 / 收集 / 保存 / 脏标记 / 离开确认 | 338 |
+| `__init__.py` | 子模块名字全量再导出 | 34 |
+
+- `ProjectDetailView` 改为「四个职责 mixin + `_DetailBase(QWidget)`」组装：
+  **方法集合完全一致（401 个）**，`pl.ProjectDetailView` / `from project_lib_qt import ProjectDetailView`
+  等既有用法一字不改。
+- `_srcio.source_files()` 改为**递归**（含子包、跳过 `__pycache__`）。否则按路径读源码的护栏会
+  **静默漏扫**新子包里的代码 —— 覆盖面悄悄缩水，比报错更危险。
+- 实机核对：离屏构造原版与新版，`_w` 控件键 39 个**完全一致**、`collect_to_project()` 结果**逐键一致**。
+- 验证：`compile` 105 文件 OK / `lint` 全绿 / `verify --all -j 4` **27/27 通过、0 异常** / `smoke` 两项均 OK。
 
 ### GUI v3.1.5 — 2026-10-11 「架构整改第二轮：四个巨型模块拆成包」
 

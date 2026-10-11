@@ -8,7 +8,7 @@
 |---|---|
 | 项目 | AstroImageFilter —— 天文摄影「筛选 + 对齐堆栈」工具 |
 | 项目根 | `H:\astro_image_filter`（git，分支 `master`） |
-| 主程序版本 | **v3.1.5**（`astro_gui/version.py` / `stack_page_qt/version.py` / `project_lib_qt/__init__.py` 三处 `__version__` + `启动_GUI.bat` 标题） |
+| 主程序版本 | **v3.1.6**（`astro_gui/version.py` / `stack_page_qt/version.py` / `project_lib_qt/__init__.py` 三处 `__version__` + `启动_GUI.bat` 标题） |
 | 画布模块版本 | **v0.9.25**（独立版本线，唯一出处 `canvas_module/main.py` 的 `__version__`） |
 | 引擎版本 | 识别引擎 **v2.10.2**、堆栈引擎 **v1.23.0**（⚠️ **两者冻结**，见 §5） |
 | 更新日期 | 2026-10-11 |
@@ -36,6 +36,7 @@ astro_image_filter/
 ├─ dev.py                  ★ 唯一开发入口（验证/编译/冒烟/检查，见 §3）
 ├─ canvas_module/          ★ 当前主线（节点式后期）
 ├─ project_lib_qt/         主程序·项目库界面层（包）
+│    └─ detail/            　└ 项目详情页子包（page 骨架 + build/scan/tree/loadsave 四个 mixin）
 ├─ project_model/          主程序·数据层（包，无 Qt 依赖）
 ├─ astro_gui/              主程序·主窗口 + 筛选识别页（包）
 ├─ astro_filter_gui_qt.py  入口薄壳 → `from astro_gui import *`（bat 的启动目标）
@@ -134,12 +135,14 @@ python dev.py setup           # 一次性：装 lint 工具（隔离 venv，不�
 
 - **换行符**：`启动_GUI.bat` 是 **CRLF + GBK 编码**（绝不能用文本模式读写，会截成 0 字节）；
   `canvas_module/` 全 **LF**；四个拆分包（`project_model/` / `project_lib_qt/` /
-  `astro_gui/` / `stack_page_qt/`）与各自入口薄壳也全 **LF**。
+  `astro_gui/` / `stack_page_qt/`）与各自入口薄壳、以及子包 `project_lib_qt/detail/` 也全 **LF**。
   改完用 `git ls-files --eol <file>` 核对。
 - **拆分包怎么用**：包是**全名再导出**的，`import X as x` / `x.名字` / `from X import 名字`
   全部照旧。**但**：子模块里的名字在**各子模块内部**绑定 —— 用「替换类/函数」打桩时，
   必须打到**使用它所在的子模块**（如 `pl.library.NewProjectDialog = 假类`），
   写在包上的 `pl.NewProjectDialog = …` 不会回灌。
+- **按路径读源码必须走 `_srcio`**：`source_files()` 是**递归**的（含子包、跳过 `__pycache__`）。
+  自己写 `os.listdir()` 会漏掉子包 —— 护栏会「全绿」但覆盖面悄悄缩水，比报错更危险。
 - **离屏渲染没有字体**：测带文字的布局必须用真机解释器且**不要**设 `QT_QPA_PLATFORM`。
 - **`canvas_module/main.py` 的 docstring 是普通 `"""`**：里面路径一律写正斜杠。
 - 画布自检的 `ck()` 是**静默累积**（结尾打总数），不要以为没输出就是没跑。

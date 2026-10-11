@@ -19,11 +19,18 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def source_files(name):
-    """→ 该模块对应的源文件绝对路径列表（包 = 目录内全部 .py，按文件名排序）。"""
+    """→ 该模块对应的源文件绝对路径列表。
+
+    包 = 目录内全部 .py，**含子包**（`__pycache__` 跳过）；顺序为
+    「顶层文件按名排序 → 各子包依次递归」，等价于拆分前的那一个单文件。
+    """
     p = os.path.join(_HERE, name)
     if os.path.isdir(p):
-        files = [os.path.join(p, f) for f in sorted(os.listdir(p))
-                 if f.endswith(".py")]
+        files = []
+        for root, dirs, names in os.walk(p):
+            dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+            files.extend(os.path.join(root, f)
+                         for f in sorted(names) if f.endswith(".py"))
         if files:
             return files
     for cand in (p, p + ".py"):
@@ -33,7 +40,7 @@ def source_files(name):
 
 
 def read_source(name, encoding="utf-8"):
-    """→ 源码文本。包时按文件名顺序拼接，等价于拆分前的那一个单文件。"""
+    """→ 源码文本。包时按 `source_files` 的顺序拼接。"""
     chunks = []
     for f in source_files(name):
         with open(f, "r", encoding=encoding, errors="replace") as fh:

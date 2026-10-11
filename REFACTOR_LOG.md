@@ -269,6 +269,41 @@ docstring 与 `import` 挤在一行，直接 `SyntaxError`），改为**人工�
 | **M3** | `astro_filter_gui_qt.py` 4434 行 | `astro_gui/`（12 文件 + `_optional`）+ 22 行薄壳入口 `astro_filter_gui_qt.py`（bat 的启动目标一字不改） | `0a3deb9` |
 | **M4** | `stack_page_qt.py` 2595 行 | `stack_page_qt/`（13 文件：const/utils/pvview/worker/layout 五个叶子 + build/state/run/cfg 四个职责 mixin + page 主类 + version/_optional/`__init__`） | `b476b21` |
 
+### 6.4b 第三批：`project_lib_qt/detail.py` → 子包（M5）
+
+M1~M4 之后 `project_lib_qt/detail.py` 仍有 1864 行、**71 个方法全挤在一个类里**，
+是主程序最大的单文件，故继续拆。同一个类 → 「四个职责 mixin + 基类」组装。
+
+| 编号 | 原文件 | 结果 | 提交 |
+|---|---|---|---|
+| **M5** | `project_lib_qt/detail.py` 1864 行 | `project_lib_qt/detail/`（6 文件：`page`（`_DetailBase` 骨架 + 组装类）/ `build` / `scan` / `tree` / `loadsave` / `__init__`） | 见下 |
+
+| 文件 | 职责 | 行数 |
+|---|---|---|
+| `page.py` | 信号 / `STATUS` / `__init__` / 通用动作（一键执行、跳页、`eventFilter`）/ 表单小工具 / 轻提示 | 267 |
+| `build.py` | `_build_ui` + 输出卡、处理卡、帧组卡（含树配色、行高常量、高度自适应） | 526 |
+| `scan.py` | 扫描三态流程、重新分组、指向分裂检测与按天区拆分 | 480 |
+| `tree.py` | 帧组树填充 / 高度 / 目录相对化 / 右键菜单 / 移除与滤镜快捷追加 | 338 |
+| `loadsave.py` | `load_project` / `collect_to_project` / `save` / 脏标记 / 离开确认 / 封面提示 | 338 |
+
+> ⚠️ 与 M1~M4 同一条语义变化（子模块内绑定）；本子包再多一层：`pl.detail.build` 等子模块名
+> 会经 `project_lib_qt` 的再导出循环冒到包命名空间，属预期（与 `pl.style` 等一致）。
+
+配套改动（M5 新增）：
+
+- **`_srcio.source_files()` 改为递归**（含子包、跳过 `__pycache__`）。M1~M4 拆的是顶层文件，
+  非递归还够用；M5 拆成**子包**后，非递归会**静默漏扫** `detail/` 下的全部代码——
+  护栏照样「全绿」，但覆盖面已经缩水。这类失效比报错更危险，故一并修掉。
+
+适配核对（M5 关键点，都是「拆包会不会踩雷」的实证）：
+
+- `_selftest_3030_overview.py` 用 `inspect.getsource(pl.ProjectDetailView._page_sessions)`
+  读源码做反向断言 —— mixin 下 `func.__code__.co_filename` 指向 `detail/build.py`，
+  **照常可用**（实测已确认）。
+- `library.py` 只经 `from .detail import ProjectDetailView` 取类，**不受影响**。
+- `library.py:797` 调 `self.detail._refresh_cover_hint()` 属实例属性访问，跨 mixin 正常。
+
+
 配套改动：
 
 - 新增 `_srcio.py`：护栏读「模块源码文本」时兼容**单文件 / 包目录**（包时按文件名排序拼接，
@@ -288,6 +323,10 @@ docstring 与 `import` 挤在一行，直接 `SyntaxError`），改为**人工�
 | M4 名字核对 | 原 106 → 126，**零缺失**；`StackPageQt` 方法集合 85 个**完全一致** |
 | M4 实机等价 | 离屏构造两版并比对：`collect_config()` **30 个键逐键一致**；配置往返行为与原版相同 |
 | M4 验证 | `compile` 100 文件 OK / `lint` 全绿 / `verify --all -j 4` **27/27 通过、0 异常、23.1 s** / `smoke` 两项均 OK |
+| M5 名字核对 | 原 `detail.py` 公开名 62 → 子包 73（多出的 6 个是 mixin/基类名 + 5 个子模块名 + `_SUBMODULES`），**零缺失** |
+| M5 方法核对 | `ProjectDetailView` 方法集合 **401 个完全一致**；MRO = `ProjectDetailView → _BuildMixin → _ScanMixin → _TreeMixin → _LoadSaveMixin → _DetailBase → QWidget` |
+| M5 实机等价 | 离屏构造原版与新版：`_w` 控件键 **39 个完全一致**；`collect_to_project({})` **逐键一致**；`is_dirty()` / `_tol_pct()` / `_source_root()` 均相同 |
+| M5 验证 | `compile` 105 文件 OK / `lint` 全绿 / `verify --all -j 4` **27/27 通过、0 异常** / `smoke` 两项均 OK / `_selftest_version.py` VERSION_GUARD PASS |
 | 顺带修掉的真缺陷 | ① `project_lib_qt/library.py` 顶层未用的 `import copy`（F811）；② M4 拆出的 `const.py` 漏导入 `af`（NameError）；③ M4 拆出的 `worker.py` 漏导入引擎 `ast`（`_StackWorker.run` 必崩） |
 
 ### 6.6 遗留
@@ -295,4 +334,61 @@ docstring 与 `import` 挤在一行，直接 `SyntaxError`），改为**人工�
 - `astro_filter_gui.py` / `stack_page.py`（Tk 旧版）**仍未动**：它们是 macOS 启动脚本的唯一落点。
   也正因为 `stack_page.py` 还在，M4 的包只能叫 `stack_page_qt/`（不能叫 `stack_page/`，否则会顶掉 Tk 版）。
 - 第一轮 §5.4 列的其它遗留项（3 个归档护栏的能力缺口、`CHANGELOG.md` 体积）本轮未变。
+- 拆到 M5 后，主程序余下最大的界面文件是 **`astro_gui/filterpage.py`（1526 行，70 个方法）**。
+  它是「筛选识别页」，同样是一个类混着「画界面 / 跑批处理 / 删图导表 / 存取配置」四件事，
+  按同一套路可再拆一轮；本次**未做**（用户只点了 `detail.py`）。
+- **`project_model/grouping.py`（1072 行）评估后决定不拆**：它是「帧 → 按尺寸/滤镜/指向分组」这一件
+  完整的事，内部簇间互调紧密且有一处环（`detect_pointing_split` → `group_frames` → `cluster_by_pointing`），
+  拆开收益小于代价。详见 §6.7。
+
+---
+
+## 7. 第三轮：**不拆**的评估（`project_model/grouping.py`）
+
+> 用户问「帧组分组在哪个文件里，有没有必要拆分开」。结论：**暂不拆**。以下为决策留痕。
+
+### 7.1 位置与体量
+
+- 位置：**`project_model/grouping.py`（1072 行）**，`project_model/` 包内最大的一块。
+- 生产源码行数排行（前 10）：`astro_stack.py` 4090（冻结）／`project_lib_qt/detail.py` 1864（M5 已拆）／
+  `stack_page.py` 1851（Tk 旧版）／`astro_filter_gui.py` 1799（Tk 旧版）／`astro_gui/filterpage.py` 1526／
+  `canvas_module/widgets/param_widgets.py` 1298／`astro_image_filter.py` 1157（冻结）／
+  `canvas_module/graphics/node_item.py` 1146／**`project_model/grouping.py` 1072**／`astro_gui/mainwindow.py` 1028。
+  生产源码 84 文件共 38723 行，超 1000 行的 11 个。
+
+### 7.2 内部结构与实测依赖
+
+聚类 5 块（合计 ≈976 行，其余为常量/注释）：
+
+| 簇 | 内容 | 行数 |
+|---|---|---|
+| A 孤立尺寸剔除 | 常量 + `normalize/isolated_size_max_n/set_/filter_isolated_size` | 66 |
+| B 指向与门槛 | 门槛规范化/读写、清单比对、帧头坐标、角距、`cluster_by_pointing`、`detect_pointing_split` | 309 |
+| C 分组键 | `GROUP_LEVELS`/`group_key_of(_frame)`/`group_size_text`/`rel_dir_display` | 87 |
+| D 总入口 | `group_frames` + `_payload_filter`/`_payload_pointing` + `suggest_pointing_tol` | 224 |
+| E 落盘消费者 | `split_sessions_by_pointing` / `split_frames_into_folders` | 290 |
+
+实测跨簇调用边（AST 统计）：
+
+```
+detect_pointing_split [B] -> group_frames [D], group_size_text [C]
+group_frames          [D] -> cluster_by_pointing [B], filter_isolated_size [A], group_key_of [C], ... [B]
+_payload_pointing     [D] -> frame_pointing [B]
+suggest_pointing_tol  [D] -> _ang_offsets_deg [B], frame_pointing [B], group_key_of [C]
+split_sessions_by_pointing [E] -> frame_pointing [B], group_frames [D]
+split_frames_into_folders  [E] -> detect_pointing_split [B]
+```
+
+### 7.3 决策与理由
+
+1. **体量已不是痛点**：1072 行、约 30 个顶层函数，扫一遍即可；原痛点是 2595~5768 行那一档。
+2. **是「完整的一件事」**：整个文件只回答「把一堆帧按 尺寸/滤镜/指向 分成组」，拆开是把一件事切进四个抽屉。
+3. **簇间有环**：`B ↔ D` 互相调用（`detect_pointing_split` 用 `group_frames`，`group_frames` 用 `cluster_by_pointing`）。
+   拆文件必须先解环（把 `cluster_by_pointing` 或 `detect_pointing_split` 并到总入口侧），属自找麻烦。
+4. **拆包有真实代价**：M2 拆 `project_lib_qt` 时已因「打桩必须指到子模块」失效过 3 条护栏。
+
+### 7.4 若将来要拆的既定路径
+
+按上表 A~E 切 5 块，**先解 B↔D 环**。**优先级实际应低于** `astro_gui/filterpage.py`（1526 行，
+高频改动的界面代码）—— `grouping.py` 是算法核心、改动频率最低，放最后反而合理。
 
