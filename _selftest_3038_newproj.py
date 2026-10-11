@@ -316,7 +316,7 @@ def main():
                 return pl.QDialog.Accepted
 
         try:
-            pl.NewProjectDialog = _StubDlg
+            pl.library.NewProjectDialog = _StubDlg
             n0 = len(lib.projects)
             lib.new_project()
             app.processEvents()
@@ -333,7 +333,7 @@ def main():
                 dv.head_gear.text() == "",
                 repr(dv.head_gear.text()))
         finally:
-            pl.NewProjectDialog = real_dlg
+            pl.library.NewProjectDialog = real_dlg
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

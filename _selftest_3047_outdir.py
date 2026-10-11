@@ -112,7 +112,7 @@ def main():
     print("== 1. new_project() 端到端 ==")
     real_dlg = pl.NewProjectDialog
     try:
-        pl.NewProjectDialog = _fake_dlg(
+        pl.library.NewProjectDialog = _fake_dlg(
             {"name": "M42", "telescope": "ASI2600MM Pro", "raw_dir": raw})
         lib = _FakeLib()
         pl.ProjectLibraryPage.new_project(lib)
@@ -132,7 +132,7 @@ def main():
             and bool(o.get("save_png")) and bool(o.get("save_report")))
 
         # 素材目录为空（对话框已校验 isdir，理论上到不了）：不写、不留垃圾值
-        pl.NewProjectDialog = _fake_dlg({"name": "空", "telescope": "",
+        pl.library.NewProjectDialog = _fake_dlg({"name": "空", "telescope": "",
                                          "raw_dir": ""})
         lib2 = _FakeLib()
         pl.ProjectLibraryPage.new_project(lib2)
@@ -140,7 +140,7 @@ def main():
         chk("素材目录为空时不写输出目录", o2.get("dir") == "" and
             o2.get("process_dir") == "", repr(o2))
     finally:
-        pl.NewProjectDialog = real_dlg
+        pl.library.NewProjectDialog = real_dlg
 
     # ================= 2. 数据层：存 / 取不丢 ============================== #
     print("== 2. normalize_project 保留两个目录 ==")

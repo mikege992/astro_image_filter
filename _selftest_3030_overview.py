@@ -117,13 +117,13 @@ def main():
             return pl.QDialog.Accepted
 
     try:
-        pl.NewProjectDialog = _StubDlg
+        pl.library.NewProjectDialog = _StubDlg
         lib.detail.auto_scan_once = lambda: scanned.append(1)
         n0 = len(lib.projects)
         lib.new_project()
         app.processEvents()
     finally:
-        pl.NewProjectDialog = real_dlg
+        pl.library.NewProjectDialog = real_dlg
         try:
             del lib.detail.auto_scan_once   # 撤掉桩，恢复类方法（否则后面测不了）
         except AttributeError:
