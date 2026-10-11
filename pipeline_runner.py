@@ -15,6 +15,18 @@
     queue.sig_log(pid, line)
     queue.sig_project_done(pid, ok, msg)
 
+v3.1.8：**一键执行不再自己算一遍分组，改为复用帧组表格那条链路**。
+背景（用户实测）：帧组表格显示 6 片天区，一键却报 8 片 —— 表格与一键各拼了
+一份「尺寸 / 滤镜 / 坐标」去喂 `pm.group_frames()`，而且拼得不一样（表格那条
+payload 首项是路径，鉴权式判据认定「这一侧没有滤镜信息」→ 第二级「滤镜」分桶被
+静默跳过）。同一次三级分组被算出两个结果，且「改了一边忘另一边」必复发。
+改法：`stackable_groups()` 只负责调 `pm.split_sessions_by_pointing()`
+（表格用的同一个函数、同一份 `proj["sessions"]`、同一个门槛），把结果转成
+原有的 `groups` 结构返回 —— 全项目只剩**一条**分组链路。删除
+`collect_stackable_frames()` / `_frame_size_cards()` / `_frame_filter_cards()`
+（它们就是那份重复的「拼数据」代码），新增 `_sessions_of()` 只做「帧组从哪来」。
+调用方 `run()` 一字未改，返回值结构一字未改。
+
 v3.0.99：**`sig_project_done` 载荷补「耗时」，给完成提示用**。
 背景：多个项目排队时，界面上只有左下角卡片一个「完成」状态位，每完成一个就被
 下一个覆盖 —— 前几个的完成用户根本看不到。修法是每个项目完成弹一条 InfoBar
@@ -199,170 +211,122 @@ def is_seg_all(proj):
 STACK_KINDS = ("light", "color")
 
 
-def collect_stackable_frames(proj):
-    """汇总项目里**所有**能堆栈的帧路径（去重、去已堆栈产物）。
+def _sessions_of(proj):
+    """取项目里「可参与天区分组」的帧组列表。
 
-    只认 `light` / `color` 类（校准帧不单独出图），并按扩展名粗筛；
-    跳过 `stack_` 开头的文件（那是本工具出的成品，不是原始素材；大小写不敏感）。
-    `sessions` 为空时退回扫 `raw_dir` 整个目录 —— 保证「没扫描过」的项目
-    也能按坐标分组。
+    有帧组信息（扫描过）→ 直接用 `proj["sessions"]`；
+    没有（老项目 / 从没扫描）→ 现扫素材目录拿一份，语义与有帧组时一致。
+
+    ⚠️ v3.1.8 起，这里返回的东西**只喂给 `pm.split_sessions_by_pointing()`**
+    （帧组表格用的同一个函数），不再自己拼 `(尺寸, 滤镜, 坐标)` 去喂
+    `pm.group_frames()` —— 那正是「两条链路各拼一份数据、结果对不上」的根源。
     """
-    paths = []
-    seen = set()
+    sess = [s for s in (proj.get("sessions") or []) if isinstance(s, dict)]
+    if sess:
+        return sess
+    root = str(proj.get("raw_dir") or "").strip()
+    if not root or not os.path.isdir(root):
+        return []
+    try:
+        return [s for s in (pm.scan_frames(root) or []) if isinstance(s, dict)]
+    except Exception:
+        return []
 
-    def _add(p):
-        p = str(p or "").strip()
-        if not p or p in seen:
-            return
-        if os.path.basename(p).upper().startswith("STACK_"):
-            return
-        seen.add(p)
-        paths.append(p)
 
-    sess = proj.get("sessions") or []
-    scanned = False
-    for s in sess:
+def stackable_groups(proj):
+    """把项目里的帧按「画幅尺寸 → 滤镜 → 拍摄坐标」三层聚成 N 片 → 列表，
+    元素为 `{"frames": [路径...], "label": "第N片", "note": "", "seq": N}`。
+
+    ★ v3.1.8：**不再自己算分组**，改为直接复用帧组表格那条链路
+    （`pm.split_sessions_by_pointing()`）—— 同一个函数、同一份输入
+    （`proj["sessions"]`）、同一个门槛。于是「表格里显示的分片」与「一键执行
+    的分片」必然是同一个数，全项目只剩**一条**分组链路，改一处即可，不会再
+    出现「改了一边忘了另一边」。
+
+    为什么必须改（v3.1.8 修的真实 bug）：此前这里自己读盘拼
+    `(尺寸, 滤镜, 坐标)` 喂 `pm.group_frames()`，而表格那条链路拼的是
+    `(尺寸, 路径, 坐标, 视场)`——payload 首项是路径，`pm._payload_filter()`
+    见到就判「这一侧没有滤镜信息」并返回 `""`，于是第二级「滤镜」分桶被
+    **静默跳过**。同一次「尺寸 → 滤镜 → 位移」被算出两个结果：实测
+    NGC 1499 马赛克（4033 帧、门槛 10%）表格 7 组 / 一键 8 片，差的那片正是
+    RA≈60.75 处 LP 750 帧与 IRCUT 192 帧被粘成 942 帧一组。
+
+    用户口径（2026-10-05 实测 C27 后定死）：坐标这一层**只按坐标分，
+    不按帧组分**——帧组是按「文件夹 + 日期 + 滤镜」切的**拍摄批次**。重组后的
+    `sessions` 已经是「按天区」的，所以直接用它；没扫描过的项目由
+    `_sessions_of()` 现扫一份，语义相同。
+
+    返回空列表 = 「只有 1 片天区 / 没有可分组素材」→ 调用方退回整目录单次堆栈
+    （老项目行为一字不变）。
+    """
+    sess = _sessions_of(proj)
+    if not sess:
+        return []
+    return _groups_from_sessions(proj, sess)
+
+
+def _groups_from_sessions(proj, sess):
+    """★ 唯一分组链路：调帧组表格用的 `pm.split_sessions_by_pointing()`，
+    把结果转成一键执行要的 `groups` 结构。
+
+    只收 `light` / `color` 的组（校准帧不单独出图），跳过被剔出来的「未分组」
+    组（id 以 `_nc` 结尾，见 `pm.split_sessions_by_pointing` 步骤 5）；成品
+    文件（`stack_` 开头）一律不收。
+
+    返回字段与改造前完全一致（frames / label / note / dir / date / seq /
+    n_groups / n_sessions），调用方 `_ProjectWorker.run()` 一字未改。
+    """
+    try:
+        new = pm.split_sessions_by_pointing(
+            sess, tol_pct=pm.group_tol_pct_of(proj))
+    except Exception:
+        return []
+
+    picked = []
+    for s in (new or []):
         if not isinstance(s, dict):
             continue
         if str(s.get("kind") or "light") not in STACK_KINDS:
             continue
+        if str(s.get("id") or "").endswith("_nc"):
+            continue
+        frames = []
         for f in (s.get("frames") or []):
-            _add((f or {}).get("path") if isinstance(f, dict) else f)
-            scanned = True
-
-    if not scanned:
-        # 没有帧组信息（老项目 / 还没扫描）→ 直接扫目录
-        root = str(proj.get("raw_dir") or "").strip()
-        if root and os.path.isdir(root):
-            try:
-                for s in pm.scan_frames(root):
-                    if str(s.get("kind") or "light") not in STACK_KINDS:
-                        continue
-                    for f in (s.get("frames") or []):
-                        _add((f or {}).get("path") if isinstance(f, dict) else f)
-            except Exception:
-                pass
-    return sorted(paths)
-
-
-def _frame_size_cards(path):
-    """读一帧的像素画幅 → (宽, 高)；读不到返回 (0, 0)。
-
-    只是把 NAXIS1 / NAXIS2 抠出来，不做视场换算。
-    """
-    try:
-        cards = pm.read_fits_cards(path)
-    except Exception:
-        return 0, 0
-    if not cards:
-        return 0, 0
-
-    def _n(key):
-        try:
-            return int(float((cards.get(key) or "0").split("/")[0]))
-        except (TypeError, ValueError):
-            return 0
-
-    return _n("NAXIS1"), _n("NAXIS2")
-
-
-def _frame_filter_cards(path):
-    """读一帧的滤镜名 → 字符串（可能为空）。
-
-    口径与项目里其它地方完全一致：先认 FILTER / FILT 头卡，
-    认不出来再由文件名兜底（复用 `pm._detect_filter`）。
-    """
-    try:
-        cards = pm.read_fits_cards(path)
-    except Exception:
-        return ""
-    if not cards:
-        return ""
-    try:
-        return pm._detect_filter(cards, os.path.basename(str(path)))
-    except Exception:
-        return ""
-
-
-def stackable_groups(proj):
-    """把项目里的帧**按画幅尺寸 → 滤镜 → 拍摄坐标**三层聚成 N 片 → 列表，
-    元素为 `{"frames": [路径...], "label": "第N片", "note": "", "seq": N}`。
-
-    分组优先级严格为 **尺寸 → 滤镜 → 位移**；**规则本身不写在这里**，一律走
-    `pm.group_frames()`（三级规则的唯一入口，见 `project_model.GROUP_LEVELS`）——
-    表格、扫描后提示、一键执行全都用它，口径不可能再有差（v3.1.2）。
-
-    用户口径（2026-10-05 实测 C27 后定死）：坐标这一层**只按坐标分，
-    不按帧组分**。帧组是按「文件夹 + 日期 + 滤镜」切的**拍摄批次**，
-    跟「是不是同一片天区」毫无关系。
-
-    规则：
-      · 汇总全项目 light / color 帧（见 `collect_stackable_frames`）；
-      · 交给 `pm.group_frames()` 做「剔孤立尺寸 → 按 (宽,高,滤镜) 分桶 →
-        桶内按坐标聚簇」，半视场由**该桶自己的帧头**现算；
-      · **只有 1 桶且只聚出 1 簇 / 读不到坐标 / 总帧数 < 2** → 返回空列表，
-        调用方退回原来的整目录单次堆栈（老项目行为一字不变）。
-    """
-    paths = collect_stackable_frames(proj)
-    if len(paths) < 2:
-        return []
-
-    # 逐帧取三样：画幅尺寸 / 滤镜 / 指向（含该帧自己的视场）
-    # payload 形状 = (滤镜, ra, dec, path, fx, fy) —— 见 pm._payload_pointing 的约定
-    rows = []        # (宽, 高, (滤镜, ra, dec, path, fx, fy))
-    for p in paths:
-        try:
-            ra, dec, fx, fy = pm.frame_pointing(p)
-        except Exception:
+            p = str((f or {}).get("path") if isinstance(f, dict) else f or "")
+            if p and not os.path.basename(p).upper().startswith("STACK_"):
+                frames.append(p)
+        if not frames:
             continue
-        if ra is None or dec is None:
-            continue
-        w, h = _frame_size_cards(p)
-        filt = _frame_filter_cards(p)
-        rows.append((w, h, (filt, ra, dec, p, fx, fy)))
-
-    # ★ 三级分组统一入口（内部含「剔孤立尺寸」这一步，见 pm.filter_isolated_size）
-    gres = pm.group_frames(rows, tol_pct=pm.pointing_tol_of(proj)[0] * 100.0)
-    groups_raw = gres.get("groups") or []
-    if not groups_raw:
-        return []
-    n_buckets = gres.get("n_buckets", 0)
-    point_of = {}
-    for g in groups_raw:
-        for payload in g["points"]:
-            # payload = (滤镜, ra, dec, path, fx, fy)
-            if isinstance(payload, (tuple, list)) and len(payload) >= 6:
-                point_of[payload[3]] = (payload[1], payload[2])
+        picked.append((s, sorted(frames)))
 
     # 只有 1 片 → 整目录单次堆栈即可（老项目 / 单天区行为不变）
-    if n_buckets <= 1 and len(groups_raw) < 2:
+    if len(picked) < 2:
         return []
 
-    groups_raw.sort(key=lambda g: -len(g["points"]))
-    n_clusters = len(groups_raw)
+    picked.sort(key=lambda t: -len(t[1]))
+    n = len(picked)
     groups = []
-    for i, g in enumerate(groups_raw, 1):
-        paths_i = [x[3] for x in g["points"]
-                   if isinstance(x, (tuple, list)) and len(x) >= 6]
-        coords = [point_of[p] for p in paths_i if p in point_of]
-        n = max(1, len(coords))
-        ra_c = sum(c[0] for c in coords) / n
-        dec_c = sum(c[1] for c in coords) / n
-        tag = pm.group_size_text(g.get("key"))
+    for i, (s, frames) in enumerate(picked, 1):
+        tag = pm.group_size_text(s.get("size_key"))
+        try:
+            ra_c = float(s.get("ra") or 0.0)
+            dec_c = float(s.get("dec") or 0.0)
+        except (TypeError, ValueError):
+            ra_c = dec_c = 0.0
         note = ("第%d片 / 共%d片，%d 帧（%s；RA %.3f DEC %.3f）"
-                % (i, n_clusters, len(paths_i), tag, ra_c, dec_c)
+                % (i, n, len(frames), tag, ra_c, dec_c)
                 if tag else
                 "第%d片 / 共%d片，%d 帧（RA %.3f DEC %.3f）"
-                % (i, n_clusters, len(paths_i), ra_c, dec_c))
+                % (i, n, len(frames), ra_c, dec_c))
         groups.append({
-            "frames": sorted(paths_i),
+            "frames": frames,
             "label": "第%d片" % i,
             "note": note,
-            "dir": pan_core_dir(paths_i),
+            "dir": pan_core_dir(frames),
             "date": "",
             "seq": i,
-            "n_groups": n_clusters,
-            "n_sessions": len(proj.get("sessions") or []),
+            "n_groups": n,
+            "n_sessions": len(sess),
         })
     return groups
 

@@ -595,6 +595,14 @@ def group_frames(rows, tol_pct=None, max_n=None):
 
     groups = []
     for key, pts in buckets.items():
+        # ★ v3.1.8：聚簇是「挨个连接」的（`cluster_by_pointing` 按传入顺序
+        # 逐个放置），**结果依赖帧的先后顺序** —— 实测同一批 4033 帧只把顺序
+        # 打乱，帧数分布就从 942/689/682/602/599/331/188 变成
+        # 1002/942/682/602/599/188/18（组数一样、成员全变）。于是「表格显示的
+        # 分组」与「重新算一次」会对不上（用户实测：表格 6 片、按同一门槛重算
+        # 7 片）。这里先按固定的 `(RA, DEC, 路径)` 排好，保证同一批素材无论从
+        # 哪条链路进来、算几次，结果都一样。
+        pts.sort(key=lambda t: (t[0], t[1], _payload_path(t[2])))
         cfx, cfy = fovs.get(key, (0.0, 0.0))
         hx, hy = ((cfx * ratio, cfy * ratio) if cfx > 0
                   else (DEFAULT_HALF_FOV_DEG * ratio,
@@ -688,6 +696,34 @@ def _payload_pointing(payload):
                     float(nums[2]) if len(nums) >= 3 else 0.0,
                     float(nums[3]) if len(nums) >= 4 else 0.0)
     return None, None, 0.0, 0.0
+
+
+def _payload_path(payload):
+    """从任意 payload 里抠出帧路径 → str（拿不到返回 ""）。
+
+    **只给内部稳定排序用**：`group_frames` 聚簇前要按 `(RA, DEC, 路径)` 把帧
+    排成固定顺序，否则同一批素材换个先后顺序会算出不同的簇（v3.1.8）。
+
+    认的形状与 `_payload_pointing` 一致：
+      · dict（帧 dict）→ `payload["path"]`；
+      · `(path, ra, dec, fx, fy)`（表格侧）→ 首项就是路径；
+      · `(滤镜, ra, dec, path, fx, fy)`（一键执行侧）→ 路径在第 4 项。
+    路径与否的判据（含分隔符 / 像文件后缀）与 `_payload_pointing` 完全同口径，
+    免得两处判法不一致又生分歧。
+    """
+    if isinstance(payload, dict):
+        return str(payload.get("path") or "")
+    if isinstance(payload, (tuple, list)) and payload \
+            and isinstance(payload[0], str):
+        head = payload[0]
+        if (os.path.sep in head or "/" in head
+                or head.lower().endswith((".fit", ".fits", ".fts", ".tif",
+                                          ".tiff", ".png", ".jpg", ".jpeg",
+                                          ".raw"))):
+            return head
+        if len(payload) >= 4 and isinstance(payload[3], str):
+            return payload[3]
+    return ""
 
 
 def suggest_pointing_tol(frames, min_pct=None, max_pct=None):
@@ -814,6 +850,7 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):
     frame_by_key = {}
     owner = {}
     bucket_of = {}            # path → (宽, 高, 滤镜)
+    fov_of = {}               # path → (fx, fy)；v3.1.8 起在这里顺手留下
     n_no_coord = 0
     n_skip = 0
     for s in sess_list:
@@ -825,7 +862,7 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):
                 continue
             p = f["path"]
             k = _frame_key(p)
-            ra, dec, _fx, _fy = frame_pointing(p)
+            ra, dec, cfx, cfy = frame_pointing(p)
             if ra is None or dec is None:
                 n_no_coord += 1
                 continue
@@ -833,6 +870,7 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):
             frame_by_key[k] = dict(f)
             owner[k] = s
             bucket_of[k] = _size_filter_key(p, f.get("filter"))
+            fov_of[k] = (cfx, cfy)      # v3.1.8：省掉后面那次整批重读盘
 
     if not pts:
         return list(sess_list)
@@ -846,31 +884,28 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):
     # 这里不再自己分桶 —— 规则只写在 `group_frames` 一处（见该函数文档），
     # 表格、一键执行、扫描后提示全都走它，口径不可能再有差。
     # 被剔的帧不丢：走 `no_coord` / `dropped` 两档，最后作为「未分组」附回（步骤 5）。
-    # payload 用**路径 + 坐标 + 视场**：`group_frames` 原样回传 payload 对象，
-    # 用路径做键比 `id()` 稳（元组在传递中被重建会失配）。
+    # payload 用**滤镜 + 路径 + 坐标 + 视场**：`group_frames` 原样回传 payload
+    # 对象，用路径做键比 `id()` 稳（元组在传递中被重建会失配）。
     # ⚠️ 视场必须一起带过去 —— 否则 `group_frames` 会退化成默认 1° 半视场兜底，
     # 与一键执行侧（那边带了自己的 fx/fy）算出不同的组数。
+    # ⚠️ **滤镜也必须一起带过去**（v3.1.8 修）—— 否则 `_payload_filter()` 会
+    # 认定「这一侧没有滤镜信息」，第二级分桶被静默跳过：表格只按「尺寸 → 位移」
+    # 两级分，同位置的 LP 与 IRCUT 会被粘成一组，与一键执行的真三级对不上。
+    # payload 形状与一键执行侧**一字不差**：(滤镜, ra, dec, path, fx, fy)。
     rows = []
-    fx_of = {}
-    for s in sess_list:
-        for f in (s.get("frames") or []):
-            if not isinstance(f, dict) or not f.get("path"):
-                continue
-            _ra, _dec, cfx, cfy = frame_pointing(f["path"])
-            if cfx > 0:
-                fx_of[_frame_key(f["path"])] = (cfx, cfy)
     for ra, dec, p in pts:
         bk = bucket_of.get(_frame_key(p)) or (0, 0, "")
-        fx, fy = fx_of.get(_frame_key(p), (0.0, 0.0))
-        rows.append((bk[0], bk[1], (p, ra, dec, fx, fy)))
+        fx, fy = fov_of.get(_frame_key(p), (0.0, 0.0))
+        rows.append((bk[0], bk[1], (bk[2], ra, dec, p, fx, fy)))
 
     gres = group_frames(rows, tol_pct=tol_pct)
 
     buckets = set()
     clusters = []
     for g in gres.get("groups") or []:
-        paths_g = [x[0] for x in g["points"]
-                   if isinstance(x, (tuple, list)) and x]
+        # payload = (滤镜, ra, dec, path, fx, fy) —— 路径在第 4 项
+        paths_g = [x[3] for x in g["points"]
+                   if isinstance(x, (tuple, list)) and len(x) >= 4]
         if paths_g:
             clusters.append(paths_g)
             buckets.add(g["key"])
@@ -908,6 +943,9 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):
         dec_c = sum(p[1] for p in ci) / len(ci) if ci else 0.0
         t = dict(base)
         t["id"] = "%s_pt%d" % (base.get("id") or "s", i)
+        # v3.1.8：质心另存字段 —— 一键执行侧直接读它写日志，不必再读一遍盘
+        t["ra"] = ra_c
+        t["dec"] = dec_c
         t["frames"] = fr
         t["count"] = len(fr)
         t["gain"] = fr[0].get("gain", base.get("gain"))
