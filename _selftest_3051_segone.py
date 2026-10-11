@@ -104,7 +104,7 @@ sp_all = plr.stack_params_for_project(p_all)
 chk("14 逐段全部输出 seg_index=0", sp_all.get("seg_index") == 0, sp_all)
 
 print("== 5 界面层：段号控件与 seg_no 读写已删除（源码反向断言）==")
-s_stack = src("stack_page_qt.py")
+s_stack = src("stack_page_qt")
 s_lib = src("project_lib_qt")
 s_run = src("pipeline_runner.py")
 s_model = src("project_model")

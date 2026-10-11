@@ -123,7 +123,7 @@ def scan_literals(path):
 
 def test_source():
     print("\n-- B. 源码层：间距字面量必须落在 8pt 刻度上 --")
-    for name in ("project_lib_qt", "astro_gui", "stack_page_qt.py"):
+    for name in ("project_lib_qt", "astro_gui", "stack_page_qt"):
         rows = []
         for path in _srcio.source_files(name):
             rows += scan_literals(path)
@@ -131,7 +131,7 @@ def test_source():
         chk("%s：%d 处间距字面量全部合规" % (name, len(rows)), not bad,
             "违规 %r" % bad[:6])
     # 令牌模块本身必须被三个界面文件引用
-    for name in ("project_lib_qt", "astro_gui", "stack_page_qt.py"):
+    for name in ("project_lib_qt", "astro_gui", "stack_page_qt"):
         src = _srcio.read_source(name)
         chk("%s 已 import ui_metrics" % name, "import ui_metrics as M" in src)
 

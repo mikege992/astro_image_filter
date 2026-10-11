@@ -34,7 +34,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 # 巨石模块拆分后，`project_lib_qt` 已是**包**：下面的读取器兼容「单文件 / 包目录」，
 # 包时把包内各 .py 一起扫（等价于拆分前的那一个文件）。
 import _srcio  # noqa: E402  （在 ROOT 下，紧随 sys.path.insert）
-TARGETS = ["project_lib_qt", "astro_gui", "stack_page_qt.py",
+TARGETS = ["project_lib_qt", "astro_gui", "stack_page_qt",
            "settings_page_qt.py"]
 
 R = []
