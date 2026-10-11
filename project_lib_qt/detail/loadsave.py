@@ -1,0 +1,338 @@
+# -*- coding: utf-8 -*-
+"""project_lib_qt.detail.loadsave —— 项目载入、界面↔数据收集、保存与离开确认。
+
+含 `load_project` / `collect_to_project` / `save` 这条往返链，未保存修改的
+基线快照与「离开前确认」三态对话框，以及封面提示的刷新与首次自动扫描。
+
+（自 `project_lib_qt/detail.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
+"""
+import copy
+import json
+import os
+import time
+import traceback
+
+from qfluentwidgets import PushButton
+
+import project_model as pm
+
+
+class _LoadSaveMixin:
+    """载入 / 收集 / 保存 / 脏标记 / 离开确认 / 封面提示。"""
+
+    # ---------------- 载入 / 收集 / 保存 ---------------- #
+    def load_project(self, proj, auto_scan=False):
+        """把项目载入详情页。
+
+        Args:
+            auto_scan: True 时（新建项目首次进页）自动触发一次帧组扫描。
+        """
+        self.proj = proj
+        self._auto_calib = bool(auto_scan)   # v3.0.57：新建项目才自动定「使用暗平」
+        # v3.1.2：本次扫描要不要跑「位移门槛自适应」（用户第 5 条：只在新建项目
+        # 首次扫描 / 有新素材进来时才跑；没有新素材时重新扫描不触发重新分组）
+        self._auto_tol = bool(auto_scan)
+        self._fill_from_project()
+        self._fill_sessions()
+        self._goto("overview")
+        self._refresh_cover_hint()
+        # v3.0.26：记录「刚载入」的界面值快照，作为未保存修改判断的基线
+        self._baseline = self._snapshot()
+        if auto_scan:
+            self.auto_scan_once()
+
+    def auto_scan_once(self):
+        """进详情页后自动扫一次帧组目录（v3.0.30）。
+
+        只在「素材目录已填且真实存在」且「当前还没有任何分组」时触发——
+        已有分组的项目每次进页都重扫会白等一遍，需要时用户随时可点「扫描」。
+        """
+        try:
+            root = self.raw_dir_edit.text().strip()
+        except Exception:
+            return
+        if not root or not os.path.isdir(root):
+            return
+        if self.tree.topLevelItemCount() > 0:
+            return
+        self._scan_clicked()
+
+    # ---------------- 未保存修改与离开确认（v3.0.26） ---------------- #
+    def _snapshot(self):
+        """把当前界面值 collect 到 proj 副本上并序列化，用于脏比较。
+
+        写副本而非 self.proj，避免判断「有没有改」这件事本身改动数据；
+        忽略 modified（collect 每次都会刷新它，会造成永远为脏的假象）。
+        """
+        if self.proj is None:
+            return ""
+        try:
+            tmp = copy.deepcopy(self.proj)
+            if self.collect_to_project(tmp) is None:
+                return ""
+            tmp.pop("modified", None)
+            return json.dumps(tmp, sort_keys=True, ensure_ascii=False, default=str)
+        except Exception:
+            traceback.print_exc()
+            return ""
+
+    def is_dirty(self):
+        """当前编辑是否与载入时不一致（有未保存修改）。"""
+        if self.proj is None or self._baseline is None:
+            return False
+        return self._snapshot() != self._baseline
+
+    def confirm_leave(self):
+        """离开详情页前的询问（保存 / 不保存 / 取消）。
+
+        Returns:
+            bool: True = 可以离开（已保存或用户选择不保存）；False = 用户取消。
+        """
+        if not self.is_dirty():
+            return True
+        name = "未命名项目"
+        try:
+            name = self._w["name"].text().strip() or name
+        except Exception:
+            pass
+        box = self._msgbox("未保存的修改", "「%s」的配置有改动，是否保存？" % name,
+                           yes="保存", cancel="不保存")
+        choice = {"v": None}
+        # 第三态「取消」（继续留在详情页）：Esc / 点遮罩关闭也算取消
+        try:
+            b_cancel = PushButton("取消", box)
+            box.buttonLayout.addWidget(b_cancel)
+
+            def _on_cancel():
+                choice["v"] = "cancel"
+                box.reject()
+            b_cancel.clicked.connect(_on_cancel)
+        except Exception:
+            traceback.print_exc()
+        # 默认的「取消」按钮语义是 reject，这里改成显式「不保存」
+        try:
+            box.cancelButton.clicked.disconnect()
+        except Exception:
+            pass
+
+        def _on_discard():
+            choice["v"] = "discard"
+            box.reject()
+        box.cancelButton.clicked.connect(_on_discard)
+        res = box.exec()
+        if res and choice["v"] is None:
+            choice["v"] = "save"
+        if choice["v"] == "save":
+            self.save()
+            return True
+        return choice["v"] == "discard"
+
+    def _refresh_cover_hint(self):
+        """刷新封面按钮的提示（自定义封面 / 自动封面 / 星空占位）。
+
+        v3.0.30：封面在页头收成了一个图标按钮，没有地方写长提示文字，改成把
+        来源写进 tooltip——鼠标停在按钮上就知道这张封面是从哪来的。
+        """
+        try:
+            path, origin = pm.auto_cover(self.proj or {})
+        except Exception:
+            path, origin = "", ""
+        # v3.0.49：已落盘的缩略图优先——界面上真正显示的就是这个文件
+        try:
+            _cf = (self.proj.get("cover_file") or "").strip()
+        except Exception:
+            _cf = ""
+        if _cf and os.path.isfile(_cf):
+            path = _cf
+            origin = origin or (self.proj.get("cover_origin") or "默认封面")
+        if path and origin:
+            msg = "封面：%s（%s）\n点击更换" % (origin, os.path.basename(path))
+        elif path:
+            msg = "封面：自定义（%s）\n点击更换" % os.path.basename(path)
+        else:
+            msg = ("封面：未设置，用星空占位（输出目录有成品时会自动取）"
+                   "\n点击选择封面图")
+        try:
+            self.b_cover.setToolTip(msg)
+        except Exception:
+            pass
+
+    def _fill_from_project(self):
+        p = pm.normalize_project(self.proj or {})
+        self.proj = p
+        g = p.get("gear", {}) or {}
+        c = p.get("calib", {}) or {}
+        o = p.get("output", {}) or {}
+        pr = p.get("process", {}) or {}
+        w = self._w
+        # v3.0.30：项目名 / 拍摄设备名搬到页头，只读显示（改名入口不在本页）；
+        # 天体信息与标签界面下线，数据层保留旧值、本页不再读写。
+        self.head_name.setText(p.get("name") or "未命名项目")
+        self.head_gear.setText(g.get("telescope") or "")
+        self._cover_path = p.get("cover") or ""
+        try:
+            self.raw_dir_edit.setText(p.get("raw_dir") or "")   # v3.0.16：原始素材目录回填
+        except Exception:
+            pass
+        try:   # v3.0.65：天区门槛回填（没存过 → 显示默认 50）
+            self.tol_edit.setText("%g" % pm.normalize_pointing_tol(
+                p.get("pointing_tol_pct")))
+        except Exception:
+            pass
+        st = pm.project_stats(p)
+        # v3.0.27：统计挪到页头（概览卡省一行）——单行省略，全文进 tooltip
+        self._set_elided(w["stat"],
+                         "亮帧 %d · 积分 %.2fh · %s · 创建 %s · 修改 %s"
+                         % (st.get("light_frames", 0), st.get("light_hours", 0.0),
+                            "/".join(st.get("filters", [])) or "—",
+                            p.get("created") or "—", p.get("modified") or "—"),
+                         560)
+        # 器材：只回填「会被堆栈引擎读到」的 4 项（暗场匹配三判据 + 滤镜分组）。
+        # 相机类型 / 型号 / 传感器 / 像元 / 偏置 / 口径 / 焦距 / 焦比 / 赤道仪 /
+        # 导星界面已下线，数据层字段保留，改别的字段时不会覆盖它们。
+        w["gain"].setValue(int(g.get("gain") or 0))
+        w["sensor_temp"].setValue(float(g.get("sensor_temp") or 0))
+        w["binning"].setCurrentText(str(g.get("binning") or 1))
+        w["filters"].setText(", ".join(g.get("filters") or []))
+        w["calib_mode"].setCurrentText({"library": "主校准库", "session": "同批帧",
+                                        "off": "不校准"}.get(c.get("mode"), "主校准库"))
+        w["dark_lib"].setText(c.get("dark_lib") or "")
+        w["flat_lib"].setText(c.get("flat_lib") or "")
+        w["bias_lib"].setText(c.get("bias_lib") or "")
+        w["use_flat_dark"].setChecked(bool(c.get("use_flat_dark")))
+        w["match_temp_tol"].setValue(float(c.get("match_temp_tol") or 0))
+        w["match_gain_tol"].setValue(int(c.get("match_gain_tol") or 0))
+        w["match_exp_tol"].setValue(float(c.get("match_exp_tol") or 0))
+        w["out_dir"].setText(o.get("dir") or "")
+        w["save_fits"].setChecked(bool(o.get("save_fits")))
+        w["save_png"].setChecked(bool(o.get("save_png")))
+        w["save_report"].setChecked(bool(o.get("save_report")))
+        w["keep_process"].setChecked(bool(o.get("keep_process")))
+        w["process_dir"].setText(o.get("process_dir") or "")
+        w["screen"].setCurrentText(pm.SCREEN_LEVELS.get(pr.get("screen"),
+                                                       pm.SCREEN_LEVELS["balanced"]))
+        w["align"].setCurrentText(pm.ALIGN_VALUES.get(pr.get("align"),
+                                                     pm.ALIGN_VALUES["similarity"]))
+        w["align_strategy"].setCurrentText(
+            pm.ALIGN_STRGY_VALUES.get(pr.get("align_strategy"),
+                                      pm.ALIGN_STRGY_VALUES["chain"]))
+        w["stack"].setCurrentText(pm.STACK_VALUES.get(pr.get("stack"),
+                                                      pm.STACK_VALUES["kappa"]))
+        w["ref"].setCurrentText(pm.REF_VALUES.get(pr.get("ref"),
+                                                  pm.REF_VALUES["best"]))
+        w["ref_frame"].setText(pr.get("ref_frame") or "")
+        w["kappa"].setText(pm.norm_kappa(pr.get("kappa")))          # v3.0.23
+        w["kappa_iters"].setText(pm.norm_kappa(pr.get("kappa_iters")))
+        # v3.0.57：缺省兜底同步改为「不分段」（与新建默认一致）
+        w["seg"].setCurrentText(pr.get("seg") or pm.SEG_TEXTS[-1])
+        w["seg_min_frac"].setCurrentText(str(pr.get("seg_min_frac") or "0.80"))
+        cv = pr.get("canvas")
+        w["canvas"].setCurrentText(cv if cv in pm.CANVAS_VALUES.values()
+                                   else pm.CANVAS_VALUES["min"])
+        w["min_cover"].setText(str(pr.get("min_cover") or ""))
+        w["parallel"].setCurrentText(pm.PAR_VALUES.get(pr.get("parallel"),
+                                                       pm.PAR_VALUES["balanced"]))
+        w["gpu"].setCurrentText(pm.GPU_VALUES.get(pr.get("gpu"),
+                                                  pm.GPU_VALUES["auto"]))
+        w["kappa_low"].setText(str(pr.get("kappa_low") or ""))
+        w["kappa_high"].setText(str(pr.get("kappa_high") or ""))
+        w["robust_sigma"].setChecked(bool(pr.get("robust_sigma")))
+        w["sky_norm"].setChecked(bool(pr.get("sky_norm")))
+        w["sky_norm_mode"].setCurrentText(
+            "乘性缩放" if pr.get("sky_norm_mode") == "mul" else "加性平移")
+
+    def collect_to_project(self, target=None):
+        """把界面控件的值写回 project dict（不落盘）。
+
+        Args:
+            target: 可选的目标 dict；不给则写入 self.proj。v3.0.26 起支持写副本，
+                供 _snapshot 做「有没有改过」的比较（不污染主数据）。
+        """
+        if self.proj is None:
+            return None
+        w = self._w
+        p = self.proj if target is None else target
+        p["raw_dir"] = self.raw_dir_edit.text().strip()   # v3.0.16：原始素材目录
+        # v3.0.65：天区分组门槛（视场百分比，默认 50）——每项目各自记
+        try:
+            p["pointing_tol_pct"] = pm.normalize_pointing_tol(self.tol_edit.text())
+        except Exception:
+            pass
+        # v3.0.30：name / target.* / tags / status 在本页已无编辑入口——一律保留
+        # 原值不覆盖（改别的字段时不会把这些记录冲掉）；封面仍由本页页头按钮管理。
+        p["cover"] = self._cover_path
+        g = p.setdefault("gear", {})
+        # 器材只写回会被引擎读到的 4 项；其余 11 项界面下线，保持原值。
+        g["gain"] = int(w["gain"].value())
+        g["sensor_temp"] = float(w["sensor_temp"].value())
+        try:
+            g["binning"] = int(w["binning"].currentText())
+        except ValueError:
+            g["binning"] = 1
+        g["filters"] = [x.strip() for x in w["filters"].text().split(",") if x.strip()]
+        c = p.setdefault("calib", {})
+        c["mode"] = {"主校准库": "library", "同批帧": "session",
+                     "不校准": "off"}.get(w["calib_mode"].currentText(), "library")
+        c["dark_lib"] = w["dark_lib"].text().strip()
+        c["flat_lib"] = w["flat_lib"].text().strip()
+        c["bias_lib"] = w["bias_lib"].text().strip()
+        c["use_flat_dark"] = bool(w["use_flat_dark"].isChecked())
+        c["match_temp_tol"] = float(w["match_temp_tol"].value())
+        c["match_gain_tol"] = int(w["match_gain_tol"].value())
+        c["match_exp_tol"] = float(w["match_exp_tol"].value())
+        o = p.setdefault("output", {})
+        o["dir"] = w["out_dir"].text().strip()
+        o["save_fits"] = bool(w["save_fits"].isChecked())
+        o["save_png"] = bool(w["save_png"].isChecked())
+        o["save_report"] = bool(w["save_report"].isChecked())
+        o["keep_process"] = bool(w["keep_process"].isChecked())
+        o["process_dir"] = w["process_dir"].text().strip()
+        pr = p.setdefault("process", {})
+        pr["screen"] = {v: k for k, v in pm.SCREEN_LEVELS.items()}.get(
+            w["screen"].currentText(), "balanced")
+        pr["align"] = {v: k for k, v in pm.ALIGN_VALUES.items()}.get(
+            w["align"].currentText(), "similarity")
+        pr["align_strategy"] = {v: k for k, v in pm.ALIGN_STRGY_VALUES.items()}.get(
+            w["align_strategy"].currentText(), "chain")
+        pr["stack"] = {v: k for k, v in pm.STACK_VALUES.items()}.get(
+            w["stack"].currentText(), "kappa")
+        pr["ref"] = {v: k for k, v in pm.REF_VALUES.items()}.get(
+            w["ref"].currentText(), "best")
+        pr["ref_frame"] = w["ref_frame"].text().strip()
+        pr["kappa"] = pm.norm_kappa(w["kappa"].text())              # v3.0.23
+        pr["kappa_iters"] = pm.norm_kappa(w["kappa_iters"].text())
+        pr["seg"] = w["seg"].currentText()
+        pr["seg_min_frac"] = w["seg_min_frac"].currentText()
+        cv = w["canvas"].currentText()
+        pr["canvas"] = cv if cv in pm.CANVAS_VALUES.values() else pm.CANVAS_VALUES["min"]
+        pr["min_cover"] = w["min_cover"].text().strip()
+        pr["parallel"] = {v: k for k, v in pm.PAR_VALUES.items()}.get(
+            w["parallel"].currentText(), "balanced")
+        pr["gpu"] = {v: k for k, v in pm.GPU_VALUES.items()}.get(
+            w["gpu"].currentText(), "auto")
+        pr["kappa_low"] = w["kappa_low"].text().strip()
+        pr["kappa_high"] = w["kappa_high"].text().strip()
+        pr["robust_sigma"] = bool(w["robust_sigma"].isChecked())
+        pr["sky_norm"] = bool(w["sky_norm"].isChecked())
+        pr["sky_norm_mode"] = ("mul" if w["sky_norm_mode"].currentText() == "乘性缩放"
+                               else "add")
+        p["sessions"] = self._table_to_sessions()
+        p["modified"] = time.strftime("%Y-%m-%d %H:%M")
+        pm.project_stats(p)
+        return p
+
+    def save(self):
+        try:
+            p = self.collect_to_project()
+            if p is None:
+                return
+            ok = (self.lib._save() if self.lib is not None
+                  else pm.save_library([p]))
+            if ok:
+                self._baseline = self._snapshot()   # v3.0.26：保存后不再是「有改动」
+                self.onSaved.emit(p)
+            else:
+                self._msgbox("保存失败", "项目库写入失败，请检查配置目录权限。",
+                             hide_cancel=True).exec()
+        except Exception:
+            traceback.print_exc()

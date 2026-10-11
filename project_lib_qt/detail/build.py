@@ -1,0 +1,526 @@
+# -*- coding: utf-8 -*-
+"""project_lib_qt.detail.build —— 详情页的界面搭建（页面骨架与各配置卡片）。
+
+包含 `_build_ui`（页头 / 正文 / 底栏）、处理卡与输出卡的字段铺设、
+以及帧组卡的表格与树（含树的深色配色、行高常量、高度自适应）。
+
+（自 `project_lib_qt/detail.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
+"""
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLabel,
+                               QProgressBar, QSizePolicy, QTreeWidget, QVBoxLayout,
+                               QWidget)
+from qfluentwidgets import BodyLabel, CaptionLabel, LineEdit
+from qt_ui_kit import Lbl, PBtn, TTBtn, install_fluent_scrollbars
+
+import project_model as pm
+import ui_metrics as M
+
+from ..style import (FORM_BTN_W_ADD, FORM_BTN_W_DEL, FORM_BTN_W_RESPLIT,
+                     FORM_BTN_W_SCAN, FORM_CTRL_H, FORM_ICON_W, FORM_LABEL_W,
+                     FORM_PATH_W)
+from ..widgets import _BtnRow, _FoldBox, _icon
+
+
+class _BuildMixin:
+    """界面搭建：页头 / 正文 / 底栏 + 处理卡、输出卡、帧组卡。"""
+
+    # ---------------- 骨架 ---------------- #
+    def _build_ui(self):
+        """单页紧凑布局（v3.0.26 版式重排）。
+
+        头部只留「返回 + 面包屑 + 项目名」（只读标题）——项目名输入框移到概览卡、
+        状态显示与保存按钮从此行移除；正文三段：
+        概览 | 器材 | 校准 三列并排 → 帧组整行 → 处理 | 输出 并排；
+        底部操作栏 = 保存 + 一键执行本项目（保存在一键执行左侧）。
+        QScrollArea 仅作小窗口兜底。
+        """
+        root = QVBoxLayout(self)
+        # v3.0.29 8pt 栅格：页面留白 PAD_PAGE(16,8,16,8)；
+        # 页头 / 正文 / 底栏同属「一个项目详情」，间距用 FRAME_GAP(8)——比卡距(16)紧。
+        root.setContentsMargins(*M.PAD_PAGE)
+        root.setSpacing(M.FRAME_GAP)
+
+        # ---------------- 页头 ---------------- #
+        head = QWidget(self)
+        hl = QHBoxLayout(head)
+        hl.setContentsMargins(0, 0, 0, 0)
+        hl.setSpacing(M.GAP_SM)
+        b_back = TTBtn(_icon("LEFT_ARROW") or _icon("BACK"), parent=self)
+        b_back.setToolTip("返回项目库（Esc）")
+        b_back.clicked.connect(self.onBack.emit)
+        hl.addWidget(b_back)
+        # v3.0.22：面包屑「项目库 /」，点文字也可返回——详情属于库的上下文，
+        # 返回语义永远指向库（不设顶级页）
+        self.crumb_lib = Lbl(CaptionLabel, "项目库 /", self)
+        self.crumb_lib.setCursor(Qt.PointingHandCursor)
+        self.crumb_lib.setToolTip("返回项目库（Esc）")
+        self.crumb_lib.installEventFilter(self)
+        hl.addWidget(self.crumb_lib)
+
+        # v3.0.30：项目名搬到页头并「大一号」（14 → 18px），只读显示。
+        # 用原生 QLabel + QFont，而不是 Fluent 的 Label——Fluent Label 的字号由
+        # 全局 QSS 的 font 简写锁定，setFont / setStyleSheet 都会被其覆盖。
+        self.head_name = QLabel("未命名项目", self)
+        f_head = self.head_name.font()
+        f_head.setPixelSize(18)
+        f_head.setBold(True)
+        self.head_name.setFont(f_head)
+        self.head_name.setStyleSheet("color:#e6e6e6;background:transparent;")
+        hl.addWidget(self.head_name)
+
+        # 拍摄设备名（次级色）：新建卡片里填的 gear.telescope，本页只显示不编辑
+        self.head_gear = QLabel("", self)
+        self.head_gear.setStyleSheet("color:#9a9a9a;background:transparent;")
+        hl.addWidget(self.head_gear)
+
+        # 封面：图标按钮，点一下直接开文件选择框（图片 / 单帧 FITS 都能当封面）
+        self.b_cover = TTBtn(_icon("PHOTO"), parent=self)
+        self.b_cover.setObjectName("btnCoverPick")     # 供自检定位
+        self.b_cover.setFixedSize(FORM_ICON_W, FORM_CTRL_H)
+        self.b_cover.clicked.connect(self._pick_cover)
+        hl.addWidget(self.b_cover)
+
+        hl.addStretch(1)
+        # v3.0.27：帧数 / 积分 / 滤镜统计（只读摘要，超宽省略号，全文进 tooltip）
+        self._w["stat"] = Lbl(CaptionLabel, "", self)
+        hl.addWidget(self._w["stat"])
+        root.addWidget(head)
+
+        # ---------------- 正文：帧组整行 → 处理 | 输出 并排 ---------------- #
+        body = QWidget(self)
+        bv = QVBoxLayout(body)
+        bv.setContentsMargins(0, 0, 0, 0)
+        bv.setSpacing(M.SECTION_GAP)
+        c_frames = self._card("帧组", self._page_sessions_card)
+        c_frames.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        bv.addWidget(c_frames)
+        bot = QHBoxLayout()
+        bot.setContentsMargins(0, 0, 0, 0)
+        bot.setSpacing(M.CARD_GAP)
+        # v3.0.30：概览 / 器材 / 校准三张卡取消，字段按用途并入处理卡三段
+        c_proc, c_out = (self._card("处理", self._page_process, pairs=2),
+                         self._card("输出", self._page_output, pairs=2))
+        for c in (c_proc, c_out):
+            c.setMinimumWidth(300)
+            # 水平方向忽略 sizeHint，宽度纯按 1:1 分（否则内容会把列撑出视口）
+            c.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        bot.addWidget(c_proc, 1)
+        bot.addWidget(c_out, 1)
+        bv.addLayout(bot, 1)
+        root.addWidget(self._scroll(body), 1)
+
+        # 底部操作栏（v3.0.26）：保存 + 一键执行本项目（保存在左）
+        foot = QWidget(self)
+        fl2 = QHBoxLayout(foot)
+        fl2.setContentsMargins(0, 0, 0, 0)
+        fl2.setSpacing(8)
+        fl2.addStretch(1)
+        b_save = PBtn("保存", _icon("SAVE"), parent=self)
+        b_save.setObjectName("btnSaveProject")          # v3.0.26：供自检/定位
+        b_save.setFixedHeight(28)
+        b_save.setToolTip("保存配置（离开详情页时会再问一次）")
+        b_save.clicked.connect(self.save)
+        fl2.addWidget(b_save)
+        b_run = PBtn("一键执行本项目", _icon("PLAY"), primary=True, parent=self)
+        b_run.setObjectName("btnRunProject")            # v3.0.16：供自检/定位
+        b_run.setFixedHeight(28)
+        b_run.setToolTip("保存配置后提交后台处理队列：筛选识别 → 对齐 → 堆栈，"
+                         "不占用页面，可继续配置其他项目排队执行")
+        b_run.clicked.connect(self._run_project)
+        fl2.addWidget(b_run)
+        self.b_save = b_save
+        self.b_run = b_run
+        root.addWidget(foot)
+    # ---- 筛选参数三档（v3.0.34） ---- #
+    @staticmethod
+    def _screen_level_key(text):
+        """档位中文名 → 键（取不到回退适中，与数据层同一口径）。"""
+        for k, v in pm.SCREEN_LEVELS.items():
+            if v == text:
+                return k
+        return "balanced"
+
+    def _screen_tip(self):
+        """「筛选参数」下拉框 tooltip：说明 + 当前档位**关键阈值**一行摘要。
+
+        v3.0.76：三档参数从 12 项扩到引擎全集（26 项），再逐项罗列会撑成一大片
+        tooltip；这里只挑最能说明「这一档有多严」的四项，逐项调整指到全局设置页。
+        """
+        base = ("识别引擎坏帧剔除强度：严格只留最干净帧，"
+                "粗略尽量多留帧、容忍瑕疵")
+        try:
+            lv = self._screen_level_key(self._w["screen"].currentText())
+        except Exception:
+            return base
+        eff = pm.screen_params(lv)
+        mark = "（已自定义）" if pm.screen_presets().get(lv) else ""
+
+        def _v(key):
+            v = eff.get(key)
+            if v is None:
+                return "不判"
+            if v is True:
+                return "开"
+            if v is False:
+                return "关"
+            return v
+
+        brief = "最少星点 %s，FWHM %s~%s，过曝占比 %s，天光 %s" % (
+            _v("min_stars"), _v("fwhm_min"), _v("fwhm_max"),
+            _v("max_sat_ratio"), _v("max_sky_bg"))
+        return ("%s\n当前「%s」档%s：%s\n（共 %d 项参数，逐项调整见顶部"
+                "「④ 全局设置」）"
+                % (base, pm.SCREEN_LEVELS[lv], mark, brief,
+                   len(pm.SCREEN_PARAM_SPECS)))
+    # ---------------- 各配置卡片 ---------------- #
+
+    def _page_output(self, fg):
+        """输出卡（底部右栏，v3.0.27 两列栅格）：输出目录 + 四个开关。"""
+        # 输出目录留空时默认用帧组首个亮帧所在文件夹（引擎空 out_dir 即此行为）；
+        # 过程目录留空时默认用**素材目录下的 process_files**（v3.0.81，见 pm.process_dir_of）
+        # v3.0.96：「命名模板」下线 —— 它从未接入引擎（填了不生效），用户认定
+        # 鸡肋。成品名改由引擎按固定规则拼：
+        #   stack[_gN][_segK]_<主体>_<参与帧数>f_<滤镜>_<时间戳>
+        # 数据字段 name_tpl 保留（老项目里的记录不丢），只是界面不再出现
+        # （与 target.name / tags 等下线字段同一处理）。
+        fg.row([("输出目录", self._dir_box(
+            "out_dir", "留空＝帧组首个亮帧所在文件夹（自动取，可手填覆盖）"), 1)])
+        kp = self._switch("keep_process", False)
+        self._tip(kp, "保留对齐 / 叠加的中间文件（过程文件目录）")
+        fg.row([("保存 FITS", self._switch("save_fits", True), 1),
+                ("PNG", self._switch("save_png", True), 1)])
+        # v3.0.71：标签由「报告」改为「对齐报告」—— 这个开关写的就是**对齐报告 /
+        # 对齐数据**那份 CSV（同一份文件：每帧变换矩阵 + FWHM + 统计），叫「报告」
+        # 一直被误认成「堆栈报告」（用户点名过）。
+        rep = self._switch("save_report", True)
+        self._tip(rep, "写对齐报告 / 对齐数据 CSV（每帧变换矩阵 + FWHM + 统计列）。"
+                       "一键执行时这份数据同时供下次复用对齐矩阵，落在过程文件目录")
+        fg.row([("对齐报告", rep, 1),
+                ("过程文件", kp, 1)])
+        fg.row([("过程目录", self._dir_box(
+            "process_dir", "留空＝素材目录下的 process_files（自动，可手填覆盖）"), 1)])
+
+    def _page_process(self, fg):
+        """处理卡（v3.0.30 三段式）：分割线分成「堆栈参数 / 器材匹配 / 校准」。
+
+        v3.0.30 结构重构：原「器材」「校准」两张独立卡取消，其中**真的会被堆栈
+        引擎读到**的字段并入本卡——增益 / 传感器温度 / Binning / 已用滤镜（暗场
+        匹配与滤镜分组的判据）+ 校准 9 项；其余仅作记录的器材字段（相机类型 /
+        型号 / 传感器 / 像元 / 偏置 / 口径 / 焦距 / 焦比 / 赤道仪 / 导星）界面
+        下线，但**数据层字段全部保留**，旧项目打开只是少显示、不丢值。
+        三段共用一套两列栅格，跨段仍然是同一条对齐线。
+        """
+        screen = self._combo("screen", list(pm.SCREEN_LEVELS.values()),
+                             pm.SCREEN_LEVELS["balanced"])
+        # v3.0.34：tooltip 不再是死文案——随档位切换显示该档**当前生效**的阈值，
+        # 改过自定义值时也能直接看出来，不必开弹框
+        self._tip(screen, self._screen_tip())
+        screen.currentIndexChanged.connect(
+            lambda *_: screen.setToolTip(self._screen_tip()))
+        astr = self._combo("align_strategy", list(pm.ALIGN_STRGY_VALUES.values()),
+                           pm.ALIGN_STRGY_VALUES["chain"])
+        self._tip(astr, "链式：结果稳定、与历史一致；并行：更快，大位移时风险略高")
+        kap = self._edit("kappa", "3")
+        self._tip(kap, "Kappa-Sigma 剔野倍数，通常 3（≈3σ）")
+        # v1.21：非对称剔除阈值（留空＝与 Kappa 对称，即旧行为）
+        klo = self._edit("kappa_low", placeholder="留空＝同 Kappa")
+        self._tip(klo, "剔除低侧倍数：下侧放宽，保住无平场时边缘的暗弱信号")
+        khi = self._edit("kappa_high", placeholder="留空＝同 Kappa")
+        self._tip(khi, "剔除高侧倍数：上侧收紧，清掉热像素 / 坏点 / 卫星轨迹")
+        mc = self._edit("min_cover", "1")
+        self._tip(mc, "画幅=最大化时，一个像素至少被多少帧覆盖才保留"
+                      "（1=保留全体帧并集）。整数，非百分比")
+        sn = self._switch("sky_norm", True)
+        self._tip(sn, "多夜次 / 混滤镜堆栈时消除亮度台阶，默认开启")
+        # v1.21：归一化方式（引擎 sky_norm_mode）——加性保通量；乘性拉平混滤镜透过率差
+        smode = self._combo("sky_norm_mode", ["加性平移", "乘性缩放"], "加性平移")
+        self._tip(smode, "加性＝只平背景、保目标通量（默认）；乘性＝连混滤镜的透过率差"
+                         "一起拉平，会改变目标绝对亮度、放大低信号噪声")
+        sn.checkedChanged.connect(lambda on: smode.setEnabled(bool(on)))
+        smode.setEnabled(bool(sn.isChecked()))
+        # v1.21：稳健 σ（引擎 robust_sigma，默认关）——中位数起点 + 1.4826×MAD 估 σ，
+        # 压制固定图案热像素；实测会把星翼当真离群裁掉、亮星测光暗约 3%，无热点时别开
+        rsig = self._switch("robust_sigma", False)
+        self._tip(rsig, "稳健 σ（清固定图案热像素）。实测会把星翼当真离群裁掉、亮星测光"
+                        "暗约 3%，素材无孤立热点时保持关闭；关闭时输出与旧版逐位一致")
+        fg.row([("筛选参数", screen, 1),
+                ("叠加方式", self._combo("stack", list(pm.STACK_VALUES.values()),
+                                         pm.STACK_VALUES["kappa"]), 1)])
+        fg.row([("对齐模式", self._combo("align", list(pm.ALIGN_VALUES.values()),
+                                         pm.ALIGN_VALUES["similarity"]), 1),
+                ("对齐策略", astr, 1)])
+        fg.row([("参考帧", self._combo("ref", list(pm.REF_VALUES.values()),
+                                       pm.REF_VALUES["best"]), 1),
+                ("手动参考帧", self._edit("ref_frame", placeholder="序号或文件名"), 1)])
+        fg.row([("Kappa 倍数", kap, 1),
+                ("Kappa 迭代", self._edit("kappa_iters", "3"), 1)])
+        fg.row([("Kappa 低侧", klo, 1),
+                ("Kappa 高侧", khi, 1)])
+        # v3.0.51：「指定段号」策略与「段号」参数一并移除；单字段行由 FormGrid
+        # 末字段自动横跨整卡宽度，无需补位。
+        # v3.0.57：默认改为「不分段：全部帧一起叠加」（= SEG_TEXTS[-1]，
+        # 列表末项；v3.0.51 起索引含义变过，不要再写死数字下标）
+        fg.row([("分段策略", self._combo("seg", pm.SEG_TEXTS, pm.SEG_TEXTS[-1]), 1)])
+        fg.row([("交集门限", self._combo("seg_min_frac",
+                                         ["0.60", "0.70", "0.80", "0.90", "0.95"],
+                                         "0.80"), 1),
+                ("最小覆盖", mc, 1)])
+        fg.row([("画幅", self._combo("canvas", list(pm.CANVAS_VALUES.values()),
+                                     pm.CANVAS_VALUES["max"]), 1),
+                ("并行档位", self._combo("parallel", list(pm.PAR_VALUES.values()),
+                                         pm.PAR_VALUES["balanced"]), 1)])
+        fg.row([("GPU", self._combo("gpu", list(pm.GPU_VALUES.values()),
+                                    pm.GPU_VALUES["auto"]), 1),
+                ("天光归一", sn, 1)])
+        fg.row([("天光方式", smode, 1),
+                ("稳健 σ", rsig, 1)])
+
+        # ② 器材匹配：暗场匹配（温度 / 增益 / Binning）与滤镜分组的判据
+        fg.section("器材匹配")
+        gain = self._spin("gain", 100, 0, 100000)
+        self._tip(gain, "增益：暗场按增益匹配时的判据")
+        temp = self._dspin("sensor_temp", -10.0, -80.0, 60.0, 1)
+        self._tip(temp, "传感器温度：暗场匹配的关键参数，建议与暗场库一致")
+        fg.row([("增益", gain, 1), ("温度 ℃", temp, 1)])
+        binning = self._combo("binning", ["1", "2", "3", "4"], "1")
+        self._tip(binning, "Binning：与暗场匹配时需一致")
+        f_edit = self._edit("filters", placeholder="逗号分隔，如 L, R, G, B")
+        self._tip(f_edit, "已用滤镜，与帧组里的滤镜列名对应；处理按滤镜分组堆栈")
+        b_add = self._btn("添加", "ADD", FORM_BTN_W_ADD,
+                          tip="从常用滤镜里挑一个，追加到「已用滤镜」")
+        b_add.clicked.connect(lambda: self._pop_filters(b_add))
+        fg.row([("Binning", binning, 1),
+                ("已用滤镜", _BtnRow(self, f_edit, [b_add]), 1)])
+
+        # ③ 校准：9 项全留（有路径才走校准，空着就是「不校准」）
+        # v3.0.57：整段**默认折叠**（用户「校准下面的参数全部折叠起来」）——日常
+        # 只是偶尔才动暗场库 / 容差，铺开纯属噪音。点标题行展开 / 收起，收起时
+        # 标题右侧给「暗平 开 / 关」摘要（自动判断的结果仍要看得见）。
+        fold = _FoldBox(self, "校准", pairs=2)
+        self.calib_fold = fold        # 自检用（折叠时几何不可测，量之前先展开）
+        fg.full(fold)
+        cfold = fold.form
+        mode = self._combo("calib_mode", ["主校准库", "同批帧", "不校准"], "主校准库")
+        self._tip(mode, "主校准库：用长期积累的暗场 / 平场库；同批帧：用本次拍摄的校准帧")
+        # v3.0.57：默认**关**——新建项目首次扫描后由 _apply_auto_flat_dark() 按
+        # 帧组决定（有暗场 / 暗平帧组才开，只有亮场保持关）。
+        fd = self._switch("use_flat_dark", False)
+        self._tip(fd, "平场本身的暗场，短曝光平场可不用；新建项目按帧组自动判断")
+        fd.checkedChanged.connect(lambda on: fold.set_summary(
+            "暗平 %s" % ("开" if on else "关")))
+        fold.set_summary("暗平 %s" % ("开" if fd.isChecked() else "关"))
+        cfold.row([("校准方式", mode, 1), ("使用暗平", fd, 1)])
+        cfold.row([("暗场库", self._dir_box("dark_lib"), 1)])
+        cfold.row([("偏置库", self._dir_box("bias_lib"), 1),
+                   ("平场库", self._dir_box("flat_lib"), 1)])
+        tt = self._dspin("match_temp_tol", 2.0, 0.0, 20.0, 1)
+        self._tip(tt, "暗场与亮帧传感器温度差在此范围内才匹配")
+        gt = self._spin("match_gain_tol", 0, 0, 1000)
+        self._tip(gt, "增益容差")
+        et = self._dspin("match_exp_tol", 0.0, 0.0, 600.0, 1)
+        self._tip(et, "曝光容差 ±s")
+        # v3.0.31：由「一行 3 格」改为「两行 2 格」。
+        # v3.0.32：param 内部改为**直接铺进主栅格**，标签右缘 / 控件左缘与上面
+        # 每一行完全重合（旧版把整行包在子栅格里，子标签列只有 44 宽，整行右移
+        # 56px，肉眼就是「没和上面对齐」）。
+        # v3.0.57：改铺进**折叠块内层的同构栅格**（同样的列数 / 列宽 / 列距、
+        # 零内边距），展开后仍与外层各行同一条列线。
+        cfold.param([("温度±℃", tt), ("增益", gt), ("曝光±s", et)], ncols=2)
+
+    # ---------------- 帧组：目录扫描 + 分组树（v3.0.14 重构） ---------------- #
+    def _page_sessions_card(self, fg):
+        """帧组卡内容（v3.0.27）：目录行 + 分组树整行铺满，尾部接继承摘要。"""
+        fg.full(self._page_sessions())
+        # 已接入亮帧组（来自帧组卡目录级继承）的只读摘要——从处理卡移来，
+        # 与「帧组」语义就近（v3.0.27）
+        self._w["inherit_hint"] = Lbl(CaptionLabel, "尚未在「帧组」扫描到亮帧目录，"
+                                                     "处理暂无可继承的帧。", self)
+        self._w["inherit_hint"].setWordWrap(False)
+        fg.caption(self._w["inherit_hint"])
+
+    def _apply_tree_theme(self):
+        """帧组列表背景 / 表头 / 文字强制深色（v3.0.21）。
+
+        本应用只保留深色主题（apply_theme 恒定 Theme.DARK），此前用 isDarkTheme()
+        分支取色，在控件构造早于主题生效的时序下会偶发走到浅色分支、露出刺眼白底；
+        这里直接写死深色调，彻底杜绝白底黑字。hover / 选中用半透明高亮，只动
+        QTreeWidget 的安全 QSS 片段，不触碰 Fluent 的项渲染。
+        """
+        bg = "#2b2b2b"
+        item_txt = "#e6e6e6"
+        head_bg = "#343434"
+        head_txt = "#cfcfcf"
+        HEAD_SEP = "#4e4e4e"   # v3.0.48：表头列间浅灰竖线（比底色亮一档，比文字暗）
+        hover = "rgba(255,255,255,0.07)"
+        sel = "rgba(96,205,255,0.22)"
+        # id 选择器（#frameTree）优先级最高，不会被 qfluentwidgets 的全局样式覆盖；
+        # 再单独给 viewport 兜底底色，避免清空/空白区域在个别 Qt 样式下露出白底。
+        # 关键：必须给 ::item 显式设置 background-color。否则在 Windows 原生样式
+        # （QWindowsVistaStyle）下，未选中/未悬停的逐行项背景由 QStyle 绘制为白色，
+        # 即使 tree 本体已是深色，行内仍白底黑字（v3.0.21 修复）。
+        self.tree.setStyleSheet(
+            "QTreeWidget#frameTree{background-color:%s;border:none;"
+            "border-radius:6px;color:%s;}"
+            "QTreeWidget#frameTree::item{height:28px;color:%s;background-color:%s;}"
+            "QTreeWidget#frameTree::item:hover{background-color:%s;}"
+            "QTreeWidget#frameTree::item:selected{background-color:%s;color:%s;}"
+            "QTreeWidget#frameTree QHeaderView::section{background-color:%s;"
+            "border:none;border-bottom:1px solid %s;"
+            "border-right:1px solid %s;padding:4px 8px;color:%s;"
+            "font-weight:600;}"
+            % (bg, item_txt, item_txt, bg, hover, sel, item_txt,
+               head_bg, head_bg, HEAD_SEP, head_txt))
+        try:
+            self.tree.viewport().setStyleSheet("background-color:%s;" % bg)
+        except Exception:
+            pass
+
+    # 帧组树：行高 28（与 QSS 里 ::item height 一致）、表头 32、上下描边约 4
+    TREE_ROW_H = 28
+    TREE_HEAD_H = 32
+    TREE_PAD_H = 4
+
+    def _tree_height_for(self, rows):
+        """按「可见分组行数」折算帧组树高度（v3.0.58）。
+
+        分组少时只占 3 行（保持紧凑，不白占纵向空间）；分组多时逐行长高，
+        最多 8 行——再多由树自身滚动，整页不被撑高。
+        """
+        rows = max(3, min(int(rows), 8))
+        return self.TREE_HEAD_H + self.TREE_ROW_H * rows + self.TREE_PAD_H
+
+    def _page_sessions(self):
+        box = QWidget(self)
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(M.GAP_SM)   # 8：目录行 / 树 / 尾注 三个不同性质的东西
+        # ① 目录行（v3.0.27）：标签沿用同一标签列规格，路径框定宽，
+        #    三个动作按钮一律固定尺寸——不再被布局抻成长条
+        dir_box = QWidget(self)
+        dl = QHBoxLayout(dir_box)
+        dl.setContentsMargins(0, 0, 0, 0)
+        dl.setSpacing(M.LABEL_GAP)   # 12：与 FormGrid 的「标签↔控件」同一档
+        lb_raw = Lbl(BodyLabel, "原始素材目录", self)
+        lb_raw.setFixedSize(FORM_LABEL_W, FORM_CTRL_H)
+        lb_raw.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        dl.addWidget(lb_raw)
+        self.raw_dir_edit = LineEdit(self)
+        self.raw_dir_edit.setPlaceholderText("选择放原始帧的文件夹（递归扫描）")
+        self.raw_dir_edit.setFixedHeight(FORM_CTRL_H)
+        b_browse = self._ibtn("FOLDER", "选择素材目录", self._pick_raw_dir)
+        path_box = _BtnRow(self, self.raw_dir_edit, [b_browse])
+        path_box.setMaximumWidth(FORM_PATH_W)      # 路径框定宽，不跟整行拉长
+        dl.addWidget(path_box, 1)
+        b_scan = self._btn("扫描", "SEARCH", FORM_BTN_W_SCAN,
+                           tip="递归读 FITS 头并按拍摄信息分组")
+        b_scan.clicked.connect(self._scan_clicked)
+        dl.addWidget(b_scan)
+        # v3.0.61：扫描进度条——「扫描」按钮右边就地显示进度，扫完自动隐藏。
+        # 用户口径：此前是静默扫描，看不到动静；现在扫描时进度条出现并走字。
+        self.scan_bar = QProgressBar(self)
+        self.scan_bar.setObjectName("scanBar")
+        self.scan_bar.setFixedHeight(6)             # 6 = 4+2，贴近控件高但不抢视觉
+        self.scan_bar.setTextVisible(False)
+        self.scan_bar.setRange(0, 0)                # 未知总数 → 循环滚动条
+        self.scan_bar.setMinimumWidth(180)
+        self.scan_bar.setMaximumWidth(280)
+        self.scan_bar.setStyleSheet(                # 深色槽 + 品牌蓝进度（写死，见 v3.0.30 铁律）
+            "QProgressBar#scanBar{background-color:#3a3a3a;border:none;"
+            "border-radius:3px;}"
+            "QProgressBar#scanBar::chunk{background-color:#60cdff;"
+            "border-radius:3px;}")
+        self.scan_bar.hide()
+        dl.addWidget(self.scan_bar)
+        self.scan_hint = Lbl(CaptionLabel, "", self)   # 「已读 N 帧」
+        self.scan_hint.setObjectName("scanHint")
+        self.scan_hint.hide()
+        dl.addWidget(self.scan_hint)
+        dl.addStretch(1)                           # 中间留白：删除动作推到行尾
+        # v3.0.65：天区分组门槛——每项目可调（默认 50% = 半个视场）。
+        # 用户口径：实际拍摄时移动范围不一定是 50%，可能只挪 30% 就该分开。
+        # 放在「目录行」的中段留白里（帧组树正上方），与帧组语义就近；
+        # 改完点右侧「重新分组」或直接点「扫描」都会按新门槛重算。
+        lb_tol = Lbl(BodyLabel, "天区门槛", self)
+        lb_tol.setFixedHeight(FORM_CTRL_H)
+        lb_tol.setToolTip("偏移量超过「视场 × 该百分比」就算换了一片天区。\n"
+                          "默认 50%（= 半个视场）。拍马赛克想分得更细就调大，\n"
+                          "同一片天区被误拆成多张就调小。")
+        dl.addWidget(lb_tol)
+        self.tol_edit = LineEdit(self)
+        self.tol_edit.setObjectName("pointingTolEdit")
+        self.tol_edit.setFixedSize(56, FORM_CTRL_H)
+        self.tol_edit.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.tol_edit.setToolTip("视场的百分比，1 ~ 100")
+        dl.addWidget(self.tol_edit)
+        lb_pct = Lbl(BodyLabel, "% 视场", self)
+        lb_pct.setFixedHeight(FORM_CTRL_H)
+        dl.addWidget(lb_pct)
+        b_tol = self._btn("重新分组", "SYNC", FORM_BTN_W_RESPLIT,
+                          tip="按新的天区门槛重新检测并分组（不重新读盘）")
+        b_tol.setObjectName("btnResplitPointing")
+        b_tol.clicked.connect(self._resplit_pointing)
+        dl.addWidget(b_tol)
+        dl.addStretch(1)                           # 后半段留白，删除动作仍靠行尾
+        b_del = self._btn("移除分组", "DELETE", FORM_BTN_W_DEL,
+                          tip="从项目清单移除选中分组（不删除硬盘上的原始文件）")
+        b_del.clicked.connect(self._delete_selected)
+        dl.addWidget(b_del)
+        lay.addWidget(dir_box)
+        # ② 分组树：一行 = 一个分组（v3.0.58 起不再展开逐帧明细）
+        # v3.1.0：加「画幅」列，插在「滤镜」后 —— 与分组优先级
+        # 「尺寸 → 滤镜 → 位移」同序，表格里一眼看得出哪片什么尺寸。
+        cols = ["类型", "画幅", "滤镜", "曝光 s", "帧数", "增益", "温度 ℃",
+                "拍摄日期", "目录 / 文件", "备注"]
+        self.tree = QTreeWidget(self)
+        self.tree.setObjectName("frameTree")   # v3.0.18：id 选择器提高优先级，杜绝被覆盖
+        self.tree.setColumnCount(len(cols))
+        self.tree.setHeaderLabels(cols)
+        self.tree.setAlternatingRowColors(False)
+        self.tree.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        # v3.0.59：右键某一行 → 「打开文件夹」（资源管理器定位到该分组所在目录）
+        self.tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._tree_menu)
+        # v3.0.58：树只列「分组」，不再展开逐帧明细——去掉展开小三角，去掉
+        # 缩进，行高不再有子层错位（用户：「分组里的详细明细不需要再显示了」）。
+        self.tree.setRootIsDecorated(False)
+        self.tree.setIndentation(0)
+        self.tree.setItemsExpandable(False)
+        self.tree.setExpandsOnDoubleClick(False)
+        # v3.0.24：单页紧凑布局——树限高内嵌，自身滚动，不撑高整页
+        # v3.0.27：帧组卡独占整行，树约 4 行分组，超出自身滚动
+        # v3.0.29：行高 26→28（半格）后树一并下调 8px，把 8pt 化新增的页内留白
+        #          从帧组卡这里换回来，整页纵向溢出不额外恶化
+        # v3.0.58：高度改为**随分组数自适应**——分组少（<=3）仍保持 3 行的紧凑
+        #          高度；分组多则逐行长高，最多 8 行，再多由树自身滚动（不撑高
+        #          整页）。此前是死高 120~132（只能露 3 行），多分组时看不全。
+        self.tree.setMinimumHeight(self._tree_height_for(0))
+        self.tree.setMaximumHeight(self._tree_height_for(8))
+        self._apply_tree_theme()   # v3.0.21：帧组列表强制深色（去掉刺眼白底）
+        # v3.0.68：帧组树也是 Qt 原生 QTreeWidget，竖直滚动条同样换成 Fluent 细条
+        # （只换竖直，横向不动——9 列在窄窗口下真的需要横向滚动）。
+        self.tree_sb = install_fluent_scrollbars(self.tree)
+        # 兜底：qfluentwidgets 换主题时会重涂全局 QSS，连上回调确保树配色不被清掉
+        try:
+            from qfluentwidgets import qconfig
+            qconfig.themeChanged.connect(lambda _t=None: self._apply_tree_theme())
+        except Exception:
+            pass
+        # 列宽（v3.0.27）：数字列放宽到不截断（如 200.0 / 21.375），
+        # 「目录 / 文件」吃掉剩余宽度——避免旧版 90px 把「亮帧 (Lig…」截成省略号
+        try:
+            hdr = self.tree.header()
+            hdr.setSectionResizeMode(QHeaderView.Interactive)
+            # v3.1.0：10 列 —— 类型 / **画幅** / 滤镜 / 曝光 / 帧数 / 增益 /
+            # 温度 / 日期 / 目录(拉伸) / 备注
+            for i, wd in enumerate((104, 96, 64, 78, 62, 68, 80, 100)):
+                self.tree.setColumnWidth(i, wd)
+            hdr.setSectionResizeMode(8, QHeaderView.Stretch)
+            self.tree.setColumnWidth(9, 150)
+        except Exception:
+            pass
+        lay.addWidget(self.tree, 1)
+        # v3.0.30：删掉卡尾那条固定长说明（用户要求）——扫描规则属于「实现细节」，
+        # 不该占着卡片的视觉重量；卡尾只留「继承摘要」这类**状态反馈**（见
+        # _page_sessions_card 的 inherit_hint）。
+        return box
