@@ -321,9 +321,11 @@ PRODUCTION_SOURCES = [
 CANVAS_SOURCES = sorted(str(p.relative_to(ROOT)) for p in (ROOT / "canvas_module").rglob("*.py"))
 
 # 由巨型单文件拆分出来的**包**：这里写目录名，编译时展开为包内全部 .py。
-# （原 `project_model.py` 3670 行 → `project_model/` 包；
-#   原 `project_lib_qt.py` 5768 行 → `project_lib_qt/` 包。对外接口均不变。）
-PRODUCTION_PACKAGES = ["project_model", "project_lib_qt"]
+# （原 `project_model.py` 3670 行 → `project_model/`；
+#   原 `project_lib_qt.py` 5768 行 → `project_lib_qt/`；
+#   原 `astro_filter_gui_qt.py` 4434 行 → `astro_gui/` + 同名薄壳入口。
+#   对外接口与命令行用法均不变。）
+PRODUCTION_PACKAGES = ["project_model", "project_lib_qt", "astro_gui"]
 PRODUCTION_PACKAGE_SOURCES = sorted(
     str(p.relative_to(ROOT))
     for _pkg in PRODUCTION_PACKAGES

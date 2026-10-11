@@ -9,7 +9,7 @@
 v3.0.68 扩项：用户又发现「项目库平铺视图的滚动条还是系统粗条」——滚动框统一了，
 但 QListWidget / QTreeWidget 这类**自带滚动条的视图**不归滚动框管，漏了。补上 L 组。
 
-本脚本扫 3 个 GUI 源文件（project_lib_qt（包）/ astro_filter_gui_qt.py /
+本脚本扫 3 个 GUI 源文件（project_lib_qt（包）/ astro_gui（包） /
 stack_page_qt.py），检查下列「唯一入口」约定：
 
   S 滚动框  : 禁止直接 QScrollArea(...) / ScrollArea(...)；须走 qt_ui_kit.make_scroll_area
@@ -34,7 +34,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 # 巨石模块拆分后，`project_lib_qt` 已是**包**：下面的读取器兼容「单文件 / 包目录」，
 # 包时把包内各 .py 一起扫（等价于拆分前的那一个文件）。
 import _srcio  # noqa: E402  （在 ROOT 下，紧随 sys.path.insert）
-TARGETS = ["project_lib_qt", "astro_filter_gui_qt.py", "stack_page_qt.py",
+TARGETS = ["project_lib_qt", "astro_gui", "stack_page_qt.py",
            "settings_page_qt.py"]
 
 R = []

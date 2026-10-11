@@ -1,0 +1,145 @@
+# -*- coding: utf-8 -*-
+"""astro_gui.styles —— 参数表结构、表格列定义、结果判定配色与委托绘制。
+
+（自原单文件 `astro_filter_gui_qt.py` 拆分而来；对外接口由包 `__init__` 再导出。）
+"""
+from PySide6.QtCore import QRect, QSize, Qt
+from PySide6.QtGui import QColor, QFont, QPainter, QPen
+from PySide6.QtWidgets import QStyledItemDelegate
+from qfluentwidgets import isDarkTheme
+
+from ._optional import pm
+
+
+INT_PARAM_KEYS = ("min_stars", "min_star_area", "max_star_area",
+                  "trail_downsample", "trail_votes", "trail_max_gap")
+
+
+def _preset_key_of(judge):
+    """识别页的判据名 → 三档参数表里的键名。
+
+    两者只差一对历史别名：识别页的「拉线检出 / 轨迹检出」在参数表里就叫
+    elong / trail（不带 enable_ 前缀），另外五个都是 enable_ + 判据名。
+    """
+    eng = "enable_" + str(judge)
+    if pm is not None and eng in pm.SCREEN_PARAM_KEYS:
+        return eng
+    return str(judge)
+
+
+PARAM_GROUPS = [
+    ("星点检测", [
+        dict(judge="min_stars", switch=True, pkey="min_stars",
+             label="最少星点数量", default=30),
+        dict(judge="fwhm_min", switch=True, pkey="fwhm_min",
+             label="FWHM 下限 (px)", default=1.5),
+        dict(judge="fwhm_max", switch=True, pkey="fwhm_max",
+             label="FWHM 上限 (px)", default=6.0),
+        dict(pkey="star_sigma", label="检出灵敏度 (σ)", default=5.0),
+        dict(pkey="star_percentile", label="背景百分位", default=99.0),
+        dict(pkey="min_star_area", label="最小面积", default=6),
+        dict(pkey="max_star_area", label="最大面积", default=2000),
+    ]),
+    ("曝光与拉线", [
+        dict(pkey="sat_level", label="饱和判定线", default=0.95),
+        dict(judge="sat", switch=True, pkey="max_sat_ratio",
+             label="过曝占比上限", default=0.0005),
+        dict(pkey="elongated_ratio", label="拉线形状比", default=2.2),
+        dict(pkey="small_elongated_ratio", label="小星点拉线形状比", default=1.6),
+        dict(judge="elong", switch=True, pkey="max_elongated_ratio",
+             label="拉线占比上限", default=0.05),
+    ]),
+    ("轨迹与天光", [
+        dict(judge="trail", switch=True, label="轨迹检出（卫星/流星/飞机线）"),
+        dict(judge="trail", pkey="trail_pix_sigma", label="轨迹选点阈值 (σ)", default=2.5),
+        dict(judge="trail", pkey="trail_min_line_frac",
+             label="轨迹最短长度(对角比)", default=0.35),
+        dict(judge="trail", pkey="trail_sig_frac", label="轨迹显著占比下限", default=0.50),
+        dict(judge="trail", pkey="trail_sig_mean", label="轨迹沿线均值(σ)", default=1.2),
+        dict(judge="trail", pkey="trail_downsample", label="轨迹降采样倍数", default=2),
+        dict(judge="trail", pkey="trail_votes", label="轨迹 Hough 票数", default=100),
+        dict(judge="trail", pkey="trail_max_gap", label="轨迹最大断裂 (px)", default=60),
+        dict(judge="sky", switch=True, pkey="max_sky_bg", label="背景天光上限", default=0.30),
+    ]),
+]
+
+WORKER_VALUES = ("自动", "1", "2", "3", "4", "6", "8", "12")
+TABLE_COLS = ("file", "verdict", "n_stars", "fwhm", "elong", "sat",
+              "satellite", "airplane", "sky", "issues")
+HEADERS = {"file": "文件", "verdict": "判定", "n_stars": "星点数", "fwhm": "FWHM",
+           "elong": "拉线数", "sat": "过曝%", "satellite": "卫星", "airplane": "飞机",
+           "sky": "天光", "issues": "原因"}
+
+
+def col_widths():
+    return {"file": 300, "issues": 220, "verdict": 60, "n_stars": 70, "fwhm": 76,
+            "elong": 70, "sat": 70, "satellite": 58, "airplane": 58, "sky": 58}
+
+
+# ====================================================================== #
+# 判定徽章配色（v3.0.9）
+#   行底一律中性深灰（与 Fluent 深色同系），把视觉重心全部让给 BAD：
+#   BAD = 全表唯一的「实心红块 + 白字」，OK / ERROR 只描边不铺底。
+#   色值取自 Fluent 官方语义色 common/color.py FluentSystemColor 的深色档
+#   （成功 #6ccb5f / 危险 #ff99a4 / 实心危险 #c42b1c），与整体风格同源。
+# ====================================================================== #
+BADGE_BAD_BG = "#c42b1c"     # BAD 徽章实心底（与行底对比度 2.36）
+BADGE_BAD_TX = "#ffffff"     # 徽章白字（对比度 5.66）
+BADGE_OK_TX = "#6ccb5f"      # OK 描边 + 文字同色（对比度 6.60）
+BADGE_ERR_TX = "#b0b0b0"
+BADGE_ERR_BD = "#8a8a8a"
+BAD_ROW_TX = "#ff99a4"       # BAD 行文件名文字色，便于横向扫视定位废帧
+ZEBRA_ODD = ("#2b2b2b", "#ffffff")    # (深色, 浅色) 斑马纹 —— 去掉旧版深蓝调
+ZEBRA_EVEN = ("#2f2f2f", "#f5f7fb")
+TEXT_NORMAL = ("#d5d5d5", "#1b1b1b")
+
+
+def verdict_tint(kind):
+    """判定 → (徽章底色, 文字色, 描边色)。底色为 None 表示只描边、不铺底。"""
+    k = str(kind or "").strip().upper()
+    if k == "OK":
+        return (None, BADGE_OK_TX, BADGE_OK_TX)
+    if k == "BAD":
+        return (BADGE_BAD_BG, BADGE_BAD_TX, None)
+    if k == "ERROR":
+        return (None, BADGE_ERR_TX, BADGE_ERR_BD)
+    return (None, TEXT_NORMAL[0] if isDarkTheme() else TEXT_NORMAL[1], None)
+
+
+class VerdictDelegate(QStyledItemDelegate):
+    """判定列徽章：BAD 实心红块 + 白字加粗，OK / ERROR 描边 + 同色字。
+
+    v3.0.9：旧实现只给判定格 setBackground，BAD 底色与深蓝斑马纹的对比度仅
+    1.13，且其余 9 列不染色，横向扫视时几乎看不出废帧；而斑马纹沿用的是 Tk
+    老版的深蓝色板（#13233c / #182c49），放在 Fluent 中性深灰界面里发蓝、不搭。
+    改为中性行底 + 徽章后，BAD 的块面对比度 2.36（约 2 倍），配色也与主题同源。
+    """
+
+    def paint(self, painter, option, index):
+        txt = str(index.data(Qt.DisplayRole) or "").strip().upper()
+        bg, fg, border = verdict_tint(txt)
+        r = option.rect
+        bw = max(24, min(46, r.width() - 8))
+        bh = max(14, min(20, r.height() - 8))
+        rect = QRect(r.left() + (r.width() - bw) // 2,
+                     r.top() + (r.height() - bh) // 2, bw, bh)
+        p = painter
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing, True)
+        if bg:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(bg))
+            p.drawRoundedRect(rect, bh / 2.0, bh / 2.0)
+        elif border:
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor(border), 1))
+            p.drawRoundedRect(rect, bh / 2.0, bh / 2.0)
+        f = QFont(option.font)
+        f.setBold(bool(bg))          # 只有实心徽章（BAD）加粗
+        p.setFont(f)
+        p.setPen(QColor(fg))
+        p.drawText(rect, Qt.AlignCenter, txt)
+        p.restore()
+
+    def sizeHint(self, option, index):
+        return QSize(46, 26)
