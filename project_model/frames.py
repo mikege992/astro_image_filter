@@ -1,0 +1,317 @@
+# -*- coding: utf-8 -*-
+"""project_model.frames —— FITS 头读取、帧类型/滤镜/曝光识别、目录扫描。
+
+（自原单文件 `project_model.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
+"""
+import os
+import re
+import time
+
+from .paths import FITS_DEVICE_KEYS, FITS_EXTS, NAME_SUFFIXES, SCAN_EXTS
+
+def read_fits_cards(path, max_blocks=64):
+    """轻量解析 FITS 主头所有卡片，返回 {KEY: value_str}；非 FITS / 损坏返回 {}。
+
+    只读头块、不碰像素，与 astro_stack.parse_fits_geometry 思路一致但保留全部
+    卡片（类型 / 滤镜 / 曝光 / 拍摄时间 / 增益 / 温度 / 是否已堆栈都从这里取）。
+    """
+    cards = {}
+    try:
+        with open(path, "rb") as f:
+            for _ in range(max_blocks):
+                blk = f.read(2880)
+                if len(blk) < 2880:
+                    break
+                for k in range(0, 2880, 80):
+                    card = blk[k:k + 80].decode("ascii", "ignore")
+                    if card[:8].strip() == "END":
+                        return cards
+                    if "=" in card[:9]:
+                        key = card[:8].strip().upper()
+                        if key and key not in cards:
+                            cards[key] = card.split("=", 1)[1].split("/", 1)[0].strip()
+    except Exception:
+        return {}
+    return cards
+
+
+def _hdr_str(cards, *keys):
+    for k in keys:
+        v = cards.get(k.upper() if isinstance(k, str) else k)
+        if v:
+            return str(v).strip().strip("'").strip('"')
+    return ""
+
+
+def _num(cards, *keys):
+    v = _hdr_str(cards, *keys)
+    if v:
+        try:
+            return float(v)
+        except (TypeError, ValueError):
+            return 0.0
+    return 0.0
+
+
+def is_stacked(cards, name):
+    """判断该帧是否「已经堆栈/合成好的成品」，扫描时应忽略。
+
+    判定（任一命中即视为已堆栈）：
+      - 头 NCOMBINE > 1（多帧合成）；
+      - 头 OBJECT/TITLE 含 stack/integrated/master/final/result/auto；
+      - 文件名含 stack/master/integrated/final/autostack/drizzle。
+    关键词用子串匹配，避开了 _st / stars 这类误伤。
+    """
+    ncombine = _hdr_str(cards, "NCOMBINE")
+    if ncombine:
+        try:
+            if float(ncombine) > 1:
+                return True
+        except (TypeError, ValueError):
+            pass
+    obj = _hdr_str(cards, "OBJECT", "TITLE", "IMAGEID").lower()
+    if any(k in obj for k in ("stack", "integrated", "master", "final",
+                              "result", "auto")):
+        return True
+    nl = name.lower()
+    if any(k in nl for k in ("stack", "master", "integrated", "final",
+                            "autostack", "drizzle")):
+        return True
+    return False
+
+
+def _detect_kind(cards, name):
+    t = _hdr_str(cards, "IMAGETYP", "FRAME", "OBSTYPE").lower()
+    if t:
+        if "dark" in t and "flat" in t:
+            return "flatdark"
+        if "flat" in t:
+            return "flat"
+        if "bias" in t or "zero" in t:
+            return "bias"
+        if "dark" in t:
+            return "dark"
+        if "light" in t:
+            return "light"
+    n = name.lower()
+    if "flatdark" in n or "dflat" in n or "flat_dark" in n:
+        return "flatdark"
+    if "dark" in n:
+        return "dark"
+    if "flat" in n:
+        return "flat"
+    if "bias" in n or "zero" in n:
+        return "bias"
+    return "light"
+
+
+def _detect_filter(cards, name):
+    f = _hdr_str(cards, "FILTER", "FILT").strip()
+    if f and f.lower() not in ("none", "n/a", "clear", "-", ""):
+        return f
+    nl = name.lower()
+    # 优先匹配长 token，避免 "L" 误中 "light" 之类
+    for tok in ("sho", "lrgb", "l-ultimate", "l-extreme", "uv/ir cut",
+                "ha", "oiii", "sii", "hβ", "hα", "l", "r", "g", "b"):
+        if tok in nl:
+            # 单字母 token 需要词边界，避免 "l" 误中 "light"/"galaxy"
+            if len(tok) == 1 and not re.search(r"(?<![a-z])%s(?![a-z])" % tok, nl):
+                continue
+            return tok.upper() if len(tok) == 1 else tok
+    return ""
+
+
+def _detect_exposure(cards, name):
+    v = _hdr_str(cards, "EXPTIME", "EXPOSURE", "EXP_TIME", "EXPOSURE_TIME")
+    if v:
+        try:
+            return round(float(v), 3)
+        except (TypeError, ValueError):
+            pass
+    m = re.search(r"(\d+(?:\.\d+)?)\s*s\b", name, re.I)
+    if m:
+        return round(float(m.group(1)), 3)
+    return 0.0
+
+
+def _detect_date(cards, name, mtime):
+    v = _hdr_str(cards, "DATE-OBS", "DATE_OBS", "DATE")
+    if v:
+        d = v.split("T")[0].strip()
+        if re.match(r"\d{4}-\d{2}-\d{2}", d):
+            return d
+    return time.strftime("%Y-%m-%d", time.localtime(mtime))
+
+
+def strip_name_suffix(name, strip_short=False):
+    """剥掉尾部的**下划线后缀**；只剥最后一段，大小写不敏感（v3.0.39）。
+
+    自动带出的项目名 / 设备名常常挂着帧类型尾巴（`M42_sub`、`Seestar S50_sub`），
+    用户要的是名字本身。但**不能一律砍最后一段**——多段名 `M42_窄带_SHO` 会被
+    砍成 `M42_窄带`、型号 `ASI2600MM_Pro` 会被砍成 `ASI2600MM`，都是误伤。
+    所以只认**已知后缀**（`NAME_SUFFIXES`，帧类型 / 处理状态那一类）。
+
+    Args:
+        strip_short: True 时额外剥掉「纯数字」或「≤3 个 ASCII 字母」的尾段
+            （设备名专用：`S50_001` 的 `001`；项目名不要开，否则中文短尾段
+            `M42_窄带` 会被剥掉）。
+
+    剥不动就原样返回；空串 / 无下划线 / 尾段为空都不动。
+    """
+    s = (name or "").strip()
+    if "_" not in s:
+        return s
+    head, tail = s.rsplit("_", 1)
+    if not head or not tail:
+        return s                      # 以下划线开头或结尾：不是后缀，不动
+    low = tail.lower()
+    if low in NAME_SUFFIXES:
+        return head
+    if strip_short:
+        if tail.isdigit():
+            return head
+        # 限定 ASCII 字母：中文尾段（「窄带」等）isalpha() 也是 True，不能误剥。
+        # 且**排除 Title case**（Pro / Max / Mini / Plus 这类首字母大写的型号词）——
+        # 只剥全小写或全大写的短标记（cam / v2 不是纯字母、RGB 全大写算标记）。
+        if (len(tail) <= 3 and tail.isascii() and tail.isalpha()
+                and (tail.islower() or tail.isupper())):
+            return head
+    return s
+
+
+def find_first_fits(root, max_items=50000):
+    """递归找素材目录里的**第一个** FITS 文件；找不到返回 ""。
+
+    v3.0.38 新建项目用：只需读一个文件的头就能拿到设备型号，不必把所有帧都
+    过一遍。遍历顺序稳定（目录内按名排序、子目录按名排序），所以同一个素材
+    目录每次探到的都是同一个文件，不会时有时无。
+
+    max_items 是**防卡界面**的上限：只 stat 不读内容，正常素材目录几十毫秒就能
+    命中；万一用户指到了整个磁盘根目录，遍历到上限就放弃（返回 ""），不会把
+    新建项目对话框卡死。
+    """
+    root = (root or "").strip()
+    if not root or not os.path.isdir(root):
+        return ""
+    seen = 0
+    try:
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames.sort()
+            for fn in sorted(filenames):
+                seen += 1
+                if seen > max_items:
+                    return ""
+                if os.path.splitext(fn)[1].lower() in FITS_EXTS:
+                    return os.path.join(dirpath, fn)
+    except Exception:
+        return ""
+    return ""
+
+
+def probe_device_name(root):
+    """从素材目录探「拍摄设备名称」：找第一个 FITS → 读头取设备型号。
+
+    关键字优先级 **INSTRUME → TELESCOP → CAMERA**，取第一个非空值（INSTRUME 是
+    FITS 标准的「仪器 / 相机」键，TELESCOP 是望远镜名，两者覆盖绝大多数情况）。
+    只读头块、不碰像素，几十 KB 的 IO，同步调用也不卡。
+
+    探不到（目录里没 FITS、或头里没这几个键）一律返回 **""**，由调用方决定是
+    留空还是提示——v3.0.38 起「拍摄设备名称」不再是必填项。
+
+    v3.0.39：读到的值先过 `strip_name_suffix(..., strip_short=True)`，剥掉
+    `Seestar S50_sub` 这类尾巴（设备名额外剥纯数字 / ≤3 字母的短段，如 `_001`）。
+    """
+    fp = find_first_fits(root)
+    if not fp:
+        return ""
+    try:
+        cards = read_fits_cards(fp)
+    except Exception:
+        return ""
+    return strip_name_suffix(_hdr_str(cards, *FITS_DEVICE_KEYS),
+                             strip_short=True)
+
+
+def scan_frames(root, exts=None, on_progress=None):
+    """递归扫描素材目录，识别原始帧并自动分组（已堆栈的忽略）。
+
+    返回 sessions 列表，每个元素结构与 default_session() 兼容，并额外带 `frames`
+    逐帧清单（供处理栏目录级继承与列表展开）：
+      {id, kind, filter, exposure, count, gain, temp, date, dir, note, frames:[...]}
+    分组键 = (所在文件夹, 拍摄日期, 类型, 滤镜, 曝光)（v3.0.59 起加入文件夹，
+    旧版不含文件夹，会把不同子文件夹的素材合并）；按 日期→文件夹→类型→滤镜→曝光 排序。
+
+    非 FITS（RAW/PNG/TIFF）没有标准头，类型/滤镜/曝光靠文件名推断，拍摄日期
+    退回文件修改时间；FITS 全部走 read_fits_cards 读头。识别不出细节时留空/0，
+    不抛异常。
+
+    on_progress（v3.0.61）：可选回调 `on_progress(已扫描文件数, 当前文件名)`，
+    每读一帧调一次——界面据此显示扫描进度（此前是静默扫描，用户提过）。
+    """
+    if exts is None:
+        exts = SCAN_EXTS
+    root = (root or "").strip()
+    if not root or not os.path.isdir(root):
+        return []
+    frames = []
+    seen = 0
+    for dirpath, _, files in os.walk(root):
+        for fn in files:
+            ext = os.path.splitext(fn)[1].lower()
+            if ext not in exts:
+                continue
+            fp = os.path.join(dirpath, fn)
+            seen += 1
+            if on_progress is not None:
+                try:
+                    on_progress(seen, fn)
+                except Exception:
+                    pass
+            try:
+                cards = read_fits_cards(fp)
+            except Exception:
+                cards = {}
+            base = os.path.splitext(fn)[0]
+            if is_stacked(cards, base):
+                continue
+            try:
+                mtime = os.path.getmtime(fp)
+            except OSError:
+                mtime = time.time()
+            frames.append({
+                "path": fp, "name": fn,
+                "kind": _detect_kind(cards, base),
+                "filter": _detect_filter(cards, base),
+                "exposure": _detect_exposure(cards, base),
+                "date": _detect_date(cards, base, mtime),
+                "gain": _num(cards, "GAIN", "GAIN SET"),
+                "temp": _num(cards, "CCD-TEMP", "CCDTEMP", "SET-TEMP",
+                             "TEMPERAT", "DET-TEMP"),
+            })
+    # v3.0.59：分组键加上「所在文件夹」。
+    # 旧版是 (日期, 类型, 滤镜, 曝光)，**不看目录**——于是根目录下不同子文件夹
+    # 的素材，只要那四项相同就被合并成一组（用户：子文件夹名字常代表「另一批
+    # 素材 / 另一个人拍的」，合并后完全分不出来）。
+    # 加上目录后每个子文件夹各自成组；同一文件夹内同晚同参数的多帧照旧正常合并。
+    groups = {}
+    for f in frames:
+        key = (os.path.dirname(f["path"]), f["date"], f["kind"],
+               f["filter"], f["exposure"])
+        groups.setdefault(key, []).append(f)
+    sessions = []
+    for (folder, date, kind, filt, exp), fr in groups.items():
+        fr_sorted = sorted(fr, key=lambda x: x["path"])
+        sessions.append({
+            "id": "s%s_%d" % (int(time.time()), len(sessions)),
+            "kind": kind, "filter": filt, "exposure": exp,
+            "count": len(fr_sorted),
+            "gain": fr_sorted[0]["gain"], "temp": fr_sorted[0]["temp"],
+            "date": date, "dir": folder, "note": "",
+            "frames": [{"path": x["path"], "name": x["name"], "kind": x["kind"],
+                        "filter": x["filter"], "exposure": x["exposure"],
+                        "date": x["date"], "gain": x["gain"], "temp": x["temp"]}
+                       for x in fr_sorted],
+        })
+    sessions.sort(key=lambda s: (s["date"], s["dir"], s["kind"],
+                                 s["filter"], s["exposure"]))
+    return sessions

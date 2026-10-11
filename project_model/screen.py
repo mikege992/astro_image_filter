@@ -1,0 +1,553 @@
+# -*- coding: utf-8 -*-
+"""project_model.screen —— 筛选/判据参数、三档预设、判据卡与规格表、预设落盘。
+
+（自原单文件 `project_model.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
+"""
+import copy
+import json
+import os
+
+from .paths import LIB_SCHEMA, SCREEN_FILENAME, config_dir
+
+def norm_kappa(v):
+    """把任意来源的 kappa 值规范化为干净的字符串（v3.0.23，数据层统一定义）。
+
+    - 旧两档格式 "3.0,2.5" 取第一段（引擎只接受单值 kappa）；
+    - 整数值去掉小数尾巴（"3.0" → "3"），其余保留 2 位小数；
+    - 无法解析（非数字 / 空 / None）→ 默认 "3"（v3.0.19：kappa 默认整数 3）。
+
+    stack_page_qt.StackPageQt._norm_kappa 与本函数语义一致；GUI 侧已改为
+    调用本函数，避免两处实现漂移。
+    """
+    s = v.strip() if isinstance(v, str) else ("" if v is None else str(v).strip())
+    if not s:
+        return "3"
+    s = s.split(",")[0].strip()          # 兼容旧 "高,低" 两档写法
+    try:
+        f = float(s)
+    except ValueError:
+        return "3"
+    if f != f or f in (float("inf"), float("-inf")):
+        return "3"
+    return str(int(f)) if f == int(f) else ("%.2f" % f).rstrip("0").rstrip(".")
+
+
+def base_filter_params():
+    """识别参数基准值（v3.0.24，供后台执行器使用）。
+
+    与 astro_filter_gui_qt.PARAM_GROUPS 各 spec 的 default 逐项一致——
+    ⚠️ 改 PARAM_GROUPS 默认值时必须同步本函数（_selftest_3024 有一致性断言）。
+    enable_* 判据开关默认全开，与筛选页初始状态一致。
+    """
+    return {
+        "min_stars": 30, "fwhm_min": 1.5, "fwhm_max": 6.0,
+        "star_sigma": 5.0, "star_percentile": 99.0,
+        "min_star_area": 6, "max_star_area": 2000,
+        "sat_level": 0.95, "max_sat_ratio": 0.0005,
+        "elongated_ratio": 2.2, "small_elongated_ratio": 1.6,
+        "max_elongated_ratio": 0.05,
+        "trail_pix_sigma": 2.5, "trail_min_line_frac": 0.35,
+        "trail_sig_frac": 0.50, "trail_sig_mean": 1.2,
+        "trail_downsample": 2, "trail_votes": 100, "trail_max_gap": 60,
+        "max_sky_bg": 0.30,
+        "enable_min_stars": True, "enable_fwhm_min": True, "enable_fwhm_max": True,
+        "enable_sat": True, "enable_elong": True, "enable_trail": True,
+        "enable_sky": True,
+    }
+
+
+# 档位预设键名 → 引擎参数名的映射：只有这两个是老写法（当时界面先有名字、
+# 引擎后加 enable_ 前缀），其余键名与引擎逐字相同。新加参数请直接用引擎名。
+_SCREEN_ALIAS = {"elong": "enable_elong", "trail": "enable_trail"}
+
+# 对外只读一份（界面要拿它把「参数表键名」换成「引擎参数名」做比较，例如
+# 旧配置迁移时与 base_filter_params() 逐项比对）。
+SCREEN_ALIAS = dict(_SCREEN_ALIAS)
+
+# 需要按整数送进引擎的项（预设里可能被写成 6.0 这类浮点文本）
+_SCREEN_INT_KEYS = ("min_stars", "min_star_area", "max_star_area",
+                    "trail_downsample", "trail_votes", "trail_max_gap")
+
+
+def screen_params_merged(level, overlay=None):
+    """某档的**界面口径**生效预设 = 该档全局值 ← 微调（overlay）。
+
+    overlay 只放「与全局值不同」的项（手动筛选页的微调），键名与参数表一致；
+    未知键一律丢弃。这就是「出厂基准 → 该档全局值 → 本次微调」三层里的后两层，
+    界面与一键执行共用同一条链，两边口径不会走偏。
+    """
+    merged = dict(screen_params(level))
+    if isinstance(overlay, dict):
+        for k, v in overlay.items():
+            if k in SCREEN_PARAM_KEYS:
+                merged[k] = v
+    return merged
+
+
+def engine_filter_params(preset):
+    """把「界面口径」的预设翻译成识别引擎参数（以 base_filter_params() 为底）。
+
+    v3.0.76：改成**按参数表遍历**——预设里有什么就覆盖什么，不再逐项点名。这样
+    以后往 SCREEN_PARAM_SPECS 里加一行，后台执行器自动跟上，不会出现「界面能调、
+    引擎收不到」；三档扩到引擎全集也是靠这一条落地的。三处特例仍单独处理：
+
+    · fwhm_max = None → 关掉上限判据；有值时看 enable_fwhm_max 开关（v3.0.77 起
+      三档也有了这个开关，与识别页一一对应）。留空就一定判不了，所以留空时开关
+      一律视为关，避免出现「开关开着、值却是空的」这种自相矛盾的状态；
+    · max_elongated_ratio 留空 → 引擎里这一条判据没有独立开关（只有 enable_elong），
+      而占比 n_elongated/n_stars 数学上不可能 > 1.0，拿 1.0 当哨兵即可永不触发
+      ——不改引擎、也不与用户手动填 1.0 冲突；
+    · elong / trail → 引擎叫 enable_elong / enable_trail。
+    """
+    p = base_filter_params()
+    for k, v in (preset or {}).items():
+        if k == "enable_fwhm_max":
+            continue                 # 由下面 fwhm_max 那一支统一决定
+        if k == "fwhm_max":
+            p["enable_fwhm_max"] = (v is not None) and bool(
+                preset.get("enable_fwhm_max", True))
+            if v is not None:
+                p["fwhm_max"] = float(v)
+            continue
+        if k == "max_elongated_ratio":
+            p[k] = 1.0 if v is None else float(v)
+            continue
+        name = _SCREEN_ALIAS.get(k, k)
+        if name not in p:            # 表里有、引擎不认的键：跳过，不塞脏键
+            continue
+        p[name] = bool(v) if name.startswith("enable_") else v
+    for k in _SCREEN_INT_KEYS:
+        p[k] = int(p[k])
+    return p
+
+
+def filter_params_for_screen(level, overlay=None):
+    """手动筛选页用：档位 + 微调 → 识别引擎参数。
+
+    与一键执行走**同一条合成链**（screen_params_merged → engine_filter_params），
+    所以「手动页按某一档跑出来的结果」和「一键执行同一档」口径完全一致。
+    """
+    return engine_filter_params(screen_params_merged(level, overlay))
+
+
+def filter_params_for_project(proc):
+    """由项目 process 配置生成识别引擎参数（v3.0.24 后台执行器用）。
+
+    三层叠加：base_filter_params()（出厂基准）→ 项目所选档位的全局值 →
+    process.screen_overlay（可选微调）。一键执行当前不写 screen_overlay 这个键，
+    即恒为空——手动页的微调默认不回写，所以自动流程的结果不受影响。
+    """
+    proc = proc or {}
+    return filter_params_for_screen(proc.get("screen", "balanced"),
+                                    proc.get("screen_overlay"))
+
+
+def merge_screen_overlay_into_preset(level, overlay):
+    """把微调**写回**全局「level」档（仅当用户勾选「同时保存到全局」时调）。
+
+    只写 overlay 里登记过的键，覆盖该档现有的全局值。返回 (ok, 说明文字)；
+    调用方拿它给用户提示——数据层不弹窗、不碰界面。
+    """
+    if level not in SCREEN_LEVELS:
+        return False, "未知档位：%s" % level
+    items = dict((k, v) for k, v in (overlay or {}).items()
+                 if k in SCREEN_PARAM_KEYS)
+    if not items:
+        return False, "没有需要保存的微调"
+    eff = screen_presets_effective()
+    tgt = dict(eff.get(level) or {})
+    tgt.update(items)
+    eff[level] = tgt
+    if not save_screen_presets(eff):
+        return False, "写入全局参数失败（配置目录不可写）"
+    return True, ("已把 %d 项微调写入全局「%s」档 —— 所有选用该档的项目"
+                  "（含一键执行）都会跟着变"
+                  % (len(items), SCREEN_LEVELS.get(level, level)))
+CANVAS_VALUES = {"min": "最小化：全体帧公共交集（推荐）",
+                 "cog": "重心：对准数据重心并避开未覆盖角（画幅更大）",
+                 "max": "最大化：全体帧并集（画幅最大）"}
+STACK_VALUES = {"kappa": "Kappa-Sigma", "mean": "均值", "median": "中位数"}
+REF_VALUES = {"best": "星点最多", "cover": "覆盖优先", "first": "首帧",
+              "middle": "中间帧", "manual": "手动指定"}
+PAR_VALUES = {"eco": "省电（单进程）", "balanced": "均衡（推荐）",
+              "aggressive": "激进（最快）"}
+GPU_VALUES = {"auto": "自动", "force": "强制", "off": "关闭"}
+ALIGN_STRGY_VALUES = {"chain": "链式（默认）", "parallel": "并行"}
+ALIGN_VALUES = {"similarity": "相似变换", "translation": "纯平移"}
+# 以下三项在堆栈页里以「下拉框当前文本」形式存取（见 stack_page_qt.SEG_VALUES /
+# SRC_VALUES），必须逐字相同，否则 apply_config() 认不出来
+SEG_TEXTS = ["只堆最大段（推荐）", "逐段全部输出", "不分段：全部帧一起叠加"]
+# v3.0.51：移除「指定段号」策略（原索引 2）。索引含义已变——调用方一律用
+# **末项** `SEG_TEXTS[-1]` 判定「不分段」，不要再写死 3。
+SRC_TEXTS = ["识别结果 OK 帧", "输入目录全部帧", "指定目录"]
+
+# 深空拍摄常用分类（界面下拉用，用户可自由填写，不强制）
+TARGET_TYPES = ["发射星云", "反射星云", "暗星云", "行星状星云", "超新星遗迹",
+                "星系", "星系团", "球状星团", "疏散星团", "银河 / 星野",
+                "彗星 / 小行星", "月面 / 行星", "其它"]
+CAMERA_TYPES = {"osc": "彩色相机（OSC）", "mono": "黑白相机 + 滤镜轮",
+                "dslr": "单反 / 微单（改机或未改机）", "other": "其它"}
+FRAME_KINDS = {"light": "亮帧（Light）", "dark": "暗场（Dark）",
+               "flat": "平场（Flat）", "bias": "偏置（Bias）",
+               "flatdark": "暗平（Flat-Dark）"}
+FILTER_PRESETS = ["L", "R", "G", "B", "Ha", "OIII", "SII", "Hβ", "LRGB",
+                  "L-eXtreme", "L-Ultimate", "SHO", "UV/IR Cut", "无（黑白）"]
+SCREEN_LEVELS = {"strict": "严格", "balanced": "适中", "coarse": "粗略"}
+
+# v3.0.34：下面这份是**内置默认值**（出厂基准）。用户在「全局设置」页改过的值存到
+# config_dir()/screen_presets.json，只存「与内置默认不同的项」，由 screen_params()
+# 合并生效——所以内置默认后续可以继续演进，用户没动过的项会自动跟上，不会被一份
+# 全量快照锁死。
+#
+# v3.0.76：三档从 12 项扩到**引擎全集**（20 项数值 + 6 个判据开关）。新增项的内置
+# 默认一律取「与识别引擎基准值 base_filter_params() 相同的值」→ 扩表本身**不改变**
+# 任何档位现有的判定结果，只是把原先写死在代码里的旋钮交到用户手里。
+_SCREEN_TIER_BASE = {
+    "strict":   {"min_stars": 80, "fwhm_min": 1.8, "fwhm_max": 3.5,
+                 "star_sigma": 6.0, "sat_level": 0.90, "max_sat_ratio": 0.02,
+                 "elong": True, "elongated_ratio": 1.8,
+                 "small_elongated_ratio": 1.4, "max_elongated_ratio": 0.02,
+                 "trail": True, "trail_sig_frac": 0.60,
+                 "enable_fwhm_max": True},
+    "balanced": {"min_stars": 50, "fwhm_min": 1.2, "fwhm_max": 5.0,
+                 "star_sigma": 5.0, "sat_level": 0.95, "max_sat_ratio": 0.05,
+                 "elong": True, "elongated_ratio": 2.2,
+                 "small_elongated_ratio": 1.6, "max_elongated_ratio": 0.05,
+                 "trail": True, "trail_sig_frac": 0.50,
+                 "enable_fwhm_max": True},
+    "coarse":   {"min_stars": 20, "fwhm_min": 0.5, "fwhm_max": None,
+                 "star_sigma": 4.0, "sat_level": 0.98, "max_sat_ratio": 0.15,
+                 "elong": False, "elongated_ratio": 2.8,
+                 "small_elongated_ratio": 2.0, "max_elongated_ratio": 0.12,
+                 "trail": False, "trail_sig_frac": 0.35,
+                 "enable_fwhm_max": False},
+}
+
+# v3.0.76 新增项：三档同值（＝识别引擎基准值）。想让三档真正拉开差距，由用户在
+# 全局设置页里按档改；内置默认不替用户做这个决定，免得悄悄改变已有项目的筛选结果。
+_SCREEN_EXTRA_COMMON = {
+    "star_percentile": 99.0, "min_star_area": 6, "max_star_area": 2000,
+    "trail_pix_sigma": 2.5, "trail_min_line_frac": 0.35, "trail_sig_mean": 1.2,
+    "trail_downsample": 2, "trail_votes": 100, "trail_max_gap": 60,
+    "max_sky_bg": 0.30,
+    "enable_min_stars": True, "enable_fwhm_min": True,
+    "enable_sat": True, "enable_sky": True,
+}
+
+SCREEN_PRESETS = dict(
+    (lv, dict(base, **_SCREEN_EXTRA_COMMON))
+    for lv, base in _SCREEN_TIER_BASE.items())
+
+# 内置默认的只读快照（「恢复默认」按钮与护栏断言引用它，避免把字面量 80/50/20
+# 散落到测试里——见 _selftest_3034_presets.py）。
+SCREEN_PRESETS_DEFAULT = copy.deepcopy(SCREEN_PRESETS)
+
+# 参数分组：**顺序即界面上的行顺序**。SCREEN_PARAM_SPECS 由它逐组展平而来——单一
+# 出处，不会出现「表里有、界面没画」或反过来的情况（下方 assert 把关）。
+# 组名与逐项中文名一律沿用识别页 PARAM_GROUPS 的措辞，不自创。
+SCREEN_PARAM_GROUPS = (
+    ("星点检测", ("min_stars", "fwhm_min", "fwhm_max", "star_sigma",
+                  "star_percentile", "min_star_area", "max_star_area")),
+    ("曝光与拉线", ("sat_level", "max_sat_ratio", "elongated_ratio",
+                    "small_elongated_ratio", "max_elongated_ratio")),
+    ("轨迹与天光", ("trail_pix_sigma", "trail_min_line_frac", "trail_sig_frac",
+                    "trail_sig_mean", "trail_downsample", "trail_votes",
+                    "trail_max_gap", "max_sky_bg")),
+    ("判据开关", ("enable_min_stars", "enable_fwhm_min", "enable_fwhm_max",
+                  "enable_sat", "elong", "trail", "enable_sky")),
+)
+
+# key → (中文名, 类型, 是否允许留空)
+_SCREEN_SPEC_ATTR = {
+    "min_stars":             ("最少星点数量",             "int",   False),
+    "fwhm_min":              ("FWHM 下限 (px)",           "float", False),
+    "fwhm_max":              ("FWHM 上限 (px)",           "float", True),
+    "star_sigma":            ("检出灵敏度 (σ)",           "float", False),
+    "star_percentile":       ("背景百分位",               "float", False),
+    "min_star_area":         ("最小面积",                 "int",   False),
+    "max_star_area":         ("最大面积",                 "int",   False),
+    "sat_level":             ("饱和判定线",               "float", False),
+    "max_sat_ratio":         ("过曝占比上限",             "float", False),
+    "elongated_ratio":       ("拉线形状比",               "float", False),
+    "small_elongated_ratio": ("小星点拉线形状比",         "float", False),
+    "max_elongated_ratio":   ("拉线占比上限",             "float", True),
+    "trail_pix_sigma":       ("轨迹选点阈值 (σ)",         "float", False),
+    "trail_min_line_frac":   ("轨迹最短长度(对角比)",     "float", False),
+    "trail_sig_frac":        ("轨迹显著占比下限",         "float", False),
+    "trail_sig_mean":        ("轨迹沿线均值(σ)",          "float", False),
+    "trail_downsample":      ("轨迹降采样倍数",           "int",   False),
+    "trail_votes":           ("轨迹 Hough 票数",          "int",   False),
+    "trail_max_gap":         ("轨迹最大断裂 (px)",        "int",   False),
+    "max_sky_bg":            ("背景天光上限",             "float", False),
+    "enable_min_stars":      ("最少星点数量 · 启用",      "bool",  False),
+    "enable_fwhm_min":       ("FWHM 下限 · 启用",         "bool",  False),
+    "enable_fwhm_max":       ("FWHM 上限 · 启用",         "bool",  False),
+    "enable_sat":            ("过曝占比上限 · 启用",      "bool",  False),
+    "elong":                 ("拉线检出",                 "bool",  False),
+    "trail":                 ("轨迹检出",                 "bool",  False),
+    "enable_sky":            ("背景天光上限 · 启用",      "bool",  False),
+}
+
+assert set(_SCREEN_SPEC_ATTR) == set(
+    _k for _g, _ks in SCREEN_PARAM_GROUPS for _k in _ks), \
+    "SCREEN_PARAM_GROUPS 与 _SCREEN_SPEC_ATTR 的键集合必须一致"
+
+# 参数表：顺序 / 中文名 / 类型 / 是否允许留空。界面与校验**共用这一张表**，
+# 不要在页面里另抄一份。
+#   「允许留空」两项：fwhm_max（留空 = 关闭上限判据 → None）、
+#   max_elongated_ratio（留空 = 不判拉线占比）；其余留空一律视为非法、保存时点名报错。
+SCREEN_PARAM_SPECS = tuple(
+    (k,) + _SCREEN_SPEC_ATTR[k]
+    for _grp, _keys in SCREEN_PARAM_GROUPS for k in _keys)
+
+# 参数键集合：微调（overlay）与写回时用来过滤未知键，出处同参数表。
+SCREEN_PARAM_KEYS = frozenset(
+    k for _grp, _ks in SCREEN_PARAM_GROUPS for k in _ks)
+# 允许留空的键（留空 = 不判该条）。界面校验与数据层清洗共用这一条口径。
+SCREEN_BLANK_KEYS = frozenset(
+    k for k, _n, _t, _b in SCREEN_PARAM_SPECS if _b)
+
+# --------------------------------------------------------------------------- #
+# 判据卡片（v3.0.83）——「哪个开关管哪些参数」的唯一出处
+#
+# 全局设置页按这张表分卡：**一个判据一张卡**，开关与它管的参数在同一张卡里上下
+# 相邻（开关行 → 它控制的参数行）。某档的开关关掉 → 该档那些参数格变灰、不可改
+# （值照旧保留，重新打开即恢复）。界面不再把 7 个开关集中到最后一张「判据开关」
+# 卡里、跟它们管的参数隔着一整屏。取代了 v3.0.76 的孤儿常量 ELONG_KEYS（它当时
+# 只登记了拉线的 3 个参数，且没有任何使用点）。
+#
+#   (卡片名, ((开关键, (受该开关控制的参数键…)), …), …)
+#
+# 开关键用**参数表里的键名**（拉线 / 轨迹在表里就叫 elong / trail，引擎侧另由
+# SCREEN_ALIAS 翻成 enable_elong / enable_trail）。下面的 assert 锁死覆盖：卡里
+# 出现过的键 + 基础卡的键，必须**不重不漏**地等于参数表全集——以后往表里加一行
+# 却忘了挂到卡上，导入时就报错，不会再出现「表里有、页面没画」。
+# --------------------------------------------------------------------------- #
+SCREEN_JUDGE_CARDS = (
+    ("stars", "星点数量", (("enable_min_stars", ("min_stars",)),)),
+    ("fwhm", "星点尺寸 (FWHM)", (("enable_fwhm_min", ("fwhm_min",)),
+                                 ("enable_fwhm_max", ("fwhm_max",)))),
+    ("sat", "过曝", (("enable_sat", ("sat_level", "max_sat_ratio")),)),
+    ("elong", "星点拉线", (("elong", ("elongated_ratio", "small_elongated_ratio",
+                                      "max_elongated_ratio")),)),
+    ("trail", "轨迹线", (("trail", ("trail_pix_sigma", "trail_min_line_frac",
+                                    "trail_sig_frac", "trail_sig_mean",
+                                    "trail_downsample", "trail_votes",
+                                    "trail_max_gap")),)),
+    ("sky", "背景天光", (("enable_sky", ("max_sky_bg",)),)),
+)
+
+# 没有判据开关可挂的**检测阈值**（决定「怎么算」，不决定「判不判」）：单独一张卡，
+# 卡内参数始终可改、不随任何开关变灰。例如「检出灵敏度」影响的是数出多少颗星，
+# 而不是「星点数量偏少」这条判据本身。
+SCREEN_BASE_CARD = ("basic", "星点检测基础",
+                    ("star_sigma", "star_percentile", "min_star_area",
+                     "max_star_area"))
+
+# 卡片表展平出来的键集合（供 assert 与界面遍历共用）。
+SCREEN_CARD_SWITCH_KEYS = frozenset(
+    _sw for _k, _t, _sws in SCREEN_JUDGE_CARDS for _sw, _owns in _sws)
+SCREEN_CARD_PARAM_KEYS = frozenset(
+    _k for _c, _t, _sws in SCREEN_JUDGE_CARDS for _sw, _owns in _sws for _k in _owns)
+SCREEN_BASE_KEYS = frozenset(SCREEN_BASE_CARD[2])
+SCREEN_CARD_KEYS = frozenset(
+    [_c for _c, _t, _sws in SCREEN_JUDGE_CARDS] + [SCREEN_BASE_CARD[0]])
+
+assert SCREEN_CARD_SWITCH_KEYS | SCREEN_CARD_PARAM_KEYS | SCREEN_BASE_KEYS \
+    == SCREEN_PARAM_KEYS, "判据卡片表与参数表必须键集合一致（不重不漏）"
+assert not (SCREEN_CARD_PARAM_KEYS & SCREEN_BASE_KEYS), \
+    "同一个参数不能既挂在判据卡上、又出现在检测基础卡里"
+assert not (SCREEN_CARD_SWITCH_KEYS & SCREEN_CARD_PARAM_KEYS), \
+    "开关键与受控参数键不该重叠"
+
+# 页面上的**分区**（v3.0.84）：把上面这些卡按「看什么」归组，界面照它分区渲染。
+# 用户口径——「不要平铺铺满整个页面」，靠分区 + 留白节奏做出层次。
+# 每行 = (分区键, 区名, 一句话说明, 该区装的卡片键…)。
+SCREEN_JUDGE_SECTIONS = (
+    ("shape", "星点形态", "星点有多少、多大、圆不圆、有没有拉线",
+     ("stars", "fwhm", "elong", "trail")),
+    ("frame", "画面整体", "整幅画面的曝光与背景", ("sat", "sky")),
+    ("basic", "检测基础", "数星星用的阈值，不决定「判不判」", ("basic",)),
+)
+_SECTION_CARD_KEYS = [_k for _s, _t, _n, _ks in SCREEN_JUDGE_SECTIONS for _k in _ks]
+assert frozenset(_SECTION_CARD_KEYS) == SCREEN_CARD_KEYS, \
+    "分区表与判据卡片表必须键集合一致（有一张卡没归区，或有卡键写错）"
+assert len(_SECTION_CARD_KEYS) == len(SCREEN_CARD_KEYS), \
+    "同一张卡只能出现在一个分区里（有卡被挂了两次）"
+
+# 数值合法区间（闭区间；用于 load 时的逐项校验收敛，UI 校验同一口径）。
+#   6 个判据开关为 bool，不在此表。
+#   形状比两项下限 1.0：1 = 正圆，小于 1 没有物理意义（长轴/短轴之比）。
+SCREEN_PARAM_RANGES = {
+    "min_stars":            (0, 1000000),
+    "fwhm_min":             (0.0, 100.0),
+    "fwhm_max":             (0.0, 100.0),
+    "star_sigma":           (0.1, 100.0),
+    "star_percentile":      (0.0, 100.0),
+    "min_star_area":        (0, 1000000),
+    "max_star_area":        (0, 1000000),
+    "sat_level":            (0.01, 1.0),
+    "max_sat_ratio":        (0.0, 1.0),
+    "elongated_ratio":      (1.0, 10.0),
+    "small_elongated_ratio": (1.0, 10.0),
+    "max_elongated_ratio":  (0.0, 1.0),
+    "trail_pix_sigma":      (0.1, 100.0),
+    "trail_min_line_frac":  (0.0, 1.0),
+    "trail_sig_frac":       (0.0, 1.0),
+    "trail_sig_mean":       (0.0, 100.0),
+    "trail_downsample":     (1, 1000),
+    "trail_votes":          (1, 1000000),
+    "trail_max_gap":        (0, 1000000),
+    "max_sky_bg":           (0.0, 10.0),
+}
+
+_SCREEN_DROP = object()      # 「非法，丢弃」哨兵：不能与合法的 None（关闭上限）混用
+
+# key → spec 的索引（避免每次取值都重建 dict）
+_SCREEN_SPEC_BY_KEY = dict((s[0], s) for s in SCREEN_PARAM_SPECS)
+
+
+def _coerce_screen_value(key, value):
+    """把单个参数值收敛为合法值；非法返回 _SCREEN_DROP。
+
+    只认 SCREEN_PARAM_SPECS 里登记过的 key，未知 key 一律丢弃——这样手改坏了
+    配置文件也不会把脏键带进引擎参数。
+    """
+    spec = _SCREEN_SPEC_BY_KEY.get(key)
+    if spec is None:
+        return _SCREEN_DROP
+    kind = spec[2]
+    if kind == "bool":
+        return bool(value) if isinstance(value, bool) else _SCREEN_DROP
+    # JSON 里 null → Python None：只有允许留空的项能接住
+    if value is None:
+        return None if spec[3] else _SCREEN_DROP
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return _SCREEN_DROP
+    lo, hi = SCREEN_PARAM_RANGES.get(key, (None, None))
+    if kind == "int":
+        if float(value) != int(value):          # 3.5 不是合法整数
+            return _SCREEN_DROP
+        value = int(value)
+    else:
+        value = float(value)
+    if lo is not None and value < lo:
+        return _SCREEN_DROP
+    if hi is not None and value > hi:
+        return _SCREEN_DROP
+    return value
+
+
+def clean_screen_overrides(raw):
+    """清洗「用户自定义值」结构，只留合法项：{level: {key: value}}。
+
+    - 非 dict / 未知档位 / 未知参数键 → 丢弃；
+    - 非法值 → 丢弃（回退内置默认）；
+    - 交叉校验：合并后 fwhm_min > fwhm_max 时，把该档上下限的覆盖**一起退回**
+      默认（只丢上限没用：冲突也可能来自「只改下限」+「默认上限」）。
+    """
+    out = {}
+    if not isinstance(raw, dict):
+        return out
+    for level, items in raw.items():
+        if level not in SCREEN_LEVELS or not isinstance(items, dict):
+            continue
+        clean = {}
+        for k, v in items.items():
+            got = _coerce_screen_value(k, v)
+            if got is not _SCREEN_DROP:
+                clean[k] = got
+        # 交叉校验要拿「合并后的有效值」比，否则默认的 fwhm_max 可能漏检：
+        # 只改下限、与**默认上限**冲突时，只丢上限覆盖是没用的（clean 里本来
+        # 就没有上限），合并后依然 min > max。所以冲突时把这一对的上下限覆盖
+        # **一起退回默认**——落盘后的生效值永远合法（R4：非法一律回退默认）。
+        eff = dict(SCREEN_PRESETS_DEFAULT.get(level, {}))
+        eff.update(clean)
+        if eff.get("fwhm_max") is not None and eff.get("fwhm_min") is not None \
+                and eff["fwhm_min"] > eff["fwhm_max"]:
+            clean.pop("fwhm_min", None)
+            clean.pop("fwhm_max", None)
+        if clean:
+            out[level] = clean
+    return out
+
+
+def screen_presets():
+    """用户自定义覆盖（只含与内置默认不同的项）。每次都读盘，保证多窗口一致。
+
+    文件不存在 / 损坏 / 无权限 → 返回 {}（等同「全部用内置默认」），
+    绝不因配置坏掉而让程序起不来。
+    兼容两种格式：带外层 `screen_presets` 包装的（本程序写出的），
+    以及直接就是 {档位: {...}} 的裸格式（手写/早期版本）。
+    """
+    try:
+        with open(screen_presets_path(), "r", encoding="utf-8") as f:
+            raw = json.load(f)
+        if isinstance(raw, dict) and isinstance(raw.get("screen_presets"), dict):
+            raw = raw["screen_presets"]
+        return clean_screen_overrides(raw)
+    except Exception:
+        return {}
+
+
+def screen_params(level):
+    """返回某档位的**生效**筛选参数（内置默认 ← 用户自定义覆盖）。
+
+    缺省/未知档位回退适中。这是引擎侧唯一入口——`filter_params_for_project`
+    通过它拿值，所以用户在齿轮弹框里改完立刻生效，无需改流水线代码。
+    """
+    base = dict(SCREEN_PRESETS_DEFAULT.get(level)
+                or SCREEN_PRESETS_DEFAULT["balanced"])
+    base.update(screen_presets().get(level, {}))
+    return base
+
+
+def screen_presets_effective():
+    """三档的生效值（弹框初始化用）：{level: {key: value}}。"""
+    return dict((lv, screen_params(lv)) for lv in SCREEN_LEVELS)
+def screen_presets_path():
+    """三档筛选参数的用户自定义文件（v3.0.34）。"""
+    return os.path.join(config_dir(), SCREEN_FILENAME)
+
+
+def save_screen_presets(data):
+    """原子写「三档筛选参数自定义值」。data 为 {level: {key: value}} 的**生效值**。
+
+    只落盘**与内置默认不同**的项——这样内置默认以后还能继续演进，用户没动过的
+    参数会自动跟上，不会被一份全量快照永久锁死。非法键值由 clean_screen_overrides
+    丢弃；清洗后为空则删除该文件（等价于「全部恢复默认」）。
+    """
+    try:
+        os.makedirs(config_dir(), exist_ok=True)
+        clean = clean_screen_overrides(data)
+        diff = {}
+        for level, items in clean.items():
+            default = SCREEN_PRESETS_DEFAULT.get(level, {})
+            d = dict((k, v) for k, v in items.items() if default.get(k) != v)
+            if d:
+                diff[level] = d
+        path = screen_presets_path()
+        if not diff:
+            # 全部等于默认 → 不留空壳文件，下次改动才是「真·自定义」
+            if os.path.exists(path):
+                os.remove(path)
+            return True
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"schema_version": LIB_SCHEMA, "screen_presets": diff},
+                      f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+        return True
+    except Exception:
+        return False
+
+
+def reset_screen_presets():
+    """把三档筛选参数恢复为内置默认（删掉自定义文件）。"""
+    try:
+        path = screen_presets_path()
+        if os.path.exists(path):
+            os.remove(path)
+        return True
+    except Exception:
+        return False

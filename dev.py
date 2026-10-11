@@ -306,7 +306,6 @@ def cmd_verify(args) -> int:
 PRODUCTION_SOURCES = [
     "astro_filter_gui_qt.py",
     "project_lib_qt.py",
-    "project_model.py",
     "stack_page_qt.py",
     "pipeline_runner.py",
     "settings_page_qt.py",
@@ -322,13 +321,22 @@ PRODUCTION_SOURCES = [
 ]
 CANVAS_SOURCES = sorted(str(p.relative_to(ROOT)) for p in (ROOT / "canvas_module").rglob("*.py"))
 
+# 由巨型单文件拆分出来的**包**：这里写目录名，编译时展开为包内全部 .py。
+# （原 `project_model.py` 3670 行 → `project_model/` 包，对外接口不变。）
+PRODUCTION_PACKAGES = ["project_model"]
+PRODUCTION_PACKAGE_SOURCES = sorted(
+    str(p.relative_to(ROOT))
+    for _pkg in PRODUCTION_PACKAGES
+    for p in (ROOT / _pkg).rglob("*.py")
+)
+
 # 冻结引擎（项目铁律 R3 / 协作约定 C4）：禁止修改，也不纳入静态检查。
 FROZEN_ENGINES = {"astro_image_filter.py", "astro_stack.py"}
 
 
 def cmd_compile(args) -> int:
     python = pick_python(args.py)
-    files = [str(ROOT / f) for f in PRODUCTION_SOURCES + CANVAS_SOURCES]
+    files = [str(ROOT / f) for f in PRODUCTION_SOURCES + PRODUCTION_PACKAGE_SOURCES + CANVAS_SOURCES]
     missing = [f for f in files if not Path(f).exists()]
     files = [f for f in files if Path(f).exists()]
     cmd = [python, "-m", "py_compile", *files]
@@ -382,7 +390,8 @@ def cmd_lint(args) -> int:
         print("lint 环境未就绪 —— 先跑：python dev.py setup")
         return 0  # 不让 lint 缺环境阻塞流程
     # 冻结引擎（铁律 R3）不纳入检查；理由见 ruff.toml
-    targets = [f for f in PRODUCTION_SOURCES if f not in FROZEN_ENGINES] + ["canvas_module"]
+    targets = ([f for f in PRODUCTION_SOURCES if f not in FROZEN_ENGINES]
+               + PRODUCTION_PACKAGES + ["canvas_module"])
     p = subprocess.run(
         [str(vp), "-m", "ruff", "check", *targets],
         cwd=str(ROOT), text=True, encoding="utf-8", errors="replace",

@@ -1,0 +1,309 @@
+# -*- coding: utf-8 -*-
+"""project_model.model —— 项目模板、字段补齐与归一化、项目库读写、排序。
+
+（自原单文件 `project_model.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
+"""
+import json
+import os
+import time
+
+import gear_presets as gp
+
+from .grouping import DEFAULT_POINTING_TOL_PCT
+from .paths import LIB_SCHEMA, config_dir, library_path, project_stats
+from .screen import (ALIGN_STRGY_VALUES, ALIGN_VALUES, CAMERA_TYPES, CANVAS_VALUES,
+                     FRAME_KINDS, GPU_VALUES, PAR_VALUES, REF_VALUES, SCREEN_LEVELS,
+                     SEG_TEXTS, SRC_TEXTS, STACK_VALUES, TARGET_TYPES, norm_kappa)
+
+def _now_str():
+    # R9：strftime 格式串内禁止中文，这里全数字格式，安全
+    return time.strftime("%Y-%m-%d %H:%M")
+
+
+def new_id():
+    """项目 id（v3.0.24：补随机后缀）。
+
+    旧实现只有秒级时间戳——同一秒内连续新建多个项目会得到相同 id，
+    处理队列按 id 匹配（cancel / position_of）会误伤同名项目。
+    """
+    import uuid
+    return "p%s-%s" % (time.strftime("%Y%m%d%H%M%S"), uuid.uuid4().hex[:6])
+
+
+# --------------------------------------------------------------------------- #
+# 默认模板
+# --------------------------------------------------------------------------- #
+def default_project(name="新建项目"):
+    """新建一个项目的完整默认结构（所有键都给默认值，读盘缺失时按此补齐）。
+
+    v3.0.13：器材默认套用 `gear_presets` 的默认机型（ZWO Seestar S30 Pro），
+    像素尺寸 / 口径 / 焦距 / 焦比 / 滤镜 / 赤道仪一并填好，用户改型号即可整体换。
+    """
+    ts = _now_str()
+    p = {
+        "id": new_id(),
+        "name": name,
+        "target": {
+            "name": "",           # 天体名，如 M42 / NGC 7000
+            "type": TARGET_TYPES[0],
+            "constellation": "",  # 星座
+            "ra": "",             # 赤经（可选，留空即可）
+            "dec": "",            # 赤纬（可选）
+            "note": "",           # 目标备注
+        },
+        "created": ts,
+        "modified": ts,
+        "tags": [],
+        "raw_dir": "",            # 原始素材目录（一键执行的筛选输入源；缺则回退首个亮帧组目录）
+        # v3.0.65：天区分组门槛（偏移超过「视场 × 该百分比」就算换片）。
+        # 默认 50 = 半个视场；每项目可调（详情页帧组卡有入口）。
+        "pointing_tol_pct": DEFAULT_POINTING_TOL_PCT,
+        # v3.1.3：**上次扫描留下的原始素材清单**（筛掉成品/中间文件之后的帧路径
+        # 集合，排序后存）。用途 = 下次点「扫描」时比对素材有没有增减：
+        #   · 一样 → 分组不动（除非用户改过门槛值）；
+        #   · 增加 / 减少 → 按三级规则完整重跑一遍。
+        # ⚠️ 它必须记**扫描那一刻**的清单，不能拿 `sessions` 反推——用户按过
+        # 「重新分组」后 `sessions` 已是三级分组结果，反推出来的清单会失真。
+        "scan_manifest": [],
+        # v3.1.4：上次扫描/重新分组时**实际生效**的门槛值（用来判断用户有没有改过
+        # 门槛框）。与 `pointing_tol_pct` 分开：后者是「当前在用值」，
+        # 这个是「上次算分组时用的值」，两者不等 = 用户改过 → 需要重算第三层。
+        "group_tol_pct": 0.0,
+        "cover": "",              # 封面图路径（空=用默认星空占位）
+        # v3.0.49：封面缩略图**落盘**。`cover` 是**源图**（用户选的那张大图），
+        # `cover_file` 才是界面显示用的小缩略图——二者不要混用。
+        "cover_file": "",         # 生成的封面缩略图文件（<配置目录>/project_covers/）
+        "cover_origin": "",       # 来源：手动指定 / 成片导出 / 堆栈成品 / 默认封面
+        "cover_error": "",        # 上次生成失败的原因（成功为空）
+        "status": "进行中",        # 进行中 / 已完成 / 搁置
+        "gear": {
+            "camera_type": "osc",
+            "camera_model": "",
+            "sensor": "",          # v3.0.13：传感器型号（预设自动填，可手改）
+            "pixel_size": 0.0,     # μm
+            "gain": 100,
+            "offset": 50,
+            "sensor_temp": -10.0,  # 制冷温度 ℃
+            "binning": 1,
+            "telescope": "",
+            "aperture": 0,         # mm
+            "focal": 0,            # mm
+            "f_ratio": 0.0,
+            "mount": "",
+            "guiding": "",
+            "filters": [],         # 本次用到的滤镜（多选项，界面用复选）
+        },
+        "sessions": [],            # 帧组：见 default_session()
+        "calib": {
+            "mode": "library",     # library=用主校准库 / session=用同批帧 / off=不校准
+            "dark_lib": "",
+            "flat_lib": "",
+            "bias_lib": "",
+            # v3.0.57：默认**关**（只有亮场时不该开）；新建项目首次扫描后
+            # 由 auto_use_flat_dark() 按帧组决定。
+            "use_flat_dark": False,
+            "match_temp_tol": 2.0,   # 暗场匹配温度容差 ℃
+            "match_gain_tol": 0,     # 暗场匹配增益容差
+            "match_exp_tol": 0.0,    # 暗场匹配曝光容差 秒
+        },
+        "output": {
+            "dir": "",
+            "name_tpl": "{target}_{filter}_{exp}s",
+            "save_fits": True,
+            "save_png": True,
+            "save_report": True,
+            "keep_process": False,
+            "process_dir": "",
+        },
+        "process": {               # 键名与 stack_page_qt.collect_config() 保持一致
+            "src_mode": "指定目录",
+            "src_dir": "",
+            "screen": "balanced",    # v3.0.14：筛选参数三档（严格/适中/粗略）
+            "align": "similarity",
+            "align_strategy": "chain",
+            "stack": "kappa",
+            "ref": "best",
+            "ref_frame": "",
+            "kappa": "3",
+            "kappa_iters": "3",
+            # v1.21：非对称剔除阈值（留空 = 与 kappa 对称，即旧行为）；高侧收紧清热像素、
+            # 低侧放宽保住无平场时边缘的暗弱信号
+            "kappa_low": "",
+            "kappa_high": "",
+            # v1.21：稳健 σ（默认关）——开=中位数起点 + 1.4826×MAD，压制固定图案热像素；
+            # 实测会把星翼当真离群裁掉（亮星测光暗约 3%），素材无孤立热点时保持关闭
+            "robust_sigma": False,
+            # v3.0.57：默认改为**不分段：全部帧一起叠加**（用户要求）。
+            # 判定「不分段」一律用末项 SEG_TEXTS[-1]（v3.0.51 起索引含义已变）。
+            "seg": SEG_TEXTS[-1],
+            "seg_min_frac": "0.80",
+            "canvas": CANVAS_VALUES["max"],   # v3.0.15：画幅默认最大化
+            "min_cover": "1",                  # v3.0.15：最小覆盖帧数（整数；引擎语义，非百分比）
+            "parallel": "balanced",
+            "gpu": "auto",
+            "sky_norm": True,        # v3.0.14：天光背景归一化默认开启
+            "sky_norm_mode": "add",  # v1.21：add=加性平移（默认，保通量）；mul=乘性缩放（拉平混滤镜透过率差）
+            "out_custom": False,
+            "out_dir": "",
+        },
+        "stats": {                 # 由 project_stats() 重算，界面只读
+            "light_frames": 0,
+            "light_hours": 0.0,
+            "filters": [],
+            "last_session": "",
+        },
+    }
+    # v3.0.13：默认器材（ZWO Seestar S30 Pro）。预设缺失时保持上面的空默认值。
+    _d = gp.default_preset()
+    if _d is not None:
+        try:
+            gp.apply_preset(p["gear"], _d)
+        except Exception:
+            pass
+    return p
+
+
+def default_session(kind="light", filt="L", exposure=300.0, count=0, directory=""):
+    """一个帧组（同一夜 / 同一滤镜 / 同一曝光的一批帧）。"""
+    return {
+        "id": "s%s" % time.strftime("%Y%m%d%H%M%S"),
+        "kind": kind,          # light / dark / flat / bias / flatdark
+        "filter": filt,
+        "exposure": exposure,  # 单帧曝光 秒
+        "count": count,        # 帧数（可手填，可按目录扫描刷新）
+        "gain": 100,
+        "temp": -10.0,
+        "date": time.strftime("%Y-%m-%d"),
+        "dir": directory,
+        "note": "",
+        "frames": [],          # v3.0.14：扫描得到的逐帧清单（目录级继承用）
+    }
+
+
+# --------------------------------------------------------------------------- #
+# 补齐 / 校验
+# --------------------------------------------------------------------------- #
+def _fill(dst, default):
+    """按 default 递归补齐 dst 缺失的键；类型不符的整项回退默认值。"""
+    for k, v in default.items():
+        if k not in dst:
+            dst[k] = v
+            continue
+        if isinstance(v, dict):
+            if not isinstance(dst[k], dict):
+                dst[k] = dict(v)
+            else:
+                _fill(dst[k], v)
+        elif isinstance(v, list):
+            if not isinstance(dst[k], list):
+                dst[k] = list(v)
+    return dst
+
+
+def normalize_project(proj):
+    """读盘后补齐字段 + 修正非法取值（非法值一律回退默认，不写盘）。"""
+    if not isinstance(proj, dict):
+        return default_project()
+    p = _fill(proj, default_project(proj.get("name") or "新建项目"))
+    if not p.get("id"):
+        p["id"] = new_id()
+    # v3.0.49：封面三字段一律归一成字符串——老库里没有这些键时由 _fill 补 ""，
+    # 若被写成 None / 数字，界面 `os.path.isfile(None)` 会抛，故再兜一层。
+    for _k in ("cover", "cover_file", "cover_origin", "cover_error"):
+        p[_k] = str(p.get(_k) or "")
+    g = p["gear"]
+    if g.get("camera_type") not in CAMERA_TYPES:
+        g["camera_type"] = "osc"
+    c = p["calib"]
+    if c.get("mode") not in ("library", "session", "off"):
+        c["mode"] = "library"
+    pr = p["process"]
+    if pr.get("canvas") not in CANVAS_VALUES.values():
+        pr["canvas"] = CANVAS_VALUES["min"]
+    if pr.get("stack") not in STACK_VALUES:
+        pr["stack"] = "kappa"
+    # v3.0.23：kappa 在数据层统一清洗——旧项目库里遗留的 "3.0,2.5" / "3.0"
+    # 会在 load_library / save_library 时被就地修正为 "3"，详情页不再显示旧值。
+    pr["kappa"] = norm_kappa(pr.get("kappa"))
+    pr["kappa_iters"] = norm_kappa(pr.get("kappa_iters"))
+    if pr.get("ref") not in REF_VALUES:
+        pr["ref"] = "best"
+    if pr.get("align") not in ALIGN_VALUES:
+        pr["align"] = "similarity"
+    if pr.get("align_strategy") not in ALIGN_STRGY_VALUES:
+        pr["align_strategy"] = "chain"
+    if pr.get("parallel") not in PAR_VALUES:
+        pr["parallel"] = "balanced"
+    if pr.get("gpu") not in GPU_VALUES:
+        pr["gpu"] = "auto"
+    # v3.0.57：非法值回退仍是 SEG_TEXTS[0]——**只改新建默认、不改既有数据**：
+    # normalize 只在读到非法值（如旧版「指定段号」）时才动它，合法取值一律保留。
+    if pr.get("seg") not in SEG_TEXTS:
+        pr["seg"] = SEG_TEXTS[0]
+    if pr.get("src_mode") not in SRC_TEXTS:
+        pr["src_mode"] = SRC_TEXTS[2]
+    if pr.get("screen") not in SCREEN_LEVELS:
+        pr["screen"] = "balanced"
+    if "sky_norm" not in pr:          # v3.0.14：缺省默认开启
+        pr["sky_norm"] = True
+    # v1.21：新增键的就地补缺（旧库无这两项时给安全默认——留空/加性，与旧行为一致）
+    pr.setdefault("kappa_low", "")
+    pr.setdefault("kappa_high", "")
+    pr["robust_sigma"] = bool(pr.get("robust_sigma", False))
+    if pr.get("sky_norm_mode") not in ("add", "mul"):
+        pr["sky_norm_mode"] = "add"
+    for s in p["sessions"]:
+        if not isinstance(s, dict):
+            continue
+        _fill(s, default_session())
+        if s.get("kind") not in FRAME_KINDS:
+            s["kind"] = "light"
+        if not isinstance(s.get("frames"), list):
+            s["frames"] = []
+    return p
+
+
+# --------------------------------------------------------------------------- #
+# 库读写
+# --------------------------------------------------------------------------- #
+def load_library():
+    """读取项目库；文件不存在 / 损坏时返回空库（调用方按空列表处理）。"""
+    try:
+        with open(library_path(), "r", encoding="utf-8-sig") as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return []
+        items = data.get("projects")
+        if not isinstance(items, list):
+            return []
+        return [normalize_project(p) for p in items if isinstance(p, dict)]
+    except Exception:
+        return []
+
+
+def save_library(projects):
+    """原子写库（先 .tmp 再替换）。projects 为 dict 列表。"""
+    try:
+        os.makedirs(config_dir(), exist_ok=True)
+        path = library_path()
+        tmp = path + ".tmp"
+        payload = {"schema_version": LIB_SCHEMA,
+                   "projects": [normalize_project(p) for p in projects]}
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+        return True
+    except Exception:
+        return False
+def sort_projects(projects, key="modified"):
+    """排序：modified / created / name / integration（总积分降序）。"""
+    def kf(p):
+        if key == "name":
+            return (p.get("name") or "").lower()
+        if key == "integration":
+            return -float(project_stats(p).get("light_hours") or 0)
+        return str(p.get(key) or "")
+    try:
+        return sorted(projects, key=kf, reverse=(key in ("modified", "created")))
+    except Exception:
+        return list(projects)

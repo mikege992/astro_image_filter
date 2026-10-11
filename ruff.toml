@@ -28,6 +28,8 @@ exclude = ["astro_image_filter.py", "astro_stack.py"]
 [lint.per-file-ignores]
 # 包内 __init__ 常做「再导出」，允许未用导入
 "**/__init__.py" = ["F401"]
+# 包自检入口靠 `from . import *` 取全部再导出名 —— 星号导入必然触发 F405
+"project_model/__main__.py" = ["F405"]
 # 画布模块各节点文件常有「为接口完整性」的未用形参
 "canvas_module/**" = ["F841"]
 

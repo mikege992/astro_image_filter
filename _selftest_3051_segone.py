@@ -44,8 +44,20 @@ def chk(name, cond, extra=""):
 
 
 def src(name):
-    """读源码文本（用于「该删的确实删了」这类反向断言）。"""
-    with open(os.path.join(HERE, name), "rb") as f:
+    """读源码文本（用于「该删的确实删了」这类反向断言）。
+
+    `name` 既可以是单个文件，也可以是**包目录**（巨石模块拆分后的形态）：
+    传目录时把包内所有 `.py` 拼接起来，等价于拆分前的那个单文件。
+    """
+    p = os.path.join(HERE, name)
+    if os.path.isdir(p):
+        chunks = []
+        for fn in sorted(os.listdir(p)):
+            if fn.endswith(".py"):
+                with open(os.path.join(p, fn), "rb") as f:
+                    chunks.append(f.read().decode("utf-8", "replace"))
+        return "\n".join(chunks)
+    with open(p, "rb") as f:
         return f.read().decode("utf-8", "replace")
 
 
@@ -95,7 +107,7 @@ print("== 5 界面层：段号控件与 seg_no 读写已删除（源码反向断
 s_stack = src("stack_page_qt.py")
 s_lib = src("project_lib_qt.py")
 s_run = src("pipeline_runner.py")
-s_model = src("project_model.py")
+s_model = src("project_model")
 chk("15 堆栈页不再定义 SEG_ONE 常量", 'SEG_ONE = "指定段号"' not in s_stack)
 chk("16 堆栈页 SEG_VALUES 只剩三项",
     "SEG_VALUES = [SEG_LARGEST, SEG_ALL, SEG_OFF]" in s_stack)
