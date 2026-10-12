@@ -307,7 +307,17 @@
           采用方法），失败帧另附原因与「已丢弃 / 按原始位置参与」。明细只走 log 回调，
           不进 rows、不进 CSV、不参与任何计算。
        ③ 红线：所有数值、行带切分、并发与收池顺序、进度上报、返回字段均与 v1.24.0
-          逐位一致；界面侧时间戳由 stack_page_qt 自行添加（流水文件 applog 本就自带）。"""
+          逐位一致；界面侧时间戳由 stack_page_qt 自行添加（流水文件 applog 本就自带）。
+      v1.26.0 分段进度上报（用户 2026-10-12 反馈「这个阶段 日志没显示，看不出来引擎在
+      干嘛」；纯进度回调 —— 算法、像素、日志文案、返回字段一律不变）：
+       ① `split_segments()` 新增可选参数 `on_step`，每比较一对相邻帧前回调一次
+          `on_step("seg", 第几对, 总对数, "")`；`_prepare()` 把引擎进度口接进去。
+          那次运行第一步耗时 145.1 s（星点检测 81 s + 分段 62 s），分段全程只有
+          「段边界」一行、星点检测一行都没有，用户截图点名。
+       ② 为什么单独开一个 kind（而不是塞进 load）：`load` 一帧一次、`seg` 一对一次，
+          两者计数单位不同，混用会让界面的进度与预计剩余一起算错。
+       ③ 红线：段划分结果、`solve_pair` 调用顺序与参数、日志行全部不变 —— 只是多了
+          一次进度回调；调用方不传 `on_step` 时与 v1.25.0 完全一致（CLI 等零影响）。"""
 
 from __future__ import annotations
 
@@ -333,7 +343,7 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.25.0"
+__version__ = "1.26.0"
 
 
 # --------------------------------------------------------------------------- #
@@ -1816,7 +1826,7 @@ def _matrix_bbox(M, W, H):
             float(dst[:, 0].max()), float(dst[:, 1].max()))
 
 
-def split_segments(star_pts, smalls, p, log=None, W=0, H=0):
+def split_segments(star_pts, smalls, p, log=None, W=0, H=0, on_step=None):
     """把帧序列切成若干「指向段」，返回按时间顺序排列的帧索引列表的列表。
 
     判据（两级）：
@@ -1828,6 +1838,9 @@ def split_segments(star_pts, smalls, p, log=None, W=0, H=0):
     仍有 956px 重叠（能通过 ①），可段内全体帧的公共交集已被压到 443px
     （443/2160 ≈ 20%），成品会变成细长条。段内所有帧共享同一片天区，可互相堆栈；
     段间视场不重叠，不能合并堆栈。seg_min_frac=0 时退化为只判 ①（旧行为）。
+
+    v1.26.0：新增可选参数 `on_step`，每比较一对相邻帧前回调一次
+    `on_step("seg", 第几对, 总对数, "")`（纯进度上报，不影响任何计算与日志）。
     """
     n = len(star_pts)
     if n == 0:
@@ -1837,7 +1850,17 @@ def split_segments(star_pts, smalls, p, log=None, W=0, H=0):
     segs, cur = [], [0]
     acc = np.eye(3)                              # 段首 → 当前帧的累积变换
     box = (0.0, 0.0, float(W), float(H))         # 段内公共交集（段首坐标系）
-    for i in range(n - 1):
+    n_pairs = n - 1
+    for i in range(n_pairs):
+        # v1.26.0：分段进度上报 —— 与星点检测一样只喂进度回调（界面自行节流写日志）。
+        # 这里一对相邻帧要跑一次完整的 solve_pair 星点匹配（实测约 0.1 s），570 对就是
+        # 一分多钟；此前这段时间日志完全空白（用户 2026-10-12 截图点名）。
+        # 始终传 4 个参数：进度回调的既有签名是 (kind, i, total, text)。
+        if on_step:
+            try:
+                on_step("seg", i + 1, n_pairs, "")
+            except Exception:
+                pass
         ok = False
         M_rel = None
         if (smalls[i] is not None and smalls[i + 1] is not None
@@ -2824,7 +2847,8 @@ def _prepare(files, p, on_step=None, stop_flag=None, log=None):
         # ---------------- ①b 指向分段 ---------------- #
         # 复用对齐数据时没有星点可比，段划分改由数据文件给出，这里先合成单段占位
         segs = ([list(range(len(files)))] if skip_detect
-                else split_segments(star_pts, smalls, p, log=_log, W=W, H=H))
+                else split_segments(star_pts, smalls, p, log=_log, W=W, H=H,
+                                    on_step=_step))
         prep["segs"] = segs
         prep["n_seg"] = max(1, len(segs))
         if prep["n_seg"] > 1:
@@ -3007,7 +3031,8 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
     参数：
         files      : 帧路径列表（通常来自筛选结果的 OK 帧）
         params     : 参数字典（见 DEFAULTS）
-        on_step    : 进度回调 on_step(kind, i, total, text)  kind∈load/align/stack/out
+        on_step    : 进度回调 on_step(kind, i, total, text)
+                     kind∈load(读盘·星点检测)/seg(分段，v1.26.0 起)/align/stack/out
         stop_flag  : 可调用对象，返回 True 时中止（返回 {"ok": False, "stopped": True}）
         log        : 文本日志回调 log(str)
         prepared   : 可选，_prepare() 的返回值。逐段堆栈时复用同一批加载/星点/分段结果，

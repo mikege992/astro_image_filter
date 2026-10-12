@@ -127,8 +127,6 @@ class _RunMixin:
         # 图像…）」—— 把「这是上一轮的成品」误说成「文件读坏了」（用户 2026-10-12
         # 截图反馈）；FITS 成品更糟，读得动、会**静默参与叠加**。
         _dropped = list(getattr(self, "_dropped_stacked", None) or [])
-        for _f in _dropped:
-            self._append_log("剔除已堆栈：%s" % os.path.basename(_f))
         # v3.0.70：开一份「运行流水」——出问题时把这份文件拿出来即可定位。
         # 落点＝本次输出目录（没设输出目录时退到过程目录 / 首帧所在文件夹）；
         # 格式、保留份数、超限处理一律在 applog 里，本页只给「放哪、算哪一类」。
@@ -139,6 +137,14 @@ class _RunMixin:
         if not _proc and files:
             _proc = os.path.join(os.path.dirname(os.path.abspath(files[0])),
                                  "process_files")
+        if ast is not None:
+            # v3.1.23：把引擎版本注入日志出口 —— 流水头那行此前恒为「堆栈引擎：-」
+            # （`applog.configure` 只在 GUI 启动时注入了程序版本）。注入只改这一个字段，
+            # 读不到就维持原样。
+            try:
+                applog.configure(engine_version=getattr(ast, "__version__", ""))
+            except Exception:
+                pass
         _head = ["帧数：%d" % len(files),
                  "输出目录：%s" % (p.get("out_dir") or "（源帧所在文件夹）")]
         if _dropped:
@@ -153,6 +159,8 @@ class _RunMixin:
                     p, ensure_ascii=False, sort_keys=True, default=str))
             except Exception:
                 pass
+        for _f in _dropped:        # v3.1.23：这行也进流水（流水在上一行才开好）
+            self._log_line("剔除已堆栈：%s" % os.path.basename(_f))
         self.prog.setRange(0, max(1, len(files)))
         self.prog.setValue(0)
         self.ptext.setText("准备中…")
@@ -186,10 +194,11 @@ class _RunMixin:
             self.ptext.setText("正在中止…（等当前帧处理完）")
 
     def _on_step_ui(self, kind, i, total, text):
-        names = {"load": "加载", "align": "对齐", "stack": "堆栈", "out": "输出"}
+        names = {"load": "星点检测", "seg": "分段", "align": "对齐",
+                 "stack": "堆栈", "out": "输出"}
         nm = names.get(kind, str(kind))
-        # v3.0.22：引擎阶段 → 状态条。加载/对齐属「对齐」段，堆栈/输出属「叠加」段
-        if kind in ("load", "align"):
+        # v3.0.22：引擎阶段 → 状态条。星点检测/分段/对齐属「对齐」段，堆栈/输出属「叠加」段
+        if kind in ("load", "seg", "align"):
             self._fire_pipeline("align", "running")
         elif kind in ("stack", "out"):
             self._fire_pipeline("stack", "running")
@@ -199,11 +208,23 @@ class _RunMixin:
         if kind == "stack" and text:
             # v3.1.21：分带（第三步）补齐时间维度，并**逐带往日志写一行**（带文本进度条）
             self.ptext.setText(text + self._stk_band_tick(text))
-        else:
-            if kind == "out":
-                # 第四步回调 = 分带循环已结束 → 补上最后一带的日志行并清空计时
-                self._stk_flush()
-            self.ptext.setText("%s %d/%d %s" % (nm, i, total, text or ""))
+            return
+        if kind in ("load", "seg"):
+            # v3.1.23：第一步（星点检测 / 分段）以前只走进度回调、不进日志
+            tail = self._phase_tick(kind, i, total, text)
+            if kind == "load":
+                body = "星点检测 %s/%s 帧" % (i, total)
+                if text and not self._PHASE_PAR_RE.search(str(text)):
+                    body += " ｜ %s" % text      # 并行提交那串 / 串行时显示当前文件名
+            else:
+                body = "分段 %s/%s 对" % (i, total)
+            self.ptext.setText(body + tail)
+            return
+        if kind == "out":
+            # 第四步回调 = 分带循环已结束 → 补上最后一带的日志行并清空计时
+            self._stk_flush()
+        self._phase_flush()          # 离开第一步：给星点检测 / 分段补一行收尾
+        self.ptext.setText("%s %d/%d %s" % (nm, i, total, text or ""))
 
     # ------------------------------------------------------------------ #
     # 分带（第三步）进度：一带一行 + 一行一个进度条（v3.1.21）
@@ -217,6 +238,94 @@ class _RunMixin:
     # 只从里面取带号与总带数，帧进度仍按引擎原文显示，不自己另算一套。
     _STK_BAND_RE = re.compile(r"内存分带\s*(\d+)\s*/\s*(\d+)")
 
+    # ------------------------------------------------------------------ #
+    # 第一步进度：星点检测 / 分段 每 10% 一行日志（v3.1.23）
+    # ------------------------------------------------------------------ #
+    # 用户 2026-10-12 截图反馈「这个阶段 日志没显示，看不出来引擎在干嘛」：那轮第一步
+    # 耗时 145.1 s —— 星点检测 81 s、分段 62 s，日志里却只有「读取失败」与「段边界」
+    # 两行。根因与 v3.1.21 的分带完全相同：引擎把这两段的进度只交给**进度回调**，
+    # 日志回调一行都不给。仍按老规矩办 —— 界面层按回调自己算行（用户选定每 10% 一行），
+    # 引擎只补了一个「分段进度口」（v1.26.0，见 astro_stack 修订记录）。
+    _PHASE_PAR_RE = re.compile(r"并行检测\s*(\d+)\s*/\s*(\d+)")
+    _PHASE_GRACE = 2.0        # 阶段起始这几秒内不落行（挡掉并行提交那一串假进度）
+
+    def _phase_tick(self, kind, i, total, text):
+        """第一步（星点检测 / 分段）：每 10% 往日志写一行；返回进度行后缀。
+
+        两个坑：
+        ① 并行跑时引擎会**先把每帧文件名飞速报一遍**（提交阶段），再逐个报真正的
+           检测结果。提交那一串若照打，开头会瞬间刷出十来行假进度 —— 挡法＝阶段起始
+           2 秒内不落行（提交串不到 1 秒就完了，真正的检测首档在 8 秒上下）。
+        ② 提交串与收帧串**共用一个计数器**（都从 1 数起）→ 阶段键里带上「是不是并行
+           收帧」；键一变，10% 档位就重新从 0 起算，不会被提交串提前吃光。
+        """
+        now = time.time()
+        try:
+            i, total = int(i or 0), int(total or 0)
+        except Exception:
+            return ""
+        m = self._PHASE_PAR_RE.search(str(text or ""))
+        if m:
+            i, total = int(m.group(1)), int(m.group(2))   # 以引擎文案里的计数为准
+        if total <= 0:
+            return ""
+        key = (kind, total, bool(m))
+        if key != self._ld_key:
+            if self._ld_key and self._ld_key[0] != kind:
+                self._phase_flush(now)                   # 上一段收尾
+            entering = (self._ld_key is None or self._ld_key[0] != kind)
+            self._ld_key, self._ld_step, self._ld_t0 = key, 0, now
+            if kind == "seg" and entering:
+                self._log_line("分段开始：相邻帧配对 %d 对（判据：相邻可对齐 + 段内公共交集）"
+                               % total)
+        self._ld_last = (i, total)
+        frac = max(0.0, min(1.0, float(i) / float(total)))
+        step = min(10, int(frac * 10.0 + 1e-9))
+        if step > self._ld_step and (now - self._ld_t0) >= self._PHASE_GRACE:
+            self._ld_step = step
+            self._phase_log(kind, i, total, frac, now)
+        return " ｜ " + self._phase_tail(i, total, now)
+
+    def _phase_tail(self, i, total, now):
+        """进度行后缀：`已用 8s ｜ 预计剩余 1m16s`（剩余＝已用时间按已完比例外推）。"""
+        used = max(0.0, now - (self._ld_t0 or now))
+        tail = "已用 %s" % self._fmt_dur(used)
+        if i > 0 and used > 0 and total > i:
+            tail += " ｜ 预计剩余 %s" % self._fmt_dur(used * (total - i) / float(i))
+        return tail
+
+    def _phase_log(self, kind, i, total, frac, now):
+        """一行：`星点检测 57/571 帧 [██░░░░] 10% ｜ 6.8 帧/s ｜ 已用 8s ｜ 预计剩余 1m16s`。"""
+        unit = "帧" if kind == "load" else "对"
+        used = max(0.0, now - (self._ld_t0 or now))
+        rate = (" ｜ %.1f %s/s" % (i / used, unit)) if (i > 0 and used > 0) else ""
+        self._log_line("%s %d/%d %s [%s] %d%%%s ｜ %s"
+                       % ("星点检测" if kind == "load" else "分段",
+                          i, total, unit, self._txt_bar(frac),
+                          int(round(frac * 100)), rate, self._phase_tail(i, total, now)))
+
+    def _phase_flush(self, now=None):
+        """第一步收尾：补一行「星点检测完成 / 分段完成」（对数 + 耗时 + 均速）。
+
+        触发点＝下一段的第一条回调（检测 → 分段、分段 → 第二步对齐）。少了这行，
+        日志里只有 10%、20%…，看不出这一段什么时候收的工、各占多久。
+        """
+        key = getattr(self, "_ld_key", None)
+        if not key:
+            return
+        self._ld_key, self._ld_step = None, 0
+        kind, _total, _par = key
+        if kind not in ("load", "seg"):
+            return
+        now = time.time() if now is None else now
+        used = max(0.0, now - (self._ld_t0 or now))
+        i, total = self._ld_last
+        unit = "帧" if kind == "load" else "对"
+        rate = (" ｜ 均速 %.1f %s/s" % (i / used, unit)) if (i > 0 and used > 0) else ""
+        self._log_line("%s完成：%d/%d %s ｜ 耗时 %s%s"
+                       % ("星点检测" if kind == "load" else "分段",
+                          i, total, unit, self._fmt_dur(used), rate))
+
     def _stk_reset(self):
         """进入新一轮运行：清空分带计时状态。"""
         self._stk_t0 = None            # 第三步首个回调的墙钟起点
@@ -224,6 +333,11 @@ class _RunMixin:
         self._stk_bands = 0            # 总带数
         self._stk_band_t0 = 0.0        # 当前带首个回调时间
         self._stk_durs = []            # 已完成各带的耗时（用于算平均、推剩余）
+        # v3.1.23：第一步（星点检测 / 分段）的打点状态，一并在这里初始化
+        self._ld_key = None            # (kind, total, 是否并行收帧)
+        self._ld_t0 = 0.0              # 本阶段首个回调的墙钟
+        self._ld_step = 0              # 已落过的 10% 档（0..10）
+        self._ld_last = (0, 0)         # 最后一次 (i, total)
 
     @staticmethod
     def _fmt_dur(sec):
@@ -294,7 +408,7 @@ class _RunMixin:
         if self._stk_durs and bands and left > 0:
             avg = sum(self._stk_durs) / float(len(self._stk_durs))
             tail = " ｜ 预计剩余 %s" % self._fmt_dur(avg * left)
-        self._append_log(
+        self._log_line(
             "分带 %d/%d [%s] %d%% ｜ 本带 %.1fs ｜ 堆栈已用 %s%s"
             % (done, bands, self._txt_bar(frac), int(round(frac * 100)), dur,
                self._fmt_dur(now - (self._stk_t0 or now)), tail))
@@ -591,6 +705,22 @@ class _RunMixin:
         try:
             self.log_txt.appendPlainText(
                 "[%s] %s" % (time.strftime("%H:%M:%S"), str(msg)))
+        except Exception:
+            pass
+
+    def _log_line(self, msg):
+        """**界面自己产生**的一行：控件里带时间戳，同时补进运行流水（流水自带时间戳）。
+
+        v3.1.23：此前界面自产的行（分带进度、剔除已堆栈、星点检测/分段进度）只进控件，
+        流水文件里看不见 —— 而用户排障时读的是流水。引擎的行不归这里管：`sig_log` 已
+        同时接到控件与 `RunLog.write`，两处各写各的、不会重复。
+        """
+        self._append_log(msg)
+        rl = getattr(self, "_runlog", None)
+        if rl is None:
+            return
+        try:
+            rl.write(msg)
         except Exception:
             pass
 
