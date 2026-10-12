@@ -337,7 +337,18 @@ class ScreenPresetCard(QWidget):
                   self)
         cap.setWordWrap(True)
         cap.setStyleSheet("color:%s;" % _HINT)
-        v.addWidget(cap)
+        # v3.1.16：右侧给卡片右上角那个悬浮「×」让位。
+        # 这一行是**唯一**贴在卡片最顶端、又铺满整宽的文字（其余分类页都有 PAD_PAGE
+        # 内边距，最低也在 y=99）：实测它的右边界到 943，而 × 占 (920,10)-(948,38)，
+        # 于是文字右端正好钻到 × 底下，看着像被吃掉一块。避让宽 = 按钮宽 + 右边距 +
+        # 一点间隙（与 mainwindow._SettingsOverlay 里 b_close 的落位口径一致）。
+        cap_row = QWidget(self)
+        cr = QHBoxLayout(cap_row)
+        cr.setContentsMargins(0, 0, 0, 0)
+        cr.setSpacing(0)
+        cr.addWidget(cap, 1)
+        cr.addSpacing(M.ICON_BTN + M.GAP_MD + M.GAP_SM)
+        v.addWidget(cap_row)
 
         # 档位列头：放在滚动区**外面**，卡片滚它不滚。
         # 也就是说滚到第十屏也知道哪一列是严格 / 适中 / 粗略 —— 以前它跟着滚走，
