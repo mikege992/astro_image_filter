@@ -280,7 +280,25 @@
        ④ 关闭（默认）时 sky_shift 恒为 None，_finish_band 走原分支，与 v1.18.0 逐位
           一致；Kappa-Sigma 迭代 / 行带省内存 / 多进程 / min·cog·max 三种画幅口径一律
           不变。新增参数 sky_norm（bool，默认 False）、CLI --sky-norm、FITS 头 SKYNORM
-          与 SKYBASE（本次采用的基准天光水平），返回值新增 sky_norm / sky_base。"""
+          与 SKYBASE（本次采用的基准天光水平），返回值新增 sky_norm / sky_base。
+      v1.24.0 堆栈进度改「真帧数」口径（用户 2026-10-12 截图反馈「进度提示有问题」；
+      纯显示层 —— 算法、像素、返回字段、日志文本一律零改动）：
+       ① 病灶：`_finish_band` 每处理完**一条带**就把全部参与帧再记一遍，于是
+          「已完成 %d/%d 帧」的分子 = 已完带数 × 参与帧数、分母 = 参与帧数 × 总带数。
+          实测 226 帧 / 16 带时显示「已完成 1356/3616 帧」：总共才 226 帧参与，却报
+          已完成 1356 帧，与同一行的「参与叠加 226 帧」当场打架；且 1356/3616 恒等于
+          6/16，与「内存分带 6/16」说的是同一件事（单位写「帧」也是错的，数的是帧次）。
+       ② 改法：逐帧上报 —— 串行路径每 warp 完一帧、并行路径每取回一个 warp 结果就
+          上报一次（收池由「整带收齐再报」改为逐帧）。文字改为
+          「参与叠加 N 帧 ｜ 内存分带 x/y ｜ 本带已完成 k/N 帧」：k 只在本带内计数，
+          故**永不超过参与帧数**，不再与全局帧数自相矛盾。
+       ③ 同一处把 i / total 由「带」换算成「帧次」（i = 已 warp 的帧次，
+          total = 参与帧数 × 总带数）——进度条由 16 级跳变改为逐帧平滑推进。
+          调用方影响：进度卡（`astro_gui/pipeline.py`）此前用 i/total 显示
+          「叠加输出 x/y 条带」，条带只在 GUI 自己有「带」概念时才对得上，故该处同步
+          改报百分比；返回字段（bands / band_h / used / n_dropped …）与完成摘要没动。
+       ④ 红线：进程池提交顺序、收池顺序（按最小编号带）、分带切分与合成顺序全部不变，
+          故叠加数值与 v1.23.0 **逐位一致**；串行路径的 warp→combine 调用序也不变。"""
 
 from __future__ import annotations
 
@@ -306,7 +324,7 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.23.0"
+__version__ = "1.24.0"
 
 
 # --------------------------------------------------------------------------- #
@@ -3472,12 +3490,26 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                 keep_bands.append(np.ascontiguousarray(
                     keep_mask[y0 + yy0:y0 + min(ch, yy0 + bh), x0:x1]))
         band_buf = np.empty((len(aligns), bh, cw, C), np.float32)
-        done_frames = 0
-        n_total_frames = len(aligns) * total_bands
+        # v1.24.0：进度改「真帧数」口径。原来「已完成 %d/%d 帧」的分子、分母都是
+        # 「帧 × 带」（每处理完一条带就把全部参与帧再记一遍），226 帧 / 16 带时会显示
+        # 「已完成 1356/3616 帧」—— 与同行的「参与叠加 226 帧」自相矛盾，且 1356/3616
+        # 恒等于 6/16，与「内存分带 6/16」纯重复（用户 2026-10-12 截图反馈）。
+        # 现在：i / total 走「帧次」口径（进度条逐帧平滑推进），文字给真帧数。
+        n_frames = len(aligns)
+        n_total_units = n_frames * total_bands
+
+        def _report(bi, k):
+            """本带第 k 帧 warp 完成 → 主进程统一上报（带内逐帧计数，多进程不乱序）。
+
+            i / total 是「帧次」进度（进度条用，逐帧平滑）；文字给真帧口径 —— k 只在
+            本带内计数，故**永不超过参与帧数**，不会与「参与叠加 N 帧」打架。
+            """
+            _step("stack", bi * n_frames + k, n_total_units,
+                  "参与叠加 %d 帧 ｜ 内存分带 %d/%d ｜ 本带已完成 %d/%d 帧"
+                  % (n_frames, bi + 1, total_bands, k, n_frames))
 
         def _finish_band(bi, subs):
-            """覆盖掩码 → band_buf → 逐通道合成 → 进度（主进程统一上报）。"""
-            nonlocal done_frames
+            """覆盖掩码 → band_buf → 逐通道合成（进度已由各路径 warp 完成时逐帧上报）。"""
             yy0 = bi * bh
             yy1 = min(ch, yy0 + bh)
             hh = yy1 - yy0
@@ -3518,11 +3550,6 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                     else:
                         sub = sub + sky_shift[k]
                 band_buf[k, :hh, :, :] = sub
-            done_frames += len(aligns)
-            # v1.15.1 双维度口径 + v1.16「已完成帧数 / 总帧数」聚合（多进程不乱序）
-            _step("stack", bi + 1, total_bands,
-                  "参与叠加 %d 帧 ｜ 内存分带 %d/%d ｜ 已完成 %d/%d 帧"
-                  % (len(aligns), bi + 1, total_bands, done_frames, n_total_frames))
             for c in range(C):
                 stack_out[yy0:yy1, :, c] = combine_band(
                     band_buf[:, :hh, :, c], p["stack_mode"], p["kappa"], p["kappa_iters"],
@@ -3530,15 +3557,19 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                     bool(p.get("robust_sigma")))                    # v1.21：稳健 σ（默认关）
 
         if workers <= 1:
-            # 串行：调用序与 v1.15.1 完全相同（逐带逐帧 warp_band → combine_band）
+            # 串行：调用序与 v1.15.1 完全相同（逐带逐帧 warp_band → combine_band），
+            # v1.24.0 只在每帧 warp 完时补一次逐帧上报（不改变 warp / combine 的次序）
             for bi in range(total_bands):
                 if _stopped():
                     res["stopped"] = True
                     return res
                 yy0 = bi * bh
                 hh = min(ch, yy0 + bh) - yy0
-                subs = [warp_band(sources[i], M, x0, y0 + yy0, cw, hh, W, H, C, p)
-                        for i, M in aligns]
+                subs = []
+                for _k, (i, M) in enumerate(aligns, start=1):
+                    subs.append(warp_band(sources[i], M, x0, y0 + yy0,
+                                          cw, hh, W, H, C, p))
+                    _report(bi, _k)
                 _finish_band(bi, subs)
         else:
             # 并行：滑动窗口按带提交（窗口 = 并发带数 L），收齐最小编号带即按序合成 ——
@@ -3564,12 +3595,16 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                         next_band += 1
                     bi = min(inflight)
                     subs = []
-                    for fut in inflight.pop(bi):
+                    # v1.24.0：取回一个 warp 结果就报一帧（此前整带收齐后才报一次，
+                    # 且报的是「帧次」而非帧数）；收池顺序仍按最小编号带、逐帧取回，
+                    # 与 v1.23.0 的 subs 排列完全一致
+                    for _k, fut in enumerate(inflight.pop(bi), start=1):
                         sub, err = fut.result()
                         if err is not None:
                             _log("行带 warp 失败（该帧本带按零值参与）：%s" % err)
                             sub = None
                         subs.append(sub)
+                        _report(bi, _k)
                     _finish_band(bi, subs)
             finally:
                 pool.shutdown(wait=not bool(res.get("stopped")),

@@ -51,6 +51,14 @@ class PipelineCard(QWidget):
        ① 手动执行不再进本卡（连同 manual_event / manual_lb 一并撤除）；
        ② 摘要行在队列跑空后改报「已完成：×××」，与主体里的结果数字配合；
        ③ 停止按钮改 28×28 图标、收进标题行右侧，空闲即整颗隐藏、不再占位。
+
+    v3.1.18（配合引擎 v1.24.0「堆栈进度改真帧数」）：
+       堆栈段的 `i / total` 换了口径 —— 引擎原来报的是「带」（16 级跳变），现改为
+       「帧次」（帧数 × 带数，逐帧推进）。本卡的进度条跟着变平滑；文案不能再标
+       「条带」（帧次说成条带就是错的），改报**百分比**：`叠加输出 37%`。
+       筛选 / 对齐两段的「帧」单位不变，`STAGE_UNIT` 相应去掉 stack 条目。
+       ⚠️ 若后续再有别处显示堆栈段的 N/M，先想清它拿到的 i/total 是哪一版口径
+       （引擎 ≥ v1.24.0 才是帧次），别照着旧注释又标一次「条带」。
     """
 
     NODES = [("filter", "筛选识别"), ("align", "对齐"), ("stack", "叠加输出")]
@@ -60,7 +68,10 @@ class PipelineCard(QWidget):
     # 帧数完全无关。此前裸显示「叠加输出 9/31」，用户看不懂（「没单位也看不懂代表
     # 了什么」）。此处把单位显式标出，避免重演「堆栈 12/240 被误读成只有 240 帧」
     # （引擎 v1.15.1 注释有记，当时补的是堆栈页文案，进度卡片没跟上）。
-    STAGE_UNIT = {"filter": "帧", "align": "帧", "stack": "条带"}
+    # v3.1.18：**只剩筛选 / 对齐两段用得上** —— 引擎 v1.24.0 把堆栈段的 i / total
+    # 从「带」换成「帧次」（分子分母都是 帧数 × 带数），本卡该段改报百分比，
+    # 此处不再留「条带」条目，免得后人照着它又把帧次标成条带。
+    STAGE_UNIT = {"filter": "帧", "align": "帧"}
     CARD_W = 320          # 卡片宽（8pt：40 格）；内容宽 = 320 - 2×12 = 296
     MARGIN = M.FLOAT_MARGIN  # 24：距窗口左/下边（留出投影的 8px 余量）
     RADIUS = 10            # 圆角半径
@@ -428,9 +439,17 @@ class PipelineCard(QWidget):
             self.prog.setRange(0, max(1, int(total)))
             self.prog.setValue(min(int(i), int(total)))
             # v3.0.74：带单位（帧 / 帧 / 条带），否则「9/31」无从判读
-            self.msg_lb.setText("%s %d/%d %s" % (
-                dict(self.NODES).get(stage, stage), int(i), int(total),
-                self.STAGE_UNIT.get(stage, "")))
+            # v3.1.18：堆栈段的 i / total 随引擎 v1.24.0 换成「帧次」口径（分子分母
+            # 都是 帧数 × 带数），再标「条带」就是错的 —— 改报百分比：无单位歧义，
+            # 且分子分母同口径，进度条随之逐帧平滑推进。
+            if stage == "stack":
+                self.msg_lb.setText("%s %d%%" % (
+                    dict(self.NODES).get(stage, stage),
+                    int(round(int(i) * 100.0 / max(1, int(total))))))
+            else:
+                self.msg_lb.setText("%s %d/%d %s" % (
+                    dict(self.NODES).get(stage, stage), int(i), int(total),
+                    self.STAGE_UNIT.get(stage, "")))
         self._refresh_summary()
         if self.isVisible():
             QTimer.singleShot(0, self._settle)   # v3.0.28：文案换行后底板跟着长
