@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.11**（堆栈引擎 `astro_stack.py` 至 v1.23.0；无限画布模块 `canvas_module/` 至 v0.9.25） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.12**（堆栈引擎 `astro_stack.py` 至 v1.23.0；无限画布模块 `canvas_module/` 至 v0.9.25） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -37,6 +37,31 @@ AIGC:
 ## 1. v3.x —— Qt（WinUI-Fluent）界面期
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
+
+### GUI v3.1.12 — 2026-10-12 「全局设置：整页 → 悬浮卡片」
+
+**动机**（用户要求）：「这个全局设置改成悬浮卡片」。现状是点右上角「设置」**整页替换**
+（`GlobalSettingsPage` 经 `addSubInterface` 注册成 stackedWidget 的第 ④ 页），要回去只能
+再点 ①②③。
+
+**改法**：设置不再是「页」，改成盖在窗口上的一层浮层 —— 底下那一页**不切走**（只被遮罩
+压暗一档），关掉卡片就回到原处。设置页内容（左分类 + 右内容）原样搬进卡片，一个字未改。
+
+| 位置 | 改动 |
+|---|---|
+| `astro_gui/mainwindow.py` | 新增 `_SettingsOverlay`（遮罩 + 居中圆角卡片 + 右上 ×）；设置页不再 `addSubInterface`；「设置」按钮改为**开合开关**；新增 `_open/_close/_toggle/_sync_settings_overlay` |
+| 同上 | `_switch_page("settings")` 转调开卡片（不切页）；切 ①②③ 时自动收卡片；`resizeEvent` 同步浮层；新增 `keyPressEvent`（Esc 只关卡片、不关窗口） |
+| 同上 | `last_page` 白名单去掉 `"settings"` —— 老配置存着它的启动回项目库，不开机弹卡片 |
+
+卡片：占窗口 **86%** 居中、圆角 12（用 mask 裁切，免得内部方角内容顶出圆角）、尺寸上限
+「窗口 − 2×16px」；遮罩**不盖标题栏**（否则挡住系统的最小化 / 关闭按钮）。关闭三种：
+点卡片外 / Esc / 右上 ×。
+
+⚠️ 自检影响很小：`_selftest_3034_presets.py` 只查模块导入 + 直接构造 `GlobalSettingsPage`；
+`_selftest_3067_consistency.py` 只认文件清单。
+
+实测 24/24（浮层显隐、尺寸比例、居中、遮罩范围、Esc、点外关闭、点内不关闭、按钮开合、
+切页自动收起、老配置启动不弹卡、性能卡在卡片里仍可回填读写）；并截图核对圆角与遮罩观感。
 
 ### GUI v3.1.11 — 2026-10-12 「并行档位 / GPU 改为全局设置」
 

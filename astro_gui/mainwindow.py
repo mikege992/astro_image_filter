@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""astro_gui.mainwindow —— 主窗口（MainWindow）：四页导航、主题与窗口几何。
+"""astro_gui.mainwindow —— 主窗口（MainWindow）：顶部三页导航 + 全局设置浮层、主题与窗口几何。
 
 （自原单文件 `astro_filter_gui_qt.py` 拆分而来；对外接口由包 `__init__` 再导出。）
 """
@@ -9,9 +9,10 @@ import subprocess
 import sys
 import traceback
 
-from PySide6.QtCore import QRect, QTimer, Qt
-from PySide6.QtGui import QColor, QGuiApplication, QPalette
-from PySide6.QtWidgets import QApplication, QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtCore import QRect, QRectF, QTimer, Qt
+from PySide6.QtGui import QColor, QGuiApplication, QPainterPath, QPalette, QRegion
+from PySide6.QtWidgets import (QApplication, QGridLayout, QHBoxLayout, QVBoxLayout,
+                               QWidget)
 from qfluentwidgets import (FluentIcon, FluentWindow, InfoBar, InfoBarPosition,
                             SegmentedWidget, Theme, setTheme)
 from qt_ui_kit import TTBtn
@@ -26,8 +27,97 @@ from .theme import _apply_tooltip_style, _dark_palette, _seg_clear
 from .version import __version__
 
 
+class _SettingsOverlay(QWidget):
+    """全局设置的悬浮层（v3.1.12）：全窗遮罩 + 居中卡片。
+
+    用户 2026-10-12 要求把「全局设置」从「整页替换」改成「浮在当前页之上的卡片」：
+    底下那一页仍在（只是被遮罩压暗一档），关掉卡片就回到原处。这是**形态**改动，
+    设置页内部（左侧分类 + 右侧内容）原样搬进来，一个字没改。
+
+    · 遮罩＝本控件自己（半透明黑），点卡片以外的地方即关闭；
+    · 卡片占窗口 86%、居中、圆角 12；上限 = 窗口 - 2×MARGIN，窗口很小也不会溢出；
+    · 卡片用圆角 mask 裁切，免得内部方角内容把圆角顶出来；
+    · 右上角一个 × 关闭按钮，浮在卡片上（不属于设置页本体）。
+    """
+
+    RATIO = 0.86
+    MARGIN = 16
+    MIN_W = 720
+    MIN_H = 460
+    RADIUS = 12
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("settingsOverlay")
+        # 原生控件自绘背景：深色下必须走 WA_StyledBackground，否则不画底（见项目约定）。
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        # 遮罩用 120/255 的黑：底下那一页还看得见轮廓（这是「浮层」而非「换页」的
+        # 关键观感），又不至于抢卡片的注意力。
+        self.setStyleSheet("QWidget#settingsOverlay{background:rgba(0,0,0,120);}")
+
+        lay = QGridLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+
+        self.card = QWidget(self)
+        self.card.setObjectName("settingsCard")
+        self.card.setAttribute(Qt.WA_StyledBackground, True)
+        self.card.setStyleSheet(
+            "QWidget#settingsCard{background:#2b2b2b;"
+            "border:1px solid #4a4a4a;border-radius:%dpx;}" % self.RADIUS)
+        lay.addWidget(self.card, 0, 0, Qt.AlignCenter)
+
+        self.card_layout = QVBoxLayout(self.card)
+        self.card_layout.setContentsMargins(0, 0, 0, 0)
+        self.card_layout.setSpacing(0)
+
+        # 右上角关闭按钮：浮在卡片上，不参与设置页本体的布局。
+        self.b_close = TTBtn(FluentIcon.CLOSE, self.card)
+        self.b_close.setObjectName("btnCloseSettings")
+        self.b_close.setToolTip("关闭（Esc）")
+
+        self.closeHook = None
+        self.hide()
+
+    def sync_size(self):
+        """遮罩铺满本控件；卡片按比例居中。窗口尺寸变化时也要调一次。"""
+        w = min(int(self.width() * self.RATIO), self.width() - 2 * self.MARGIN)
+        h = min(int(self.height() * self.RATIO), self.height() - 2 * self.MARGIN)
+        # 窗口被压得很小的时候，比例值会小于可用空间——此时用「撑满可用空间」兜底。
+        w = max(w, min(self.MIN_W, self.width()))
+        h = max(h, min(self.MIN_H, self.height()))
+        self.card.setFixedSize(max(240, w), max(180, h))
+        self._apply_mask()
+        self.b_close.move(self.card.width() - self.b_close.width() - 12, 10)
+
+    def _apply_mask(self):
+        """把卡片裁成圆角——mask 只作用于卡片本身，遮罩不受影响。"""
+        try:
+            path = QPainterPath()
+            path.addRoundedRect(QRectF(self.card.rect()), self.RADIUS, self.RADIUS)
+            self.card.setMask(QRegion(path.toFillPolygon().toPolygon()))
+        except Exception:
+            traceback.print_exc()
+
+    def mousePressEvent(self, event):
+        """点卡片以外（遮罩露出来的部分）＝关闭卡片。"""
+        try:
+            if not self.card.geometry().contains(event.position().toPoint()):
+                if callable(self.closeHook):
+                    self.closeHook()
+                event.accept()
+                return
+        except Exception:
+            traceback.print_exc()
+        super().mousePressEvent(event)
+
+
 class MainWindow(FluentWindow):
-    """AstroImageFilter 主窗口（项目库 + 筛选识别 + 对齐堆栈 三个子页面）。"""
+    """AstroImageFilter 主窗口（项目库 + 筛选识别 + 对齐堆栈 三个子页面）。
+
+    v3.1.12：全局设置不再是第 ④ 页 —— 它是盖在窗口上的一层浮层（`_SettingsOverlay`），
+    由右上角「设置」按钮开合；底下那一页不切走。
+    """
 
     def __init__(self):
         super().__init__()
@@ -65,20 +155,21 @@ class MainWindow(FluentWindow):
                 traceback.print_exc()
                 self.stack_page = None
 
-        # v3.0.76：④ 全局设置页。筛选参数三档预设从「项目详情 → 处理卡齿轮」搬到
-        # 这里——那份配置本来就落在 config_dir()/screen_presets.json、所有项目共用
-        # 一套，入口挂在单个项目里语义对不上（用户要求「入口调整为全局」）。项目
-        # 详情里只留「选哪一档」的下拉框。
+        # v3.0.76：全局设置。筛选参数三档预设从「项目详情 → 处理卡齿轮」搬到这里
+        # ——那份配置本来就落在 config_dir()/screen_presets.json、所有项目共用一套，
+        # 入口挂在单个项目里语义对不上（用户要求「入口调整为全局」）。项目详情里只
+        # 留「选哪一档」的下拉框。
+        # v3.1.12：形态由「整页（第 ④ 页）」改为**悬浮卡片**（用户 2026-10-12 要求）
+        # ——不再 addSubInterface，改成覆盖在窗口上的一层浮层；设置内容原样搬进卡片。
         self.settings_page = None
+        self.settings_overlay = None
         if settings_page_qt is not None:
             try:
-                self.settings_page = settings_page_qt.GlobalSettingsPage(self)
-                self.settings_page.setObjectName("settingsPageQt")
-                self.addSubInterface(self.settings_page, FluentIcon.SETTING,
-                                     "④ 全局设置")
+                self._build_settings_overlay()
             except Exception:
                 traceback.print_exc()
                 self.settings_page = None
+                self.settings_overlay = None
 
         # v3.0.1：页面切换导航从「左侧导航栏」改为「窗口顶部横向导航栏」
         self._setup_top_navigation()
@@ -502,8 +593,10 @@ class MainWindow(FluentWindow):
         self.nav_set = None
         if self.settings_page is not None:
             self.nav_set = SegmentedWidget(self)
+            # v3.1.12：设置已是悬浮卡片——这个按钮变成**开合开关**（点开再点关），
+            # 不再切页；卡片打开时它高亮，关掉后高亮还给当前那一页。
             self.nav_set.addItem("settings", "设置",
-                                 lambda: self._switch_page("settings"))
+                                 lambda: self._toggle_settings_card())
             self.nav_set.setToolTip("全局设置（与所有项目共用的配置）")
             top_lay.addWidget(self.nav_set, 0, Qt.AlignVCenter)
 
@@ -539,6 +632,14 @@ class MainWindow(FluentWindow):
 
     def _switch_page(self, key):
         """顶部导航切换页面，后续接口直接走 stackedWidget，不依赖左栏导航记录。"""
+        # v3.1.12：设置已不是「页」而是悬浮卡片 —— 走独立通道，不切页。
+        if key == "settings":
+            self._open_settings_card()
+            return
+        # v3.1.12：卡片开着时点 ①②③ → 先把卡片收掉，不在半空留一块面板。
+        ov = getattr(self, "settings_overlay", None)
+        if ov is not None and ov.isVisible():
+            self._close_settings_card()
         # v3.0.26：从「项目库详情页」切走时，若配置有改动先问是否保存；
         # 用户取消则中止本次切换（导航高亮回到项目库）。
         lp = self.library_page
@@ -556,8 +657,6 @@ class MainWindow(FluentWindow):
             page = self.stack_page if self.stack_page is not None else self.filter_page
         elif key == "library":
             page = self.library_page if self.library_page is not None else self.filter_page
-        elif key == "settings" and self.settings_page is not None:
-            page = self.settings_page
         else:
             page = self.filter_page
             key = "filter"
@@ -615,6 +714,74 @@ class MainWindow(FluentWindow):
                     self.nav_seg.setCurrentItem(key)
         except Exception:
             traceback.print_exc()
+
+    # ------------------------------------------------------------------ #
+    # v3.1.12 全局设置：悬浮卡片
+    # ------------------------------------------------------------------ #
+    def _build_settings_overlay(self):
+        """建「全局设置」悬浮层：遮罩 + 居中卡片，卡片里装设置页本体。
+
+        设置页不再是 stackedWidget 里的一页（不调 addSubInterface）——它现在只活在
+        卡片里，由右上角「设置」按钮开合；底下那一页不切走、内容不动。
+        """
+        ov = _SettingsOverlay(self)
+        self.settings_overlay = ov
+        self.settings_page = settings_page_qt.GlobalSettingsPage(ov.card)
+        self.settings_page.setObjectName("settingsPageQt")
+        ov.card_layout.addWidget(self.settings_page)
+        ov.closeHook = self._close_settings_card
+        ov.b_close.clicked.connect(self._close_settings_card)
+
+    def _toggle_settings_card(self):
+        """「设置」按钮：开着就关，关着就开。"""
+        ov = getattr(self, "settings_overlay", None)
+        if ov is None:
+            return
+        if ov.isVisible():
+            self._close_settings_card()
+        else:
+            self._open_settings_card()
+
+    def _open_settings_card(self):
+        """打开设置卡片（不切页）：底下那一页保持原样，只是被遮罩压暗一档。"""
+        ov = getattr(self, "settings_overlay", None)
+        if ov is None:
+            return
+        # 从「项目库详情页」浮起卡片时，有未保存改动先问一句（与切页同一口径）。
+        lp = self.library_page
+        if lp is not None:
+            try:
+                if not lp.request_leave_detail():
+                    return
+            except Exception:
+                traceback.print_exc()
+        self._sync_settings_overlay()
+        ov.show()
+        ov.raise_()
+        self._sync_nav_highlight("settings")
+
+    def _close_settings_card(self):
+        """关掉设置卡片；导航高亮还给当前停留的那一页。"""
+        ov = getattr(self, "settings_overlay", None)
+        if ov is None:
+            return
+        ov.hide()
+        self._sync_nav_highlight(str(getattr(self, "_last_page", "") or "library"))
+
+    def _sync_settings_overlay(self):
+        """遮罩铺满窗口（标题栏那一档让出来），卡片按比例居中。
+
+        标题栏不盖——否则浮层会把系统的最小化 / 关闭按钮一起挡住。
+        """
+        ov = getattr(self, "settings_overlay", None)
+        if ov is None:
+            return
+        try:
+            top = max(0, self.titleBar.height())
+        except Exception:
+            top = 0
+        ov.setGeometry(0, top, self.width(), max(1, self.height() - top))
+        ov.sync_size()
 
     # ------------------------------------------------------------------ #
     # v3.0.1 深色模式：原生容器调色板同步
@@ -744,6 +911,23 @@ class MainWindow(FluentWindow):
                 card.reposition()
             except Exception:
                 pass
+        # v3.1.12：设置悬浮卡片随窗口重排（遮罩铺满、卡片按比例居中）
+        ov = getattr(self, "settings_overlay", None)
+        if ov is not None and ov.isVisible():
+            self._sync_settings_overlay()
+
+    def keyPressEvent(self, event):
+        """v3.1.12：设置卡片打开时，Esc 只关卡片（不关窗口、不退出程序）。"""
+        ov = getattr(self, "settings_overlay", None)
+        try:
+            if (ov is not None and ov.isVisible()
+                    and event.key() == Qt.Key_Escape):
+                self._close_settings_card()
+                event.accept()
+                return
+        except Exception:
+            traceback.print_exc()
+        super().keyPressEvent(event)
 
     # v3.0.8：toggle_theme() 随浅色模式一并移除（只保留深色，不再需要切换入口）
 
@@ -790,13 +974,15 @@ class MainWindow(FluentWindow):
                 traceback.print_exc()
         # v3.0.11：上次停留的页面（只增键；缺失 / 非法一律 None，由 _goto_start_page
         # 决定默认页）。旧 config.json 没有这个键，行为不变（首次默认项目库）。
+        # v3.1.12：设置改成悬浮卡片后**不再是可停留的页**——白名单里去掉 "settings"
+        # （老配置里存着 "settings" 的会落到 None，启动回项目库，不会开机弹卡片）。
         lp = cfg.get("last_page") if isinstance(cfg, dict) else None
-        self._last_page = lp if lp in ("library", "filter", "stack", "settings") else None
+        self._last_page = lp if lp in ("library", "filter", "stack") else None
 
     def _goto_start_page(self):
         """启动页：优先上次停留的页面，首次运行进项目库（作为进入项目的入口）。"""
         key = str(getattr(self, "_last_page", "") or "")
-        if key not in ("library", "filter", "stack", "settings"):
+        if key not in ("library", "filter", "stack"):
             key = "library" if self.library_page is not None else "filter"
         if key == "library" and self.library_page is None:
             key = "filter"
