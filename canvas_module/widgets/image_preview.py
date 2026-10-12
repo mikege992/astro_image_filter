@@ -25,8 +25,19 @@
 ----------------
 - 由 `graphics/node_item.py` 在展开态挂到缩略图区位置；
 - 数据来自 `data/thumbnail_cache.get_thumbnail()`；
-- 阶段七做直方图时，本控件的 `_stretch_to_8bit()` 逻辑会被 `widgets/histogram_widget.py`
-  复用（届时抽成共享函数，现在只有一处用，不提前抽象）。
+- **拉伸算法不再自己实现**：`stretch_to_8bit()` 转调主程序引擎的
+  `astro_stack.stretch_to_8bit()`（v0.9.26 起），本文件的 `_stretch_simple()`
+  只作引擎不可用时的兜底。
+
+修订记录
+--------
+v0.9.26  2026-10-12  按用户反馈「加载 FITS 节点预览失败，显示成噪声」：
+    ① `stretch_to_8bit()` 改为**复用主程序引擎**的 `astro_stack.stretch_to_8bit()`
+      （0.5% / 99.6% / asinh 2.5，与 `project_lib_qt/cover.py` 同口径）——
+      原实现的黑点取 0.15% 分位、对天文线性数据几乎等于按最暗最亮硬拉，
+      结果就是一片噪声；
+    ② 引擎那份只吃 3 维数组（2D 会在 `x[:, :, 0]` 越界），这里统一升维再降回；
+    ③ 原实现保留为 `_stretch_simple()`，引擎 import 不到时自动降级，界面不白屏。
 """
 
 import numpy as np
@@ -40,30 +51,46 @@ BORDER = QColor("#454545")
 DIM = QColor("#6a6a6a")
 ACCENT = QColor("#4a9eff")
 
-# 自动拉伸的裁剪比例（忽略最暗 / 最亮的极小部分，避免孤立噪点把对比度吃掉）
+# 降级兜底（引擎不可用时）的裁剪比例：掐掉最暗 / 最亮的极小部分
 BLACK_CLIP = 0.15     # 掐掉最暗的 15%
 WHITE_CLIP = 0.02     # 掐掉最亮的 2%
+
+# 自动拉伸参数：**与主程序同一口径**（见 `stretch_to_8bit` 的说明）。
+# 取值来源 `project_lib_qt/cover.py`（项目封面渲染单帧 FITS 的那一处调用）。
+LO_PCT = 0.5          # 黑点：0.5% 分位
+HI_PCT = 99.6         # 白点：99.6% 分位
+ASINH_K = 2.5         # asinh 强度
 
 CORNER = 4.0
 
 
-def stretch_to_8bit(arr):
-    """把任意范围的灰度数组**自动拉伸**到 0~255（uint8）。
+def engine_stretch():
+    """取主程序引擎的自动拉伸函数；取不到返回 None。
 
-    算法（等价于 Siril 的 autostretch 思路，但简化）：
-        1. 先掐掉两端的小比例极值（BLACK_CLIP / WHITE_CLIP 分位数），
-           否则一个坏点就能把整张图压成灰；
-        2. 用剩下的范围做线性归一；
-        3. 开一次 gamma（1/2.2）—— 因为屏幕是 sRGB，
-           线性数据直接显示会偏暗，这一步把中间调提亮到视觉正确。
+    **这是全项目自动拉伸的唯一真出处** —— `H:\\astro_image_filter\\astro_stack.py`
+    第 2172 行的 `stretch_to_8bit(hwc, lo_pct, hi_pct, asinh_k, neutralize, gain,
+    lo_mode, lo_sigma)`。主程序的堆栈页预览、项目封面渲染都调它。
 
-    输入可以是 2D（灰度）或 3D（H,W,3）。返回同形状的 uint8。
+    为什么在这里再包一层而不是直接 import：画布模块要能**独立运行**
+    （`python canvas_module/main.py`，见 main.py 的 sys.path 补丁），
+    而引擎依赖 numpy / opencv，裁剪部署或依赖缺失时不许把界面拖下水——
+    取不到就让 `stretch_to_8bit()` 退回本文件里的简化实现。
     """
-    a = np.asarray(arr, dtype=np.float32)
-    if a.size == 0:
-        return np.zeros_like(a, dtype=np.uint8)
+    try:
+        import astro_stack as astack
+        return astack.stretch_to_8bit
+    except Exception:                               # noqa: BLE001
+        return None
 
-    # 按分位数定黑白点（用 ravel 提速；NaN 先剔除）
+
+def _stretch_simple(a):
+    """本文件原有的简化实现（引擎不可用时的降级路径）。
+
+    分位数掐两端（0.15% / 99.98%）→ 线性归一 → gamma 1/2.2。
+    ⚠️ 这套参数对天文线性数据**几乎等于按 min/max 拉开**（0.15% 分位已经
+    贴着最暗端），预览会显示成一片噪声——正是 v0.9.26 要修的问题，
+    只作为兜底保留，正常路径不走它。
+    """
     flat = a.reshape(-1)
     if not np.all(np.isfinite(flat)):
         flat = flat[np.isfinite(flat)]
@@ -73,14 +100,41 @@ def stretch_to_8bit(arr):
     lo = float(np.percentile(flat, BLACK_CLIP * 100.0))
     hi = float(np.percentile(flat, 100.0 - WHITE_CLIP * 100.0))
     if hi <= lo:
-        # 整张图一个亮度（比如纯黑 / 纯白）——直接给中灰，别除零
         hi = lo + 1.0
 
     x = (a - lo) / (hi - lo)
     np.clip(x, 0.0, 1.0, out=x)
-    # gamma 1/2.2
     x = np.power(x, 1.0 / 2.2)
     return (x * 255.0 + 0.5).astype(np.uint8)
+
+
+def stretch_to_8bit(arr):
+    """把任意范围的图像数组**自动拉伸**到 0~255（uint8）。
+
+    v0.9.26 起**复用主程序引擎的实现**（`astro_stack.stretch_to_8bit`），
+    不再自己维护一套口径 —— 参数为 0.5% / 99.6% / asinh 2.5，
+    与 `project_lib_qt/cover.py` 的单帧封面、堆栈页预览完全一致。
+    好处是画布上看到的预览与主程序看到的**是同一张图**，
+    不会再出现"同一份素材两个页面两个样子"。
+
+    ⚠️ 引擎那份**只接受 3 维数组**：2 维进去会在它内部的 `x[:, :, 0]`
+    上越界报错。所以这里统一把灰度升成 (H, W, 1)，输出再自动降回 2 维
+    （它内部按 `shape[2] > 1` 判断彩色/灰度）。
+
+    输入可以是 2D（灰度）或 3D（H,W,3）。返回同形状的 uint8。
+    """
+    a = np.asarray(arr, dtype=np.float32)
+    if a.size == 0:
+        return np.zeros_like(a, dtype=np.uint8)
+
+    fn = engine_stretch()
+    if fn is not None:
+        try:
+            return fn(a if a.ndim == 3 else a[:, :, None],
+                      LO_PCT, HI_PCT, ASINH_K)
+        except Exception:                           # noqa: BLE001
+            pass        # 引擎报错（数据异常 / 版本不符）→ 退回简化实现
+    return _stretch_simple(a)
 
 
 def qimage_from_array(arr):

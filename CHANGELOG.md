@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.20**（堆栈引擎 `astro_stack.py` 至 v1.25.0；无限画布模块 `canvas_module/` 至 v0.9.25） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.20**（堆栈引擎 `astro_stack.py` 至 v1.25.0；无限画布模块 `canvas_module/` 至 v0.9.26） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -2432,6 +2432,53 @@ v3.0.58 已归档的两处历史遗留（3031 / 3035）外全绿。
 **两处历史遗留失败与本轮无关**（已用「还原改动后再跑」法逐一排除）：
 `_selftest_3031` 的「开关右缘 == 输入控件右缘」13/14、
 `_selftest_3035` 的「封面流内找到正圆」32/33 —— 还原本轮改动后跑，结果完全相同。
+
+### 画布模块 v0.9.26 — 2026-10-12 「修『加载 FITS』节点预览：改为主程序同口径拉伸 + Bayer 去马赛克」
+
+（无限画布模块 `canvas_module/` 独立演进，版本号与主程序解耦；本次仍未接入主程序。）
+
+**现象**（用户截图）：「加载 FITS」节点拖入并选好素材后，预览格显示成**一块灰白噪声**，
+看不出星场。
+
+**根因**（用真素材实测，`J:\seestar\HIP 106890_sub\lights\...033126.fit`，
+3840×2160 / 16bit / `BAYERPAT=GRBG`，背景中位数 2419、0.15% 分位 1946）：
+
+| # | 成因 | 后果 |
+|---|---|---|
+| ① | 画布自研的拉伸把黑点取在 **0.15% 分位**、白点取 99.98% 分位 | 对 830 万像素等于「贴着最暗和最亮硬拉」，动态范围全被噪声占满 → 一片噪声 |
+| ② | FITS 一律按**灰度**读（`_normalize_shape`，无 Bayer 去马赛克） | 彩色相机的单帧丢掉全部颜色，且 Bayer 网格加重噪声观感 |
+
+**修法**（按用户要求：**复用主程序已有函数，不重复实现**）：
+
+| 位置 | 改动 |
+|---|---|
+| `widgets/image_preview.py` | `stretch_to_8bit()` 改为转调 `astro_stack.stretch_to_8bit()`；原实现保留为 `_stretch_simple()` 兜底 |
+| `data/thumbnail_cache.py` | 新增 `_read_fits_color()`：FITS 先走 `astro_stack.read_frame_hwc()` 要彩色；拿到 3 通道就用彩色，只有 (H,W,1) / 失败才退回 astropy 灰度直读 |
+| 同上 | `CACHE_VERSION` 2 → **3**（拉伸与读帧口径都变了，老缩略图必须作废） |
+| `main.py` | `__version__` 0.9.25 → **0.9.26** |
+
+**复用的具体位置**（用户点名要求写清）：
+
+| 复用什么 | 定义在哪 | 谁在用（既有范例） | 取值口径 |
+|---|---|---|---|
+| `astro_stack.stretch_to_8bit(hwc, lo_pct, hi_pct, asinh_k, …)` | `astro_stack.py` **第 2172 行** | 堆栈页预览 `stack_page_qt/state.py:374`、项目封面 `project_lib_qt/cover.py:159` | **0.5 / 99.6 / 2.5**（与 `cover.py` 单帧封面完全一致） |
+| `astro_stack.read_frame_hwc(path, p)` | `astro_stack.py` **第 1096 行** | 筛选页彩色预览 `astro_gui/preview.py:124`、封面 `project_lib_qt/cover.py:158` | `{"debayer": True, "bayer_pattern": "auto"}` |
+
+引擎**一行未改**（冻结文件 R3），全部为只读调用；`canvas_module/main.py` 本来就已把项目根
+加进 `sys.path`（第 462 行），所以独立运行 `python canvas_module/main.py` 也能 import 到引擎。
+
+⚠️ **踩到的坑（写在这里免得后人再踩）**：`astro_stack.stretch_to_8bit()` **只接受 3 维数组**，
+传 2 维灰度会在它内部的 `x[:, :, 0]` 上 `IndexError`（引擎既有行为，其调用方一律传
+`read_frame_hwc` 出来的 (H,W,C)）。画布这边统一升成 `(H, W, 1)` 再进，输出自动降回 2 维。
+
+**效果**（真素材实测）：预览从「一块噪声」变为**清晰星场**；彩色相机单帧显示**彩色**、
+灰度素材（无 `BAYERPAT`）显示**黑白**，两种模式由同一入口自动判定。
+耗时：冷启首次约 1.0–1.5 s（含首次 import 引擎），同进程后续每张约 0.4–0.5 s，命中磁盘缓存 1 ms。
+
+**验证**：`python dev.py verify --only canvas` **4/4 全绿（600 项断言）**。
+
+**改动文件**：`canvas_module/widgets/image_preview.py`、`canvas_module/data/thumbnail_cache.py`、
+`canvas_module/main.py`。
 
 ### 画布模块 v0.9.25 — 2026-10-11 「架构整改（阶段三十四）：修 `_commands_for` 作用域 bug + 未用导入清理」
 

@@ -31,7 +31,20 @@
 与其它文件的关系
 ----------------
 - 由 `widgets/image_preview.py` 调用（`get_thumbnail()` 拿 QPixmap）；
-- 将来 `engine/workflow_engine.py` 执行完节点后，把结果图交给它生成缩略图。
+- 将来 `engine/workflow_engine.py` 执行完节点后，把结果图交给它生成缩略图；
+- v0.9.26 起，**彩色 FITS 的读帧与自动拉伸都复用主程序引擎**
+  （`astro_stack.read_frame_hwc` / `astro_stack.stretch_to_8bit`），
+  本模块不再自己维护这两套口径。
+
+修订记录
+--------
+v0.9.26  2026-10-12  按用户反馈「加载 FITS 节点预览失败，显示成噪声」：
+    ① 新增 `_read_fits_color()`：FITS 先走引擎 `read_frame_hwc()` 要彩色
+      （单通道 Bayer 帧按 BAYERPAT 去马赛克），**彩色相机单帧从此显示彩色**，
+      灰度相机走原路返回 None 后仍按黑白显示；
+    ② 拉伸口径随 `widgets/image_preview.py` 一起切到引擎实现
+      （0.5% / 99.6% / asinh 2.5），本模块的调用点无需改动；
+    ③ `CACHE_VERSION` 2 → 3，老缩略图全部作废重算。
 """
 
 import hashlib
@@ -60,7 +73,10 @@ CACHE_MAX_FILES = 800
 #
 # v2（v0.9.15）：改成"真读源图"（之前是随机占位图）；彩色 FITS 保留颜色
 # （之前把通道平均成了灰度）。老缓存必须全部作废。
-CACHE_VERSION = 2
+# v3（v0.9.26）：拉伸改用主程序引擎口径（0.5% / 99.6% / asinh 2.5）；
+# 彩色相机单帧（2D uint16 + BAYERPAT）改走引擎去马赛克读帧。
+# 两者都会让同一份素材的缩略图与 v2 完全不同，必须作废。
+CACHE_VERSION = 3
 
 
 def config_dir():
@@ -252,13 +268,54 @@ def _normalize_shape(arr):
     return a
 
 
+def _read_fits_color(path):
+    """走主程序引擎读 FITS → (H, W, 3) float32 彩色；拿不到彩色返回 None。
+
+    **v0.9.26 起，彩色都从这里出。** 调的是主程序引擎的
+    `astro_stack.read_frame_hwc()`（`H:\\astro_image_filter\\astro_stack.py`
+    第 1096 行）—— 它把单通道 Bayer 原始帧（SeeStar S30 Pro 这类相机的
+    2D uint16 + `BAYERPAT=GRBG`）按 BAYERPAT **去马赛克**成 3 通道，
+    用的是与主程序成品**同一套通道映射表**（`astro_stack.BAYER2CV`，
+    v1.11.0 修正过红蓝序），所以画布看到的颜色与成品一致。
+
+    为什么非走它不可：不去马赛克的话，彩色相机拍的单帧在画布里只能按
+    灰度显示，而且 Bayer 网格会加重"一片噪声"的观感 —— 这正是用户
+    截图里那个问题的成因之一（另一半是拉伸口径，见 `image_preview.py`）。
+
+    判据用返回形状：灰度相机 / 无 BAYERPAT 时引擎返回 (H,W,1)，
+    这里视为"没有彩色信息"返回 None，由调用方退回灰度读取。
+    """
+    try:
+        import astro_stack as astack
+    except Exception:                                   # noqa: BLE001
+        return None                                     # 引擎不可用 → 退回灰度
+    try:
+        hwc, _layout = astack.read_frame_hwc(
+            str(path), {"debayer": True, "bayer_pattern": "auto"})
+    except Exception:                                   # noqa: BLE001
+        return None
+    import numpy as np
+    a = np.asarray(hwc, dtype=np.float32)
+    if a.ndim != 3 or a.shape[2] < 3:
+        return None
+    return a[:, :, :3]
+
+
 def _read_fits(path):
-    """读 FITS 里第一份二维以上的数据 → float32 灰度；读不到返回 None。
+    """读 FITS → float32（单色 (H,W) 或彩色 (H,W,3)）；读不到返回 None。
+
+    v0.9.26：**先向引擎要彩色**（含 Bayer 去马赛克，见 `_read_fits_color`），
+    要不到才退回下面的 astropy 直读 —— 那条路只出灰度，与旧版行为一致。
+    这样"彩色相机显示彩色、灰度相机显示黑白"两件事由一个入口统一决定。
 
     为什么用 astropy 而不是 Qt：Qt 不认识 FITS；而且 16/32 位的线性数据
     必须原样拿到手才能做自动拉伸（先转 8bit 再拉伸就没救了）。
     没装 astropy 时返回 None，由调用方退回占位图。
     """
+    color = _read_fits_color(path)
+    if color is not None:
+        return color
+
     try:
         from astropy.io import fits
     except ImportError:
