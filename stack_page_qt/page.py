@@ -35,6 +35,8 @@ class StackPageQt(_BuildMixin, _StateMixin, _RunMixin, _CfgMixin, QWidget):
         self._pv_val_lb = {}
         self._pv_jobs = {}
         self._test_frame_limit = 0     # 自检用：>0 时只取前 N 帧（正常使用恒为 0）
+        # v3.1.21：分带（第三步）进度计时 —— 逐带写日志、进度行补「已用 / 预计剩余」
+        self._stk_reset()
         # v3.0.7：上一次由①页自动同步进来的目录（用于判断能否覆盖「指定目录」）
         self._auto_src_dir = ""
         # v3.0.5：左栏宽度策略（登记标签与控件，按字体 + 左栏可用宽度推算宽度上限）

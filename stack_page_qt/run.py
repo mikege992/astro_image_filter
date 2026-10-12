@@ -5,6 +5,7 @@
 """
 import json
 import os
+import re
 import time
 import traceback
 
@@ -146,6 +147,7 @@ class _RunMixin:
         self.prog.setRange(0, max(1, len(files)))
         self.prog.setValue(0)
         self.ptext.setText("准备中…")
+        self._stk_reset()          # v3.1.21：清空上一轮的分带计时
         self._append_log("共 %d 帧，开始对齐堆栈（大画幅会按内存预算自动分带，带数与帧数无关）"
                          % len(files))
         self._append_log("输出位置：%s" % (p["out_dir"] or "源帧所在文件夹（不新建子目录）"))
@@ -186,9 +188,122 @@ class _RunMixin:
             self.prog.setRange(0, max(1, int(total)))
             self.prog.setValue(int(i))
         if kind == "stack" and text:
-            self.ptext.setText(text)
+            # v3.1.21：分带（第三步）补齐时间维度，并**逐带往日志写一行**（带文本进度条）
+            self.ptext.setText(text + self._stk_band_tick(text))
         else:
+            if kind == "out":
+                # 第四步回调 = 分带循环已结束 → 补上最后一带的日志行并清空计时
+                self._stk_flush()
             self.ptext.setText("%s %d/%d %s" % (nm, i, total, text or ""))
+
+    # ------------------------------------------------------------------ #
+    # 分带（第三步）进度：一带一行 + 一行一个进度条（v3.1.21）
+    # ------------------------------------------------------------------ #
+    # 引擎把逐帧进度只交给**进度回调**（`_report()` 里只调 on_step，不调 _log），所以
+    # 三步的日志里一带都不打，整个堆栈阶段静默 —— 用户 2026-10-12 截图反馈「进行到
+    # 堆栈的时候 进度条和详细日志 对分带的进度显示不够详细」。此处按用户拍板的两条做：
+    # ① 一带一行；② 每行里带一个文本进度条。全部在界面层完成，**引擎一行未改**
+    # （也不动引擎版本号，避免星点缓存签名失效导致升级后首跑要重做星点检测）。
+    # 口径来源：引擎下发的整句「参与叠加 N 帧 ｜ 内存分带 x/y ｜ 本带已完成 k/N 帧」——
+    # 只从里面取带号与总带数，帧进度仍按引擎原文显示，不自己另算一套。
+    _STK_BAND_RE = re.compile(r"内存分带\s*(\d+)\s*/\s*(\d+)")
+
+    def _stk_reset(self):
+        """进入新一轮运行：清空分带计时状态。"""
+        self._stk_t0 = None            # 第三步首个回调的墙钟起点
+        self._stk_band = 0             # 当前带号（1 起）
+        self._stk_bands = 0            # 总带数
+        self._stk_band_t0 = 0.0        # 当前带首个回调时间
+        self._stk_durs = []            # 已完成各带的耗时（用于算平均、推剩余）
+
+    @staticmethod
+    def _fmt_dur(sec):
+        """秒 → 人读时长（45s / 2m20s / 1h05m）。"""
+        try:
+            s = int(round(float(sec)))
+        except Exception:
+            return "-"
+        if s < 0:
+            return "-"
+        if s < 60:
+            return "%ds" % s
+        m, s = divmod(s, 60)
+        if m < 60:
+            return ("%dm%02ds" % (m, s)) if s else ("%dm" % m)
+        h, m = divmod(m, 60)
+        return "%dh%02dm" % (h, m)
+
+    @staticmethod
+    def _txt_bar(frac, cells=20):
+        """文本进度条：满格 █ + 空格 ░，固定 20 格（非等宽字体下也大致齐整）。"""
+        try:
+            f = max(0.0, min(1.0, float(frac)))
+        except Exception:
+            f = 0.0
+        k = int(round(f * cells))
+        return "█" * k + "░" * (cells - k)
+
+    def _stk_band_tick(self, text):
+        """第三步逐帧回调：更新分带计时；**带切换时写一行日志**；返回进度行后缀。
+
+        解析不到带号（文案变了 / 引擎旧版）就返回空串，一切照旧、不写日志。
+        """
+        m = self._STK_BAND_RE.search(str(text or ""))
+        if not m:
+            return ""
+        now = time.time()
+        bi, bt = int(m.group(1)), int(m.group(2))
+        if self._stk_t0 is None:
+            # 第三步第一个回调：计时起点（不用整轮起点 —— 前两步可能已跑了几分钟）
+            self._stk_t0 = now
+            self._stk_band, self._stk_bands = bi, bt
+            self._stk_band_t0 = now
+        elif bi != self._stk_band:
+            # 上一带收工 → 落一行日志（带号、本带耗时、堆栈已用、预计剩余）
+            done = max(0, self._stk_band)
+            dur = max(0.0, now - (self._stk_band_t0 or now))
+            if dur > 0:
+                self._stk_durs.append(dur)
+            self._stk_band, self._stk_bands = bi, (bt or self._stk_bands)
+            self._stk_band_t0 = now
+            self._stk_log_band(done, self._stk_bands, dur, now)
+        used = now - self._stk_t0
+        eta = ""
+        if self._stk_durs and self._stk_bands:
+            avg = sum(self._stk_durs) / float(len(self._stk_durs))
+            left = max(0, self._stk_bands - len(self._stk_durs))
+            eta = " ｜ 预计剩余 %s" % self._fmt_dur(avg * left)
+        return " ｜ 已用 %s%s" % (self._fmt_dur(used), eta)
+
+    def _stk_log_band(self, done, bands, dur, now):
+        """一带一行：`分带 27/40 [████░░░░] 68% ｜ 本带 6.2s ｜ 堆栈已用 2m20s ｜ 预计剩余 1m05s`。"""
+        bands = int(bands or 0)
+        done = int(done or 0)
+        frac = (float(done) / float(bands)) if bands else 0.0
+        tail = ""
+        left = max(0, bands - done)
+        if self._stk_durs and bands and left > 0:
+            avg = sum(self._stk_durs) / float(len(self._stk_durs))
+            tail = " ｜ 预计剩余 %s" % self._fmt_dur(avg * left)
+        self._append_log(
+            "分带 %d/%d [%s] %d%% ｜ 本带 %.1fs ｜ 堆栈已用 %s%s"
+            % (done, bands, self._txt_bar(frac), int(round(frac * 100)), dur,
+               self._fmt_dur(now - (self._stk_t0 or now)), tail))
+
+    def _stk_flush(self):
+        """分带循环结束（第四步回调到来）：补上**最后一带**那一行，再清空计时状态。
+
+        少了这一步，日志里会永远缺「分带 40/40」—— 逐带行的触发条件是「下一带开始」，
+        而最后一带没有下一带。
+        """
+        if self._stk_t0 is None or not self._stk_band:
+            return
+        now = time.time()
+        dur = max(0.0, now - (self._stk_band_t0 or now))
+        if dur > 0:
+            self._stk_durs.append(dur)
+        self._stk_log_band(self._stk_band, self._stk_bands, dur, now)
+        self._stk_reset()
 
     def _on_error(self, msg, tb):
         # v3.0.70：崩溃也要给流水一个结论（此前只有界面弹窗与内存日志）
