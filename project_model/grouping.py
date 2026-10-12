@@ -5,6 +5,7 @@
 """
 import math
 import os
+import re
 
 from .frames import read_fits_cards
 from .paths import SETTINGS_ISOLATED_SIZE_MAX_N, load_settings, save_settings
@@ -910,10 +911,16 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):
             clusters.append(paths_g)
             buckets.add(g["key"])
 
-    # 只有 1 桶且只聚出 1 簇 → 原样不动（老项目 / 单天区行为不变）
     if not clusters:
         return list(sess_list)
-    if len(buckets) <= 1 and len(clusters) < 2:
+    # ★ v3.1.14：**单天区不再原样返回**。原口径是「1 桶 1 簇 → 把 sessions 原样
+    # 交回去」（初衷：老项目行为不变），但它带来一个真 bug —— 同一片天区被按
+    # 「文件夹 + 日期」切成 N 个拍摄批次的项目（实测 hudie2-1：117 帧跨 3 天，
+    # RA 只差 0.033°，而门槛是 1.35°），表格里始终显示 3 行、一键执行还按 3 个
+    # 批次出 3 张图，与「同一片天区应该叠成 1 张」直接矛盾。
+    # 现在只有「本来就只有 1 个批次」才跳过重建（没有可合并的对象，也就没必要
+    # 换 id / 重写备注）。判断依据是**批次**，不是簇数。
+    if len(buckets) <= 1 and len(clusters) < 2 and len(sess_list) <= 1:
         return list(sess_list)
 
     clusters.sort(key=len, reverse=True)
@@ -979,7 +986,15 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):
         t["open_dir"] = dirs[0] if dirs else (base.get("dir") or "")
         # v3.1.0：备注按「尺寸 → 滤镜」把分组规律写清楚（原来是 RA/DEC 为主）
         _tag = " / ".join([x for x in (size_txt, filt_txt) if x])
-        if _tag:
+        # v3.1.14：只有一片天区时谈不上「第几片」——直接说清楚是单天区，
+        # 免得表格备注里出现「第1片 / 共1片」这种别扭串。
+        _single = (n_clusters < 2 and len(buckets) <= 1)
+        if _single:
+            t["note"] = (("单天区，%d 帧（%s；RA %.3f DEC %.3f）"
+                          % (len(fr), _tag, ra_c, dec_c)) if _tag
+                         else ("单天区，%d 帧（RA %.3f DEC %.3f）"
+                               % (len(fr), ra_c, dec_c)))
+        elif _tag:
             t["note"] = ("第%d片 / 共%d片，%d 帧（%s；RA %.3f DEC %.3f）"
                          % (i, n_clusters, len(fr), _tag, ra_c, dec_c))
         else:
@@ -1026,6 +1041,56 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):
                              "未参与分组" % len(st))
             stray.append(t)
     return out + stray
+
+
+_PT_ID_RE = re.compile(r"_pt\d+$")
+
+# --------------------------------------------------------------------------- #
+# 分组算法版本（v3.1.14）
+#
+# 只要「分组规则」或「分桶/聚簇实现」有任何改动，就把这里 +1。项目里记着
+# 「上次算分组用的是哪版算法」(`proj["group_algo"]`)：
+#   · 记的版本 ≠ 当前版本 → 用户下次点「扫描」或「重新分组」时补算一次；
+#   · 一致 → 照旧一个字节都不读盘。
+# 为什么需要它：分组结果只在点按钮时才落盘，而算法会升级 —— 老项目里存着
+# 旧算法算出来的组（实测 NGC 1499 存着旧版 6 片，其中一组把 LP 750 帧与
+# IRCUT 192 帧粘在一起，新版该是 7 片；hudie2-1 存着 3 个拍摄批次，新版该是
+# 1 片），没这个版本号就永远等不到校正。
+# 注意：只有**真跑过 `split_sessions_by_pointing` 并落盘**的地方才写它；
+# 扫描出来的「原始批次」不算（那是没归并过的中间态）。
+# --------------------------------------------------------------------------- #
+GROUP_ALGO = "2026-10-12.v1"
+
+
+def needs_regroup(proj):
+    """这个项目要不要用当前算法补算一次分组（v3.1.14）。
+
+    判据只有一条：项目里记的 `group_algo` 与 `GROUP_ALGO` 是否一致。
+    没扫描过（没有 sessions）→ 不用算；老项目没记过 → 要算一次。
+    """
+    proj = proj or {}
+    sess = [s for s in (proj.get("sessions") or []) if isinstance(s, dict)]
+    if not sess:
+        return False
+    return str(proj.get("group_algo") or "") != GROUP_ALGO
+
+
+def is_pointing_regrouped(sessions):
+    """sessions 是否已经是「按天区重组」的产物（组 id 形如 `<原id>_pt<N>`）。
+
+    ⚠️ 这是**弱判据**，只用来做粗看（例如日志/排查），判断「要不要补算」请用
+    `needs_regroup(proj)` —— 它比 id 后缀可靠：旧算法算出来的结果 id 同样是
+    `_pt` 结尾（实测 NGC 1499 就是），拿 id 判会漏掉该校正的项目。
+    """
+    sess = [s for s in (sessions or []) if isinstance(s, dict)]
+    if not sess:
+        return True
+    for s in sess:
+        sid = str(s.get("id") or "")
+        if _PT_ID_RE.search(sid) or sid.endswith("_nc"):
+            continue
+        return False
+    return True
 
 
 def split_frames_into_folders(sessions, log=None):

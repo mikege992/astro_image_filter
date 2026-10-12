@@ -101,9 +101,20 @@ class _ScanMixin:
         is_first = (delta == "first")
 
         # ① 素材没变化，且门槛也没改 → 分组一动不动，直接收工
+        #
+        # ★ v3.1.14 唯一例外：项目里记的分组算法版本与当前不一致 —— 说明它存的是
+        # 老算法算出来的组（单天区被切成 3 个批次、或滤镜那一层漏算过），这里补算
+        # 一次（要读一遍素材头）。补算成功由 `_resplit_by_tol` 自己填表 + 提示；
+        # 已按当前算法核对过的项目零开销，照旧走下面那句。
         if not has_change and not is_first and not tol_moved:
-            self._fill_sessions(self.proj.get("sessions") or [])
             self.proj["scan_manifest"] = new_manifest
+            if pm.needs_regroup(self.proj):
+                if self._resplit_by_tol(
+                        cur_pct, why="扫描：素材无增减，按当前分组算法补算一次"):
+                    self._refresh_stat()
+                    self._refresh_inherit_hint()
+                    return
+            self._fill_sessions(self.proj.get("sessions") or [])
             self._info("已重新扫描", "无增减，分组不变", 3000)
             self._refresh_stat()
             self._refresh_inherit_hint()
@@ -188,6 +199,9 @@ class _ScanMixin:
         # 无论变没变，都把「本次用的门槛」记下来（下次判断「改没改」以它为准）
         self.proj["group_tol_pct"] = pct
         self.proj["pointing_tol_pct"] = pct
+        # ★ v3.1.14：也把「算分组用的算法版本」记下来 —— 变了才不重复补算。
+        # 结果没变也要写：写了才代表「这一版算法已经核对过，结果一致」。
+        self.proj["group_algo"] = pm.GROUP_ALGO
         if not changed:
             self._info("分组不变",
                        "%s：按视场 %g%% 重算，分组结果没有变化" % (why or "门槛", pct),
@@ -304,6 +318,14 @@ class _ScanMixin:
         except Exception:
             pass
         if not pm.tol_changed(self.proj, cur_pct):
+            # ★ v3.1.14：门槛没改也先看一眼「项目里的分组是不是当前算法算的」——
+            # 老算法算出的组（单天区被切成 N 个批次、滤镜那一层漏算过）在这一步
+            # 补算校正。只对**算法版本不一致**的项目跑这一次（要读盘），已核对过
+            # 的照旧直接收工，不白读一遍素材。
+            if pm.needs_regroup(self.proj):
+                if self._resplit_by_tol(
+                        cur_pct, why="门槛未改动，按当前分组算法补算一次"):
+                    return
             self._info("门槛未改动",
                        "门槛框还是上次算分组用的视场 %g%%，分组保持不变" % cur_pct,
                        3000)
@@ -390,6 +412,8 @@ class _ScanMixin:
         # 用户有没有再改过门槛框。
         self.proj["group_tol_pct"] = pct
         self.proj["pointing_tol_pct"] = pct
+        # v3.1.14：连同算法版本一起记（结果没变也要记，表示这版算法已核对过）
+        self.proj["group_algo"] = pm.GROUP_ALGO
         if not self._groups_differ(sessions, new):
             self._info("无需重组",
                        "按「尺寸 → 滤镜 → 位移」三级规则，分组结果没有变化", 2500)
