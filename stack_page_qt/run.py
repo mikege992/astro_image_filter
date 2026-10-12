@@ -5,6 +5,7 @@
 """
 import json
 import os
+import time
 import traceback
 
 from PIL import Image
@@ -460,8 +461,12 @@ class _RunMixin:
     # 日志 / 提示 / 状态
     # ------------------------------------------------------------------ #
     def _append_log(self, msg):
+        # v3.1.19：运行日志每行前面加 [时:分:秒]。用户 2026-10-12 反馈「对齐堆栈页面的
+        # 运行日志不够详细」—— 有时间戳才看得出哪一段卡了多久。流水文件（applog.RunLog）
+        # 本就自带时间戳，所以只在这里加，避免同一行出现两个时间。
         try:
-            self.log_txt.appendPlainText(str(msg))
+            self.log_txt.appendPlainText(
+                "[%s] %s" % (time.strftime("%H:%M:%S"), str(msg)))
         except Exception:
             pass
 

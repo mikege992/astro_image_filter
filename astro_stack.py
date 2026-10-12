@@ -298,7 +298,16 @@
           「叠加输出 x/y 条带」，条带只在 GUI 自己有「带」概念时才对得上，故该处同步
           改报百分比；返回字段（bands / band_h / used / n_dropped …）与完成摘要没动。
        ④ 红线：进程池提交顺序、收池顺序（按最小编号带）、分带切分与合成顺序全部不变，
-          故叠加数值与 v1.23.0 **逐位一致**；串行路径的 warp→combine 调用序也不变。"""
+          故叠加数值与 v1.23.0 **逐位一致**；串行路径的 warp→combine 调用序也不变。
+      v1.25.0 运行日志可读性（用户 2026-10-12 反馈「对齐堆栈页面的运行日志不够详细」；
+      纯日志输出 —— 算法、像素、返回字段、缓存签名输入一律不变）：
+       ① 分节：主流程按「读盘 · 星点检测 · 分段 / 对齐 / 画幅 · 分带堆栈 / 写出」插入
+          分节标题行，每节结束报本节耗时，结尾报总耗时。复用外部 prep 时不重复打第一步。
+       ② 逐帧对齐明细：对齐阶段每帧输出一行（星点 / 匹配 / 位移 / 旋转 / NCC / RMS /
+          采用方法），失败帧另附原因与「已丢弃 / 按原始位置参与」。明细只走 log 回调，
+          不进 rows、不进 CSV、不参与任何计算。
+       ③ 红线：所有数值、行带切分、并发与收池顺序、进度上报、返回字段均与 v1.24.0
+          逐位一致；界面侧时间戳由 stack_page_qt 自行添加（流水文件 applog 本就自带）。"""
 
 from __future__ import annotations
 
@@ -324,7 +333,7 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.24.0"
+__version__ = "1.25.0"
 
 
 # --------------------------------------------------------------------------- #
@@ -2941,6 +2950,56 @@ def pick_ref_frame(p, files, sel, segs, star_pts, star_fwhm=None, log=None):
     return int(max(sel, key=_score))
 
 
+def _align_detail_line(r, k, total, drop_failed=False):
+    """v1.25.0：逐帧对齐明细的单行文本（**只喂运行日志**，不参与任何计算）。
+
+    输入是 run_stack 记进 rows 的一条记录（字段见该处 rows.append：
+    status / stars / pairs / dx / dy / rot / ncc / rms / method / note）。
+    缺字段或 NaN 一律显示「—」，且本函数自身绝不抛异常 —— 日志函数不能拖垮主流程。
+    """
+    def _n(v, fmt):
+        try:
+            f = float(v)
+        except Exception:
+            return "—"
+        return fmt % f if math.isfinite(f) else "—"
+
+    name = str(r.get("file") or "?")
+    ok = (str(r.get("status")) == "OK")
+    head = "[%d/%d] %s %s" % (k, total, name, "成功" if ok else "失败")
+    if ok:
+        # 逐项只在「有值」时才显示 —— 相位相关等路径没有匹配点数 / RMS，
+        # 显示成「匹配 0」「RMS — px」反而误导
+        parts = ["星点 %d" % int(r.get("stars") or 0)]
+        if int(r.get("pairs") or 0) > 0:
+            parts.append("匹配 %d" % int(r.get("pairs") or 0))
+        _dx, _dy = _n(r.get("dx"), "%+.1f"), _n(r.get("dy"), "%+.1f")
+        if _dx != "—" and _dy != "—":
+            parts.append("位移 %s,%s px" % (_dx, _dy))
+        _rot = _n(r.get("rot"), "%+.2f")
+        if _rot != "—":
+            parts.append("旋转 %s°" % _rot)
+        _ncc = _n(r.get("ncc"), "%.3f")
+        if _ncc != "—":
+            parts.append("NCC %s" % _ncc)
+        _rms = _n(r.get("rms"), "%.2f")
+        if _rms != "—":
+            parts.append("RMS %s px" % _rms)
+        body = " · ".join(parts)
+    else:
+        body = ("星点 %d · 匹配 %d"
+                % (int(r.get("stars") or 0), int(r.get("pairs") or 0)))
+    tail = str(r.get("method") or "").strip()
+    note = str(r.get("note") or "").strip()
+    # note 与 method 重复、或只是把 NCC 再说一遍（前面已列）时不再重复显示
+    if note and note != tail and not note.upper().startswith("NCC "):
+        tail = ("%s ｜ %s" % (tail, note)) if tail else note
+    if not ok:
+        _why = "已丢弃，不参与叠加" if drop_failed else "对齐失败，按原始位置参与"
+        tail = ("%s ｜ %s" % (tail, _why)) if tail else _why
+    return "%s：%s%s" % (head, body, (" ｜ " + tail) if tail else "")
+
+
 def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
               prepared=None):
     """对齐 + 堆栈主流程。
@@ -2983,6 +3042,9 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
         return res
 
     own_prep = prepared is None
+    if own_prep:
+        # v1.25.0：运行日志分节 —— ① 读盘 · 星点检测 · 分段（复用外部 prep 时不重复打）
+        _log("──────── 第一步：读盘 · 星点检测 · 分段 ────────")
     prep = prepared if prepared is not None else _prepare(
         files, p, on_step=on_step, stop_flag=stop_flag, log=log)
     if not prep.get("ok"):
@@ -3039,6 +3101,9 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
              % (os.path.basename(reg_in), len(reg_rows), reg_meta.get("ref_index", "?")))
     res["load_fail"] = load_fail
     res["prep_elapsed"] = prep.get("elapsed", 0.0)
+    if own_prep:
+        _log("──────── 第一步完成，耗时 %.1f s（%d 帧）────────"
+             % (float(prep.get("elapsed") or 0.0), len(files)))
     try:
         # ---------------- ①b 目标段选择（段划分已在 _prepare 中完成） ---------------- #
         n_seg_auto = max(1, len(segs))          # 自动切段结果（不分段时仅作参考）
@@ -3110,6 +3175,10 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
             res["error"] = "本次参与堆栈的帧全部读取失败，无法对齐"
             _log(res["error"])
             return res
+
+        # v1.25.0：运行日志分节 —— ② 对齐（参考帧选择 + 逐帧变换），节末报耗时
+        _t_align = time.time()
+        _log("──────── 第二步：对齐（参考帧选择 + 逐帧变换）────────")
 
         # 参考帧选择（在当前批次内；cover=覆盖优先、manual=手动指定见 pick_ref_frame）
         counts = np.array([len(star_pts[i]) for i in sel], np.int32)
@@ -3207,6 +3276,8 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                     "note": (r["note"] if r else "对齐数据中无该帧（未参与堆栈）"),
                     "M": M,
                 })
+                _log(_align_detail_line(rows[-1], _k + 1, len(sel),
+                                        bool(p["drop_failed"])))
                 if ok:
                     aligns.append((i, M))
                     usable.append(i)
@@ -3282,6 +3353,8 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                 "method": info["method"], "note": info["note"],
                 "M": M,           # 对齐失败时为 None，CSV 中矩阵列留空（不伪装成单位阵）
             })
+            _log(_align_detail_line(rows[-1], _k + 1, len(sel),
+                                    bool(p["drop_failed"])))
         del ref_small
 
         if not usable:
@@ -3339,6 +3412,8 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                               "read_fail": _n_drop_read,
                               "align_fail_kept": _n_drop_kept,
                               "read_fail_total": len(load_fail or [])})
+        _log("──────── 第二步完成，耗时 %.1f s（参与 %d 帧，剔除 %d 帧）────────"
+             % (time.time() - _t_align, _n_used, _n_dropped))
 
         # ---------------- ②b 对齐数据落盘 / 只算对齐 ---------------- #
         if p["reg_out"]:
@@ -3361,6 +3436,10 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                 _log("只算对齐但未指定输出 CSV，结果仅返回内存（本次不写任何文件）")
             _log("只算对齐：已跳过 warp 与堆栈，对齐数据共 %d 帧" % len(rows))
             return res
+
+        # v1.25.0：运行日志分节 —— ③ 画幅 · 分带堆栈
+        _t_canvas = time.time()
+        _log("──────── 第三步：画幅 · 分带堆栈 ────────")
 
         # ---------------- ③ 有效区域（画幅策略） ---------------- #
         # cover[y, x] = 该像素被多少帧覆盖（对齐后落在画幅内的帧数）
@@ -3610,8 +3689,12 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                 pool.shutdown(wait=not bool(res.get("stopped")),
                               cancel_futures=bool(res.get("stopped")))
         del band_buf
+        _log("──────── 第三步完成，耗时 %.1f s（输出画幅 %dx%d，%d 带）────────"
+             % (time.time() - _t_canvas, cw, ch, total_bands))
 
         # ---------------- ⑤ 输出 ---------------- #
+        # v1.25.0：运行日志分节 —— ④ 写出成品 / 对齐报告（节末另有总耗时行）
+        _log("──────── 第四步：写出成品与对齐报告 ────────")
         _step("out", 1, 1, "写出结果")
         # FITS 轴序统一为标准 RGB 立方体（NAXIS1=W、NAXIS2=H、NAXIS3=3）：
         # 通用 FITS 查看器按「NAXIS1=宽 / NAXIS2=高」解析，若通道落在最内轴
@@ -3745,6 +3828,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                 res["out_report"] = path
                 _log("已写出对齐报告（目标帧文件夹）：%s" % path)
 
+        _log("──────── 全部完成，总耗时 %.1f s ────────" % (time.time() - t0))
         res.update(ok=True, rows=rows, ref=os.path.basename(files[ref_i]),
                    ref_index=ref_i, used=len(aligns), n_used=len(aligns),
                    bands=total_bands, band_h=bh, src_shape=(H, W),
