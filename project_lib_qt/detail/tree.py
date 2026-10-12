@@ -22,12 +22,17 @@ class _TreeMixin:
     """帧组树：填充 / 高度 / 目录显示 / 右键菜单 / 移除与过滤。"""
 
     def _fill_sessions(self, sessions=None):
-        """帧组树 = 分组行 + 文件夹子行（v3.1.9）。
+        """帧组树 = 分组行 + 「拍摄日期 × 文件夹」子行（v3.1.17）。
 
         v3.0.58 去掉的是**逐帧明细**（文件名 / 单帧曝光等，信息量低还撑树）；
-        v3.1.9 挂回来的子层不是逐帧，而是**文件夹**：一个子行 = 该片用到的
-        一个文件夹 + 它贡献的帧数。跨文件夹的组此前只显示「xx 等 N 个文件夹」
-        的概览串，看不到具体是哪几个、各多少帧，这一层就是补这个。
+        v3.1.9 挂回来的是**文件夹**子行；v3.1.14 单天区按天区归并之后，同一片天区
+        的多个拍摄批次并成了一片 —— 117 帧横跨三天却只在一行里显示日期区间
+        （`2026-10-05~2026-10-07`），看不出每天各多少帧。用户 2026-10-12 要求
+        「表格树展开能显示日期分组」，故子行改为「某天 + 某文件夹」一行：
+
+            · 同一天只用了一个文件夹 → 一天一行（最常见的形态）；
+            · 同一天跨了多个文件夹 → 自动按文件夹细分，日期与文件夹都不丢。
+
         `_collect_sessions()` 仍从**数据源**取 frames、**只读顶层行**，
         所以子行纯显示，不影响保存到项目的帧数据。
         """
@@ -37,60 +42,73 @@ class _TreeMixin:
         for s in sessions:
             top = QTreeWidgetItem(self.tree)
             self._set_group_item(top, s)
-            for folder, n in self._group_dirs(s):
+            for day, folder, n in self._group_days(s):
                 kid = QTreeWidgetItem(top)
-                self._set_dir_item(kid, folder, n)
-            top.setExpanded(True)      # v3.1.9：默认展开，直接看到文件夹层
+                self._set_day_item(kid, day, folder, n)
+            top.setExpanded(True)      # 默认展开，直接看到日期层
         self._sync_tree_height()
 
-    def _group_dirs(self, s):
-        """分组 → 它用到的文件夹清单 `[(文件夹, 帧数), ...]`（v3.1.9）。
+    def _group_days(self, s):
+        """分组 → 按「拍摄日期 × 文件夹」拆分 `[(日期, 文件夹, 帧数), ...]`（v3.1.17）。
 
-        从分组自带的帧清单现算（每帧都带完整路径），**不改数据、不改存档格式**，
-        所以老项目（没有文件夹字段的存档）照样能显示。排序按帧数降序、同数按
-        路径，保证同一份素材每次显示一致。
+        从分组自带的帧清单现算（每帧都带 `path` 与 `date`），**不改数据、不改存档
+        格式**，所以老项目（存档里没有日期字段的）照样能显示 —— 那种帧会归到
+        「日期为空」的那一行。排序：日期升序（无日期的排最后）→ 帧数降序 → 路径，
+        保证同一份素材每次显示的顺序一致。
         """
         counts = {}
-        order = []
         for f in (s or {}).get("frames") or []:
-            p = f.get("path") if isinstance(f, dict) else f
-            d = os.path.dirname(str(p or ""))
-            if not d:
+            fr = f if isinstance(f, dict) else {"path": f}
+            d = os.path.dirname(str(fr.get("path") or ""))
+            day = str(fr.get("date") or "").strip()
+            if not d and not day:
                 continue
-            if d not in counts:
-                counts[d] = 0
-                order.append(d)
-            counts[d] += 1
-        if not counts:
-            # 极老的存档可能没有逐帧清单 → 退回分组自己的目录字段
-            d = str((s or {}).get("open_dir")
-                    or (s or {}).get("dir") or "").strip()
-            if d and " 等 " not in d:
-                return [(d, int((s or {}).get("count") or 0))]
-            return []
-        return sorted(((d, counts[d]) for d in order),
-                      key=lambda x: (-x[1], x[0].lower()))
+            key = (day, d)
+            counts[key] = counts.get(key, 0) + 1
+        if counts:
+            return sorted(((day, d, n) for (day, d), n in counts.items()),
+                          key=lambda x: (x[0] == "", x[0], -x[2], x[1].lower()))
+        # 极老的存档可能没有逐帧清单 → 退回分组自己的目录 / 日期字段
+        d = str((s or {}).get("open_dir") or (s or {}).get("dir") or "").strip()
+        if d and " 等 " not in d:
+            day = str((s or {}).get("date") or "").split("~")[0].strip()
+            return [(day, d, int((s or {}).get("count") or 0))]
+        return []
 
-    def _set_dir_item(self, item, folder, n):
-        """填一个「文件夹」子行（v3.1.9）：只填「帧数」+「目录」两列。"""
+    def _set_day_item(self, item, day, folder, n):
+        """填一个「日期 × 文件夹」子行（v3.1.17）：帧数 + 拍摄日期 + 目录。
+
+        只填这三列 —— 画幅 / 滤镜 / 曝光 / 增益 / 温度是整组共有的属性，逐天重复
+        只会把这几列挤满（与 v3.1.9 文件夹子行同一口径）。`_child_dir` 这个键沿用：
+        右键菜单与「删除选取」都靠它认「这是子行、不能单独删」。
+        """
         for c in range(self.tree.columnCount()):
             item.setText(c, "")
         item.setText(4, str(int(n or 0)))
-        item.setText(8, self._dir_display(folder))
+        item.setText(7, str(day or ""))
+        shown = folder if " 等 " in str(folder) else self._dir_display(folder)
+        item.setText(8, shown)
+        item.setToolTip(7, str(day or ""))
         item.setToolTip(8, folder)     # 列里是短写法，完整路径进悬停提示
         item.setData(0, Qt.UserRole, {"_child_dir": folder,
+                                      "date": str(day or ""),
                                       "count": int(n or 0)})
 
     def _sync_tree_height(self):
-        """按当前**可见行数**调整帧组树高度（v3.0.58；v3.1.9 计入文件夹子行）。
+        """按当前**可见行数**调整帧组树高度（v3.0.58；v3.1.17 递归计数）。
 
         分组 + 子行（默认全展开）<=3 → 3 行；再多逐行长高，**封顶 12 行**，
-        超出由树内滚动，整页不被撑高。
+        超出由树内滚动，整页不被撑高。子行层级以后若再加一层，这里不用改
+        （写成递归而不是「顶层 + 一层」）。
         """
         try:
-            n = self.tree.topLevelItemCount()
-            for i in range(n):
-                n += self.tree.topLevelItem(i).childCount()
+            stack = [self.tree.topLevelItem(i)
+                     for i in range(self.tree.topLevelItemCount())]
+            n = 0
+            while stack:
+                it = stack.pop()
+                n += 1
+                stack.extend(it.child(j) for j in range(it.childCount()))
             self.tree.setFixedHeight(self._tree_height_for(n))
         except Exception:
             traceback.print_exc()
@@ -220,12 +238,15 @@ class _TreeMixin:
         if not items:
             return
         removed = 0
-        # v3.1.9：树多了「文件夹」子行，选中子行时按它所属的分组处理
-        #（子行本身不可单独移除——一个文件夹不是一片天区）。
+        # v3.1.9：树多了子行，选中子行时按它所属的分组处理
+        #（子行本身不可单独移除——一天 / 一个文件夹不是一片天区）。
+        # v3.1.17：子行层级不再固定，逐级上溯到顶层行，别只取一层父。
         seen = set()
         tops = []
         for it in items:
-            top = it.parent() or it
+            top = it
+            while top.parent() is not None:
+                top = top.parent()
             if id(top) in seen:
                 continue
             seen.add(id(top))
