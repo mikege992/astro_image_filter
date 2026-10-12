@@ -178,13 +178,18 @@ StackPageQt 上点击「开始对齐堆栈」
 
 ### 5.2 GPU 旁路
 
-`probe_gpu()` 探测设备 → `resolve_gpu_backend(p, log)` 给出 `cpu` / `cuda` / `opencl`；界面档位 `gpu_accel`：
+`probe_gpu()` 探测设备 → `resolve_gpu_backend(p, log)` 给出 `cpu` / `cuda` / `opencl`。
+
+⚠️ **v3.1.20 起界面不再提供 `force` 档**（用户拍板下线）：实测该档对速度零影响 —— 它只把
+`setUseOpenCL(True)` 打开，而本程序像素运算传的都是普通 numpy 数组，OpenCV 仅在显式使用
+`cv2.UMat` 时才走 OpenCL（换 UMat 实测反而慢约 50 倍）。CUDA 加速因此标记为**待开发**，
+两个引擎当前都只用 CPU。引擎侧 `force` 代码保留（冻结文件），但已无界面入口。
 
 | `gpu_accel` | 行为 |
 |---|---|
-| `auto`（默认） | 有 CUDA 设备才用，否则回退 CPU |
-| `force` | 允许 OpenCL 旁路 |
-| `off` | 只用 CPU |
+| `auto`（默认） | 有 CUDA 设备才用，否则回退 CPU。界面文案：「自动：CUDA 加速（待开发）」 |
+| ~~`force`~~ | **v3.1.20 界面下线**（引擎仍认，无入口） |
+| `off` | 只用 CPU。界面文案：「关闭：只用 CPU」 |
 
 ### 5.3 过程文件与缓存（`astro_stack` v1.10+ / v1.13）
 

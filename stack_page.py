@@ -109,8 +109,9 @@ PAR_ITEM = {"省电：单进程（占用最低）": "eco",
             "均衡：物理核-1（推荐）": "balanced",
             "激进：逻辑核-1（最快，占用最高）": "aggressive"}
 PAR_ITEM_R = {v: k for k, v in PAR_ITEM.items()}
-GPU_ITEM = {"自动：有 CUDA 设备才用，否则回退 CPU（推荐）": "auto",
-            "强制：允许 OpenCL 旁路": "force",
+# v3.1.20：GPU「强制」档下线（实测零收益、只改日志），CUDA 标记待开发；旧配置里的
+# "force" 不在表中 → apply_config() 忽略、回落默认 auto。
+GPU_ITEM = {"自动：CUDA 加速（待开发），未支持时用 CPU": "auto",
             "关闭：只用 CPU": "off"}
 GPU_ITEM_R = {v: k for k, v in GPU_ITEM.items()}
 # 对齐档位（v2.12.0）：引擎对应 align_strategy —— 链式（默认，逐帧依赖上一成功帧，
@@ -466,8 +467,7 @@ class StackPage(object):
         ttk.Label(row3d, text="GPU", style="Grp.TLabel").pack(side="left")
         self.gpu_var = tk.StringVar(value=GPU_ITEM_R["auto"])
         self.gpu_box = ttk.Combobox(row3d, textvariable=self.gpu_var, state="readonly",
-                                    values=[GPU_ITEM_R["auto"], GPU_ITEM_R["force"],
-                                            GPU_ITEM_R["off"]],
+                                    values=[GPU_ITEM_R["auto"], GPU_ITEM_R["off"]],
                                     width=13)
         self.gpu_box.pack(side="left", padx=(4, 0))
         # 自动推荐值：直接读引擎的只读探测结果（探测失败则留一行说明）

@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.19**（堆栈引擎 `astro_stack.py` 至 v1.25.0；无限画布模块 `canvas_module/` 至 v0.9.25） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.20**（堆栈引擎 `astro_stack.py` 至 v1.25.0；无限画布模块 `canvas_module/` 至 v0.9.25） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -37,6 +37,33 @@ AIGC:
 ## 1. v3.x —— Qt（WinUI-Fluent）界面期
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
+
+### GUI v3.1.20 — 2026-10-12 「GPU『强制』档下线 · CUDA 标记为待开发」
+
+**动机**（用户拍板）：「下线，并且把 CUDA 标记成待开发」。承接同日实测结论 —— GPU「强制」档
+唯一多做的事是把 OpenCV 的 `setUseOpenCL(True)` 打开，但本程序所有像素运算传的都是普通
+numpy 数组，OpenCV 只在你显式用 `cv2.UMat` 时才走 OpenCL，所以那个开关**开了等于没开**：
+同一行 `warpAffine` 开关前后 9.8 ms → 10.1 ms（噪声内、且结果逐位一致），换成 `UMat` 反而
+慢约 50 倍。留着这一档，只会把日志写成「计算后端 OpenCL」，看着像用上显卡了。
+
+**改法**（只动界面选择项与文案，**引擎一行未改**）：
+
+| 位置 | 改动 |
+|---|---|
+| `project_model/screen.py` | `GPU_VALUES`：删 `force`，改 `{"auto": "自动：CUDA 加速（待开发）", "off": "关闭：只用 CPU"}` |
+| `settings_page_qt.py` | `PerfCard` 的 `gpu_box` 选项随表变（自动两项）；工具提示改写为「CUDA 加速尚未开发…」；分类说明改「并行进程数；GPU 加速待开发」 |
+| `stack_page_qt/const.py` | `GPU_ITEM` 同理删 `force`；`stack_page_qt/build.py` 下拉只加 auto / off |
+| `project_lib_qt/library.py` | 首页检测卡文案：CUDA 不再写成「将回退 CPU」，改为「CUDA 加速：待开发 —— 两个引擎当前均用 CPU」（该卡自 v3.0.50 起为隐藏状态） |
+| `stack_page.py` | 旧 Tk 版（macOS 启动脚本 `启动_GUI.command` 的唯一落点）同步删 `force`，保持一致 |
+
+**兼容性**：引擎仍认 `auto` / `off`，也仍留着 `force` 的代码（冻结文件，无界面入口）。
+旧 `settings.json` 或项目 `process` 段里存的 `"force"` 不在合法表内 → `_norm_perf_choice`
+与 `project_model.model.normalize` 判为非法并回默认 `auto`，**不报错、不丢其它设置**；
+旧 `config.json` 里的顶 `gpu: "force"` 在 `stack_page_qt.cfg.apply_config()` 里被直接忽略。
+
+**实测**：设置页「性能」与堆栈页「GPU 旁路」下拉均只剩两项（`自动：CUDA 加速（待开发）`
+与 `关闭：只用 CPU`），默认仍为 auto；`force` 已不在取值表内；`perf_settings()` 读到旧
+`force` 时回 `auto`。全量语法 112 文件通过，版本护栏 PASS。
 
 ### GUI v3.1.19 + 引擎 v1.25.0 — 2026-10-12 「对齐堆栈运行日志：分节 + 耗时 + 逐帧明细」
 

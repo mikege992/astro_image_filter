@@ -44,8 +44,9 @@ PAR_ITEM = {"省电：单进程（占用最低）": "eco",
             "均衡：物理核-1（推荐）": "balanced",
             "激进：逻辑核-1（最快，占用最高）": "aggressive"}
 PAR_ITEM_R = {v: k for k, v in PAR_ITEM.items()}
-GPU_ITEM = {"自动：有 CUDA 设备才用，否则回退 CPU（推荐）": "auto",
-            "强制：允许 OpenCL 旁路": "force",
+# v3.1.20：GPU「强制」档下线（实测零收益、只改日志文字，见 CHANGELOG）；CUDA 标记待开发。
+# 旧 config.json 里的 "force" 不在表中 → cfg.apply_config() 直接忽略、回落默认 auto。
+GPU_ITEM = {"自动：CUDA 加速（待开发），未支持时用 CPU": "auto",
             "关闭：只用 CPU": "off"}
 GPU_ITEM_R = {v: k for k, v in GPU_ITEM.items()}
 ALIGN_STRGY_ITEM = {"链式（默认）：逐帧依赖上一帧，结果与历史逐位一致": "chain",

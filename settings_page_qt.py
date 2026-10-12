@@ -836,8 +836,9 @@ class PerfCard(CardWidget):
                                  "省电＝单进程；均衡＝物理核-1（推荐）；"
                                  "激进＝逻辑核-1（最快，占满 CPU）")
         self.gpu_box = self._row(v, "GPU 加速", list(pm.GPU_VALUES.values()),
-                                 "自动＝按环境判断（推荐）；强制＝优先走 GPU；"
-                                 "关闭＝只用 CPU")
+                                 "CUDA 加速尚未开发：本程序当前没有一处计算跑在 GPU 上"
+                                 "（与显卡型号无关），「自动」与「关闭」眼下效果相同；"
+                                 "待到 CUDA 支持落地，选「自动」即会启用。")
 
         bar = QHBoxLayout()
         bar.setContentsMargins(0, 0, 0, 0)
@@ -960,7 +961,7 @@ SETTINGS_SECTIONS = (
                   ("默认筛选档位（严格 / 适中 / 粗略）",
                    "默认画幅策略、默认分段策略",
                    "默认堆栈参数（对齐方式、叠加算法等）"))),
-    ("perf", "性能", "并行进程数与 GPU 加速（所有项目共用）",
+    ("perf", "性能", "并行进程数；GPU 加速待开发（所有项目共用）",
      lambda parent: PerfCard(parent)),
     ("canvas", "无限画布", "画布用到的外部程序与资源路径",
      _placeholder("无限画布", "无限画布调用到的外部程序与资源位置都记在这里。",

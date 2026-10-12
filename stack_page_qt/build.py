@@ -445,13 +445,13 @@ class _BuildMixin:
         _row("并行档位", self.par_box, chars=14, ratio=0.85)
 
         # v3.0.5：原「并行档位 + GPU + 下拉」同行总宽超出左栏，拆为两行
+        # v3.1.20：「强制」档下线（实测零收益），下拉只剩 自动 / 关闭
         self.gpu_box = ComboBox()
-        self.gpu_box.addItems([GPU_ITEM_R["auto"], GPU_ITEM_R["force"], GPU_ITEM_R["off"]])
+        self.gpu_box.addItems([GPU_ITEM_R["auto"], GPU_ITEM_R["off"]])
         self.gpu_box.setCurrentText(GPU_ITEM_R["auto"])
-        self._bind_tip(self.gpu_box, [GPU_ITEM_R["auto"], GPU_ITEM_R["force"],
-                                      GPU_ITEM_R["off"]])
+        self._bind_tip(self.gpu_box, [GPU_ITEM_R["auto"], GPU_ITEM_R["off"]])
         _row("GPU 旁路", self.gpu_box,
-             texts=[GPU_ITEM_R["auto"], GPU_ITEM_R["force"], GPU_ITEM_R["off"]],
+             texts=[GPU_ITEM_R["auto"], GPU_ITEM_R["off"]],
              ratio=0.85)
 
         # v3.0.6：天光背景归一化（引擎 v1.19.0，默认关闭）——消除大位移 / 多夜次 /

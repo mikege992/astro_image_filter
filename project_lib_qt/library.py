@@ -441,11 +441,11 @@ class ProjectLibraryPage(QWidget):
 
     # ---------------- 系统 GPU 检测（v3.0.15） ---------------- #
     def _detect_gpu(self, silent=False):
-        """探测本机 GPU 加速能力（CUDA / OpenCL），说明两引擎的 GPU 使用范围。
+        """探测本机 GPU 加速能力（CUDA / OpenCL），并说明 CUDA 支持的现状。
 
-        识别引擎（astro_image_filter）全程 CPU、无 GPU 路径；堆栈引擎（astro_stack）
-        有 GPU 旁路，但走 cv2.cuda，需要「带 CUDA 的 OpenCV」——pip 装的 opencv-python
-        是 CPU 版，即使有 N 卡也会报 0 个设备。
+        v3.1.20 起文案如实写明：**CUDA 加速待开发** —— 两个引擎当前都只用 CPU
+        （堆栈引擎里的 GPU 旁路只探测、不计算，见 CHANGELOG v3.1.20）。所以
+        「CUDA 设备 0 个」不再被写成"回退 CPU"，免得让人以为换张卡就能用。
         """
         try:
             import astro_stack as astack
@@ -454,13 +454,12 @@ class ProjectLibraryPage(QWidget):
             cuda_name = info.get("cuda_name") or ""
             ocl = "支持" if info.get("opencl") else "不支持"
             if cuda_n > 0:
-                msg = ("CUDA 设备 %d 个（%s）→ 堆栈引擎可走 GPU 旁路；OpenCL %s。"
-                       % (cuda_n, cuda_name, ocl))
+                msg = "CUDA 设备 %d 个（%s）；OpenCL %s。" % (cuda_n, cuda_name, ocl)
             else:
-                msg = ("CUDA 设备 0 个 → 堆栈引擎将回退 CPU（多半是 pip 的 opencv-python "
-                       "为 CPU 版，非显卡驱动问题）。OpenCL %s。" % ocl)
-            self.gpu_lb.setText("系统 GPU 状态：%s ｜ 识别引擎 CPU-only；堆栈引擎有 GPU 旁路"
-                                % msg)
+                msg = ("CUDA 设备 0 个（pip 的 opencv-python 为 CPU 版，与显卡型号无关）；"
+                       "OpenCL %s。" % ocl)
+            self.gpu_lb.setText("系统 GPU 状态：%s ｜ CUDA 加速：待开发 —— 两个引擎当前"
+                                "均用 CPU" % msg)
         except Exception as exc:
             if not silent:
                 try:
@@ -468,8 +467,8 @@ class ProjectLibraryPage(QWidget):
                                     position=InfoBarPosition.TOP, parent=self)
                 except Exception:
                     pass
-            self.gpu_lb.setText("系统 GPU 状态：探测失败（%s）。识别引擎 CPU-only；"
-                                "堆栈引擎有 GPU 旁路（需 CUDA 版 OpenCV）" % type(exc).__name__)
+            self.gpu_lb.setText("系统 GPU 状态：探测失败（%s）。CUDA 加速：待开发 —— "
+                                "两个引擎当前均用 CPU" % type(exc).__name__)
 
     # ---------------- 动作 ---------------- #
     def _on_search(self, _t=None):

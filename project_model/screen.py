@@ -172,7 +172,12 @@ REF_VALUES = {"best": "星点最多", "cover": "覆盖优先", "first": "首帧"
               "middle": "中间帧", "manual": "手动指定"}
 PAR_VALUES = {"eco": "省电（单进程）", "balanced": "均衡（推荐）",
               "aggressive": "激进（最快）"}
-GPU_VALUES = {"auto": "自动", "force": "强制", "off": "关闭"}
+# v3.1.20：GPU「强制」档**下线** —— 实测它对速度零影响（开关只改日志文字，像素路径
+# 仍是 CPU 的 warpAffine，见 CHANGELOG v3.1.20），留着一个"看着像用了显卡"的档只会
+# 误导。CUDA 加速本身标记为**待开发**：本程序当前没有一处计算跑在 GPU 上。
+# 取值仍只用引擎认识的 auto / off；旧的 "force"（settings.json 或项目 process 段里）
+# 会被 _norm_perf_choice / model.normalize 判为非法 → 回默认 auto，不报错。
+GPU_VALUES = {"auto": "自动：CUDA 加速（待开发）", "off": "关闭：只用 CPU"}
 ALIGN_STRGY_VALUES = {"chain": "链式（默认）", "parallel": "并行"}
 ALIGN_VALUES = {"similarity": "相似变换", "translation": "纯平移"}
 # 以下三项在堆栈页里以「下拉框当前文本」形式存取（见 stack_page_qt.SEG_VALUES /
