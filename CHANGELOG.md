@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.14**（堆栈引擎 `astro_stack.py` 至 v1.23.0；无限画布模块 `canvas_module/` 至 v0.9.25） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.15**（堆栈引擎 `astro_stack.py` 至 v1.23.0；无限画布模块 `canvas_module/` 至 v0.9.25） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -37,6 +37,37 @@ AIGC:
 ## 1. v3.x —— Qt（WinUI-Fluent）界面期
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
+
+### GUI v3.1.15 — 2026-10-12 「设置卡片 × 按钮点不到：z 序被设置页压住」
+
+**动机**（用户反馈）：「全局设置页面的关闭按钮点不到」——鼠标移到卡片右上角那个 × 上，
+点下去一点反应都没有。
+
+**根因**：× （`self.b_close`）是 `_SettingsOverlay.__init__` 里**先**建的、父控件是卡片；
+设置页本体 `GlobalSettingsPage` 是后来在 `MainWindow._build_settings_overlay` 里
+`ov.card_layout.addWidget(...)` 加进去的兄弟控件。Qt 里同一父控件的兄弟，**后创建的在
+上层**，而设置页布局外边距为 0、铺满整张卡片 `(0,0,960,612)` —— 于是 × 所在的那 28×28
+像素被设置页顶部的说明文字（`CaptionLabel`）盖住并收走鼠标事件。
+
+实机命中测试（卡片的 `childAt()`）：
+
+| 状态 | × 位置 | 该点命中的控件 | 结果 |
+|---|---|---|---|
+| 修复前 | (920,10,28,28) | `CaptionLabel`（设置页说明文字） | 点击被吞，卡片不关 |
+| 修复后 | 同上 | `TransparentToolButton` / `btnCloseSettings` | 点击即关，可反复开合 |
+
+**改法**（一处）：
+
+| 位置 | 改动 |
+|---|---|
+| `astro_gui/mainwindow.py` | `_SettingsOverlay.sync_size()` 末尾 `self.b_close.raise_()` —— 让 × 回到卡片子控件最上层 |
+
+放在 `sync_size()` 而不是构造函数里，是因为开卡（`_open_settings_card`）和窗口尺寸变化
+都会走它（`_sync_settings_overlay` → `sync_size`），任何一次开合都会把 × 重新提到顶层。
+窗口/卡片尺寸、按钮位置、遮罩逻辑一律没动。
+
+**实测**：修复后 `childAt(× 中心)` = `btnCloseSettings`；`QTest.mouseClick(×)` 后浮层
+可见性 True → False，再开一次仍正常显示。`py_compile` 与 `dev.py compile`（112 文件）通过。
 
 ### GUI v3.1.14 — 2026-10-12 「单天区不再假装是多片：按天区归并拍摄批次」
 

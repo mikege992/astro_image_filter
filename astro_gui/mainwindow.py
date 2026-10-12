@@ -102,6 +102,13 @@ class _SettingsOverlay(QWidget):
         self.card.setFixedSize(max(240, w), max(180, h))
         self._apply_mask()
         self.b_close.move(self.card.width() - self.b_close.width() - 12, 10)
+        # ★ v3.1.15：× 必须提到卡片子控件的最上层。
+        # 设置页（GlobalSettingsPage）是在 `addWidget` 之后才成为卡片兄弟控件的，
+        # z 序天然高于此处先建好的 ×；而设置页铺满整张卡片 (0,0,W,H)，所以 × 那个
+        # 位置实际被设置页顶部的说明文字（CaptionLabel）收走鼠标事件 —— 用户
+        # 2026-10-12 报「关闭按钮点不到」，点下去一点反应没有就是这个原因。
+        # raise_ 让 × 回到最上层；放在 sync_size 里是因为开卡、改窗口尺寸都会走它。
+        self.b_close.raise_()
 
     def _apply_mask(self):
         """把卡片裁成圆角——mask 只作用于卡片本身，遮罩不受影响。"""
