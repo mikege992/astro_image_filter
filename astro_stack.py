@@ -317,7 +317,21 @@
        ② 为什么单独开一个 kind（而不是塞进 load）：`load` 一帧一次、`seg` 一对一次，
           两者计数单位不同，混用会让界面的进度与预计剩余一起算错。
        ③ 红线：段划分结果、`solve_pair` 调用顺序与参数、日志行全部不变 —— 只是多了
-          一次进度回调；调用方不传 `on_step` 时与 v1.25.0 完全一致（CLI 等零影响）。"""
+          一次进度回调；调用方不传 `on_step` 时与 v1.25.0 完全一致（CLI 等零影响）。
+      v1.27.0 内存预算比例可调 + 上限放开（用户 2026-10-12 要求「在全局设置里的性能
+      里面增加一个入口，让用户决定内存用多少百分比」；选项默认值不变）：
+       ① `auto_mem_budget_mb()` 新增可选参数 `frac`（None=沿用 MEM_AUTO_FRAC 0.60），
+          夹到 MEM_AUTO_FRAC_MIN..MAX（0.10~0.95）；参数 `mem_auto_frac` 走
+          `_prepare` / `run_stack` 两处自动推算点。**不传新参数时结果与 v1.26.0
+          逐位一致**（默认仍是 60%）。
+       ② 硬上限 8192MB → `MEM_MAX_MB` 32768MB（两处夹幅：normalize_params 的正数路径
+          与 auto_mem_budget_mb 的自动路径）。原因：上限是「比例写死 60%」年代定的，
+          比例可调后它成了天花板 —— 16GB 可用内存取 60% 本应 8.4GB 却被削到 8192，
+          再往上调百分比毫无变化。日志在撞上限时补写「（已到上限 NMB）」。
+       ③ 并行档位新增合法值 `custom`（自定义进程数，配 `parallel_workers` 使用）+
+          PARALLEL_LEVEL_TEXT 对应文案；未给显式进程数时退化为物理核-1（原行为）。
+       ④ 红线：分带高度、像素数值、返回字段、默认内存预算（60% / 8192MB 场景）全部
+          不变；新增参数都可选，旧调用方（CLI 不带新参数）行为逐位一致。"""
 
 from __future__ import annotations
 
@@ -343,7 +357,7 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.26.0"
+__version__ = "1.27.0"
 
 
 # --------------------------------------------------------------------------- #
@@ -394,11 +408,16 @@ DEFAULTS = {
     # mul=乘性缩放（连混滤镜透过率差一起拉平，代价是改变目标绝对亮度、放大低信号噪声）
     "sky_norm_mode": "add",
     # v1.16：内存预算自助 —— 0 表示「启动时按本机可用物理内存自动推算」（预留 2GB、
-    # 取可用量的 60%）；显式给正数则沿用原值（旧配置 / 手动压测兼容），范围 64..8192MB
+    # 取可用量的 60%）；显式给正数则沿用原值（旧配置 / 手动压测兼容），
+    # 范围 64..MEM_MAX_MB（v1.27.0 起上限 32768，原 8192）
     "mem_budget_mb": 0,           # 单带处理的内存预算（MB）；0=自动（探测可用物理内存）
+    # v1.27.0：自动档的比例（None=用 MEM_AUTO_FRAC 0.60）。界面「全局设置 → 性能 →
+    # 内存预算」传 0.40~0.90；只在 mem_budget_mb<=0 时起作用。
+    "mem_auto_frac": None,        # 自动预算取「可用 − 预留」的比例；None=默认 0.60
     # v1.16 性能自适应：并行档位 / 进程数 / GPU 旁路（详见文件头 v1.16.0 修订记录）
     "parallel_level": "balanced",  # eco=省电（单进程）/ balanced=均衡（物理核-1，默认）/
-                                   # aggressive=激进（逻辑核-1）
+                                   # aggressive=激进（逻辑核-1）/ custom=自定义（配合
+                                   # parallel_workers，v1.27.0 起界面可选）
     "parallel_workers": 0,        # 手动指定进程数（>0 时优先于 parallel_level；0=按档位自动）
     "parallel_enable": True,      # 并行总开关（False=强制串行：对照实测 / 排障用）
     "gpu_accel": "auto",          # auto=有 CUDA 设备才走 GPU，否则静默回退 CPU；
@@ -456,7 +475,7 @@ _INT_KEYS = ("max_stars", "star_min_area", "star_max_area", "neighbor_stars",
              "seg_index", "min_cover", "parallel_workers")
 _FLOAT_KEYS = ("star_sigma", "match_tol", "ransac_px", "kappa", "scale_min", "scale_max",
                "max_rot_deg", "min_ncc", "png_asinh", "png_lo_pct", "png_hi_pct",
-               "png_lo_sigma", "kappa_low", "kappa_high",
+               "png_lo_sigma", "kappa_low", "kappa_high", "mem_auto_frac",
                "seg_min_frac", "fits16_scale", "png_gain")
 
 
@@ -521,9 +540,19 @@ def normalize_params(params):
     # v1.16 性能自适应：内存预算（0=自动推算，正数=沿用原值并夹幅）、并行档位 / 进程数
     # 与 GPU 旁路。自动推算在 _prepare 启动时执行（那时才探测本机可用物理内存）。
     p["mem_budget_mb"] = 0 if p["mem_budget_mb"] <= 0 else max(
-        64, min(8192, p["mem_budget_mb"]))
+        64, min(MEM_MAX_MB, p["mem_budget_mb"]))
+    # v1.27.0：自动档比例（None=默认 60%），夹到 MEM_AUTO_FRAC_MIN..MAX
+    _mfrac = p.get("mem_auto_frac", None)
+    if _mfrac is None:
+        p["mem_auto_frac"] = None
+    else:
+        try:
+            p["mem_auto_frac"] = max(MEM_AUTO_FRAC_MIN,
+                                     min(MEM_AUTO_FRAC_MAX, float(_mfrac)))
+        except (TypeError, ValueError):
+            p["mem_auto_frac"] = None
     p["parallel_level"] = str(p["parallel_level"] or "balanced").strip().lower()
-    if p["parallel_level"] not in ("eco", "balanced", "aggressive"):
+    if p["parallel_level"] not in ("eco", "balanced", "aggressive", "custom"):
         p["parallel_level"] = "balanced"
     p["parallel_workers"] = max(0, min(64, int(p["parallel_workers"])))
     p["gpu_accel"] = str(p["gpu_accel"] or "auto").strip().lower()
@@ -545,13 +574,20 @@ def normalize_params(params):
 # --------------------------------------------------------------------------- #
 
 MEM_RESERVE_MB = 2048      # 自动推算内存预算时留给系统 / 桌面 / GUI 的余量
-MEM_AUTO_FRAC = 0.60       # 自动预算取「可用 - 预留」的比例
+MEM_AUTO_FRAC = 0.60       # 自动预算取「可用 - 预留」的**默认**比例（界面可覆盖，见下）
+# v1.27.0：比例可由界面指定（全局设置 → 性能 → 内存预算），并放开硬上限。
+# 原上限 8192MB 是在「比例写死 60%」的年代定的；比例可调之后它成了天花板——
+# 例如 16GB 可用内存取 60% 本应 8.4GB，却全被削到 8192，之上再调也毫无变化。
+MEM_AUTO_FRAC_MIN = 0.10   # 比例夹幅（界面给 40%~90%，这里留更宽的余量给 CLI）
+MEM_AUTO_FRAC_MAX = 0.95
+MEM_MAX_MB = 32768         # 单带内存预算硬上限（原 8192）
 MEM_FALLBACK_MB = 512      # 探测失败时的保守回退值（= v1.15.1 的历史写死值）
 
 PARALLEL_LEVEL_TEXT = {
     "eco": "省电（单进程，占用最低）",
     "balanced": "均衡（物理核-1 进程，默认）",
     "aggressive": "激进（逻辑核-1 进程，吃满 CPU）",
+    "custom": "自定义（用界面指定的进程数）",     # v1.27.0
 }
 GPU_BACKEND_TEXT = {"cpu": "CPU（回退）", "cuda": "CUDA", "opencl": "OpenCL"}
 
@@ -631,12 +667,23 @@ def available_memory_mb():
     return None
 
 
-def auto_mem_budget_mb(log=None, avail_mb=None):
-    """按当前可用物理内存自动推算单带内存预算（v1.16，取代写死的 512MB）。
+def auto_mem_budget_mb(log=None, avail_mb=None, frac=None):
+    """按当前可用物理内存自动推算单带内存预算（v1.16；v1.27.0 起比例可指定）。
 
-    口径：budget =（可用 - 预留 2GB）× 60%，再夹到 64..8192MB；可用内存不足预留量
-    时走 64MB 下限（不会算出 0 / 负数）；探测失败回退 512MB 并如实写日志。
+    口径：budget =（可用 - 预留 2GB）× frac，再夹到 64..MEM_MAX_MB；可用内存不足
+    预留量时走 64MB 下限（不会算出 0 / 负数）；探测失败回退 512MB 并如实写日志。
+
+    frac=None 用默认 MEM_AUTO_FRAC(0.60)；界面「全局设置 → 性能 → 内存预算」会传
+    0.40~0.90（见 MEM_AUTO_FRAC_MIN/MAX 夹幅）。比例只影响**自动档**——
+    mem_budget_mb>0（手动填 MB）时不走本函数。
     """
+    if frac is None:
+        frac = MEM_AUTO_FRAC
+    try:
+        frac = float(frac)
+    except (TypeError, ValueError):
+        frac = MEM_AUTO_FRAC
+    frac = max(MEM_AUTO_FRAC_MIN, min(MEM_AUTO_FRAC_MAX, frac))
     if avail_mb is None:
         avail_mb = available_memory_mb()
     if avail_mb is None or int(avail_mb) <= 0:
@@ -644,10 +691,11 @@ def auto_mem_budget_mb(log=None, avail_mb=None):
             log("内存预算：探测可用物理内存失败，回退保守值 %dMB" % MEM_FALLBACK_MB)
         return MEM_FALLBACK_MB
     usable = max(0, int(avail_mb) - MEM_RESERVE_MB)
-    budget = max(64, min(8192, int(round(usable * MEM_AUTO_FRAC))))
+    budget = max(64, min(MEM_MAX_MB, int(round(usable * frac))))
     if log:
-        log("内存预算：可用物理内存 %dMB，预留 %dMB 后取 %.0f%% → 自动预算 %dMB"
-            % (int(avail_mb), MEM_RESERVE_MB, MEM_AUTO_FRAC * 100.0, budget))
+        _top = "" if budget < MEM_MAX_MB else "（已到上限 %dMB）" % MEM_MAX_MB
+        log("内存预算：可用物理内存 %dMB，预留 %dMB 后取 %.0f%% → 自动预算 %dMB%s"
+            % (int(avail_mb), MEM_RESERVE_MB, frac * 100.0, budget, _top))
     return budget
 
 
@@ -655,7 +703,8 @@ def resolve_parallel_workers(p, n_tasks=None, log=None):
     """按并行档位算进程数（v1.16）；返回 1 表示串行（不启进程池）。
 
     eco=1（单进程，占用最低）｜balanced=物理核-1（默认，留 1 核给系统与 GUI）｜
-    aggressive=逻辑核-1（SMT 线程也吃上）。parallel_workers>0 时以显式值为准
+    aggressive=逻辑核-1（SMT 线程也吃上）｜custom=自定义（v1.27.0，配 parallel_workers
+    使用；没给显式值时退化为物理核-1）。parallel_workers>0 时以显式值为准
     （GUI 滑块 / CLI 覆盖）；结果再按逻辑核上限与任务数收敛，parallel_enable=False
     时强制 1（串行对照实测用）。
     """
@@ -2676,10 +2725,12 @@ def _prepare(files, p, on_step=None, stop_flag=None, log=None):
         return prep
 
     # ---------------- ⓪ 性能自适应（v1.16）：内存预算 / GPU 旁路 ---------------- #
-    # 只读探测本机可用物理内存 → 自动推算单带内存预算（不再写死 512MB）；并行进程数在
-    # 下列逐帧检测开工前按档位确定。结果都写回 params，run_stack 分带阶段复用同一口径。
+    # 只读探测本机可用物理内存 → 自动推算单带内存预算（不再写死 512MB）；比例由
+    # mem_auto_frac 给（None=默认 60%，v1.27.0 起界面可调）。并行进程数在下列逐帧
+    # 检测开工前按档位确定。结果都写回 params，run_stack 分带阶段复用同一口径。
     if int(p.get("mem_budget_mb", 0) or 0) <= 0:
-        p["mem_budget_mb"] = auto_mem_budget_mb(log=_log)
+        p["mem_budget_mb"] = auto_mem_budget_mb(log=_log,
+                                                frac=p.get("mem_auto_frac"))
     avail_mb = available_memory_mb()
     prep["avail_mb"] = int(avail_mb) if avail_mb else 0
     prep["mem_budget_mb"] = int(p["mem_budget_mb"])
@@ -3086,7 +3137,8 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
     if int(prep.get("mem_budget_mb") or 0) > 0:
         p["mem_budget_mb"] = int(prep["mem_budget_mb"])
     elif int(p.get("mem_budget_mb", 0) or 0) <= 0:
-        p["mem_budget_mb"] = auto_mem_budget_mb(log=_log)
+        p["mem_budget_mb"] = auto_mem_budget_mb(log=_log,
+                                                frac=p.get("mem_auto_frac"))
     p["gpu_backend"] = prep.get("gpu_backend") or p.get("gpu_backend", "cpu")
 
     sources = prep["sources"]
@@ -4063,11 +4115,13 @@ def cli_main(argv=None):
                     help="拜耳图案（默认 auto=读 FITS 头 BAYERPAT）")
     ap.add_argument("--mem-mb", type=int, default=DEFAULTS["mem_budget_mb"],
                     help="分带堆栈内存预算 MB（默认 0=自动：探测可用物理内存，"
-                         "预留 2GB 后取 60%%，夹到 64..8192；给正数则沿用原值）")
+                         "预留 2GB 后取 60%%，夹到 64..%d；给正数则沿用原值）"
+                         % MEM_MAX_MB)
     ap.add_argument("--parallel-level", default=DEFAULTS["parallel_level"],
-                    choices=["eco", "balanced", "aggressive"],
+                    choices=["eco", "balanced", "aggressive", "custom"],
                     help="并行档位（默认 balanced）：eco=省电（单进程）/ "
-                         "balanced=均衡（物理核-1）/ aggressive=激进（逻辑核-1）")
+                         "balanced=均衡（物理核-1）/ aggressive=激进（逻辑核-1）/ "
+                         "custom=自定义（配 --parallel-workers）")
     ap.add_argument("--parallel-workers", type=int, default=DEFAULTS["parallel_workers"],
                     help="显式指定并行进程数（默认 0=按档位自动；>0 时优先于档位）")
     ap.add_argument("--no-parallel", action="store_true",

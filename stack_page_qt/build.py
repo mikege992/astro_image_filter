@@ -20,7 +20,7 @@ from qt_ui_kit import (
 
 import ui_metrics as M
 
-from ._optional import ast
+from ._optional import ast, pm
 from .const import (
     ALIGN_ITEM, ALIGN_ITEM_R, ALIGN_STRGY_ITEM_R, CANVAS_ITEM, CANVAS_ITEM_R,
     GPU_ITEM, GPU_ITEM_R, PAR_ITEM, PAR_ITEM_R, REF_ITEM, REF_ITEM_R, SEG_OFF,
@@ -200,6 +200,51 @@ class _BuildMixin:
             widget.setToolTip(widget.text() or "")
             widget.textChanged.connect(lambda *_: widget.setToolTip(widget.text() or ""))
         return widget
+
+    def _logical_cores(self):
+        """逻辑核数（自定义进程数的上限）；引擎不可用时给 1。"""
+        if ast is None:
+            return 1
+        try:
+            return max(1, int(ast.logical_core_count()))
+        except Exception:
+            return 1
+
+    def _default_par_workers(self):
+        """自定义档的默认填值：物理核-1（= 均衡档口径）；取不到退逻辑核-1。"""
+        if ast is not None:
+            try:
+                return max(1, int(ast.physical_core_count()) - 1)
+            except Exception:
+                pass
+        return max(1, self._logical_cores() - 1)
+
+    def _sync_par_workers(self):
+        """并行档位选「自定义」时才允许改进程数，其它档位置灰（填的值保留不丢）。"""
+        custom = PAR_ITEM.get(self.par_box.currentText()) == "custom"
+        self.par_workers_edit.setEnabled(custom)
+
+    def _par_workers_value(self):
+        """自定义档 → 填的进程数（夹到 1..逻辑核）；其它档一律 0（＝按档位自动）。"""
+        if PAR_ITEM.get(self.par_box.currentText()) != "custom":
+            return 0
+        try:
+            n = int(float(self.par_workers_edit.text()))
+        except (TypeError, ValueError):
+            return 0
+        return max(1, min(self._logical_cores(), n)) if n > 0 else 0
+
+    def _global_mem_frac(self):
+        """内存预算档位来自「全局设置 → 性能」（本页没有自己的控件）→ 引擎比例。
+
+        取不到数据层 / 配置坏了都回 None（＝引擎默认 60%），绝不因此拦住开跑。
+        """
+        if pm is None:
+            return None
+        try:
+            return pm.mem_frac_of(pm.perf_settings()[2])
+        except Exception:
+            return None
 
     def _lbl(self, text):
         """参数行标签：统一「左对齐固定宽」（宽度由宽度策略按字体推算）。"""
@@ -436,13 +481,23 @@ class _BuildMixin:
              ratio=0.85)
 
         # 性能自适应（v2.11.0）：并行档位 + GPU 旁路
+        # v3.1.24：并行档位多一档「自定义」—— 下面配一个进程数输入（引擎 parallel_workers，
+        # 一直支持、此前界面把它写死成 0＝按档位自动）。
         self.par_box = ComboBox()
         self.par_box.addItems([PAR_ITEM_R["eco"], PAR_ITEM_R["balanced"],
-                               PAR_ITEM_R["aggressive"]])
+                               PAR_ITEM_R["aggressive"], PAR_ITEM_R["custom"]])
         self.par_box.setCurrentText(PAR_ITEM_R["balanced"])
         self.par_box.setToolTip(TIP_PARALLEL)
         self.par_tip = ToolTipFilter(self.par_box, 350, ToolTipPosition.TOP)
+        self.par_box.currentTextChanged.connect(lambda _t: self._sync_par_workers())
         _row("并行档位", self.par_box, chars=14, ratio=0.85)
+
+        self.par_workers_edit = Edit(str(self._default_par_workers()))
+        self.par_workers_edit.setToolTip(
+            "只在「并行档位 = 自定义」时可改：星点检测 / 对齐 / 分带叠加各起多少个进程。\n"
+            "建议不超过逻辑核数；留一两个核给系统更稳。")
+        _row("进程数", self.par_workers_edit, chars=8, ratio=0.5)
+        self._sync_par_workers()
 
         # v3.0.5：原「并行档位 + GPU + 下拉」同行总宽超出左栏，拆为两行
         # v3.1.20：「强制」档下线（实测零收益），下拉只剩 自动 / 关闭
@@ -747,10 +802,13 @@ class _BuildMixin:
         p["save_png"] = bool(self.save_png_sw.isChecked())
         p["save_report"] = bool(self.save_rep_sw.isChecked())
         p["parallel_level"] = PAR_ITEM.get(self.par_box.currentText(), "balanced")
-        p["parallel_workers"] = 0
+        p["parallel_workers"] = self._par_workers_value()
         p["gpu_accel"] = GPU_ITEM.get(self.gpu_box.currentText(), "auto")
         p["sky_norm"] = bool(self.sky_norm_sw.isChecked())   # v3.0.6：天光背景归一化
+        # v3.1.24：内存预算档位属全局设置（本页只管并行档位 / GPU）；这里只取比例，
+        # 预算 MB 仍交给引擎在开跑时按当前可用内存实时算。
         p["mem_budget_mb"] = 0
+        p["mem_auto_frac"] = self._global_mem_frac()
         p["process_dir"] = self.proc_dir_edit.text().strip()
         p["clean_process"] = bool(self.clean_proc_sw.isChecked())
         if p["clean_process"]:

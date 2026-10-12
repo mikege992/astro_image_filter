@@ -187,14 +187,17 @@ def stack_params_for_project(proj):
     # —— 这两项与「哪颗星、哪几帧」无关，只跟本机算力有关；详情页已撤掉入口，
     #    唯一读取口见 project_model.screen.perf_settings()。项目 process 段里的旧值
     #    不再读取（数据保留不删，只是不再作为来源）。
-    _perf_parallel, _perf_gpu = pm.perf_settings()
+    # v3.1.24：新增内存预算档位（同一出口的第 3 项）→ 换算成引擎的自动比例；
+    #    mem_budget_mb 仍传 0（自动），由引擎在开跑时实时探测可用内存再乘比例。
+    _perf_parallel, _perf_workers, _perf_mem, _perf_gpu = pm.perf_settings()
     p["parallel_level"] = _perf_parallel
-    p["parallel_workers"] = 0
+    p["parallel_workers"] = _perf_workers
     p["gpu_accel"] = _perf_gpu
     p["sky_norm"] = bool(pr.get("sky_norm", True))
     p["sky_norm_mode"] = ("mul" if str(pr.get("sky_norm_mode") or "add") == "mul"
                           else "add")
     p["mem_budget_mb"] = 0
+    p["mem_auto_frac"] = pm.mem_frac_of(_perf_mem)
     p["process_dir"] = (out.get("process_dir") or "").strip()
     p["clean_process"] = not bool(out.get("keep_process", True))
     if p["clean_process"]:

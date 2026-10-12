@@ -171,7 +171,13 @@ STACK_VALUES = {"kappa": "Kappa-Sigma", "mean": "均值", "median": "中位数"}
 REF_VALUES = {"best": "星点最多", "cover": "覆盖优先", "first": "首帧",
               "middle": "中间帧", "manual": "手动指定"}
 PAR_VALUES = {"eco": "省电（单进程）", "balanced": "均衡（推荐）",
-              "aggressive": "激进（最快）"}
+              "aggressive": "激进（最快）", "custom": "自定义（指定进程数）"}
+# v3.1.24：内存预算百分比 —— 引擎口径「(当前可用物理内存 − 预留 2048MB) × 比例」，
+# 每次开始堆栈时实时探测。原先比例写死 60%、上限 8192MB（见 astro_stack 的
+# MEM_AUTO_FRAC / MEM_MAX_MB）；这里只存**档位**，比例换算见 mem_frac_of()。
+# "auto" = 沿用引擎默认（当前 60%），与显式 "60" 行为相同、但跟随引擎默认值走。
+MEM_PCT_VALUES = {"auto": "自动（60%）", "40": "40%", "50": "50%", "60": "60%",
+                  "70": "70%", "80": "80%", "90": "90%"}
 # v3.1.20：GPU「强制」档**下线** —— 实测它对速度零影响（开关只改日志文字，像素路径
 # 仍是 CPU 的 warpAffine，见 CHANGELOG v3.1.20），留着一个"看着像用了显卡"的档只会
 # 误导。CUDA 加速本身标记为**待开发**：本程序当前没有一处计算跑在 GPU 上。
@@ -560,7 +566,7 @@ def reset_screen_presets():
 
 
 # --------------------------------------------------------------------------- #
-# 全局「性能」设置（v3.1.11）：并行档位 / GPU 加速 —— **所有项目共用**
+# 全局「性能」设置（v3.1.11 并行档位 / GPU；v3.1.24 增内存预算）—— **所有项目共用**
 # --------------------------------------------------------------------------- #
 # 为什么搬到全局：这两项与「哪颗星、哪几帧」毫无关系，只跟本机算力有关。原先它们
 # 存在**每个项目**的 process 段里（详情页「处理」卡上各一个下拉），于是每建一个
@@ -571,9 +577,13 @@ def reset_screen_presets():
 SETTINGS_PERF_SECTION = "perf"
 DEFAULT_PERF_PARALLEL = "balanced"      # = PAR_VALUES 里的默认档
 DEFAULT_PERF_GPU = "auto"               # = GPU_VALUES 里的默认档
+DEFAULT_PERF_MEM = "auto"               # = MEM_PCT_VALUES 里的默认档（引擎默认 60%）
+DEFAULT_PERF_WORKERS = 0                # 「自定义」档之外的进程数恒为 0（按档位自动）
 
 _PERF_PARALLEL_KEY = "parallel"
 _PERF_GPU_KEY = "gpu"
+_PERF_MEM_KEY = "mem_pct"               # 内存预算百分比档位；key 里的 % 不进 JSON
+_PERF_WORKERS_KEY = "workers"           # 「自定义」档的进程数（1..逻辑核）
 
 
 def _norm_perf_choice(v, table, default):
@@ -581,20 +591,48 @@ def _norm_perf_choice(v, table, default):
     return v if v in table else default
 
 
-def perf_settings():
-    """取全局「并行档位 / GPU」→ `(parallel, gpu)`，各自回默认（balanced / auto）。
+def _norm_perf_workers(v):
+    """并行进程数：0 或 1..64 的整数；其它一律回 0（= 按档位自动）。"""
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return DEFAULT_PERF_WORKERS
+    return n if 1 <= n <= 64 else DEFAULT_PERF_WORKERS
 
-    这是这两项**唯一**的读取入口：没写过 / 读坏 / 值不合法一律回默认。
+
+def mem_frac_of(pct):
+    """内存预算档位 → 引擎 `auto_mem_budget_mb(frac=...)` 的比例；"auto" → None。
+
+    界面只认 MEM_PCT_VALUES 里的档；非法值一律回 None（= 引擎默认 60%）。
+    """
+    if pct in MEM_PCT_VALUES and pct != "auto":
+        try:
+            return int(pct) / 100.0
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def perf_settings():
+    """取全局性能设置 → `(parallel, workers, mem_pct, gpu)`，各自回默认。
+
+    分别是：并行档位（`PAR_VALUES`）/ 自定义进程数（0=按档位自动）/
+    内存预算百分比档（`MEM_PCT_VALUES`，换算见 `mem_frac_of`）/ GPU 档。
+
+    这是这几项**唯一**的读取入口：没写过 / 读坏 / 值不合法一律回默认。
     """
     d = load_settings().get(SETTINGS_PERF_SECTION)
     d = d if isinstance(d, dict) else {}
     return (_norm_perf_choice(d.get(_PERF_PARALLEL_KEY), PAR_VALUES,
                               DEFAULT_PERF_PARALLEL),
+            _norm_perf_workers(d.get(_PERF_WORKERS_KEY)),
+            _norm_perf_choice(d.get(_PERF_MEM_KEY), MEM_PCT_VALUES,
+                              DEFAULT_PERF_MEM),
             _norm_perf_choice(d.get(_PERF_GPU_KEY), GPU_VALUES, DEFAULT_PERF_GPU))
 
 
-def set_perf_settings(parallel=None, gpu=None):
-    """写全局「并行档位 / GPU」。某一项传 None = 删掉该项、回默认。
+def set_perf_settings(parallel=None, workers=None, mem_pct=None, gpu=None):
+    """写全局性能设置。某一项传 None = 删掉该项、回默认。
 
     返回是否写入成功（False = 配置目录不可写）。
     """
@@ -606,6 +644,15 @@ def set_perf_settings(parallel=None, gpu=None):
     else:
         d[_PERF_PARALLEL_KEY] = _norm_perf_choice(parallel, PAR_VALUES,
                                                   DEFAULT_PERF_PARALLEL)
+    if workers is None:
+        d.pop(_PERF_WORKERS_KEY, None)
+    else:
+        d[_PERF_WORKERS_KEY] = _norm_perf_workers(workers)
+    if mem_pct is None:
+        d.pop(_PERF_MEM_KEY, None)
+    else:
+        d[_PERF_MEM_KEY] = _norm_perf_choice(mem_pct, MEM_PCT_VALUES,
+                                             DEFAULT_PERF_MEM)
     if gpu is None:
         d.pop(_PERF_GPU_KEY, None)
     else:

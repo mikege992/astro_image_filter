@@ -17,7 +17,7 @@ from qt_ui_kit import ask as ask_box, err as err_box, warn as warn_box
 
 import applog
 
-from ._optional import ast
+from ._optional import ast, pm
 from .const import ALIGN_STRGY_ITEM, REF_ITEM_R, SEG_ALL
 from .worker import _StackWorker
 
@@ -30,20 +30,24 @@ class _RunMixin:
     # 参数与性能提示
     # ------------------------------------------------------------------ #
     def _perf_hint(self):
-        """本机性能自动推荐值（v2.11.0 口径）：只读探测，失败返回空串。"""
+        """本机性能自动推荐值（v2.11.0 口径；v3.1.24 起内存预算按全局设置的比例算）。"""
         if ast is None:
             return ""
         try:
             cores = int(ast.physical_core_count())
             lg = int(ast.logical_core_count())
             mem = ast.available_memory_mb()
-            budget = int(ast.auto_mem_budget_mb())
+            frac = self._global_mem_frac()
+            budget = int(ast.auto_mem_budget_mb(frac=frac))
         except Exception:
             return ""
         mem_txt = ("%.1f GB" % (mem / 1024.0)) if mem else "未知"
-        txt = ("自动推荐：均衡 %d 进程 ｜ 激进 %d 进程 ｜ 内存预算自动 ≈ %d MB（本机物理核 "
-               "%d / 逻辑核 %d，当前可用内存 %s）"
-               % (max(1, cores - 1), max(1, lg - 1), budget, cores, lg, mem_txt))
+        pct_txt = ("%.0f%%" % (frac * 100)) if frac else "%.0f%%（默认）" % (
+            ast.MEM_AUTO_FRAC * 100)
+        txt = ("自动推荐：均衡 %d 进程 ｜ 激进 %d 进程 ｜ 内存预算 ≈ %d MB（按全局设置的 "
+               "%s；本机物理核 %d / 逻辑核 %d，当前可用内存 %s）"
+               % (max(1, cores - 1), max(1, lg - 1), budget, pct_txt, cores, lg,
+                  mem_txt))
         if self._astrgy_value() == "parallel":
             txt += "　｜　对齐模式＝并行（对齐阶段可 %d 进程）" % max(1, cores - 1)
         else:

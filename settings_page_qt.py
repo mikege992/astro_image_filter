@@ -109,12 +109,20 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
 
 from qfluentwidgets import (CardWidget, StrongBodyLabel, BodyLabel, CaptionLabel,
                             LineEdit, SwitchButton, ListWidget, FluentIcon,
-                            ComboBox)
+                            ComboBox, SpinBox)
 
 import project_model as pm
 from qt_ui_kit import (PBtn, TTBtn, Lbl, accent_text_color, fmt_param_text,
                        make_scroll_area, install_wheel_relay)
 import ui_metrics as M
+
+# v3.1.24：「性能」卡的「内存预算」提示要显示本机当前可用内存 → 按档位算出的预计
+# 预算，得知道预留量与默认比例，故只读借用引擎的探测口。引擎缺失不致命（提示留白、
+# 档位照常可存），故照 stack_page_qt 的惯例 try/except 兜住。
+try:
+    import astro_stack as ast
+except Exception:
+    ast = None
 
 # 与 project_lib_qt 的表单提示色保持一致（次级文字 / 校验错误）
 _HINT = "#9a9a9a"
@@ -806,13 +814,17 @@ class IsolatedSizeCard(CardWidget):
 
 
 class PerfCard(CardWidget):
-    """「性能」分类的内容：**并行档位 / GPU 加速**（v3.1.11）。
+    """「性能」分类的内容：**并行档位 / 内存预算 / GPU 加速**（v3.1.11，v3.1.24 扩）。
 
-    这两项原先长在「项目详情 → 处理」卡里（按项目存），但它们跟「哪颗星、哪几帧」
+    这几项原先长在「项目详情 → 处理」卡里（按项目存），但它们跟「哪颗星、哪几帧」
     毫无关系，只跟本机算力有关 —— 于是每建一个项目都要重设一遍，③堆栈页还有一份
     同名控件，同一件事三处存在。v3.1.11 起统一到这里：**所有项目共用**，一键执行
     也只读这一份（`project_model.screen.perf_settings()` 是唯一出口，本页不自己
     解析配置文件）。
+
+    v3.1.24：新增「内存预算」档位（引擎口径「可用物理内存 − 预留 2048MB」再乘百分比，
+    每次开跑时实时探测；原先写死 60%）与并行档位的「自定义进程数」第 4 档。
+    内存预算直接影响叠加时分几条带跑 —— 带数少一半，堆栈那一段耗时差不多也少一半。
     """
 
     def __init__(self, parent=None):
@@ -825,7 +837,7 @@ class PerfCard(CardWidget):
         v.addWidget(Lbl(StrongBodyLabel, "性能", self))
 
         note = Lbl(CaptionLabel,
-                   "堆栈时的并行档位与 GPU 加速。这两项与具体项目无关，"
+                   "堆栈时的并行档位、内存预算与 GPU 加速。这几项与具体项目无关，"
                    "所有项目共用；一键执行按这里的设置运行。", self)
         note.setWordWrap(True)
         note.setStyleSheet("color:%s;" % _HINT)
@@ -834,11 +846,30 @@ class PerfCard(CardWidget):
         self.par_box = self._row(v, "并行档位", list(pm.PAR_VALUES.values()),
                                  "每帧的读图与对齐解算怎么并行："
                                  "省电＝单进程；均衡＝物理核-1（推荐）；"
-                                 "激进＝逻辑核-1（最快，占满 CPU）")
+                                 "激进＝逻辑核-1（最快，占满 CPU）；"
+                                 "自定义＝用下面一行填的进程数")[1]
+        # v3.1.24：第 4 档「自定义」——进程数自己填。引擎的 parallel_workers 一直支持，
+        # 只是界面此前把它写死成 0（＝按档位自动）。只在选中该档时显示这一行。
+        self.lb_workers, self.worker_spin = self._spin_row(
+            v, "进程数", "并行档位选「自定义」时生效：星点检测 / 对齐 / 分带叠加各起"
+                         "多少个进程。留一两个核给系统更稳；超过逻辑核数没有意义。")
+        self.par_box.currentTextChanged.connect(lambda _t: self._sync_workers_row())
+
+        self.mem_box = self._row(v, "内存预算", list(pm.MEM_PCT_VALUES.values()),
+                                 "叠加时分几条带跑，由「当前可用物理内存 − 预留 2GB」"
+                                 "乘这个百分比决定。带数越少速度越快，代价是运行时占用"
+                                 "的内存更多（每次开始堆栈时重新探测，不写死数值）。")[1]
+        self.mem_box.currentTextChanged.connect(lambda _t: self._sync_mem_note())
+        self.lb_mem_note = Lbl(CaptionLabel, "", self)
+        self.lb_mem_note.setWordWrap(True)
+        self.lb_mem_note.setStyleSheet("color:%s;" % _HINT)
+        self.lb_mem_note.setContentsMargins(self._w_label + M.GAP_SM, 0, 0, 0)
+        v.addWidget(self.lb_mem_note)
+
         self.gpu_box = self._row(v, "GPU 加速", list(pm.GPU_VALUES.values()),
                                  "CUDA 加速尚未开发：本程序当前没有一处计算跑在 GPU 上"
                                  "（与显卡型号无关），「自动」与「关闭」眼下效果相同；"
-                                 "待到 CUDA 支持落地，选「自动」即会启用。")
+                                 "待到 CUDA 支持落地，选「自动」即会启用。")[1]
 
         bar = QHBoxLayout()
         bar.setContentsMargins(0, 0, 0, 0)
@@ -873,16 +904,101 @@ class PerfCard(CardWidget):
         row.addWidget(box)
         row.addStretch(1)
         parent_layout.addLayout(row)
-        return box
+        return lb, box
+
+    def _spin_row(self, parent_layout, label, tip):
+        """整数输入行（1..逻辑核）。返回 `(label, SpinBox)` 供联动显隐。"""
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(M.GAP_SM)
+        lb = Lbl(BodyLabel, label, self)
+        lb.setFixedWidth(self._w_label)
+        row.addWidget(lb)
+        sp = SpinBox(self)
+        sp.setFixedWidth(220)
+        sp.setFixedHeight(M.CTRL_H)
+        sp.setToolTip(tip)
+        row.addWidget(sp)
+        row.addStretch(1)
+        parent_layout.addLayout(row)
+        return lb, sp
+
+    # ------------------------------------------------------------------ #
+    # 联动与提示
+    # ------------------------------------------------------------------ #
+    def _par_value(self):
+        return {v: k for k, v in pm.PAR_VALUES.items()}.get(
+            self.par_box.currentText(), pm.DEFAULT_PERF_PARALLEL)
+
+    def _logical_cores(self):
+        """逻辑核数（作为自定义进程数的上限）；引擎不可用时给 1。"""
+        if ast is None:
+            return 1
+        try:
+            return max(1, int(ast.logical_core_count()))
+        except Exception:
+            return 1
+
+    def _default_workers(self):
+        """「自定义」档的默认填值：物理核-1（= 均衡档的口径）。"""
+        if ast is None:
+            return max(1, self._logical_cores() - 1)
+        try:
+            return max(1, int(ast.physical_core_count()) - 1)
+        except Exception:
+            return max(1, self._logical_cores() - 1)
+
+    def _sync_workers_row(self):
+        """只有选中「自定义」档才显示进程数那一行；顺带把上限对到逻辑核数。"""
+        lg = self._logical_cores()
+        self.worker_spin.setRange(1, max(1, lg))
+        custom = self._par_value() == "custom"
+        self.lb_workers.setVisible(custom)
+        self.worker_spin.setVisible(custom)
+
+    def _sync_mem_note(self):
+        """内存预算那一行下面：本机当前可用内存 → 该档位下的预计预算（只读探测）。"""
+        pct = {v: k for k, v in pm.MEM_PCT_VALUES.items()}.get(
+            self.mem_box.currentText(), pm.DEFAULT_PERF_MEM)
+        frac = pm.mem_frac_of(pct)
+        if ast is None:
+            self.lb_mem_note.setText("")
+            return
+        try:
+            avail = ast.available_memory_mb()
+            budget = ast.auto_mem_budget_mb(avail_mb=avail, frac=frac)
+        except Exception:
+            self.lb_mem_note.setText("")
+            return
+        if not avail:
+            self.lb_mem_note.setText("本机可用内存探测失败 —— 运行时自动回退保守值")
+            return
+        pct_txt = ("%.0f%%" % (frac * 100)) if frac else (
+            "%.0f%%" % (ast.MEM_AUTO_FRAC * 100))
+        tail = ""
+        if budget >= int(getattr(ast, "MEM_MAX_MB", budget)):
+            tail = "（已到上限）"
+        self.lb_mem_note.setText(
+            "本机当前可用 %.1f GB，预留 %.1f GB 给系统 → 本次预算约 %.1f GB（取 %s）%s"
+            % (avail / 1024.0, ast.MEM_RESERVE_MB / 1024.0, budget / 1024.0,
+               pct_txt, tail))
 
     def reload(self):
-        par, gpu = pm.perf_settings()
+        par, workers, mem, gpu = pm.perf_settings()
         self.par_box.setCurrentText(pm.PAR_VALUES[par])
+        self.mem_box.setCurrentText(pm.MEM_PCT_VALUES[mem])
         self.gpu_box.setCurrentText(pm.GPU_VALUES[gpu])
+        self.worker_spin.setValue(workers if workers > 0 else self._default_workers())
+        self._sync_workers_row()
+        self._sync_mem_note()
 
     def _restore(self):
         self.par_box.setCurrentText(pm.PAR_VALUES[pm.DEFAULT_PERF_PARALLEL])
+        self.mem_box.setCurrentText(pm.MEM_PCT_VALUES[pm.DEFAULT_PERF_MEM])
         self.gpu_box.setCurrentText(pm.GPU_VALUES[pm.DEFAULT_PERF_GPU])
+        self.worker_spin.setValue(self._default_workers())
+        self._sync_workers_row()
+        self._sync_mem_note()
         self._say("已填回默认值，点「保存」后生效", ok=True)
 
     def _say(self, text, ok=False):
@@ -891,15 +1007,17 @@ class PerfCard(CardWidget):
         self.lb_err.setText(text)
 
     def _save(self):
-        par = {v: k for k, v in pm.PAR_VALUES.items()}.get(
-            self.par_box.currentText(), pm.DEFAULT_PERF_PARALLEL)
+        par = self._par_value()
+        workers = int(self.worker_spin.value()) if par == "custom" else 0
+        mem = {v: k for k, v in pm.MEM_PCT_VALUES.items()}.get(
+            self.mem_box.currentText(), pm.DEFAULT_PERF_MEM)
         gpu = {v: k for k, v in pm.GPU_VALUES.items()}.get(
             self.gpu_box.currentText(), pm.DEFAULT_PERF_GPU)
-        if not pm.set_perf_settings(par, gpu):
+        if not pm.set_perf_settings(par, workers, mem, gpu):
             self._say("写入配置失败——配置目录不可写？")
             return
         self.reload()
-        self._say("已保存，所有项目共用（下次一键执行生效）", ok=True)
+        self._say("已保存，所有项目共用（下次运行生效）", ok=True)
 
 
 class _Placeholder(CardWidget):
@@ -961,7 +1079,7 @@ SETTINGS_SECTIONS = (
                   ("默认筛选档位（严格 / 适中 / 粗略）",
                    "默认画幅策略、默认分段策略",
                    "默认堆栈参数（对齐方式、叠加算法等）"))),
-    ("perf", "性能", "并行进程数；GPU 加速待开发（所有项目共用）",
+    ("perf", "性能", "并行进程数、内存预算；GPU 加速待开发（所有项目共用）",
      lambda parent: PerfCard(parent)),
     ("canvas", "无限画布", "画布用到的外部程序与资源路径",
      _placeholder("无限画布", "无限画布调用到的外部程序与资源位置都记在这里。",

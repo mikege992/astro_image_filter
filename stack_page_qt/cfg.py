@@ -59,6 +59,8 @@ class _CfgMixin:
             "canvas": self.canvas_box.currentText(),
             "min_cover": self.mincover_edit.text().strip(),
             "parallel": self.par_box.currentText(),
+            # v3.1.24：自定义档的进程数（只在档位=自定义时进引擎参数）
+            "workers": self.par_workers_edit.text().strip(),
             "gpu": self.gpu_box.currentText(),
             "sky_norm": bool(self.sky_norm_sw.isChecked()),   # v3.0.6：只增键，旧配置兼容
             "sky_norm_mode": SKY_MODE_ITEM.get(self.sky_mode_box.currentText(), "add"),
@@ -150,6 +152,14 @@ class _CfgMixin:
             v = d.get("parallel")
             if v in PAR_ITEM_R:
                 self.par_box.setCurrentText(PAR_ITEM_R[v])
+            v = d.get("workers")          # v3.1.24：旧配置无此键 → 保持默认填值
+            if isinstance(v, str) and v.strip():
+                try:
+                    if int(float(v)) >= 1:
+                        self.par_workers_edit.setText(str(int(float(v))))
+                except ValueError:
+                    pass
+            self._sync_par_workers()
             v = d.get("gpu")
             if v in GPU_ITEM_R:
                 self.gpu_box.setCurrentText(GPU_ITEM_R[v])
