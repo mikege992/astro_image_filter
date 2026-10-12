@@ -331,7 +331,21 @@
        ③ 并行档位新增合法值 `custom`（自定义进程数，配 `parallel_workers` 使用）+
           PARALLEL_LEVEL_TEXT 对应文案；未给显式进程数时退化为物理核-1（原行为）。
        ④ 红线：分带高度、像素数值、返回字段、默认内存预算（60% / 8192MB 场景）全部
-          不变；新增参数都可选，旧调用方（CLI 不带新参数）行为逐位一致。"""
+          不变；新增参数都可选，旧调用方（CLI 不带新参数）行为逐位一致。
+      v1.28.0 画幅计算阶段补日志（用户 2026-10-12 反馈「引擎在做什么？为什么日志里没有
+      显示，看不到进度」；纯日志 —— 像素、画幅、返回字段一律不变）：
+       ① 第三步「画幅 · 分带堆栈」进入画幅计算**之前**先落一行「画幅计算：逐帧累加
+          覆盖图（N 帧，原图 WxH）」，之后每 10% 落一行（带已用秒数）。
+          原因：这段要逐帧跑 `valid_mask_for` 累加覆盖图，568 帧 / 2160x3840 视场下
+          实测独占 **71 s**（v1.27.0 那次运行 21:12:25 → 21:13:36），全程既不 `_log`
+          也不 `on_step` —— 用户截图时界面日志框停在「第三步」不动，误以为卡死。
+       ② `canvas_mode="cog"` 还要**再跑一整轮**逐帧有效区重心统计，此前同样空白；
+          现补「画幅计算：统计每帧有效区重心」+ 每 10% 一行。这轮是 cog 独有的，
+          也正解释了为何 cog 的静默时长约为 min/max 的两倍。
+       ③ 画幅算完补一行「画幅计算完成：耗时 X.Xs」，紧邻既有的「输出画幅」，
+          便于一眼分清「画幅搜索本身」与「后面的分带堆栈」各占多久。
+       ④ 红线：`keep_mask` / `x0,y0,x1,y1` / 画幅尺寸 / 像素数值 / 返回字段全部不变；
+          新增的只是 3 类 `_log` 文案，调用方（GUI / CLI）零改动。"""
 
 from __future__ import annotations
 
@@ -357,7 +371,7 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.27.0"
+__version__ = "1.28.0"
 
 
 # --------------------------------------------------------------------------- #
@@ -3528,11 +3542,20 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
         min_cover = max(1, int(p["min_cover"]))
         keep_mask = None
         x0, y0, x1, y1 = 0, 0, W, H
+        _t_canvas_calc = None
         if p["crop"]:
             cover = None
-            for i, M in aligns:
+            _t_canvas_calc = time.time()
+            _n_al = len(aligns)
+            _cov_tick = max(1, _n_al // 10)
+            _log("画幅计算：逐帧累加覆盖图（%d 帧，原图 %dx%d）" % (_n_al, W, H))
+            for _k, (_fi, M) in enumerate(aligns):
                 vm = valid_mask_for(M, (H, W))
                 cover = vm.astype(np.int16) if cover is None else (cover + vm)
+                if (_k + 1) % _cov_tick == 0 or (_k + 1) == _n_al:
+                    _log("画幅计算：覆盖图 %d%%（%d/%d 帧，已用 %.1fs）"
+                         % (int(round((_k + 1) * 100.0 / _n_al)), _k + 1, _n_al,
+                            time.time() - _t_canvas_calc))
             if cover is not None:
                 need = len(aligns) if canvas in ("min", "cog") else min_cover
                 keep_mask = cover >= need
@@ -3546,12 +3569,18 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                         # 存在旋转 / 边缘不齐时四角并未被全部帧覆盖（min 会在角上留未覆盖
                         # 像素），重心裁剪既避开这些未覆盖角，又把画幅对准数据重心。
                         cxs, cys = [], []
-                        for _i2, M2 in aligns:
+                        _t_cog = time.time()
+                        _log("画幅计算：统计每帧有效区重心（%d 帧）" % _n_al)
+                        for _j, (_i2, M2) in enumerate(aligns):
                             vm2 = valid_mask_for(M2, (H, W))
                             yy2, xx2 = np.nonzero(vm2)
                             if xx2.size:
                                 cxs.append(float(xx2.mean()))
                                 cys.append(float(yy2.mean()))
+                            if (_j + 1) % _cov_tick == 0 or (_j + 1) == _n_al:
+                                _log("画幅计算：重心 %d%%（%d/%d 帧，已用 %.1fs）"
+                                     % (int(round((_j + 1) * 100.0 / _n_al)), _j + 1,
+                                        _n_al, time.time() - _t_cog))
                         if cxs:
                             cx, cy = float(np.mean(cxs)), float(np.mean(cys))
                         else:
@@ -3605,6 +3634,8 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                                 else ("最低覆盖 %d 帧" % min_cover)))
                 else:
                     keep_mask = None
+        if _t_canvas_calc is not None:
+            _log("画幅计算完成：耗时 %.1fs" % (time.time() - _t_canvas_calc))
         cw, ch = x1 - x0, y1 - y0
         _log("输出画幅：%dx%d（原图 %dx%d，裁边 %s）"
              % (cw, ch, W, H, "开" if p["crop"] else "关"))
