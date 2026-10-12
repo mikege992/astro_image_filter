@@ -12,3 +12,10 @@ try:
     import astro_image_filter as af
 except Exception:
     af = None
+
+# v3.1.22：收帧时要问「这是不是已堆栈成品」（`pm.is_stacked_file`）——
+# 判定口径归数据层，界面只调；取不到就退回不过滤（宁可按老行为收全）。
+try:
+    import project_model as pm
+except Exception:
+    pm = None

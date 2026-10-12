@@ -218,8 +218,11 @@ class _BuildMixin:
         v.addLayout(row2)
 
         self.skip_stack_sw = SwitchButton()
-        self.skip_stack_sw.setOnText("跳过堆栈成品（stack_ 前缀）")
-        self.skip_stack_sw.setOffText("跳过堆栈成品（stack_ 前缀）")
+        # v3.1.22：判据由「只看 stack_ 前缀」放宽到数据层的「已堆栈成品」
+        # （名字含 stack / master / integrated / final / autostack / drizzle），
+        # 与项目扫素材（帧组）同一条，文案跟着改。
+        self.skip_stack_sw.setOnText("跳过已堆栈成品（名字含 stack / master 等）")
+        self.skip_stack_sw.setOffText("跳过已堆栈成品（名字含 stack / master 等）")
         self.skip_stack_sw.setChecked(True)
         v.addWidget(self.skip_stack_sw)
 

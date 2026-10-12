@@ -12,7 +12,7 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QFileDialog, QTableWidgetItem
 from qfluentwidgets import isDarkTheme
 
-from ._optional import af, ast
+from ._optional import af, ast, pm
 from .const import (
     CANVAS_ITEM, EXTS, REF_ITEM, REF_ITEM_R, SEG_OFF, SRC_ALL, SRC_DIR, SRC_OK,
 )
@@ -154,8 +154,7 @@ class _StateMixin:
         if os.path.isfile(d):
             return [d]
         files = af.collect_files(d, EXTS) if af is not None else []
-        return [f for f in files
-                if not os.path.basename(f).upper().startswith("STACK_")]
+        return files
 
     def _dir_frames(self):
         d = self.src_dir_edit.text().strip()
@@ -168,25 +167,56 @@ class _StateMixin:
                     out.append(os.path.join(root, nm))
         return sorted(out)
 
+    def _split_stacked(self, files):
+        """把收进来的帧分成「留下的 / 已堆栈成品」两拨（v3.1.22）。
+
+        成品按设计就落在素材目录里（`out_dir` 留空时引擎直接写回源帧文件夹），
+        于是**上一轮跑完、下一轮再收帧就会把它们当素材收进来**：FITS 成品读得
+        动、会静默参与叠加；PNG 成品撞上中文路径读不了，报成「读取失败」——
+        用户 2026-10-12 反馈的就是后者（实查那次 571 帧里混了 3 张成品）。
+
+        判定口径由数据层给（`pm.is_stacked_file`：名字含 stack / master /
+        integrated / final / autostack / drizzle），与项目扫素材（帧组）同一条，
+        界面不再自己写「只看 STACK_ 前缀」。
+        """
+        if pm is None or not files:
+            return list(files or []), []
+        kept, dropped = [], []
+        for f in files:
+            try:
+                if pm.is_stacked_file(f):
+                    dropped.append(f)
+                    continue
+            except Exception:
+                pass
+            kept.append(f)
+        return kept, dropped
+
     def _gather_files(self, quiet=False):
         mode = self.src_box.currentText()
         if mode == SRC_OK:
             files = self._ok_frames()
-            if not files and not quiet:
+        elif mode == SRC_ALL:
+            files = self._all_frames()
+        else:
+            files = self._dir_frames()
+            if self._test_frame_limit > 0:      # 自检用（正常使用恒为 0）
+                files = files[:self._test_frame_limit]
+        # v3.1.22：三条来路（识别 OK 帧 / 输入目录 / 指定目录）统一过一道
+        # 「已堆栈成品」筛 —— 此前只有「输入目录全部帧」挡了 STACK_ 前缀，
+        # 「指定目录」这条完全没挡，成品就这么混进来了。
+        # 剔掉的名单记在 self._dropped_stacked，由 start() 在**日志清空之后**统一打，
+        # 否则会被 start() 的 _clear_log() 冲掉。
+        files, self._dropped_stacked = self._split_stacked(files)
+        if not files and not quiet:
+            if mode == SRC_OK:
                 self._warn("暂无 OK 帧",
                            "① 页还没有识别结果。请先到「筛选识别」页跑一次识别，\n"
                            "或把帧来源改成「输入目录全部帧」。")
-            return files
-        if mode == SRC_ALL:
-            files = self._all_frames()
-            if not files and not quiet:
+            elif mode == SRC_ALL:
                 self._warn("无可用帧", "输入目录里没找到支持的图像文件。")
-            return files
-        files = self._dir_frames()
-        if not files and not quiet:
-            self._warn("无可用帧", "指定目录不存在或没有支持的图像文件。")
-        if self._test_frame_limit > 0:      # 自检用（正常使用恒为 0）
-            files = files[:self._test_frame_limit]
+            else:
+                self._warn("无可用帧", "指定目录不存在或没有支持的图像文件。")
         return files
 
     def _refresh_src_info(self):

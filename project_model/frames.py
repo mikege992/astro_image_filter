@@ -80,6 +80,25 @@ def is_stacked(cards, name):
     return False
 
 
+def is_stacked_file(path):
+    """只看**文件名**判「已堆栈成品」（不看 FITS 头）。
+
+    与 `is_stacked(cards, name)` 的名字那一条同口径（含 stack / master /
+    integrated / final / autostack / drizzle 任一关键词即算）。收帧环节的
+    统一粗筛：② 堆栈页（指定目录 / 输入目录 / 识别 OK 帧）与 ① 筛选识别页
+    都调它，别再各写一套「只看 STACK_ 前缀」。
+
+    背景（用户 2026-10-12）：成品按设计留在素材目录里，上一轮跑完、下一轮
+    再收帧就会被当成素材收进来 —— FITS 成品能正常读，会**静默参与叠加**
+    （实测「指向分段：492/77/1/1」，那两个 1 帧的段就是成品）；PNG 成品则因
+    路径含中文被 cv2 读不了，报成「读取失败」，把「这是成品」误说成「读坏了」。
+    """
+    try:
+        return is_stacked({}, os.path.basename(str(path or "")))
+    except Exception:
+        return False
+
+
 def _detect_kind(cards, name):
     t = _hdr_str(cards, "IMAGETYP", "FRAME", "OBSTYPE").lower()
     if t:

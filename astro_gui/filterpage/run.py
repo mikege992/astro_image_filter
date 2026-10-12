@@ -80,6 +80,21 @@ class _RunMixin:
             return None
         return pm.filter_params_for_screen(self._screen_level, overlay)
 
+    @staticmethod
+    def _is_stacked_file(path):
+        """「已堆栈成品」判据 —— 数据层唯一口径（v3.1.22）。
+
+        `pm.is_stacked_file`：名字含 stack / master / integrated / final /
+        autostack / drizzle 任一即算，与项目扫素材（帧组）同一条。数据层不可用时
+        退回旧的「STACK_ 前缀」判断（宁可按老行为过滤，也不能把成品放进来）。
+        """
+        try:
+            if pm is not None:
+                return bool(pm.is_stacked_file(path))
+        except Exception:
+            pass
+        return os.path.basename(str(path or "")).upper().startswith("STACK_")
+
     def collect_files(self, quiet=False):
         inp = self.input_path()
         if not inp:
@@ -91,9 +106,17 @@ class _RunMixin:
                 self._err("错误", "输入路径不存在: %s" % inp)
             return None
         files = af.collect_files(inp, af.SUPPORTED_EXTS)
+        self._skipped_stacked = []
         if self.skip_stack_sw.isChecked():
-            files = [f for f in files
-                     if not os.path.basename(f).upper().startswith("STACK_")]
+            # v3.1.22：判据换掉「只看 STACK_ 前缀」——那样 `Light_NGC1499_stack.tif`、
+            # `master_dark.fit`、以及改了自定义前缀的成品都挡不住（用户 2026-10-12）。
+            kept = []
+            for f in files:
+                if self._is_stacked_file(f):
+                    self._skipped_stacked.append(f)
+                else:
+                    kept.append(f)
+            files = kept
         if self._test_limit > 0:          # 自检用（正常使用恒为 0）
             files = files[:self._test_limit]
         if not files:
@@ -167,14 +190,18 @@ class _RunMixin:
             # 口径一致），不再直接散在输入目录里；输入目录算不出来才退回老口径。
             _in = self.input_path()
             _proc = os.path.join(_in, "process_files") if _in else ""
+            _head = ["输入：%s" % self.input_path(),
+                     "文件数：%d" % len(files),
+                     "预设档位：%s" % (pm.SCREEN_LEVELS.get(self._screen_level, "-")
+                                    if pm is not None else "（数据层不可用）"),
+                     "本页微调：%s" % json.dumps(overlay, ensure_ascii=False,
+                                               sort_keys=True, default=str)]
+            # v3.1.22：把「跳过已堆栈成品」这条开关实际剔掉了几个记进流水
+            _sk = list(getattr(self, "_skipped_stacked", None) or [])
+            if _sk:
+                _head.append("剔除已堆栈：%d 个" % len(_sk))
             self._runlog = applog.open_run(
-                _proc or applog.run_dir_of(_in), "筛选",
-                head=["输入：%s" % self.input_path(),
-                      "文件数：%d" % len(files),
-                      "预设档位：%s" % (pm.SCREEN_LEVELS.get(self._screen_level, "-")
-                                     if pm is not None else "（数据层不可用）"),
-                      "本页微调：%s" % json.dumps(overlay, ensure_ascii=False,
-                                                sort_keys=True, default=str)])
+                _proc or applog.run_dir_of(_in), "筛选", head=_head)
             if self._runlog:
                 self._runlog.write("[筛选参数] %s" % json.dumps(
                     params, ensure_ascii=False, sort_keys=True, default=str))

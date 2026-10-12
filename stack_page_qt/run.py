@@ -122,6 +122,13 @@ class _RunMixin:
         self.view.clear("堆栈进行中…完成后在此预览")
         self.prev_hint.setText("堆栈进行中…完成后在此预览")
         self._clear_log()
+        # v3.1.22：把收帧时剔掉的「已堆栈成品」说清楚。此前它们会被当成素材交给
+        # 引擎：PNG 成品撞上中文路径读不动，被报成「读取失败：…（OSError: 无法读取
+        # 图像…）」—— 把「这是上一轮的成品」误说成「文件读坏了」（用户 2026-10-12
+        # 截图反馈）；FITS 成品更糟，读得动、会**静默参与叠加**。
+        _dropped = list(getattr(self, "_dropped_stacked", None) or [])
+        for _f in _dropped:
+            self._append_log("剔除已堆栈：%s" % os.path.basename(_f))
         # v3.0.70：开一份「运行流水」——出问题时把这份文件拿出来即可定位。
         # 落点＝本次输出目录（没设输出目录时退到过程目录 / 首帧所在文件夹）；
         # 格式、保留份数、超限处理一律在 applog 里，本页只给「放哪、算哪一类」。
@@ -132,12 +139,14 @@ class _RunMixin:
         if not _proc and files:
             _proc = os.path.join(os.path.dirname(os.path.abspath(files[0])),
                                  "process_files")
+        _head = ["帧数：%d" % len(files),
+                 "输出目录：%s" % (p.get("out_dir") or "（源帧所在文件夹）")]
+        if _dropped:
+            _head.append("剔除已堆栈：%d 个" % len(_dropped))
         self._runlog = applog.open_run(
             _proc or applog.run_dir_of(p.get("out_dir"),
                                        files[0] if files else ""),
-            "堆栈",
-            head=["帧数：%d" % len(files),
-                  "输出目录：%s" % (p.get("out_dir") or "（源帧所在文件夹）")])
+            "堆栈", head=_head)
         if self._runlog:
             try:
                 self._runlog.write("[堆栈参数] %s" % json.dumps(
