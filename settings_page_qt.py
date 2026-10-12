@@ -108,7 +108,8 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
                                QLabel, QStackedWidget, QListWidgetItem)
 
 from qfluentwidgets import (CardWidget, StrongBodyLabel, BodyLabel, CaptionLabel,
-                            LineEdit, SwitchButton, ListWidget, FluentIcon)
+                            LineEdit, SwitchButton, ListWidget, FluentIcon,
+                            ComboBox)
 
 import project_model as pm
 from qt_ui_kit import (PBtn, TTBtn, Lbl, accent_text_color, fmt_param_text,
@@ -793,6 +794,102 @@ class IsolatedSizeCard(CardWidget):
         self._say("已保存，所有项目共用（重新分组时生效）", ok=True)
 
 
+class PerfCard(CardWidget):
+    """「性能」分类的内容：**并行档位 / GPU 加速**（v3.1.11）。
+
+    这两项原先长在「项目详情 → 处理」卡里（按项目存），但它们跟「哪颗星、哪几帧」
+    毫无关系，只跟本机算力有关 —— 于是每建一个项目都要重设一遍，③堆栈页还有一份
+    同名控件，同一件事三处存在。v3.1.11 起统一到这里：**所有项目共用**，一键执行
+    也只读这一份（`project_model.screen.perf_settings()` 是唯一出口，本页不自己
+    解析配置文件）。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMaximumWidth(ScreenPresetCard.CARD_MAX_W)
+        self._w_label = 132
+        v = QVBoxLayout(self)
+        v.setContentsMargins(*M.PAD_CARD)
+        v.setSpacing(M.ROW_GAP)
+        v.addWidget(Lbl(StrongBodyLabel, "性能", self))
+
+        note = Lbl(CaptionLabel,
+                   "堆栈时的并行档位与 GPU 加速。这两项与具体项目无关，"
+                   "所有项目共用；一键执行按这里的设置运行。", self)
+        note.setWordWrap(True)
+        note.setStyleSheet("color:%s;" % _HINT)
+        v.addWidget(note)
+
+        self.par_box = self._row(v, "并行档位", list(pm.PAR_VALUES.values()),
+                                 "每帧的读图与对齐解算怎么并行："
+                                 "省电＝单进程；均衡＝物理核-1（推荐）；"
+                                 "激进＝逻辑核-1（最快，占满 CPU）")
+        self.gpu_box = self._row(v, "GPU 加速", list(pm.GPU_VALUES.values()),
+                                 "自动＝按环境判断（推荐）；强制＝优先走 GPU；"
+                                 "关闭＝只用 CPU")
+
+        bar = QHBoxLayout()
+        bar.setContentsMargins(0, 0, 0, 0)
+        bar.setSpacing(M.GAP_SM)
+        self.lb_err = Lbl(CaptionLabel, "", self)
+        self.b_reset = PBtn("恢复默认", parent=self)
+        self.b_reset.setFixedHeight(M.CTRL_H)
+        self.b_reset.clicked.connect(self._restore)
+        self.b_save = PBtn("保存", primary=True, parent=self)
+        self.b_save.setFixedHeight(M.CTRL_H)
+        self.b_save.clicked.connect(self._save)
+        bar.addWidget(self.lb_err)
+        bar.addStretch(1)
+        bar.addWidget(self.b_reset)
+        bar.addWidget(self.b_save)
+        v.addLayout(bar)
+
+        self.reload()
+
+    def _row(self, parent_layout, label, values, tip):
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(M.GAP_SM)
+        lb = Lbl(BodyLabel, label, self)
+        lb.setFixedWidth(self._w_label)
+        row.addWidget(lb)
+        box = ComboBox(self)
+        box.addItems(list(values))
+        box.setFixedWidth(220)
+        box.setFixedHeight(M.CTRL_H)
+        box.setToolTip(tip)
+        row.addWidget(box)
+        row.addStretch(1)
+        parent_layout.addLayout(row)
+        return box
+
+    def reload(self):
+        par, gpu = pm.perf_settings()
+        self.par_box.setCurrentText(pm.PAR_VALUES[par])
+        self.gpu_box.setCurrentText(pm.GPU_VALUES[gpu])
+
+    def _restore(self):
+        self.par_box.setCurrentText(pm.PAR_VALUES[pm.DEFAULT_PERF_PARALLEL])
+        self.gpu_box.setCurrentText(pm.GPU_VALUES[pm.DEFAULT_PERF_GPU])
+        self._say("已填回默认值，点「保存」后生效", ok=True)
+
+    def _say(self, text, ok=False):
+        self.lb_err.setStyleSheet("color:%s;background:transparent;"
+                                  % (_HINT if ok else _ERR))
+        self.lb_err.setText(text)
+
+    def _save(self):
+        par = {v: k for k, v in pm.PAR_VALUES.items()}.get(
+            self.par_box.currentText(), pm.DEFAULT_PERF_PARALLEL)
+        gpu = {v: k for k, v in pm.GPU_VALUES.items()}.get(
+            self.gpu_box.currentText(), pm.DEFAULT_PERF_GPU)
+        if not pm.set_perf_settings(par, gpu):
+            self._say("写入配置失败——配置目录不可写？")
+            return
+        self.reload()
+        self._say("已保存，所有项目共用（下次一键执行生效）", ok=True)
+
+
 class _Placeholder(CardWidget):
     """分类下暂时没有可改项时的占位卡：写清楚「将来放什么」。
 
@@ -852,6 +949,8 @@ SETTINGS_SECTIONS = (
                   ("默认筛选档位（严格 / 适中 / 粗略）",
                    "默认画幅策略、默认分段策略",
                    "默认堆栈参数（对齐方式、叠加算法等）"))),
+    ("perf", "性能", "并行进程数与 GPU 加速（所有项目共用）",
+     lambda parent: PerfCard(parent)),
     ("canvas", "无限画布", "画布用到的外部程序与资源路径",
      _placeholder("无限画布", "无限画布调用到的外部程序与资源位置都记在这里。",
                   ("画布相关第三方程序路径",

@@ -183,9 +183,14 @@ def stack_params_for_project(proj):
     p["save_fits"] = bool(out.get("save_fits", True))
     p["save_png"] = bool(out.get("save_png", True))
     p["save_report"] = bool(out.get("save_report", True))
-    p["parallel_level"] = pr.get("parallel") or "balanced"
+    # v3.1.11：并行档位 / GPU 改为**全局设置**（settings.json 的 perf 段，所有项目共用）
+    # —— 这两项与「哪颗星、哪几帧」无关，只跟本机算力有关；详情页已撤掉入口，
+    #    唯一读取口见 project_model.screen.perf_settings()。项目 process 段里的旧值
+    #    不再读取（数据保留不删，只是不再作为来源）。
+    _perf_parallel, _perf_gpu = pm.perf_settings()
+    p["parallel_level"] = _perf_parallel
     p["parallel_workers"] = 0
-    p["gpu_accel"] = pr.get("gpu") or "auto"
+    p["gpu_accel"] = _perf_gpu
     p["sky_norm"] = bool(pr.get("sky_norm", True))
     p["sky_norm_mode"] = ("mul" if str(pr.get("sky_norm_mode") or "add") == "mul"
                           else "add")

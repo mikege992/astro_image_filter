@@ -257,10 +257,7 @@ class _LoadSaveMixin:
         w["canvas"].setCurrentText(cv if cv in pm.CANVAS_VALUES.values()
                                    else pm.CANVAS_VALUES["min"])
         w["min_cover"].setText(str(pr.get("min_cover") or ""))
-        w["parallel"].setCurrentText(pm.PAR_VALUES.get(pr.get("parallel"),
-                                                       pm.PAR_VALUES["balanced"]))
-        w["gpu"].setCurrentText(pm.GPU_VALUES.get(pr.get("gpu"),
-                                                  pm.GPU_VALUES["auto"]))
+        # v3.1.11：并行档位 / GPU 已改为全局设置（不再存项目里）——本页不再回填。
         w["kappa_low"].setText(str(pr.get("kappa_low") or ""))
         w["kappa_high"].setText(str(pr.get("kappa_high") or ""))
         w["robust_sigma"].setChecked(bool(pr.get("robust_sigma")))
@@ -333,10 +330,7 @@ class _LoadSaveMixin:
         cv = w["canvas"].currentText()
         pr["canvas"] = cv if cv in pm.CANVAS_VALUES.values() else pm.CANVAS_VALUES["min"]
         pr["min_cover"] = w["min_cover"].text().strip()
-        pr["parallel"] = {v: k for k, v in pm.PAR_VALUES.items()}.get(
-            w["parallel"].currentText(), "balanced")
-        pr["gpu"] = {v: k for k, v in pm.GPU_VALUES.items()}.get(
-            w["gpu"].currentText(), "auto")
+        # v3.1.11：并行档位 / GPU 已改为全局设置（不再存项目里）——本页不再写回。
         pr["kappa_low"] = w["kappa_low"].text().strip()
         pr["kappa_high"] = w["kappa_high"].text().strip()
         pr["robust_sigma"] = bool(w["robust_sigma"].isChecked())

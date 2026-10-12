@@ -276,13 +276,11 @@ class _BuildMixin:
                                          ["0.60", "0.70", "0.80", "0.90", "0.95"],
                                          "0.80"), 1),
                 ("最小覆盖", mc, 1)])
+        # v3.1.11：「并行档位 / GPU」撤出本卡 —— 它们是**全局设置**（所有项目共用），
+        # 入口统一到「全局设置 → 性能」（唯一出口 project_model.screen.perf_settings）。
         fg.row([("画幅", self._combo("canvas", list(pm.CANVAS_VALUES.values()),
-                                     pm.CANVAS_VALUES["max"]), 1),
-                ("并行档位", self._combo("parallel", list(pm.PAR_VALUES.values()),
-                                         pm.PAR_VALUES["balanced"]), 1)])
-        fg.row([("GPU", self._combo("gpu", list(pm.GPU_VALUES.values()),
-                                    pm.GPU_VALUES["auto"]), 1),
-                ("天光归一", sn, 1)])
+                                     pm.CANVAS_VALUES["max"]), 1)])
+        fg.row([("天光归一", sn, 1)])
         fg.row([("天光方式", smode, 1),
                 ("稳健 σ", rsig, 1)])
 

@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.10**（堆栈引擎 `astro_stack.py` 至 v1.23.0；无限画布模块 `canvas_module/` 至 v0.9.25） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.11**（堆栈引擎 `astro_stack.py` 至 v1.23.0；无限画布模块 `canvas_module/` 至 v0.9.25） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -37,6 +37,43 @@ AIGC:
 ## 1. v3.x —— Qt（WinUI-Fluent）界面期
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
+
+### GUI v3.1.11 — 2026-10-12 「并行档位 / GPU 改为全局设置」
+
+**动机**（用户提出）：「并行档位、GPU 属于全局设置吧？」—— **性质上是对的**，而查证发现
+现状比「放错地方」更糟：这两个参数**同时存在三处、两份存储**。
+
+| 位置 | 存储 | 谁在用 |
+|---|---|---|
+| 详情页「处理」卡（两个下拉） | `proj["process"]`（每个项目一份） | ★ 一键执行实际采用的就是这份 |
+| ③ 堆栈页（`par_box` / `gpu_box`） | `config.json` 的 `stack` 段（全局一份） | 只用于记住③页上次的值，**不参与一键执行** |
+| 全局设置页 | —— | **没有**（「处理默认值」那一类还是空占位） |
+
+于是：每建一个项目都要重设一遍，③页另有同名控件却与执行无关，改一处另一处不知道。
+
+**改法**：唯一出口收到数据层 `project_model.screen.perf_settings()` /
+`set_perf_settings()`（落 `settings.json` 的 `perf` 段，**所有项目共用**）；全局设置页新增
+「性能」分类供修改；详情页撤掉这两个入口；一键执行只读全局这一份。
+
+- `project_model/screen.py`：新增 `SETTINGS_PERF_SECTION` / `DEFAULT_PERF_PARALLEL` /
+  `DEFAULT_PERF_GPU` / `perf_settings()` / `set_perf_settings()`；非法值 / 未设置一律回默认。
+- `pipeline_runner.stack_params_for_project()`：`parallel_level` / `gpu_accel` 改为读全局，
+  不再读 `proj["process"]` 里的旧值。
+- `settings_page_qt.py`：新增 `PerfCard`（两个下拉 + 恢复默认 + 保存）与「性能」分类
+  （`SETTINGS_SECTIONS` 里插在「处理默认值」之后）。
+- `project_lib_qt/detail/build.py`：撤掉「并行档位 / GPU」两个下拉（画幅、天光归一各自占一行）。
+- `project_lib_qt/detail/loadsave.py`：删掉对应的回填与写回。
+- `project_model/model.py`：`parallel` / `gpu` 的新建默认值与 normalize **保留不动**（存档字段
+  完整），加注释说明「改它们不再有效果」。
+- `_selftest_3022_pipeline.py`：顺手修一条**过时断言** —— v3.1.9 把帧组树高度上限由 8 行放宽到
+  12 行，这里仍写死 `<= 272`；改为按 `_tree_height_for(12)` 计算（以后再调上限不必回来改）。
+
+⚠️ **③ 堆栈页那两个控件本次未动**（用户「只动这两个」）：它们服务「手动堆栈」的界面值，
+与一键执行的全局设置各管一段；要一起收口可另提。
+
+实测：`perf_settings()` 往返读写、非法值回默认、一键执行参数跟随全局且不再受项目旧值影响、
+详情页控件表已无 `parallel/gpu`、详情页保存不炸、设置页新分类与卡片保存生效 —— **17/17**；
+全量自检 **27/27**；`dev.py compile` 112 文件 OK。
 
 ### GUI v3.1.10 — 2026-10-11 「项目名可改：详情页页头铅笔 + 项目库右键重命名」
 

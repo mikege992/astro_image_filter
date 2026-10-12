@@ -139,6 +139,10 @@ def default_project(name="新建项目"):
             "seg_min_frac": "0.80",
             "canvas": CANVAS_VALUES["max"],   # v3.0.15：画幅默认最大化
             "min_cover": "1",                  # v3.0.15：最小覆盖帧数（整数；引擎语义，非百分比）
+            # v3.1.11：并行档位 / GPU 已改为**全局设置**（`settings.json` 的 perf 段，
+            # 所有项目共用）—— 详情页不再有入口、一键执行也不读这两个键。此处保留
+            # 新建默认值只为「存档字段完整」（下方 normalize 也会补），改它们不再有效果；
+            # 唯一出口见 project_model.screen.perf_settings()。
             "parallel": "balanced",
             "gpu": "auto",
             "sky_norm": True,        # v3.0.14：天光背景归一化默认开启

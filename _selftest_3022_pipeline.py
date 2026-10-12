@@ -175,7 +175,12 @@ d = L.ProjectDetailView()
 chk("30 无左导航/分页（nav/pages 属性已删）",
     not hasattr(d, "nav") and not hasattr(d, "pages"))
 chk("31 GroupNavWidget 类已移除", not hasattr(L, "GroupNavWidget"))
-chk("32 帧组树限高内嵌（3~8 行）", d.tree.maximumHeight() <= 272, d.tree.maximumHeight())
+# v3.1.9：帧组树挂回「文件夹子行」后，高度上限由 8 行放宽到 12 行 —— 断言改为
+# 「按代码算出的上限」比对，以后再调行数上限不必回来改这一条。
+chk("32 帧组树限高内嵌（3~12 行）",
+    d.tree.maximumHeight() <= d._tree_height_for(12)
+    and d.tree.minimumHeight() >= d._tree_height_for(3),
+    (d.tree.minimumHeight(), d.tree.maximumHeight()))
 d.load_project(pm.default_project("布局"))
 # v3.0.26：状态控件已删（status 不再登记），关键字段改为校验现存字段
 # v3.0.30：name / camera_model / cover_hint 随三卡合并下线，改校验并入处理卡的字段
