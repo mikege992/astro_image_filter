@@ -35,12 +35,24 @@ class _SettingsOverlay(QWidget):
     设置页内部（左侧分类 + 右侧内容）原样搬进来，一个字没改。
 
     · 遮罩＝本控件自己（半透明黑），点卡片以外的地方即关闭；
-    · 卡片占窗口 86%、居中、圆角 12；上限 = 窗口 - 2×MARGIN，窗口很小也不会溢出；
+    · 卡片宽 = 窗口宽 × 76%，再受 `MAX_W`（960）封顶；高 = 窗口高 × 86%；
+      两者都再受「窗口 - 2×MARGIN」限制，窗口很小也不会溢出；
     · 卡片用圆角 mask 裁切，免得内部方角内容把圆角顶出来；
     · 右上角一个 × 关闭按钮，浮在卡片上（不属于设置页本体）。
+
+    v3.1.13（用户 2026-10-12）：原来宽高同用 86% 且**没有上限**，窗口一拉宽卡片就跟
+    着变宽——而设置页右边那些参数卡本身有 820 上限、还左对齐，多出来的宽度全变成
+    右边的空白，看着就是「太宽」。故宽度单独收窄并加封顶；高度用户没提，保持原样。
+
+    ⚠️ 76% / 960 不是拍脑袋定的，是实测出来的**下限**：设置页右侧那张三档参数表
+    （标签列 + 3 列 × `settings_page_qt.ScreenPresetCard.VALUE_COL_MIN_W`）最小要
+    742px，对应卡片宽 ≥ 950px；再窄就会把「粗略」那一列切掉。所以改这两个常量前，
+    先按这个口径重新量一次，别只看「好不好看」。
     """
 
-    RATIO = 0.86
+    RATIO_W = 0.76
+    RATIO_H = 0.86
+    MAX_W = 960
     MARGIN = 16
     MIN_W = 720
     MIN_H = 460
@@ -81,8 +93,9 @@ class _SettingsOverlay(QWidget):
 
     def sync_size(self):
         """遮罩铺满本控件；卡片按比例居中。窗口尺寸变化时也要调一次。"""
-        w = min(int(self.width() * self.RATIO), self.width() - 2 * self.MARGIN)
-        h = min(int(self.height() * self.RATIO), self.height() - 2 * self.MARGIN)
+        w = min(int(self.width() * self.RATIO_W), self.width() - 2 * self.MARGIN,
+                self.MAX_W)
+        h = min(int(self.height() * self.RATIO_H), self.height() - 2 * self.MARGIN)
         # 窗口被压得很小的时候，比例值会小于可用空间——此时用「撑满可用空间」兜底。
         w = max(w, min(self.MIN_W, self.width()))
         h = max(h, min(self.MIN_H, self.height()))
