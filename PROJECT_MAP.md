@@ -9,9 +9,9 @@
 | 项目 | AstroImageFilter —— 天文摄影「筛选 + 对齐堆栈」工具 |
 | 项目根 | `H:\astro_image_filter`（git，分支 `master`） |
 | 主程序版本 | **v3.1.24**（`astro_gui/version.py` / `stack_page_qt/version.py` / `project_lib_qt/__init__.py` 三处 `__version__` + `启动_GUI.bat` 标题） |
-| 画布模块版本 | **v0.9.26**（独立版本线，唯一出处 `canvas_module/main.py` 的 `__version__`） |
+| 画布模块版本 | **v0.9.27**（独立版本线，唯一出处 `canvas_module/main.py` 的 `__version__`） |
 | 引擎版本 | 识别引擎 **v2.10.2**、堆栈引擎 **v1.28.0**（⚠️ **两者冻结**，见 §5） |
-| 更新日期 | 2026-10-12 |
+| 更新日期 | 2026-10-13 |
 | 最近整改 | 见根目录 **`REFACTOR_LOG.md`** |
 
 ---

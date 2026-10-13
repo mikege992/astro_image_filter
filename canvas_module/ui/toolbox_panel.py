@@ -14,6 +14,15 @@ QSS 绑住（见 AGENTS.md 铁律：不许对 Fluent 控件 setStyleSheet）。`
 是原生控件，可以安全地用 `#objectName` 选择器写死深色配色——这是项目里
 `frameTree` / `tileList` 已经用过的既有做法，保持一致。
 
+展开 / 收拢三角为什么要自己画
+-----------------------------
+`_ToolboxTree` 重写了 `drawBranches()` 来画一个**白色**三角。两个原因：
+给 QSS 的 `::branch` 写属性会让 Qt 改用"样式表模式"渲染三角，而该模式必须
+配 `image:` 才画得出来，只写 `background` 会把三角画成空白（v0.9.27 用户报的
+"图标看不见"）；退回系统默认三角虽然能显示，但颜色由 QStyle 决定、QSS 改不了，
+在深色底上依然偏暗。自己画则颜色、大小完全可控，且不新增图片资源、不引入
+qfluentwidgets / 主程序图标工具（本模块刻意不依赖它们）。
+
 为什么要自己实现拖拽而不是用 Qt 的 Drag & Drop
 -----------------------------------------------
 Qt 自带的 QDrag 走系统拖放协议，跨窗口才划算；这里"工具箱 → 画布"是同一个
@@ -29,8 +38,8 @@ Qt 自带的 QDrag 走系统拖放协议，跨窗口才划算；这里"工具箱
 - 对外只有一个信号 `spec_dropped`，画布那边接住并生成节点。
 """
 
-from PySide6.QtCore import QPoint, Qt, Signal
-from PySide6.QtGui import QColor, QCursor, QFont
+from PySide6.QtCore import QPoint, QPointF, QRect, Qt, Signal
+from PySide6.QtGui import QColor, QCursor, QFont, QPainter, QPolygonF
 from PySide6.QtWidgets import (QAbstractItemView, QLabel,
                                QLineEdit, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout, QWidget)
@@ -47,6 +56,7 @@ TREE_DIM = "#7a7a7a"          # 占位节点（不可拖）的文字
 TREE_HOVER = "rgba(255, 255, 255, 0.07)"
 TREE_SEL = "rgba(96, 205, 255, 0.22)"
 BRANCH_LINE = "#3a3a3a"
+BRANCH_ARROW = "#ffffff"      # 展开/收拢三角（纯白，深色底上最醒目）
 
 # 拖动判定阈值：移动超过这么多像素才算"在拖"，否则算"点击"
 DRAG_THRESHOLD = 4
@@ -76,6 +86,53 @@ class _DragGhost(QLabel):
     def follow(self, global_pos):
         """把虚影挪到鼠标右下角一点的位置（不挡住光标本身）。"""
         self.move(global_pos + QPoint(12, 10))
+
+
+class _ToolboxTree(QTreeWidget):
+    """分类树本体：自己画**白色**展开/收拢三角。
+
+    为什么不用 QSS 的 `::branch`（v0.9.27 的修复要点）
+      - 只要给 `::branch` 写了任何属性，Qt 就改为"样式表模式"渲染三角，
+        而该模式**必须显式给出图片**（`image:`）才画得出来。旧版本写的是
+        `::branch { background:transparent; }` —— 只有背景色、没有图片，
+        于是三角被画成空白，表现为"展开/收拢图标看不见"。
+      - 退回系统默认三角虽然能显示，但颜色由 QStyle 决定（本机偏暗），
+        QSS 又改不了它，在 #252525 的深色底上对比依然很弱。
+    所以这里直接重写 `drawBranches()`：用 QPainter 画一个纯白三角。颜色、
+    大小完全可控，不新增图片资源，也不引入 qfluentwidgets / 主程序图标工具
+    （本模块刻意不依赖它们，见 `widgets/param_widgets.py` 的说明）。
+    """
+
+    ARROW_COLOR = BRANCH_ARROW
+    ARROW_SIZE = 9.0            # 三角外接尺寸（px），行高 26 下留白适中
+
+    def drawBranches(self, painter, rect, index):
+        """只画"有子项的行"的三角；其余行不画（保持叶子行干净）。"""
+        item = self.itemFromIndex(index)
+        if item is None or item.childCount() == 0:
+            return
+
+        # `rect` 是这一行的"分支带"：从 x=0 起，宽度 = 缩进 ×(层级+1)。
+        # 最右一格（宽度正好一个缩进）就是本层级三角该待的位置，逐层递推成立。
+        box = QRect(rect.right() - self.indentation() + 1, rect.top(),
+                    self.indentation(), rect.height())
+        cx, cy = box.center().x(), box.center().y()
+        s = self.ARROW_SIZE / 2.0
+        if self.isExpanded(index):                  # 展开 → ▼
+            tri = (QPointF(cx - s, cy - s * 0.6),
+                   QPointF(cx + s, cy - s * 0.6),
+                   QPointF(cx, cy + s * 0.8))
+        else:                                       # 收拢 → ▶
+            tri = (QPointF(cx - s * 0.6, cy - s),
+                   QPointF(cx - s * 0.6, cy + s),
+                   QPointF(cx + s * 0.8, cy))
+
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(self.ARROW_COLOR))
+        painter.drawPolygon(QPolygonF(list(tri)))
+        painter.restore()
 
 
 class ToolboxPanel(QWidget):
@@ -127,7 +184,8 @@ class ToolboxPanel(QWidget):
         lay.addWidget(self.search_edit)
 
         # ---- 分类树 ----
-        self.tree = QTreeWidget(self)
+        # 用自绘三角的 _ToolboxTree（见其类说明），其余行为与原生 QTreeWidget 一样。
+        self.tree = _ToolboxTree(self)
         self.tree.setObjectName("nodeToolboxTree")
         self.tree.setHeaderHidden(True)
         self.tree.setRootIsDecorated(True)          # 显示展开三角
@@ -137,14 +195,17 @@ class ToolboxPanel(QWidget):
         self.tree.setSelectionMode(QAbstractItemView.SingleSelection)
         self.tree.setDragEnabled(False)             # 用自研拖拽，关掉 Qt 的
         self.tree.setMouseTracking(True)
-        # 写死深色：项目铁律——原生控件用 #objectName 选择器，不用 isDarkTheme 分支
+        # 写死深色：项目铁律——原生控件用 #objectName 选择器，不用 isDarkTheme 分支。
+        # ⚠️ 这里**故意不写** `::branch`（展开三角）样式：一旦给 `::branch` 写属性，
+        #    Qt 就改用"样式表模式"画三角，而该模式必须配 `image:` 才画得出来，
+        #    只写 background 会把三角画成空白（v0.9.27 用户报的"图标看不见"）。
+        #    三角改由 _ToolboxTree.drawBranches() 自绘成白色。
         self.tree.setStyleSheet(
             "QTreeWidget#nodeToolboxTree { background:%s; color:%s;"
             " border:none; outline:none; }"
             "QTreeWidget#nodeToolboxTree::item { height:26px; padding-left:2px; }"
             "QTreeWidget#nodeToolboxTree::item:hover { background:%s; }"
             "QTreeWidget#nodeToolboxTree::item:selected { background:%s; }"
-            "QTreeWidget#nodeToolboxTree::branch { background:transparent; }"
             % (TREE_BG, TREE_TEXT, TREE_HOVER, TREE_SEL))
         self.tree.viewport().setStyleSheet("background:%s;" % TREE_BG)
         lay.addWidget(self.tree, 1)
