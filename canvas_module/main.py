@@ -442,6 +442,22 @@
              调用点同步传 `key`（`key` 在 `_run_node()` 里本来就有）。
           ② 清理各文件的未用导入（静态检查基线，见项目根 `dev.py lint`）。
 
+阶段三十五：首帧预览按节点宽度缩放（v0.9.28，用户口径）——
+          用户原话：「下面这个预览图大小尺寸和节点块的大小不怎么符合…
+          把展开后的加载的节点块的高度限高放开，导入图片按节点块的宽度缩放，
+          节点块高度适配图片的高度」。改法：
+          ① `preview_box()` 不再"长边顶上限"，改成**宽恒为节点内容宽 196**
+             （`FILE_PREV_FILL_W`）、**高按素材比例现算且不设上限**；
+          ② 预览行高随之变成**变量**：`_refresh_preview()` 里
+             `prev_row.setFixedHeight(ph)`，并新增句柄 `preview_height` 把它
+             交给 `ParamPanel.extra_height()` → 节点总高（两个算高度的函数
+             一起改，口径仍是同一处）；
+          ③ 行高变化也要通知节点重算（以前只判显隐 —— 那时行高是常量）；
+          ④ 索图盒子改成"宽 2×、高 4× 内容宽"（`FILE_PREV_GEN_W/H`），
+             竖版素材才有 2 倍超采样；同时把占位图尺寸与盒子解耦
+             （`thumbnail_cache.PLACEHOLDER_SIZE`），否则读不到的素材会
+             跟着盒子变成竖长条。
+
 仍**不做**：通道 / 拉伸 / 增强 / GraXpert（分类树里占位）；
 星点去除 / 星点回贴（占位）；
 RBF 背景 / SetiAstro DBE / MGC（占位不可拖，待外部依赖确定）。
@@ -475,7 +491,7 @@ from canvas_module.ui.run_bar import RunBar                              # noqa:
 from canvas_module.ui.toolbox_panel import ToolboxPanel                  # noqa: E402
 
 # 模块版本（与主程序版本号解耦：本模块独立演进，接入主程序时再统一）
-__version__ = "0.9.27"
+__version__ = "0.9.28"
 
 # 页面底色（与画布 `canvas_scene.BG_COLOR` 同值）。
 # ⚠️ **必须有**：三个子控件各自铺自己的矩形，但布局缝（spacing / 状态栏上方）

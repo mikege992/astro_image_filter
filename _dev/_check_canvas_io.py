@@ -351,14 +351,16 @@ print("--- 6f. 缩略图 / 预览格比例 ---")
 from canvas_module.data import thumbnail_cache as _tc                 # noqa: E402
 from PySide6.QtGui import QColor as _QC, QImage as _QI                # noqa: E402
 
-ck(pw.preview_box(3, 4) == (96, 128),
-   "竖版 3:4 → 预览格 96×128（高顶满、宽按比例）")
-ck(pw.preview_box(16, 9) == (188, 106),
-   "横版 16:9 → 预览格 188×106（宽铺满、高按比例）")
-ck(pw.preview_box(1, 1) == (128, 128), "方形 → 预览格 128×128")
-ck(all(pw.preview_box(a, b)[1] <= pw.FILE_PREV_ROW_H
+ck(pw.preview_box(3, 4) == (196, 261),
+   "竖版 3:4 → 预览格 196×261（宽顶满节点内容宽、高按比例）")
+ck(pw.preview_box(16, 9) == (196, 110),
+   "横版 16:9 → 预览格 196×110（同样宽顶满、高按比例）")
+ck(pw.preview_box(1, 1) == (196, 196), "方形 → 预览格 196×196")
+ck(all(pw.preview_box(a, b)[0] == pw.FILE_PREV_FILL_W
        for a, b in ((3, 4), (16, 9), (1, 1), (1, 9), (9, 1))),
-   "任何比例算出的预览格高度都 ≤ 预览行高（超标就会被行裁掉）")
+   "任何比例算出的预览格宽度都 == 节点内容宽（%d）" % pw.FILE_PREV_FILL_W)
+ck(pw.preview_box(1, 99)[1] > 2000,
+   "极端竖长素材高度**不设上限**（v0.9.28 用户口径：节点高适配图片高）")
 ck(all(pw.preview_box(a, b)[0] >= 1 and pw.preview_box(a, b)[1] >= 1
        for a, b in ((1, 99), (99, 1))),
    "极端比例也不会算出 0 宽 / 0 高")
@@ -762,7 +764,7 @@ ck(spec_si is not None and len(spec_si.params) == 7,
 # =========================================================================== #
 print("--- 17. v0.9.4~v0.9.5 宽度 · 居中 · 紧贴 · 显隐 ---")
 from canvas_module.widgets.param_widgets import (                      # noqa: E402
-    LABEL_W, ROW_H, FILE_PREV_H, FILE_PREV_ROW_H, _ElidedLabel)
+    LABEL_W, ROW_H, FILE_PREV_FILL_W, FILE_PREV_FALLBACK_H, _ElidedLabel)
 
 LONG_NAME = ("J:/蝴蝶星云 马赛克/"
              "starless_STACK_g1_1060frames_20261007_002553_16bit.tif")
@@ -833,8 +835,12 @@ prev_l = [c for c in kids if c.objectName() == "paramFilePrev"][0]
 zbn = len([c for c in pr3.findChildren(object)
            if c.objectName() == "paramFileZoom"])
 ck(zbn == 1, "放大镜在预览格内部（findChildren 找得到，共 %d）" % zbn)
-ck(prev_l.height() <= FILE_PREV_ROW_H and prev_l.width() <= panel_w,
-   "预览格在预览行内（%dx%d）" % (prev_l.width(), prev_l.height()))
+ck(prev_l.width() == FILE_PREV_FILL_W and abs(prev_l.width() - panel_w) < 0.5,
+   "⭐ 预览格宽度 = 节点内容宽 %d（填满一行，实际 %dx%d）"
+   % (FILE_PREV_FILL_W, prev_l.width(), prev_l.height()))
+ck(pr3.height() == prev_l.height(),
+   "预览行高 == 预览格高（行高跟着图走：%d == %d）"
+   % (pr3.height(), prev_l.height()))
 ck(prev_l.geometry().right() <= pr3.width() - 1,
    "预览格右缘 %.0f 不超出预览行 %d（居中，左右有余白）"
    % (prev_l.geometry().right(), pr3.width()))
@@ -872,8 +878,12 @@ ck(nh._param_panel.extra_height() > 0,
 ck(h_full > h_empty,
    "选了素材节点变高（%.1f → %.1f，差 %.1f = 预览行高度）"
    % (h_empty, h_full, h_full - h_empty))
-ck(abs((h_full - h_empty) - (pw.ROW_GAP + pw.FILE_PREV_ROW_H)) < 0.01,
-   "增高量正好等于 行间距+预览行高（%.1f）" % (pw.ROW_GAP + pw.FILE_PREV_ROW_H))
+_exp_h = nh._param_panel._handles["导入素材"].get("preview_height")()
+ck(abs((h_full - h_empty) - (pw.ROW_GAP + _exp_h)) < 0.01,
+   "增高量 = 行间距 + **实际**预览行高（%.1f = %.1f + %.1f）"
+   % (h_full - h_empty, pw.ROW_GAP, _exp_h))
+ck(_exp_h == pw.preview_box(392, 280)[1],
+   "预览行高 = 按占位图 392×280 比例算出的高（%d）" % _exp_h)
 # 高度必须与"摆出来的"一致：代理控件高 == 参数区高
 ck(abs(nh._proxy.geometry().height() - nh._params_height()) < 0.01,
    "代理控件高 == 参数区高（算的与摆的一致）")

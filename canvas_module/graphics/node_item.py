@@ -307,10 +307,15 @@ class NodeItem(QGraphicsItem, QObject):
         所以这里要单独加一笔。
 
         ⚠️ **这一笔要用"当前实际显隐"**（v0.9.5）：没选素材时预览行是收起的，
-        那 138px 就不该算，否则空节点底下会空出一整行（用户报过）。
+        那一段就不该算，否则空节点底下会空出一整行（用户报过）。
         面板已经建出来就问它（`ParamPanel.extra_height()`，句柄里查真状态）；
         还没建（构造期 / 折叠期）就按"收起"算 —— 此时 `file` 参数的值就是
         判断依据：空值 = 预览行不会显示。
+
+        ⚠️ **v0.9.28：这一笔的高度不再是常量**。首帧预览图改为"宽顶满节点
+        内容宽、高按素材比例放开"之后，预览行多高取决于素材宽高比 ——
+        有面板时向它要（`extra_height()` 走句柄 `preview_height`），
+        没面板时只能用兜底值（`FILE_PREV_FALLBACK_H`，建面板后自动纠正）。
         """
         from ..widgets.param_widgets import rows_height
         n = len(self._param_specs)
@@ -338,6 +343,12 @@ class NodeItem(QGraphicsItem, QObject):
 
         只有 `file` 有附加块，而它的显隐规则很确定：**路径列表非空就显示**。
         所以不用建控件也能算准 —— 构造节点、折叠节点时走这条路。
+
+        ⚠️ 显隐能算准，但**行高算不准**（v0.9.28）：预览行高取决于素材
+        宽高比，而这里只有参数值、没有图。所以 `row_extra_height()` 会
+        用兜底值（`FILE_PREV_FALLBACK_H`）。实际影响有限 —— 走这条路的
+        时机只有"节点还没进场景"（那时不绘制）或折叠态（主体高本来就 0），
+        真正显示时面板一定已经建好、按图纠正过了。
         """
         from ..widgets.param_widgets import param_visible, row_extra_height
         h = 0.0

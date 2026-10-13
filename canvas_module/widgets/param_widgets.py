@@ -559,43 +559,51 @@ class _ElidedLabel(QLabel):
 # --------------------------------------------------------------------------- #
 # "file" 控件：按钮 + 选择摘要 + 首帧预览（居中）+ 右上角放大镜浮层
 # --------------------------------------------------------------------------- #
-# 首帧预览格尺寸（v0.9.3：多帧也只显示首帧一张，不再横排一串）
-FILE_PREV_W = 96            # 竖版素材时的宽；也是"没图可读"时的兜底尺寸
-FILE_PREV_H = 128           # 预览格**高度上限**，同时就是预览行的固定行高
-# 预览格**宽度上限**：参数面板内宽 196，两边各留 4px。v0.9.15 起横版素材
-# 会横向铺开到这么宽（见 `preview_box()`）。
-FILE_PREV_MAX_W = 188
+# 首帧预览宽度 = **节点内容宽度**（v0.9.28 用户口径「导入图片按节点宽度缩放」）。
+#
+# 节点总宽 220（`node_item.NODE_W`），左右各留 12px 内边距（`node_item.PAD_X`），
+# 内容区正好 196 —— 参数标签、控件都落在这条左右边线上，预览图也用同一条，
+# 整块看起来才齐。
+# ⚠️ 这是与图形层**同一口径的第二处写法**（本文件刻意不 import 图形层，
+# 见模块文档），改节点宽度时两处要一起改。
+FILE_PREV_FILL_W = 196
+# 预览行高**兜底值**：只在"素材比例还不知道"时用得上（节点还没建参数面板时
+# 提前算总高，见 `node_item._extra_height_from_values()`）。正好等于默认占位图
+# （`thumbnail_cache` 的 392×280）铺到 196 宽时的高度：196×280/392 = 140。
+# 真有图之后行高按图片比例现算，见 `preview_box()`。
+FILE_PREV_FALLBACK_H = 140
+# 向缩略图缓存**索图的盒子尺寸**（v0.9.28）：预览宽度既然顶满内容宽，盒子就得
+# 给足高度（宽 2 倍、高 4 倍内容宽），竖版素材才拿得到 2 倍超采样、放大不糊。
+# 缓存返回的图**自带源图宽高比**，盒子只影响清晰度、不影响比例。
+FILE_PREV_GEN_W = FILE_PREV_FILL_W * 2
+FILE_PREV_GEN_H = FILE_PREV_FILL_W * 4
 # 摘要固定高度（**必须固定**：节点总高靠 `row_height()` 提前算，浮动高度会把预览裁掉）
 FILE_SUMMARY_H = 16
-# 预览行高（v0.9.5 起行里只有预览格本身，放大镜是浮层不占位置）
-#
-# ⚠️ **行高恒为 FILE_PREV_H**（v0.9.15）：预览格按素材宽高比变宽变高，但
-# "高度上限"就是它 —— 所以行高永远不会变。这样 `row_extra_height()` 的
-# 口径完全不用动，节点总高的算法一行都没改。横版素材高度比 128 小，
-# 由 `QHBoxLayout` 自动在行里竖直居中。
-FILE_PREV_ROW_H = FILE_PREV_H
 
 # 放大窗口里的取图尺寸（比预览格大得多：预览格才 188 宽，直接用它会糊）
 DIALOG_THUMB_SIZE = (1600, 1200)
 
 
 def preview_box(pw, ph):
-    """按源图宽高比算预览格该占多大（长边顶到上限，另一边按比例缩）。
+    """按源图宽高比算预览格该占多大（**宽顶满节点内容宽**，高按比例）。
 
-    - 竖版 / 方形素材 → 高顶到 `FILE_PREV_H`，宽按比例（不超过上限）；
-    - 横版素材       → 宽顶到 `FILE_PREV_MAX_W`，高按比例（必然小于行高）。
+    v0.9.28 用户口径：「导入图片按照节点块的宽度缩放…节点块高度适配图片的高度」。
+    所以不再有"长边顶上限"这一说 ——
 
-    兜底保证**算出来的高度永远 ≤ `FILE_PREV_ROW_H`** —— 节点总高是按行高
-    提前算死的，高过它预览就会被裁掉。
+        - 宽度**恒为** `FILE_PREV_FILL_W`（= 节点内容宽 196）；
+        - 高度 = 宽 × 源高 / 源宽（保比例，**不设上限**）。
+
+    为什么不再保证"高度 ≤ 预览行高"（v0.9.15 的老约束）：预览行高现在
+    **反过来跟着这里算出的高度走** —— `_refresh_preview()` 里
+    `prev_row.setFixedHeight(ph)`，节点总高再向 `ParamPanel.extra_height()`
+    要（句柄 `preview_height`）。所以约束方向反过来了，不需要兜底。
+
+    兜底：极端比例也不会算出 0 宽 / 0 高（至少 1px）。
     """
     pw = max(1, int(pw))
     ph = max(1, int(ph))
-    if pw / float(ph) >= FILE_PREV_MAX_W / float(FILE_PREV_H):
-        w = FILE_PREV_MAX_W
-        h = max(1, int(round(w * ph / float(pw))))
-    else:
-        h = FILE_PREV_H
-        w = max(1, int(round(h * pw / float(ph))))
+    w = FILE_PREV_FILL_W
+    h = max(1, int(round(w * ph / float(pw))))
     return w, h
 # tooltip 里最多列几个文件名（多帧动辄上千，全列出来 tooltip 会长到没法用）
 FILE_TIP_MAX = 20
@@ -692,6 +700,16 @@ def _make_file(spec, on_change, on_toggle=None):
     # 已开着时换图复用同一个窗口，不重复弹（用户会以为程序卡了）。
     dlg_holder = {"dlg": None}
 
+    # 预览行的"当前状态"：显示与否 + 行高（v0.9.28）。
+    #
+    # 为什么自己记账而不是现问控件：
+    #   1. **行高是节点总高的一份输入**（`ParamPanel.extra_height()` → 句柄
+    #      `preview_height`），必须是"我们设成多少就是多少"；
+    #   2. 面板还没显示出来时 `prev_row.isVisible()` / `height()` 都不可靠
+    #      （QWidget 的可见性要看整条祖先链），而算高度这一步**可能在显示之前**
+    #      就被问到（建面板时 `NodeItem._sync_widgets()` 立刻要总高）。
+    prev_state = {"shown": False, "row_h": FILE_PREV_FALLBACK_H}
+
     # ---- 按钮 ----
     # 文字用「选择文件」而不是参数名「导入素材」（v0.9.10 用户口径）：
     # 左侧标签已经写着「导入素材」，按钮再写一遍就重名了，看起来像两个标签、
@@ -729,7 +747,7 @@ def _make_file(spec, on_change, on_toggle=None):
 
     prev = QLabel()
     prev.setObjectName("paramFilePrev")
-    prev.setFixedSize(FILE_PREV_W, FILE_PREV_H)
+    prev.setFixedSize(FILE_PREV_FILL_W, FILE_PREV_FALLBACK_H)
     prev.setAlignment(Qt.AlignCenter)
     prev.setStyleSheet(
         "background:#252525; border:1px solid #454545;"
@@ -739,7 +757,7 @@ def _make_file(spec, on_change, on_toggle=None):
     prev_lay.addStretch(1)
     prev_lay.addWidget(prev, 0)
     prev_lay.addStretch(1)
-    prev_row.setFixedHeight(FILE_PREV_ROW_H)
+    prev_row.setFixedHeight(FILE_PREV_FALLBACK_H)
     prev_row.setVisible(False)
 
     # 放大镜：**预览格的子控件**（所以坐标相对预览格），浮在右上角。
@@ -752,7 +770,7 @@ def _make_file(spec, on_change, on_toggle=None):
     zoom_btn.setCursor(Qt.PointingHandCursor)
     zoom_btn.setFixedSize(ZOOM_BADGE, ZOOM_BADGE)
     # 贴在右上角（留 2px 缝，免得压着预览格的圆角边框）
-    zoom_btn.move(FILE_PREV_W - ZOOM_BADGE - ZOOM_BADGE_GAP, ZOOM_BADGE_GAP)
+    zoom_btn.move(FILE_PREV_FILL_W - ZOOM_BADGE - ZOOM_BADGE_GAP, ZOOM_BADGE_GAP)
     zoom_btn.raise_()
     zoom_btn.setToolTip("在新窗口里放大查看首帧")
 
@@ -774,31 +792,40 @@ def _make_file(spec, on_change, on_toggle=None):
             return None
         try:
             from ..data import thumbnail_cache as tc
+            # 索图盒子用 `FILE_PREV_GEN_W/H`（v0.9.28）：预览顶满内容宽之后，
+            # 竖版素材要铺到 196×N，盒子必须给足高度才不至于被降采样糊掉。
             return tc.get_thumbnail(
                 files[0], {"_file_thumb": 1},
-                size=size or (FILE_PREV_MAX_W * 2, FILE_PREV_H * 2))
+                size=size or (FILE_PREV_GEN_W, FILE_PREV_GEN_H))
         except Exception:                               # noqa: BLE001
             return None
 
     def _refresh_preview():
         """刷新首帧预览格。**只画首帧**（多帧也只画这一张）。
 
-        显隐一变就通知外面（`on_toggle`）—— 预览行占不占高度，直接决定节点
-        总高。不通知的话，"没选素材"的空节点底下会空出一整行（用户报过）。
+        v0.9.28 起预览格**宽度恒为节点内容宽**（`FILE_PREV_FILL_W`），高度按
+        素材比例现算、**不设上限**（用户口径「按节点宽度缩放…节点高度适配
+        图片高度」）。于是预览行高度会随素材变 —— 高度一变就得通知外面
+        （`on_toggle`）让节点重算总高，否则节点框还按旧高度画，预览会被
+        下边框裁掉。
+
+        通知口径：**显隐变了 / 行高变了**任意一件都要通知（`changed`）。
+        以前只判显隐（那时行高是常量 128，不会变）。
         """
         n = len(files)
         show = n > 0
-        if prev_row.isVisible() != show:
+        changed = False
+        if prev_state["shown"] != show:
+            prev_state["shown"] = show
             prev_row.setVisible(show)
-            if on_toggle is not None:
-                on_toggle()
+            changed = True
         if n == 0:
+            if changed and on_toggle is not None:
+                on_toggle()
             return
         pix = _first_pixmap()
         if pix is not None and not pix.isNull():
-            # 预览格尺寸**跟着素材宽高比走**（v0.9.15 用户口径）：竖版就竖着
-            # 站满、横版就横向铺开。行高恒为 FILE_PREV_ROW_H，所以节点总高
-            # 不受影响（`preview_box()` 保证算出的高度不超过行高）。
+            # 预览格：宽顶满内容宽、高按素材比例（`preview_box()` 不设高度上限）
             pw, ph = preview_box(pix.width(), pix.height())
             prev.setFixedSize(pw, ph)
             zoom_btn.move(pw - ZOOM_BADGE - ZOOM_BADGE_GAP, ZOOM_BADGE_GAP)
@@ -807,11 +834,18 @@ def _make_file(spec, on_change, on_toggle=None):
                                       Qt.KeepAspectRatio,
                                       Qt.SmoothTransformation))
         else:
-            prev.setFixedSize(FILE_PREV_W, FILE_PREV_H)
+            ph = FILE_PREV_FALLBACK_H
+            prev.setFixedSize(FILE_PREV_FILL_W, ph)
             prev.setPixmap(QPixmap())        # 清掉旧图，否则会留残影
             prev.setText("?")
+        if prev_state["row_h"] != ph:
+            prev_state["row_h"] = ph
+            prev_row.setFixedHeight(ph)      # 行高跟着图走（节点总高的输入）
+            changed = True
         prev.setToolTip("第 1 帧 / 共 %d 帧\n%s"
                         % (n, files[0]) if n > 1 else files[0])
+        if changed and on_toggle is not None:
+            on_toggle()
 
     def _refresh():
         """按当前选择刷新摘要与首帧预览。"""
@@ -912,7 +946,12 @@ def _make_file(spec, on_change, on_toggle=None):
                "preview_row": prev_row,
                # 预览行当前显不显示 —— `ParamPanel` 用它算这一块占不占高度
                # （v0.9.5：没选素材时整行收起，节点跟着变矮）
-               "row_shown": (lambda: bool(prev_row.isVisible()))}
+               # v0.9.28 改读 `prev_state`：`isVisible()` 在面板显示之前恒为
+               # 假（要看整条祖先链），而算高度可能比显示更早发生。
+               "row_shown": (lambda: bool(prev_state["shown"])),
+               # 预览行当前**实际高度**（v0.9.28）—— 预览顶满内容宽、高按素材
+               # 比例放开之后，行高不再是一个常量，节点总高必须向这里取。
+               "preview_height": (lambda: float(prev_state["row_h"]))}
 
 
 def build_widget(spec, on_change, on_toggle=None):
@@ -975,7 +1014,7 @@ def row_height(spec):
     return ROW_H
 
 
-def row_extra_height(spec, shown=True):
+def row_extra_height(spec, shown=True, row_h=None):
     """某个参数行**之外**额外占多高（目前只有 `file` 的首帧预览行）。
 
     与 `row_height()` 分开的理由：预览行不挂在参数行内，而是由 `ParamPanel`
@@ -987,9 +1026,14 @@ def row_extra_height(spec, shown=True):
             这时必须报 0 —— 否则空节点底下会空出一整行（用户报过）。
             这个是"运行时状态"，只有拿到面板句柄的调用方（`ParamPanel` /
             `NodeItem`）才知道，所以做成参数而不是写死在函数里。
+        row_h: 预览行**当前的实际高度**（v0.9.28）。预览图现在按节点宽度放大、
+            高度随素材比例变（`preview_box()`），行高不再是常量 —— 由调用方
+            从面板句柄取（`ParamPanel.extra_height()` 走 `preview_height`）。
+            给不出（面板还没建 / 只有参数值可看）就用兜底值
+            `FILE_PREV_FALLBACK_H`，等面板建好会自动纠正。
     """
     if spec.ptype == "file" and shown:
-        return ROW_GAP + FILE_PREV_ROW_H      # 行间距 + 预览行本身
+        return ROW_GAP + (FILE_PREV_FALLBACK_H if row_h is None else float(row_h))
     return 0
 
 
@@ -1230,19 +1274,24 @@ class ParamPanel(QWidget):
     def extra_height(self):
         """本面板里"参数行之外"的附加块当前一共占多高（v0.9.5）。
 
-        节点算总高时用：`file` 的预览行没选素材时是收起的，那 138px 就不该算。
-        显隐状态问句柄（`row_shown`），不猜。
+        节点算总高时用：`file` 的预览行没选素材时是收起的，那一段就不该算。
+        **显隐与行高都问句柄**（`row_shown` / `preview_height`），不猜：
+        预览行高 v0.9.28 起随素材比例变（宽顶满节点内容宽），不再是常量。
         """
         h = 0.0
         for spec in self._specs:
             if spec.name in self._hidden:
                 continue
             shown = True
+            row_h = None
             hh = self._handles.get(spec.name) or {}
             probe = hh.get("row_shown")
             if callable(probe):
                 shown = bool(probe())
-            h += row_extra_height(spec, shown)
+            probe_h = hh.get("preview_height")
+            if callable(probe_h):
+                row_h = float(probe_h())
+            h += row_extra_height(spec, shown, row_h)
         return h
 
     def _apply_visibility(self, emit=True):

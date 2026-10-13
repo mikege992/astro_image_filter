@@ -45,6 +45,10 @@ v0.9.26  2026-10-12  按用户反馈「加载 FITS 节点预览失败，显示�
     ② 拉伸口径随 `widgets/image_preview.py` 一起切到引擎实现
       （0.5% / 99.6% / asinh 2.5），本模块的调用点无需改动；
     ③ `CACHE_VERSION` 2 → 3，老缩略图全部作废重算。
+v0.9.28  2026-10-13  配合画布「首帧预览按节点宽度缩放」：
+    ① 新增 `PLACEHOLDER_SIZE`，占位图不再跟着调用方的索图盒子变形
+      （盒子改高瘦之后，读不到的素材曾会显示成一条竖长条）；
+    ② `CACHE_VERSION` 3 → 4。
 """
 
 import hashlib
@@ -55,6 +59,15 @@ import sys
 # 这里生成 2 倍图，兼顾高分屏清晰度与体积）
 THUMB_W = 392
 THUMB_H = 280
+
+# 占位图尺寸（v0.9.28）：**与调用方索图的盒子解耦**。
+#
+# 之前 `generate()` 直接拿调用方给的 `size` 造占位图 —— 于是"读不到的素材"
+# 显示出来的假图，比例会跟着调用方的盒子走。画布 v0.9.28 把索图盒子改成了
+# 高瘦形（宽 2×、高 4× 内容宽，为的是给竖版素材留足超采样），沿用旧写法
+# 会让占位图变成一条竖长条。固定成 392×280（与 `THUMB_W/H` 同值，约 1.4
+# 的横构图）之后就与盒子无关了。
+PLACEHOLDER_SIZE = (THUMB_W, THUMB_H)
 
 # 内存里最多留几张 QPixmap（每张约 0.44 MB）
 MEM_MAX = 24
@@ -76,7 +89,9 @@ CACHE_MAX_FILES = 800
 # v3（v0.9.26）：拉伸改用主程序引擎口径（0.5% / 99.6% / asinh 2.5）；
 # 彩色相机单帧（2D uint16 + BAYERPAT）改走引擎去马赛克读帧。
 # 两者都会让同一份素材的缩略图与 v2 完全不同，必须作废。
-CACHE_VERSION = 3
+# v4（v0.9.28）：占位图尺寸与调用方索图盒子解耦（`PLACEHOLDER_SIZE`）——
+# 同一个盒子键下"读不到的素材"会得到与 v3 不同尺寸的图，作废重算。
+CACHE_VERSION = 4
 
 
 def config_dir():
@@ -422,7 +437,8 @@ def generate(src_path=None, params=None, size=(THUMB_W, THUMB_H), seed=0):
     pix = generate_from_source(src_path, size)
     if pix is not None and not pix.isNull():
         return pix
-    w, h = size
+    # 占位图用**固定尺寸**而不是调用方的 `size`（v0.9.28，见 `PLACEHOLDER_SIZE`）
+    w, h = PLACEHOLDER_SIZE
     return make_placeholder(w, h, seed=seed)
 
 
