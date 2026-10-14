@@ -23,6 +23,11 @@ assert n["process"]["min_cover"] == "1"                 # v3.0.15：最小覆盖
 # v3.0.14：缺省 screen / sky_norm / session.frames
 assert n["process"]["screen"] == "balanced"
 assert n["process"]["sky_norm"] is True
+# v3.1.26：天光档位补缺 / 迁移 —— 缺键 → auto（全自动）；主动关过的 → off
+assert n["process"]["sky_norm_level"] == "auto"
+assert n["process"]["sky_flat_order"] == 1
+assert normalize_project(
+    {"process": {"sky_norm": False}})["process"]["sky_norm_level"] == "off"
 # 带帧组的项目 normalize 后 frames 缺省补齐为 []
 p2 = default_project()
 p2["sessions"].append(default_session("light", "L", 120, 10, "d:/x"))

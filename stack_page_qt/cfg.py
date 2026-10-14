@@ -11,7 +11,8 @@ import project_model as pm
 
 from .const import (
     ALIGN_ITEM, ALIGN_ITEM_R, ALIGN_STRGY_ITEM_R, CANVAS_ITEM, GPU_ITEM_R,
-    PAR_ITEM_R, REF_ITEM, REF_ITEM_R, SEG_VALUES, SKY_MODE_ITEM, SKY_MODE_ITEM_R,
+    PAR_ITEM_R, REF_ITEM, REF_ITEM_R, SEG_VALUES, SKY_LEVEL_ITEM, SKY_LEVEL_ITEM_R,
+    SKY_MODE_ITEM, SKY_MODE_ITEM_R, SKY_ORDER_ITEM, SKY_ORDER_ITEM_R,
     SRC_VALUES, STACK_ITEM, STACK_ITEM_R,
 )
 
@@ -62,8 +63,14 @@ class _CfgMixin:
             # v3.1.24：自定义档的进程数（只在档位=自定义时进引擎参数）
             "workers": self.par_workers_edit.text().strip(),
             "gpu": self.gpu_box.currentText(),
-            "sky_norm": bool(self.sky_norm_sw.isChecked()),   # v3.0.6：只增键，旧配置兼容
+            # v3.1.26：天光档位（5 档）+ 两个细节。旧的 sky_norm 布尔仍写回（R4 只增
+            # 不改），由档位派生 —— 带「组」（含 auto 的回退档）即 True。
+            "sky_norm_level": SKY_LEVEL_ITEM.get(self.sky_level_box.currentText(), "auto"),
+            "sky_norm": (SKY_LEVEL_ITEM.get(self.sky_level_box.currentText(), "auto")
+                         in ("group", "both", "auto")),
             "sky_norm_mode": SKY_MODE_ITEM.get(self.sky_mode_box.currentText(), "add"),
+            "sky_flat_order": int(SKY_ORDER_ITEM.get(
+                self.sky_ord_box.currentText(), 1) or 1),
             "out_custom": bool(self.out_custom_sw.isChecked()),
             "out_dir": self.out_dir_edit.text().strip(),
             "save_fits": bool(self.save_fits_sw.isChecked()),
@@ -163,12 +170,24 @@ class _CfgMixin:
             v = d.get("gpu")
             if v in GPU_ITEM_R:
                 self.gpu_box.setCurrentText(GPU_ITEM_R[v])
-            v = d.get("sky_norm")                     # v3.0.6：旧配置无此键 -> 保持默认关
-            if isinstance(v, bool):
-                self.sky_norm_sw.setChecked(v)
+            # v3.1.26：天光档位。旧配置没有 sky_norm_level 键 → 由老 sky_norm 反推
+            # （主动关过的=False 保持「关闭」，其余升到「全自动」），与数据层同口径。
+            v = d.get("sky_norm_level")
+            if v not in SKY_LEVEL_ITEM_R:
+                v = "off" if d.get("sky_norm") is False else "auto"
+            self.sky_level_box.setCurrentText(SKY_LEVEL_ITEM_R[v])
             v = d.get("sky_norm_mode")
             if v in SKY_MODE_ITEM_R:
                 self.sky_mode_box.setCurrentText(SKY_MODE_ITEM_R[v])
+            try:
+                _ord = int(d.get("sky_flat_order") or 1)
+            except (TypeError, ValueError):
+                _ord = 1
+            self.sky_ord_box.setCurrentText(SKY_ORDER_ITEM_R[1 if _ord < 2 else 2])
+            try:
+                self._sync_sky_rows()       # 档位回填后同步两个细节行的显隐
+            except Exception:
+                pass
             v = d.get("out_custom")
             if isinstance(v, bool):
                 self.out_custom_sw.setChecked(v)

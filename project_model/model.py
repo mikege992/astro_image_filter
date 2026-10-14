@@ -13,7 +13,8 @@ from .grouping import DEFAULT_POINTING_TOL_PCT
 from .paths import LIB_SCHEMA, config_dir, library_path, project_stats
 from .screen import (ALIGN_STRGY_VALUES, ALIGN_VALUES, CAMERA_TYPES, CANVAS_VALUES,
                      FRAME_KINDS, GPU_VALUES, PAR_VALUES, REF_VALUES, SCREEN_LEVELS,
-                     SEG_TEXTS, SRC_TEXTS, STACK_VALUES, TARGET_TYPES, norm_kappa)
+                     SEG_TEXTS, SKY_NORM_LEVELS, SRC_TEXTS, STACK_VALUES, TARGET_TYPES,
+                     norm_kappa)
 
 def _now_str():
     # R9：strftime 格式串内禁止中文，这里全数字格式，安全
@@ -145,8 +146,13 @@ def default_project(name="新建项目"):
             # 唯一出口见 project_model.screen.perf_settings()。
             "parallel": "balanced",
             "gpu": "auto",
-            "sky_norm": True,        # v3.0.14：天光背景归一化默认开启
+            # v3.1.26：天光处理档位（唯一出处 pm.SKY_NORM_LEVELS）—— 一个下拉同时管
+            # 「组归一化」与「帧内减曲面」：off / group / flat / both / auto。
+            # 默认 auto（全自动，按筛选结论决定；没跑筛选时回退「只做组 · 加性平移」）。
+            "sky_norm_level": "auto",
+            "sky_norm": True,        # v3.0.14：组归一化默认开启（引擎开关，由档位派生）
             "sky_norm_mode": "add",  # v1.21：add=加性平移（默认，保通量）；mul=乘性缩放（拉平混滤镜透过率差）
+            "sky_flat_order": 1,     # v3.1.26：帧内减曲面阶数（1=倾斜平面 / 2=平面+弯曲）
             "out_custom": False,
             "out_dir": "",
         },
@@ -208,6 +214,11 @@ def normalize_project(proj):
     """读盘后补齐字段 + 修正非法取值（非法值一律回退默认，不写盘）。"""
     if not isinstance(proj, dict):
         return default_project()
+    # v3.1.26：天光档位迁移要在 _fill 之前判断 —— _fill 会把缺键补成默认的 "auto"，
+    # 之后就分不清「老项目从没有这个键」与「用户选了 auto」了。老项目主动关过
+    # sky_norm（False）的要保持「关闭」，其余升到「全自动」（用户口径）。
+    _had_sky_level = isinstance(proj.get("process"), dict) \
+        and ("sky_norm_level" in proj["process"])
     p = _fill(proj, default_project(proj.get("name") or "新建项目"))
     if not p.get("id"):
         p["id"] = new_id()
@@ -256,6 +267,19 @@ def normalize_project(proj):
     pr["robust_sigma"] = bool(pr.get("robust_sigma", False))
     if pr.get("sky_norm_mode") not in ("add", "mul"):
         pr["sky_norm_mode"] = "add"
+    # v3.1.26：天光档位的补缺 / 迁移（R4 只增不改）。
+    #   ① 已有合法档位 → 原样保留，用户选过的值一律不动；
+    #   ② 缺键或非法 → 由老的 sky_norm 反推：**主动关过的（False）保持「关闭」**，
+    #      其余（含从没动过的缺省 True）升到「全自动」—— 用户口径「开着的升到全自动」。
+    # ⚠️ 判据必须是「原档里本来就没有这个键」—— _fill 会把缺键补成默认的 "auto"，
+    # 那是个合法值，光看「值非法」的话老项目永远进不了迁移分支。
+    if (not _had_sky_level) or (pr.get("sky_norm_level") not in SKY_NORM_LEVELS):
+        pr["sky_norm_level"] = ("off" if (not _had_sky_level
+                                          and pr.get("sky_norm") is False) else "auto")
+    try:
+        pr["sky_flat_order"] = 1 if int(pr.get("sky_flat_order") or 1) < 2 else 2
+    except (TypeError, ValueError):
+        pr["sky_flat_order"] = 1
     for s in p["sessions"]:
         if not isinstance(s, dict):
             continue

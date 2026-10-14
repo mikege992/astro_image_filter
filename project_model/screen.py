@@ -186,6 +186,27 @@ MEM_PCT_VALUES = {"auto": "自动（60%）", "40": "40%", "50": "50%", "60": "60
 # 取值仍只用引擎认识的 auto / off；旧的 "force"（settings.json 或项目 process 段里）
 # 会被 _norm_perf_choice / model.normalize 判为非法 → 回默认 auto，不报错。
 GPU_VALUES = {"auto": "自动：CUDA 加速（待开发）", "off": "关闭：只用 CPU"}
+# v3.1.26：天光处理档位（**唯一出处**）—— 一个下拉同时管「组归一化」与「帧内减曲面」
+# 两件事，界面侧把它拆成引擎的两个开关（sky_norm / sky_flat）：
+#   off   = 都不做（sky_norm=False, sky_flat=False）
+#   group = 只做组归一化（各帧亮度拉到同一基准，无损）
+#   flat  = 只做帧内减曲面（压平帧内光害坡度，有损：会动星云的大尺度亮度）
+#   both  = 两者都做（引擎侧**先帧内、后组**）
+#   auto  = 全自动：一键执行时按筛选刚算出的结论决定（水位超标→开组；坡度超标明显
+#           多于方向性超标→开帧内）；没跑筛选（直接进堆栈页手动开跑）时回退
+#           「只做组归一化 · 加性平移」，即 v3.1.25 前的默认行为。
+SKY_NORM_LEVELS = {
+    "off": "关闭（不做天光处理）",
+    "group": "只做组归一化（各帧亮度拉齐）",
+    "flat": "只做帧内减曲面（压平帧内坡度）",
+    "both": "两者都做（先减帧内，再拉整组）",
+    "auto": "全自动（按筛选结论决定，推荐）",
+}
+# 组归一化方式（引擎 sky_norm_mode）：add=只加常量，保目标通量；mul=连透过率差一起拉平
+SKY_MODE_VALUES = {"add": "加性平移（保通量）", "mul": "乘性缩放（拉平滤镜差）"}
+# 帧内减曲面阶数（引擎 sky_flat_order）：1=倾斜平面（对应识别引擎「方向性」小的情况）；
+# 2=平面+弯曲（能修拱形/碗形背景，更易贴到星云尺度）
+SKY_ORDER_VALUES = {1: "一阶：倾斜平面（推荐）", 2: "二阶：平面 + 弯曲"}
 ALIGN_STRGY_VALUES = {"chain": "链式（默认）", "parallel": "并行"}
 ALIGN_VALUES = {"similarity": "相似变换", "translation": "纯平移"}
 # 以下三项在堆栈页里以「下拉框当前文本」形式存取（见 stack_page_qt.SEG_VALUES /

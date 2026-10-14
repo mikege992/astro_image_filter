@@ -10,6 +10,8 @@
   B. 源码层：三个界面文件里不再出现「不在刻度上」的间距字面量
              （setSpacing / setContentsMargins / addSpacing 全扫）；
   C. 运行层：离屏构建详情页与进度浮层，实测
+             （v3.1.26：统计跳过显式隐藏的控件 —— geometry 是陈旧值；被隐藏的
+               表单行不占高度，由「纵向溢出 <= 60px」那条间接守住）
              · 页根内边距 == PAD_PAGE、框架间距 == FRAME_GAP
              · 卡片内边距 == PAD_CARD
              · 卡片横间距 == CARD_GAP、纵间距 == SECTION_GAP
@@ -225,6 +227,12 @@ def test_detail_runtime(app):
             it = grid.itemAt(i)
             w = it.widget() if it is not None else None
             if w is None:
+                continue
+            if w.isHidden():
+                # v3.1.26：显式隐藏的控件被布局跳过、geometry 是陈旧值，不能进统计
+                # —— 处理卡的「归一化方式 / 帧内阶数」两行会按天光档位显隐
+                # （见 FormGrid.set_row_visible）。用 isHidden() 而非 isVisible()：
+                # 离屏构建时顶层窗口没 show，isVisible() 会全 False，断言会假绿。
                 continue
             if isinstance(w, (QLineEdit, QComboBox, QAbstractSpinBox)) \
                     and w.height() != M.CTRL_H:

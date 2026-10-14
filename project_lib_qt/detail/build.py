@@ -241,14 +241,28 @@ class _BuildMixin:
         mc = self._edit("min_cover", "1")
         self._tip(mc, "画幅=最大化时，一个像素至少被多少帧覆盖才保留"
                       "（1=保留全体帧并集）。整数，非百分比")
-        sn = self._switch("sky_norm", True)
-        self._tip(sn, "多夜次 / 混滤镜堆栈时消除亮度台阶，默认开启")
+        # v3.1.26：天光处理**合并成一个 5 档下拉**（用户 2026-10-14 对齐）—— 原来是一个
+        # 开关 + 一个两档下拉，但「组归一化」（各帧亮度拉齐，无损）与「帧内减曲面」
+        # （压平帧内坡度，有损）其实是两件独立的事，摆成一个开关容易被当成一件事。
+        # 现在：关闭 / 只做组归一化 / 只做帧内减曲面 / 两者都做 / 全自动（默认）。
+        # 下面两个细节下拉只在**用到的那一档**才出现（未启用就不显示那一行）。
+        slv = self._combo("sky_norm_level", list(pm.SKY_NORM_LEVELS.values()),
+                          pm.SKY_NORM_LEVELS["auto"])
+        self._tip(slv, "天光处理：关闭 / 只做组归一化（各帧亮度拉齐，无损）/ 只做帧内减"
+                       "曲面（压平帧内坡度，有损：会动星云的大尺度亮度）/ 两者都做"
+                       "（先帧内、再拉整组）/ 全自动（一键执行时按筛选结论决定；没跑"
+                       "筛选时＝只做组归一化·加性平移，与旧版默认一致）")
         # v1.21：归一化方式（引擎 sky_norm_mode）——加性保通量；乘性拉平混滤镜透过率差
-        smode = self._combo("sky_norm_mode", ["加性平移", "乘性缩放"], "加性平移")
-        self._tip(smode, "加性＝只平背景、保目标通量（默认）；乘性＝连混滤镜的透过率差"
-                         "一起拉平，会改变目标绝对亮度、放大低信号噪声")
-        sn.checkedChanged.connect(lambda on: smode.setEnabled(bool(on)))
-        smode.setEnabled(bool(sn.isChecked()))
+        smode = self._combo("sky_norm_mode", list(pm.SKY_MODE_VALUES.values()),
+                            pm.SKY_MODE_VALUES["add"])
+        self._tip(smode, "组归一化方式：加性＝只平背景、保目标通量（默认）；乘性＝连混滤镜"
+                         "的透过率差一起拉平，会改变目标绝对亮度、放大低信号噪声")
+        # v1.29.0 引擎侧新增：帧内减曲面的阶数（1=倾斜平面，对应筛选里「方向性」小的
+        # 那种规整倾斜；2=平面+弯曲，能修拱形/碗形背景，更易贴到星云尺度）
+        sord = self._combo("sky_flat_order", list(pm.SKY_ORDER_VALUES.values()),
+                           pm.SKY_ORDER_VALUES[1])
+        self._tip(sord, "帧内曲面阶数：一阶=倾斜平面（推荐，正好修「方向性」小的规整"
+                        "倾斜）；二阶=平面+弯曲（修得更彻底，更容易贴到星云尺度）")
         # v1.21：稳健 σ（引擎 robust_sigma，默认关）——中位数起点 + 1.4826×MAD 估 σ，
         # 压制固定图案热像素；实测会把星翼当真离群裁掉、亮星测光暗约 3%，无热点时别开
         rsig = self._switch("robust_sigma", False)
@@ -280,9 +294,22 @@ class _BuildMixin:
         # 入口统一到「全局设置 → 性能」（唯一出口 project_model.screen.perf_settings）。
         fg.row([("画幅", self._combo("canvas", list(pm.CANVAS_VALUES.values()),
                                      pm.CANVAS_VALUES["max"]), 1)])
-        fg.row([("天光归一", sn, 1)])
-        fg.row([("天光方式", smode, 1),
-                ("稳健 σ", rsig, 1)])
+        fg.row([("天光处理", slv, 1)])
+        _r_grp = fg.r                      # 「归一化方式」所在行（只在带组的档出现）
+        fg.row([("归一化方式", smode, 1)])
+        _r_ord = fg.r                      # 「帧内阶数」所在行（只在带帧内的档出现）
+        fg.row([("帧内阶数", sord, 1)])
+        fg.row([("稳健 σ", rsig, 1)])
+
+        def _sync_sky_rows(*_a):
+            """v3.1.26：按天光档位显隐两个细节行（未启用的不显示、也不留空行）。"""
+            key = {v: k for k, v in pm.SKY_NORM_LEVELS.items()}.get(
+                slv.currentText(), "auto")
+            fg.set_row_visible(_r_grp, key in ("group", "both"))
+            fg.set_row_visible(_r_ord, key in ("flat", "both"))
+        slv.currentIndexChanged.connect(_sync_sky_rows)
+        self._sync_sky_rows = _sync_sky_rows    # loadsave 回填后要再同步一次
+        _sync_sky_rows()
 
         # ② 器材匹配：暗场匹配（温度 / 增益 / Binning）与滤镜分组的判据
         fg.section("器材匹配")

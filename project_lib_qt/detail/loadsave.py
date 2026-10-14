@@ -261,9 +261,22 @@ class _LoadSaveMixin:
         w["kappa_low"].setText(str(pr.get("kappa_low") or ""))
         w["kappa_high"].setText(str(pr.get("kappa_high") or ""))
         w["robust_sigma"].setChecked(bool(pr.get("robust_sigma")))
-        w["sky_norm"].setChecked(bool(pr.get("sky_norm")))
+        # v3.1.26：天光档位回填（缺键 / 非法 → 由老 sky_norm 反推，与 pm.normalize 同口径）
+        _lvl = pr.get("sky_norm_level")
+        if _lvl not in pm.SKY_NORM_LEVELS:
+            _lvl = "off" if pr.get("sky_norm") is False else "auto"
+        w["sky_norm_level"].setCurrentText(pm.SKY_NORM_LEVELS[_lvl])
         w["sky_norm_mode"].setCurrentText(
-            "乘性缩放" if pr.get("sky_norm_mode") == "mul" else "加性平移")
+            pm.SKY_MODE_VALUES.get(pr.get("sky_norm_mode"), pm.SKY_MODE_VALUES["add"]))
+        try:
+            _ord = 1 if int(pr.get("sky_flat_order") or 1) < 2 else 2
+        except (TypeError, ValueError):
+            _ord = 1
+        w["sky_flat_order"].setCurrentText(pm.SKY_ORDER_VALUES[_ord])
+        try:
+            self._sync_sky_rows()          # 档位回填后同步两个细节行的显隐
+        except Exception:
+            pass
 
     def collect_to_project(self, target=None):
         """把界面控件的值写回 project dict（不落盘）。
@@ -334,9 +347,18 @@ class _LoadSaveMixin:
         pr["kappa_low"] = w["kappa_low"].text().strip()
         pr["kappa_high"] = w["kappa_high"].text().strip()
         pr["robust_sigma"] = bool(w["robust_sigma"].isChecked())
-        pr["sky_norm"] = bool(w["sky_norm"].isChecked())
-        pr["sky_norm_mode"] = ("mul" if w["sky_norm_mode"].currentText() == "乘性缩放"
-                               else "add")
+        # v3.1.26：天光档位 + 两个细节。`sky_norm` 仍写回（旧版本 / 其它读取方还在读它），
+        # 由档位派生 —— 只要档位带「组」（含全自动的回退档）就是 True，否则 False。
+        _lvmap = {v: k for k, v in pm.SKY_NORM_LEVELS.items()}
+        pr["sky_norm_level"] = _lvmap.get(w["sky_norm_level"].currentText(), "auto")
+        _mdmap = {v: k for k, v in pm.SKY_MODE_VALUES.items()}
+        pr["sky_norm_mode"] = _mdmap.get(w["sky_norm_mode"].currentText(), "add")
+        _odmap = {v: k for k, v in pm.SKY_ORDER_VALUES.items()}
+        try:
+            pr["sky_flat_order"] = int(_odmap.get(w["sky_flat_order"].currentText(), 1))
+        except (TypeError, ValueError):
+            pr["sky_flat_order"] = 1
+        pr["sky_norm"] = pr["sky_norm_level"] in ("group", "both", "auto")
         p["sessions"] = self._table_to_sessions()
         p["modified"] = time.strftime("%Y-%m-%d %H:%M")
         pm.project_stats(p)

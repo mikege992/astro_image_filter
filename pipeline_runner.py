@@ -193,9 +193,26 @@ def stack_params_for_project(proj):
     p["parallel_level"] = _perf_parallel
     p["parallel_workers"] = _perf_workers
     p["gpu_accel"] = _perf_gpu
-    p["sky_norm"] = bool(pr.get("sky_norm", True))
-    p["sky_norm_mode"] = ("mul" if str(pr.get("sky_norm_mode") or "add") == "mul"
-                          else "add")
+    # v3.1.26：天光处理档位（唯一出处 pm.SKY_NORM_LEVELS）→ 引擎的两个开关。
+    # 界面侧是一个 5 档下拉，这里拆成 (sky_norm, sky_flat) 两个独立开关喂引擎：
+    #   off / group / flat / both 四档直接映射；auto 档先给**回退档**（只做组 · 加性
+    #   平移 —— 即 v3.1.25 前的默认行为），一键执行时会由 _apply_sky_auto() 在筛选
+    #   跑完、堆栈开跑之前按筛选结论覆盖它。
+    _lvl = str(pr.get("sky_norm_level") or "").strip().lower()
+    if _lvl not in pm.SKY_NORM_LEVELS:
+        # 兜底：老项目 / 非法值 → 由老 sky_norm 反推（与 model.normalize 同口径）
+        _lvl = "off" if pr.get("sky_norm") is False else "auto"
+    try:
+        p["sky_flat_order"] = 1 if int(pr.get("sky_flat_order") or 1) < 2 else 2
+    except (TypeError, ValueError):
+        p["sky_flat_order"] = 1
+    if _lvl == "auto":
+        p["sky_norm"], p["sky_norm_mode"], p["sky_flat"] = True, "add", False
+    else:
+        p["sky_norm"] = _lvl in ("group", "both")
+        p["sky_flat"] = _lvl in ("flat", "both")
+        p["sky_norm_mode"] = ("mul" if str(pr.get("sky_norm_mode") or "add") == "mul"
+                              else "add")
     p["mem_budget_mb"] = 0
     p["mem_auto_frac"] = pm.mem_frac_of(_perf_mem)
     p["process_dir"] = (out.get("process_dir") or "").strip()
@@ -205,6 +222,57 @@ def stack_params_for_project(proj):
     if not p["save_fits"] and not p["save_png"] and not p["save_report"]:
         p["save_fits"] = True          # 后台无人值守，兜底至少落 FITS
     return p
+
+
+def _apply_sky_auto(proj, rows, sp, log=None):
+    """v3.1.26：天光「全自动」档 —— 按筛选刚算出的结论决定组归一化 / 帧内减曲面。
+
+    只在项目档位为 `auto` 时动作（其余档位是用户明选的，一律不动）。一键执行时筛选
+    刚跑完、结论就在 rows 里 —— 不需要新增存档，也不重读任何图。
+
+    两个判断（用户 2026-10-14 逐条对齐）：
+      ① 组归一化（**无损** —— 只给整帧加常量，不动星云形状，可多做）：
+         有任一帧因「水位」（整幅偏亮）判 BAD 就开。
+      ② 帧内减曲面（**有损** —— 会动星云的大尺度亮度，卡严）：
+         「坡度」超标的帧数**多于**「方向性」超标的帧数才开。坡度超标 = 背景不平；
+         方向性超标 = 那不平是平面解释不了的**驳杂斑块** → 减曲面修不了（还有削星云
+         的风险），开了白开。只有「不平但规整」的那类才值得减。
+    判定结果与理由写进日志 —— 用户要能看见它为什么这么选。
+    """
+    if str((proj.get("process") or {}).get("sky_norm_level") or "") != "auto":
+        return sp
+    live = [r for r in (rows or []) if isinstance(r, dict)]
+    if not live:
+        if log:
+            log("天光归一化：档位=全自动，但本次没有筛选结论 → 按「只做组归一化 · "
+                "加性平移」执行（同不启用该档时的行为）")
+        return sp
+    n_water = n_grad = n_lin = 0
+    for r in live:
+        txt = str(r.get("issues") or "")
+        if "(水位)" in txt:
+            n_water += 1
+        if "(坡度)" in txt:
+            n_grad += 1
+        if "(方向性)" in txt:
+            n_lin += 1
+    use_group = n_water > 0
+    use_flat = (n_grad > 0) and (n_grad > n_lin)
+    sp["sky_norm"] = bool(use_group)
+    if use_group:
+        sp["sky_norm_mode"] = "add"        # 全自动只用无损的加性档
+    sp["sky_flat"] = bool(use_flat)
+    if log:
+        log("天光归一化（全自动）：组归一化 %s ｜ 帧内减曲面 %s ｜ 依据（本批 %d 帧）："
+            "水位超标 %d 帧、坡度超标 %d 帧、方向性超标 %d 帧"
+            % ("开" if use_group else "关",
+               ("开（%d 阶）" % int(sp.get("sky_flat_order") or 1)) if use_flat else "关",
+               len(live), n_water, n_grad, n_lin))
+        if use_flat:
+            log("  └ 坡度超标多于方向性超标 → 这批的脏是「规整倾斜」，减曲面修得掉，故开帧内")
+        elif n_grad > 0:
+            log("  └ 方向性超标不比坡度少 → 这批的脏属「杂乱斑块」，减曲面修不了，故不开帧内")
+    return sp
 
 
 def is_seg_all(proj):
@@ -543,6 +611,9 @@ class _ProjectWorker(QThread):
         sp = dict(sp_base)
         if out_prefix:
             sp["out_prefix"] = out_prefix      # 按组堆栈时成品名带分组标记
+        # v3.1.26：天光「全自动」档 —— 筛选刚跑完、结论就在 rows 里，此时据它定档
+        # （非 auto 档位是用户明选的，本函数直接返回、不动 sp）
+        _apply_sky_auto(proj, rows, sp, log=self.sig_log.emit)
         try:
             hint = _build_reg_hint(reg_hint_proj, ok_frames, default_reg_out(proj))
             sp.update(hint)

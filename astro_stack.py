@@ -26,6 +26,9 @@
     ④b 天光背景归一化（可选 sky_norm，默认关闭）：合成前逐帧估计天光水平并归一化到统一
        基准，消除大位移 / 多夜次 / 混滤镜造成的区域亮度台阶；sky_norm_mode=add（默认，
        只做加法、保通量）/ mul（乘性缩放，连混滤镜透过率差一起拉平）
+    ④c 帧内背景压平（可选 sky_flat，默认关闭，v1.29.0）：合成前逐帧拟合低阶背景曲面
+       （sky_flat_order=1 倾斜平面 / 2 平面+弯曲）并在合成时减掉，压平帧内光害坡度；
+       曲面零均值（不改变该帧原本的亮度水平），与 ④b 同时启用时**先帧内、后组**
     ⑤ 输出 FITS（float32 保真）+ PNG 预览（百分位 + asinh 拉伸）+ 对齐报告
 
 设计约束（与项目红线一致）：
@@ -345,7 +348,31 @@
        ③ 画幅算完补一行「画幅计算完成：耗时 X.Xs」，紧邻既有的「输出画幅」，
           便于一眼分清「画幅搜索本身」与「后面的分带堆栈」各占多久。
        ④ 红线：`keep_mask` / `x0,y0,x1,y1` / 画幅尺寸 / 像素数值 / 返回字段全部不变；
-          新增的只是 3 类 `_log` 文案，调用方（GUI / CLI）零改动。"""
+          新增的只是 3 类 `_log` 文案，调用方（GUI / CLI）零改动。
+      v1.29.0 帧内背景压平（用户 2026-10-14 对齐「不平均的光害 3 条路」后选定；
+      界面侧新增「天光归一化」5 档下拉：关闭 / 只做组 / 只做帧内 / 两者都做 / 全自动）：
+       ① 新增 `_estimate_sky_planes()`：逐帧拟合帧内背景曲面，口径与识别引擎的
+          「坡度 / 方向性」一致 —— 帧先按 `SKY_PLANE_DECIM`×4 降采样 warp，再在
+          `SKY_PLANE_GRID`×5 网格内取 sigma-clipped 中位数（稳健，亮星 / 星云块不
+          拉偏），最后最小二乘拟合多项式。`sky_flat_order=1` 用 [1, x, y]（倾斜
+          平面，推荐），=2 用 [1, x, y, x², xy, y²]（平面+弯曲）；坐标按全画幅
+          中心归一到 [-1, 1]，使系数与画幅尺寸无关。
+       ② 曲面**零均值**：拟合后再减去它在参与块上的均值 —— 只压掉不平的部分，
+          不改变该帧原本的亮度水平，避免引入新的帧间台阶（用户明确要求）。
+       ③ 异常帧保护：曲面幅度超「本批幅度中位数 × `SKY_PLANE_MAX_FACTOR`(3.0)」的
+          帧判为「大尺度星云被当成坡度」，该帧**跳过**帧内修正（系数置 0），编号
+          写进日志。没有这道闸，含大面积星云的帧会被削薄（不可逆有损）。
+       ④ 执行顺序**先帧内、后组**：`_estimate_sky_shifts()` 新增可选参数
+          `planes` / `plane_order`，天光估计在「已压平」的图上做，与合成时一致；
+          `_finish_band()` 里也是先减平面、再加/乘天光修正。
+       ⑤ 新参数 `sky_flat`（bool，默认 False）与 `sky_flat_order`（int，默认 1，
+          `normalize_params` 夹到 1~2）；CLI 新增 `--sky-flat` / `--sky-flat-order`；
+          FITS 头新增 SKYFLAT / SKYFORD；返回值新增 sky_flat / sky_flat_order /
+          sky_plane_skip。
+       ⑥ 红线：`sky_flat=False`（默认）时，`sky_planes` 恒为 None，`_finish_band`
+          走原分支、`_estimate_sky_shifts` 不做减法 —— **输出与 v1.28.0 逐位一致**。
+          帧内修正只作用于 warp 后的像素，不改动任何源帧。"""
+
 
 from __future__ import annotations
 
@@ -371,7 +398,7 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.28.0"
+__version__ = "1.29.0"
 
 
 # --------------------------------------------------------------------------- #
@@ -421,6 +448,11 @@ DEFAULTS = {
     # v1.21.0 归一化方式：add=加性平移（默认，保目标相对通量，与 v1.19.0 逐位一致）；
     # mul=乘性缩放（连混滤镜透过率差一起拉平，代价是改变目标绝对亮度、放大低信号噪声）
     "sky_norm_mode": "add",
+    # v1.29.0 帧内背景压平（默认关闭；关闭时与 v1.28.0 逐位一致）
+    "sky_flat": False,            # True=合成前逐帧拟合低阶背景曲面（网格稳健中位数 +
+                                  # 最小二乘）并在合成时减掉，压平帧内光害坡度
+    "sky_flat_order": 1,          # 1=倾斜平面（默认，对应识别引擎「方向性」小的规整倾斜）；
+                                  # 2=平面 + 弯曲（能修拱形 / 碗形背景，更易贴到星云尺度）
     # v1.16：内存预算自助 —— 0 表示「启动时按本机可用物理内存自动推算」（预留 2GB、
     # 取可用量的 60%）；显式给正数则沿用原值（旧配置 / 手动压测兼容），
     # 范围 64..MEM_MAX_MB（v1.27.0 起上限 32768，原 8192）
@@ -486,7 +518,7 @@ DEFAULTS = {
 
 _INT_KEYS = ("max_stars", "star_min_area", "star_max_area", "neighbor_stars",
              "max_tris", "min_pairs", "kappa_iters", "mem_budget_mb", "ransac_cand_max",
-             "seg_index", "min_cover", "parallel_workers")
+             "seg_index", "min_cover", "parallel_workers", "sky_flat_order")
 _FLOAT_KEYS = ("star_sigma", "match_tol", "ransac_px", "kappa", "scale_min", "scale_max",
                "max_rot_deg", "min_ncc", "png_asinh", "png_lo_pct", "png_hi_pct",
                "png_lo_sigma", "kappa_low", "kappa_high", "mem_auto_frac",
@@ -521,6 +553,8 @@ def normalize_params(params):
         p["stack_mode"] = "kappa"
     if p.get("sky_norm_mode") not in ("add", "mul"):
         p["sky_norm_mode"] = "add"
+    # v1.29.0：帧内曲面阶数只认 1（倾斜平面）/ 2（平面+弯曲），其余一律回 1
+    p["sky_flat_order"] = 1 if int(p.get("sky_flat_order") or 1) < 2 else 2
     if p["ref_mode"] not in ("best", "cover", "first", "middle", "manual"):
         p["ref_mode"] = "best"
     p["ref_frame"] = str(p["ref_frame"] or "").strip().strip('"').strip("'")
@@ -2138,7 +2172,8 @@ SKY_NORM_WIN_ROWS = 256           # 天光估计窗口高度（取画幅中心�
 SKY_GAIN_MIN, SKY_GAIN_MAX = 0.5, 2.0
 
 
-def _estimate_sky_shifts(sources, aligns, x0, y0, cw, ch, W, H, C, p, log=None):
+def _estimate_sky_shifts(sources, aligns, x0, y0, cw, ch, W, H, C, p, log=None,
+                         planes=None, plane_order=0):
     """v1.19.0：为每帧估计天光水平，返回归一到统一基准的加性平移量 (n, C) float32。
 
     估计在画幅中心窗口（min(ch, SKY_NORM_WIN_ROWS) 行）内完成，只 warp 一次、常量在
@@ -2149,6 +2184,10 @@ def _estimate_sky_shifts(sources, aligns, x0, y0, cw, ch, W, H, C, p, log=None):
     基准取全体帧估计值的逐通道中位数（比取某一张参考帧稳健）；平移量 = 基准 - 本帧。
     某帧窗口内无有效像素（极端位移 / warp 失败）时其平移量记 0，不做无依据的平移。
     只做加法、不做乘性缩放：目标相对背景的通量不变。
+
+    v1.29.0：新增可选参数 `planes` / `plane_order` —— 启用帧内背景压平时，本函数在
+    「已减掉帧内曲面」的窗口上估天光水平，与 `_finish_band()` 的合成口径一致（两者
+    都按「先帧内、后组」的顺序）。不传（None / 0）时行为与 v1.28.0 逐位一致。
     """
     wh = int(min(ch, SKY_NORM_WIN_ROWS))
     yc = int(max(0, (ch - wh) // 2))
@@ -2162,6 +2201,10 @@ def _estimate_sky_shifts(sources, aligns, x0, y0, cw, ch, W, H, C, p, log=None):
                 log("天光估计：第 %d 帧中心窗口 warp 失败，该帧不做平移（%s）"
                     % (i + 1, exc))
             continue
+        # v1.29.0：先减帧内曲面再统计天光（与合成口径一致）
+        if planes is not None and plane_order > 0 and np.any(planes[k] != 0):
+            sub = sub - _plane_band(planes[k], plane_order, x0, y0 + yc,
+                                    cw, wh, cw, ch)
         xl, xr = valid_cols_in_band(M, x0, y0 + yc, cw, wh, W, H)
         m = (xx >= xl[:, None]) & (xx <= xr[:, None])
         sub = np.where(m[:, :, None], sub, np.nan)
@@ -2192,6 +2235,157 @@ def _estimate_sky_shifts(sources, aligns, x0, y0, cw, ch, W, H, C, p, log=None):
                    " / ".join("%.3f" % g for g in gain.max(axis=0)),
                    SKY_GAIN_MIN, SKY_GAIN_MAX))
     return shift, base, gain
+
+
+# v1.29.0 帧内背景压平（sky_flat）—— 逐帧拟合低阶背景曲面，合成时减掉
+SKY_PLANE_DECIM = 4            # 曲面估计的降采样倍数（估计图尺寸 = 画幅 / 本值）
+SKY_PLANE_GRID = 5             # 网格块数（每轴），5×5 = 25 块参与拟合
+SKY_PLANE_MAX_FACTOR = 3.0     # 曲面幅度上限 = 本批幅度中位数 × 本值（超限帧跳过）
+
+
+def _plane_basis(x, y, order):
+    """归一化坐标上的多项式基（顺序必须与 `_plane_band` 的系数下标一致）：
+    order=1 → [1, x, y]；order=2 → [1, x, y, x², xy, y²]。"""
+    x = np.asarray(x, np.float64)
+    y = np.asarray(y, np.float64)
+    b = [np.ones_like(x), x, y]
+    if int(order) >= 2:
+        b += [x * x, x * y, y * y]
+    return b
+
+
+def _fit_plane(vals, xs, ys, order):
+    """最小二乘拟合背景曲面；返回 (coef (K,), 幅度) 或 (None, 0.0)。
+
+    coef 已**零均值化**（在参与拟合的块上曲面均值 = 0）—— 只保留「不平的部分」，
+    不改变该帧原本的亮度水平。幅度 = 曲面在参与块上的 max-min（ADU），用于异常帧闸门。
+    """
+    k = 3 if int(order) < 2 else 6
+    v = np.asarray(vals, np.float64)
+    if v.size < k + 2 or not np.all(np.isfinite(v)):
+        return None, 0.0
+    A = np.stack(_plane_basis(xs, ys, order), axis=1)          # (m, K)
+    try:
+        coef, *_ = np.linalg.lstsq(A, v, rcond=None)
+    except Exception:
+        return None, 0.0
+    coef = np.asarray(coef, np.float64)
+    coef[0] -= float(np.mean(A @ coef))                        # 零均值
+    z = A @ coef
+    return coef, float(np.max(z) - np.min(z))
+
+
+def _plane_band(coef, order, ox, oy, ow, oh, cw, ch):
+    """把帧内曲面在输出画幅的 (ox, oy, ow, oh) 一带上展开成 (oh, ow, C)。
+
+    coef 形如 (C, K)；x / y 按**全画幅**（cw × ch）中心归一到 [-1, 1] —— 与拟合时的
+    口径一致，故同一套系数在任意内存分带上取值都连续，带间不会出现台阶。
+    """
+    coef = np.asarray(coef, np.float64)
+    C = int(coef.shape[0])
+    x = (np.arange(ox, ox + ow, dtype=np.float64) - cw * 0.5) / max(1.0, cw * 0.5)
+    y = (np.arange(oy, oy + oh, dtype=np.float64) - ch * 0.5) / max(1.0, ch * 0.5)
+    X = x[None, :]
+    Y = y[:, None]
+    out = np.empty((oh, ow, C), np.float32)
+    for c in range(C):
+        co = coef[c]
+        r = co[1] * X + co[2] * Y
+        if int(order) >= 2:
+            r = r + co[3] * X * X + co[4] * X * Y + co[5] * Y * Y
+        out[:, :, c] = (r + co[0]).astype(np.float32)
+    return out
+
+
+def _estimate_sky_planes(sources, aligns, x0, y0, cw, ch, W, H, C, p, log=None):
+    """v1.29.0：逐帧拟合帧内背景曲面（零均值），返回 (coef (n, C, K), order, skipped)。
+
+    口径与识别引擎的「坡度 / 方向性」一致：先把该帧按 `SKY_PLANE_DECIM` 降采样 warp
+    到输出画幅（复用 warp_band 的仿射，只缩输出尺寸），再在 `SKY_PLANE_GRID`×N 网格内
+    逐块取 sigma-clipped 中位数（稳健 —— 亮星 / 星云块不会把背景估计拉偏），最后对块
+    中位数做最小二乘拟合。`sky_flat_order=1` 拟合倾斜平面，=2 追加弯曲项。
+
+    异常帧闸门：曲面幅度超「本批幅度中位数 × SKY_PLANE_MAX_FACTOR」的帧判为「大尺度
+    星云被当成坡度」，**跳过**帧内修正（系数置 0）并记进 skipped —— 没有这道闸，含大
+    面积星云的帧会被削薄，属不可逆的有损。
+
+    某帧降采样 warp 失败 / 有效块不足时同样跳过（系数全 0，合成时等于没做）。
+    """
+    order = 1 if int(p.get("sky_flat_order") or 1) < 2 else 2
+    K = 3 if order == 1 else 6
+    S = int(max(1, SKY_PLANE_DECIM))
+    ow = int(max(8, cw // S))
+    oh = int(max(8, ch // S))
+    ox = int(round(x0 / float(S)))
+    oy = int(round(y0 / float(S)))
+    grid = int(max(3, SKY_PLANE_GRID))
+    # 块中心（全画幅坐标）→ 归一化 [-1, 1]：与 _plane_band 同一口径
+    gx = (np.arange(grid) + 0.5) * (cw / float(grid))
+    gy = (np.arange(grid) + 0.5) * (ch / float(grid))
+    nx = (gx - cw * 0.5) / max(1.0, cw * 0.5)
+    ny = (gy - ch * 0.5) / max(1.0, ch * 0.5)
+    NX = np.broadcast_to(nx[None, :], (grid, grid))
+    NY = np.broadcast_to(ny[:, None], (grid, grid))
+    # 低分辨率图上各块的行 / 列边界（np.linspace 保证覆盖整幅、不重不漏）
+    ix = np.linspace(0, ow, grid + 1).astype(int)
+    iy = np.linspace(0, oh, grid + 1).astype(int)
+    coef = np.zeros((len(aligns), C, K), np.float64)
+    amp = np.zeros(len(aligns), np.float64)
+    fitted = np.zeros(len(aligns), bool)
+    for k, (i, M) in enumerate(aligns):
+        # 输出坐标缩到 1/S：仿射矩阵是 2×3（cv2 口径）、每行对应一个输出分量，
+        # 故整行除以 S 即等价于「输出坐标缩小 S 倍后取整点采样」—— 出来的就是
+        # 同一画幅的降采样图，块中位数的位置口径与全分辨率完全一致。
+        Ms = np.asarray(M, np.float64) / float(S)
+        try:
+            low = warp_band(sources[i], Ms, ox, oy, ow, oh, W, H, C, p)
+        except Exception as exc:
+            if log:
+                log("帧内背景：第 %d 帧降采样 warp 失败，跳过帧内修正（%s）"
+                    % (i + 1, exc))
+            continue
+        vals = np.full((C, grid, grid), np.nan, np.float64)
+        for b in range(grid):
+            r0, r1 = iy[b], max(iy[b] + 1, iy[b + 1])
+            for a in range(grid):
+                c0, c1 = ix[a], max(ix[a] + 1, ix[a + 1])
+                blk = low[r0:r1, c0:c1, :].reshape(-1, C)
+                if blk.shape[0] == 0:
+                    continue
+                for c in range(C):
+                    lv = _sky_robust_level(blk[:, c])
+                    if lv is not None:
+                        vals[c, b, a] = lv
+        amps = []
+        for c in range(C):
+            m = np.isfinite(vals[c])
+            if int(m.sum()) < K + 2:
+                continue
+            co, a = _fit_plane(vals[c][m], NX[m], NY[m], order)
+            if co is None:
+                continue
+            coef[k, c] = co
+            amps.append(a)
+        if amps:
+            amp[k] = max(amps)
+            fitted[k] = True
+    # 异常帧闸门：幅度远超本批典型值的帧不做帧内修正（多为大面积星云被当成坡度）
+    skipped = []
+    pos = amp[fitted & (amp > 0)]
+    med = float(np.median(pos)) if pos.size else 0.0
+    if med > 0.0:
+        limit = med * SKY_PLANE_MAX_FACTOR
+        for k in range(len(aligns)):
+            if amp[k] > limit:
+                coef[k] = 0.0
+                skipped.append(k)
+    coef = coef.astype(np.float32)
+    if log:
+        log("帧内背景压平：%d/%d 帧拟合完成 ｜ 曲面幅度中位数 %.1f ADU ｜ 阶数 %d%s"
+            % (int(fitted.sum()), len(aligns), med, order,
+               (" ｜ 幅度超限跳过 %d 帧（多为大面积星云）" % len(skipped))
+               if skipped else ""))
+    return coef, order, skipped
 
 
 def _band_height(n_frames, width, channels, budget_mb):
@@ -3660,10 +3854,19 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
         # v1.19.0 天光背景归一化（可选，默认关）：合成前为每帧估计一个标量天光水平，
         # 统一加性平移到全体帧的中位基准 —— 消除大位移 / 多夜次 / 混滤镜时「不同区域
         # 实际参与合成的帧子集不同」造成的亮度台阶。只做加法，目标相对通量不变。
+        # v1.29.0 帧内背景压平（可选，默认关）：合成前逐帧拟合低阶背景曲面（网格稳健
+        # 中位数 + 最小二乘，零均值），warp 后减掉 —— 压平帧内光害坡度（成品边缘偏亮 /
+        # 一边偏亮这类「帧内不平」，组归一化修不了）。**先帧内、后组**：天光估计与合成
+        # 都基于已压平的图，口径一致。
+        sky_planes, sky_plane_order, sky_plane_skip = None, 0, []
+        if bool(p.get("sky_flat")):
+            sky_planes, sky_plane_order, sky_plane_skip = _estimate_sky_planes(
+                sources, aligns, x0, y0, cw, ch, W, H, C, p, log=_log)
         sky_shift, sky_base, sky_gain = None, None, None
         if bool(p.get("sky_norm")):
             sky_shift, sky_base, sky_gain = _estimate_sky_shifts(
-                sources, aligns, x0, y0, cw, ch, W, H, C, p, log=_log)
+                sources, aligns, x0, y0, cw, ch, W, H, C, p, log=_log,
+                planes=sky_planes, plane_order=sky_plane_order)
 
         # 分带任务只用帧路径（子进程按路径重建只读来源，像素不回传）；keep_bands 是各带
         # 在主进程侧的覆盖掩码切片，合成前应用，与串行路径同一套 NaN 口径
@@ -3728,6 +3931,11 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                     mask = km & vm
                 if mask is not None:
                     sub = np.where(mask[:, :, None], sub, np.nan)
+                if sky_planes is not None and not failed and sky_plane_order > 0:
+                    # v1.29.0：帧内背景压平（先帧内、后组）。曲面按全画幅中心归一化，
+                    # 任意分带上取值连续 —— 带间不会出现台阶。NaN 减有限值仍为 NaN。
+                    sub = sub - _plane_band(sky_planes[k], sky_plane_order,
+                                            x0, y0 + yy0, cw, hh, cw, ch)
                 if sky_shift is not None and not failed:
                     # v1.19.0：天光背景归一化（NaN 保持 NaN，不新增无效像素；
                     # warp 失败帧仍按原语义以零值参与，不平移到基准）
@@ -3854,6 +4062,9 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
             # v1.19.0 天光背景归一化：开关状态 + 本次采用的基准水平（ADU，逐通道）
             "SKYNORM": int(bool(p.get("sky_norm"))),
             "SKYNMODE": str(p.get("sky_norm_mode") or "add"),
+            # v1.29.0 帧内背景压平：开关 + 曲面阶数（未启用时阶数记 0）
+            "SKYFLAT": int(bool(p.get("sky_flat"))),
+            "SKYFORD": int(sky_plane_order or 0),
             "SKYBASE": ("NONE" if sky_base is None else
                         "/".join("%.2f" % b for b in sky_base)),
             "SOFTWARE": "AstroImageFilter AstroStack %s" % __version__,
@@ -3950,6 +4161,10 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                    # v1.19.0：天光归一化开关与本段采用的基准水平（未启用时为 None）
                    sky_norm=bool(p.get("sky_norm")),
                    sky_norm_mode=str(p.get("sky_norm_mode") or "add"),
+                   # v1.29.0：帧内背景压平开关 / 阶数 / 超限跳过的帧号（未启用时为空）
+                   sky_flat=bool(p.get("sky_flat")),
+                   sky_flat_order=int(sky_plane_order or 0),
+                   sky_plane_skip=list(sky_plane_skip or []),
                    sky_base=(None if sky_base is None else
                              [float(b) for b in sky_base]),
                    process_dir=process_dir(p, files))
@@ -4123,6 +4338,13 @@ def cli_main(argv=None):
                     dest="sky_norm_mode",
                     help="天光归一化方式（v1.21，默认 add）：add=加性平移（保目标相对通量）；"
                          "mul=乘性缩放（连混滤镜透过率差一起拉平，会改变目标绝对亮度、放大低信号噪声）")
+    ap.add_argument("--sky-flat", action="store_true", dest="sky_flat",
+                    help="帧内背景压平（v1.29，默认关）：合成前逐帧拟合低阶背景曲面并在"
+                         "warp 后减掉，压平帧内光害坡度（成品一边偏亮 / 边缘偏亮）；"
+                         "曲面零均值、不改整帧亮度水平，关闭时与 v1.28.0 逐位一致")
+    ap.add_argument("--sky-flat-order", type=int, default=1, dest="sky_flat_order",
+                    help="帧内曲面阶数（v1.29，默认 1）：1=倾斜平面；2=平面+弯曲"
+                         "（能修拱形 / 碗形背景，更易贴到星云尺度）")
     ap.add_argument("--keep-failed", action="store_true", help="对齐失败的帧按原始位置参与堆栈")
     ap.add_argument("--no-crop", action="store_true", help="不自动裁掉无共同数据的边缘")
     ap.add_argument("--canvas", default="min", choices=["min", "max", "cog"],
@@ -4215,6 +4437,8 @@ def cli_main(argv=None):
         "robust_sigma": args.robust_sigma,          # v1.21.0：稳健 σ（默认关）
         "sky_norm": args.sky_norm,                  # v1.19.0：天光背景归一化（默认关）
         "sky_norm_mode": args.sky_norm_mode,        # v1.21.0：add（默认）/ mul
+        "sky_flat": args.sky_flat,                  # v1.29.0：帧内背景压平（默认关）
+        "sky_flat_order": args.sky_flat_order,      # v1.29.0：1=倾斜平面（默认）/ 2
         "drop_failed": not args.keep_failed, "crop": not args.no_crop,
         "canvas_mode": args.canvas, "min_cover": args.min_cover,
         "seg_min_frac": args.seg_min_frac,

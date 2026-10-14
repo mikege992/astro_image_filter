@@ -296,6 +296,9 @@ class FormGrid:
         self.parent = parent
         self.pairs = max(1, int(pairs))
         self.r = 0
+        # v3.1.26：行号 → 该行铺进去的控件（供 set_row_visible 整行显隐）。
+        # QGridLayout 会跳过隐藏控件，所以整行控件都隐藏时行高自动收起、不留空行。
+        self._rows = {}
         for c in range(self.pairs * 2):
             if c % 2 == 0:
                 self.g.setColumnMinimumWidth(c, FORM_LABEL_W)
@@ -303,16 +306,21 @@ class FormGrid:
                 self.g.setColumnStretch(c, 1)
 
     # ---- 内部 ---- #
+    def _track(self, w):
+        self._rows.setdefault(self.r, []).append(w)
+
     def _label(self, text, col):
         lb = Lbl(BodyLabel, text, self.parent)
         lb.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         # 定宽：所有卡片、所有行的标签列都落在同一宽度上（不随文字长短漂移）
         lb.setFixedSize(FORM_LABEL_W, FORM_CTRL_H)
         self.g.addWidget(lb, self.r, col)
+        self._track(lb)
         return lb
 
     def _fit(self, w, col, span):
         """把控件放进控件列：统一行高；开关单独固定尺寸 + 左对齐。"""
+        self._track(w)
         if isinstance(w, SwitchButton):
             # v3.0.32：text / onText / offText 是**三套独立属性**——只清 text 时，
             # 胶囊内仍在绘制 qfluentwidgets 的默认值「On」「Off」，40×24 的宽度
@@ -363,6 +371,23 @@ class FormGrid:
             self._fit(w, col, span)
             col += span
         self.r += 1
+        return self
+
+    def set_row_visible(self, row, visible):
+        """v3.1.26：整行显隐 —— 行内所有控件一起 setVisible。
+
+        QGridLayout 跳过隐藏控件，故整行隐藏时该行高度自动收起（不留空行）。行号 =
+        调用 `row()` **之前**读到的 `fg.r`，例如：
+            _r0 = fg.r
+            fg.row([("天光方式", box, 1)])
+            fg.set_row_visible(_r0, 条件)
+        调用方拿不到行号时（老代码）静默忽略，不影响原有布局。
+        """
+        for w in self._rows.get(int(row), ()):
+            try:
+                w.setVisible(bool(visible))
+            except Exception:
+                pass
         return self
 
     def caption(self, widget, height=18):

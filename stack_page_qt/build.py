@@ -24,7 +24,8 @@ from ._optional import ast, pm
 from .const import (
     ALIGN_ITEM, ALIGN_ITEM_R, ALIGN_STRGY_ITEM_R, CANVAS_ITEM, CANVAS_ITEM_R,
     GPU_ITEM, GPU_ITEM_R, PAR_ITEM, PAR_ITEM_R, REF_ITEM, REF_ITEM_R, SEG_OFF,
-    SEG_VALUES, SKY_MODE_ITEM, SKY_MODE_ITEM_R, SRC_OK, SRC_VALUES, STACK_ITEM,
+    SEG_VALUES, SKY_LEVEL_ITEM, SKY_LEVEL_ITEM_R, SKY_MODE_ITEM, SKY_MODE_ITEM_R,
+    SKY_ORDER_ITEM, SKY_ORDER_ITEM_R, SRC_OK, SRC_VALUES, STACK_ITEM,
     STACK_ITEM_R, TIP_ALIGN_STRGY, TIP_PARALLEL, TIP_ROBUST_SIGMA, TIP_SKY_NORM,
 )
 from .layout import (
@@ -332,6 +333,7 @@ class _BuildMixin:
             r.addWidget(lb, 0)
             r.addWidget(self._fit(widget, label=lb, **kw), 0)
             r.addStretch(1)          # 行尾留白：控件不再被顶到最右
+            r._label = lb            # v3.1.26：行标签挂到布局对象上，供整行显隐用
             v.addLayout(r)
             return r
 
@@ -390,6 +392,7 @@ class _BuildMixin:
             r.addWidget(lb, 0)
             r.addWidget(self._fit(widget, label=lb, **kw), 0)
             r.addStretch(1)          # 行尾留白：控件不再被顶到最右
+            r._label = lb            # v3.1.26：行标签挂到布局对象上，供整行显隐用
             v.addLayout(r)
             return r
 
@@ -509,25 +512,46 @@ class _BuildMixin:
              texts=[GPU_ITEM_R["auto"], GPU_ITEM_R["off"]],
              ratio=0.85)
 
-        # v3.0.6：天光背景归一化（引擎 v1.19.0，默认关闭）——消除大位移 / 多夜次 /
-        # 混滤镜堆栈时「不同区域实际参与合成的帧子集不同」造成的亮度台阶
-        self.sky_norm_sw = SwitchButton()
-        self.sky_norm_sw.setOnText("天光背景归一化")
-        self.sky_norm_sw.setOffText("天光背景归一化")
-        self.sky_norm_sw.setChecked(False)
-        self.sky_norm_sw.setToolTip(TIP_SKY_NORM)
-        self.sky_norm_tip = ToolTipFilter(self.sky_norm_sw, 350, ToolTipPosition.TOP)
-        self._sw_fit(self.sky_norm_sw)
-        v.addWidget(self.sky_norm_sw)
+        # v3.1.26：天光处理**合并成一个 5 档下拉**（与项目详情页「处理」卡同一口径）
+        # —— 原来是一个开关 + 一个两档下拉；现在关 / 只做组 / 只做帧内 / 两者都做 / 全自动。
+        # 本页默认也从「关」改成「全自动」：本页可以脱离项目直接收帧堆栈，拿不到筛选
+        # 结论，此时「全自动」等同「只做组归一化 · 加性平移」（= 旧版详情页的默认行为）。
+        self.sky_level_box = ComboBox()
+        self.sky_level_box.addItems(list(SKY_LEVEL_ITEM.keys()))
+        self.sky_level_box.setCurrentText(SKY_LEVEL_ITEM_R["auto"])
+        self.sky_level_box.setToolTip(TIP_SKY_NORM)
+        self.sky_level_tip = ToolTipFilter(self.sky_level_box, 350, ToolTipPosition.TOP)
+        _row("天光处理", self.sky_level_box, texts=list(SKY_LEVEL_ITEM.keys()), ratio=0.95)
 
-        # v1.21：归一化方式（引擎 sky_norm_mode）；归一化关掉时置灰不可改
+        # v1.21：归一化方式（引擎 sky_norm_mode）—— 只在「带组」的档出现
         self.sky_mode_box = ComboBox()
         self.sky_mode_box.addItems(list(SKY_MODE_ITEM.keys()))
         self.sky_mode_box.setCurrentText(SKY_MODE_ITEM_R["add"])
-        self.sky_norm_sw.checkedChanged.connect(
-            lambda on: self.sky_mode_box.setEnabled(bool(on)))
-        self.sky_mode_box.setEnabled(bool(self.sky_norm_sw.isChecked()))
-        _row("天光方式", self.sky_mode_box, texts=list(SKY_MODE_ITEM.keys()), ratio=0.85)
+        self._sky_mode_row = _row("归一化方式", self.sky_mode_box,
+                                  texts=list(SKY_MODE_ITEM.keys()), ratio=0.85)
+
+        # v1.29.0：帧内减曲面阶数（引擎 sky_flat_order）—— 只在「带帧内」的档出现
+        self.sky_ord_box = ComboBox()
+        self.sky_ord_box.addItems(list(SKY_ORDER_ITEM.keys()))
+        self.sky_ord_box.setCurrentText(SKY_ORDER_ITEM_R[1])
+        self._bind_tip(self.sky_ord_box, list(SKY_ORDER_ITEM.keys()))
+        self._sky_ord_row = _row("帧内阶数", self.sky_ord_box,
+                                 texts=list(SKY_ORDER_ITEM.keys()), ratio=0.85)
+
+        def _sync_sky_rows(*_a):
+            """v3.1.26：按档位显隐两个细节行（未启用的档不显示、也不留空位）。"""
+            key = SKY_LEVEL_ITEM.get(self.sky_level_box.currentText(), "auto")
+            for _rl, _wb, _on in (
+                    (self._sky_mode_row, self.sky_mode_box, key in ("group", "both")),
+                    (self._sky_ord_row, self.sky_ord_box, key in ("flat", "both"))):
+                try:
+                    _rl._label.setVisible(bool(_on))
+                except Exception:
+                    pass
+                _wb.setVisible(bool(_on))
+        self.sky_level_box.currentIndexChanged.connect(_sync_sky_rows)
+        self._sync_sky_rows = _sync_sky_rows
+        _sync_sky_rows()
 
         self.perf_lb = self._note("")
         v.addWidget(self.perf_lb)
@@ -755,6 +779,9 @@ class _BuildMixin:
                 p[_k] = None
         p["robust_sigma"] = bool(self.robust_sw.isChecked())   # v1.21：稳健 σ（默认关）
         p["sky_norm_mode"] = SKY_MODE_ITEM.get(self.sky_mode_box.currentText(), "add")
+        # v3.1.26：帧内减曲面阶数（引擎 sky_flat_order）—— 只在「带帧内」的档才有意义
+        p["sky_flat_order"] = int(SKY_ORDER_ITEM.get(
+            self.sky_ord_box.currentText(), 1) or 1)
 
         p["ref_mode"] = REF_ITEM.get(self.ref_box.currentText(), "best")
         p["ref_frame"] = self.ref_frame_edit.text().strip()
@@ -804,7 +831,16 @@ class _BuildMixin:
         p["parallel_level"] = PAR_ITEM.get(self.par_box.currentText(), "balanced")
         p["parallel_workers"] = self._par_workers_value()
         p["gpu_accel"] = GPU_ITEM.get(self.gpu_box.currentText(), "auto")
-        p["sky_norm"] = bool(self.sky_norm_sw.isChecked())   # v3.0.6：天光背景归一化
+        # v3.1.26：天光档位（5 档）→ 引擎的两个开关。本页可以脱离项目直接收帧堆栈、
+        # 拿不到筛选结论，故 auto 一律按回退档「只做组归一化 · 加性平移」执行
+        # （= v3.1.25 前项目详情页的默认行为）。
+        _sky_lv = SKY_LEVEL_ITEM.get(self.sky_level_box.currentText(), "auto")
+        if _sky_lv == "auto":
+            p["sky_norm"], p["sky_flat"] = True, False
+            p["sky_norm_mode"] = "add"
+        else:
+            p["sky_norm"] = _sky_lv in ("group", "both")
+            p["sky_flat"] = _sky_lv in ("flat", "both")
         # v3.1.24：内存预算档位属全局设置（本页只管并行档位 / GPU）；这里只取比例，
         # 预算 MB 仍交给引擎在开跑时按当前可用内存实时算。
         p["mem_budget_mb"] = 0
