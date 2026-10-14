@@ -61,19 +61,59 @@ PARAM_GROUPS = [
         dict(judge="trail", pkey="trail_max_gap", label="轨迹最大断裂 (px)", default=60),
         dict(judge="sky", switch=True, pkey="max_sky_bg", label="背景天光上限", default=0.30),
     ]),
+    # v3.1.25：背景光害三判据。水位 / 坡度是「相对本批全体帧中位数的倍数」，方向性
+    # 是绝对值（越大越杂乱，且仅当坡度也超标时才参与判定）。
+    ("背景光害", [
+        dict(judge="water", switch=True, pkey="max_water",
+             label="水位倍数上限", default=1.60),
+        dict(judge="grad", switch=True, pkey="max_grad",
+             label="坡度倍数上限", default=1.50),
+        dict(judge="lin", switch=True, pkey="max_lin",
+             label="方向性上限", default=0.22),
+    ]),
 ]
 
 WORKER_VALUES = ("自动", "1", "2", "3", "4", "6", "8", "12")
 TABLE_COLS = ("file", "verdict", "n_stars", "fwhm", "elong", "sat",
-              "satellite", "airplane", "sky", "issues")
+              "satellite", "airplane", "sky", "water", "grad", "lin", "issues")
 HEADERS = {"file": "文件", "verdict": "判定", "n_stars": "星点数", "fwhm": "FWHM",
            "elong": "拉线数", "sat": "过曝%", "satellite": "卫星", "airplane": "飞机",
-           "sky": "天光", "issues": "原因"}
+           "sky": "天光", "water": "水位", "grad": "不均衡", "lin": "方向性",
+           "issues": "原因"}
+
+# v3.1.25：列 → 管它的判据开关（参数表键名；拉线 / 轨迹在表里就叫 elong / trail）。
+# 用于「未启用的判据不显示那一列」——筛选页的表格列太多，全显示会挤到看不清。
+# 常显列（文件 / 判定 / 原因）不在此表：它们没有开关可挂。
+# 一个列可由多个开关共同决定（FWHM 上下限任一开着就显示；卫星 / 飞机同属轨迹）。
+COL_JUDGE_KEYS = {
+    "n_stars": ("enable_min_stars",),
+    "fwhm": ("enable_fwhm_min", "enable_fwhm_max"),
+    "elong": ("elong",),
+    "sat": ("enable_sat",),
+    "satellite": ("trail",),
+    "airplane": ("trail",),
+    "sky": ("enable_sky",),
+    "water": ("enable_water",),
+    "grad": ("enable_grad",),
+    "lin": ("enable_lin",),
+}
+
+# 左对齐的列（文件名 / 原因这类文本列）；其余列居中。
+# v3.1.25：以前是按写死的列号判（`c not in (0, 9)`），中间插一列就错位 —— 现按列名。
+LEFT_ALIGN_COLS = frozenset(("file", "issues"))
+
+# v3.1.25：筛选页左栏宽度的合理区间 —— **存与取都钳到这里**。
+# 缘由：此前存/取只判「> 100」，而窗口被挤窄时左栏恰好被压到它的最小宽度（旧版
+# 135px，比它自己的参数标签还窄），那个坏值被写进 config，"下次启动又按 136 摆"
+# → 左栏永远宽不起来的死循环（用户实测到的 sash=136）。
+FILTER_SASH_MIN = 240
+FILTER_SASH_MAX = 560
 
 
 def col_widths():
     return {"file": 300, "issues": 220, "verdict": 60, "n_stars": 70, "fwhm": 76,
-            "elong": 70, "sat": 70, "satellite": 58, "airplane": 58, "sky": 58}
+            "elong": 70, "sat": 70, "satellite": 58, "airplane": 58, "sky": 58,
+            "water": 64, "grad": 66, "lin": 66}
 
 
 # ====================================================================== #

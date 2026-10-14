@@ -16,10 +16,21 @@ from PySide6.QtWidgets import QApplication, QFileDialog, QTableWidgetItem
 from qfluentwidgets import isDarkTheme
 
 from ..config import _write_error_log
-from ..styles import (BAD_ROW_TX, HEADERS, TABLE_COLS, ZEBRA_EVEN, ZEBRA_ODD,
-                      verdict_tint)
+from .._optional import pm
+from ..styles import (BAD_ROW_TX, COL_JUDGE_KEYS, HEADERS, LEFT_ALIGN_COLS,
+                      TABLE_COLS, ZEBRA_EVEN, ZEBRA_ODD, verdict_tint)
 from ..trash import (TRASH_NAME, is_readonly, path_key, send_to_trash,
                      trash_target_ok)
+
+
+def _fmt_opt(val, fmt):
+    """v3.1.25：背景光害三项可能为 None（ERROR 行 / 数据不足）→ 显示 "-"。"""
+    if val is None:
+        return "-"
+    try:
+        return fmt % float(val)
+    except (TypeError, ValueError):
+        return "-"
 
 
 class _TableMixin:
@@ -36,6 +47,11 @@ class _TableMixin:
                 row.get("n_stars", 0), row.get("mean_fwhm", 0.0),
                 row.get("n_elongated", 0), "%.4f" % (float(row.get("sat_ratio", 0.0)) * 100),
                 sat_txt, plane_txt, "%.4f" % float(row.get("sky_bg", 0.0)),
+                # v3.1.25：背景光害三项（未拉伸原始亮度）——水位 / 坡度是 ADU，
+                # 方向性无量纲（越大越杂乱）。数值与「原因」列里的判据说明同一口径。
+                _fmt_opt(row.get("sky_adu"), "%.0f"),
+                _fmt_opt(row.get("sky_grad"), "%.0f"),
+                _fmt_opt(row.get("sky_lin"), "%.3f"),
                 row.get("issues", ""))
 
     @staticmethod
@@ -69,14 +85,16 @@ class _TableMixin:
                 it = QTableWidgetItem()
                 self.table.setItem(idx, c, it)
             it.setText(str(txt))
-            it.setTextAlignment(Qt.AlignCenter if c not in (0, 9)
-                                else (Qt.AlignLeft | Qt.AlignVCenter))
+            # v3.1.25：对齐方式按**列名**判（此前按写死的列号 `(0, 9)`，插列即错位）
+            it.setTextAlignment(
+                Qt.AlignLeft | Qt.AlignVCenter
+                if TABLE_COLS[c] in LEFT_ALIGN_COLS else Qt.AlignCenter)
             # v3.0.9：所有列统一中性行底；判定格的徽章交给 VerdictDelegate 绘制，
             # 这里不再给判定格铺底色，避免与徽章叠色
             it.setBackground(zebra)
             # BAD 行的文件名同步转淡红，横向扫视时能一眼定位废帧；
             # 其余行清空自定义前景色，回退到主题默认文字色（防止复用 item 时残留）
-            if is_bad and c == 0:
+            if is_bad and TABLE_COLS[c] == "file":
                 it.setForeground(QBrush(QColor(BAD_ROW_TX)))
             else:
                 it.setForeground(QBrush())
@@ -86,6 +104,32 @@ class _TableMixin:
         self.table.setRowCount(0)
         for idx, row in enumerate(self.rows):
             self._append_table_row(row)
+
+    def _sync_column_visibility(self):
+        """v3.1.25：未启用的判据 → 隐藏对应列（所见即所得）。
+
+        依据是**当前实际生效值**（该档全局值 + 本页微调合并后），不是只看选了哪一档：
+        在识别参数卡里临时关掉某条判据，那一列立刻收起。常显列（文件 / 判定 / 原因）
+        以及数据层不可用（pm=None）时一律全显。
+
+        ⚠️ 导出 CSV **不受此影响**（始终全列）—— 界面少几列是为了不挤，数据该全。
+        """
+        if getattr(self, "table", None) is None:
+            return
+        eff = None
+        if pm is not None:
+            try:
+                eff = pm.screen_params_merged(self._screen_level,
+                                              self._collect_overlay()[0])
+            except Exception:
+                eff = None
+        for i, c in enumerate(TABLE_COLS):
+            keys = COL_JUDGE_KEYS.get(c)
+            if not keys or eff is None:
+                self.table.setColumnHidden(i, False)
+                continue
+            self.table.setColumnHidden(
+                i, not any(bool(eff.get(k, True)) for k in keys))
 
     def _on_header_clicked(self, col_idx):
         if col_idx < 0 or col_idx >= len(TABLE_COLS):
@@ -124,6 +168,13 @@ class _TableMixin:
             return lambda r: 0 if r.get("airplane") else 1
         if col == "sky":
             return lambda r: float(r.get("sky_bg", 0.0))
+        # v3.1.25：背景光害三项按数值排序（ERROR 行是 None，按 0 排在最小端）
+        if col == "water":
+            return lambda r: float(r.get("sky_adu") or 0.0)
+        if col == "grad":
+            return lambda r: float(r.get("sky_grad") or 0.0)
+        if col == "lin":
+            return lambda r: float(r.get("sky_lin") or 0.0)
         return lambda r: str(r.get("issues", ""))
 
     def _mark_ref_row(self):
@@ -292,7 +343,7 @@ class _TableMixin:
                 w = csv.writer(f)
                 w.writerow(["文件", "完整路径", "判定", "星点数", "平均FWHM",
                             "中位FWHM", "拉线数", "过曝%", "卫星", "飞机", "天光",
-                            "耗时s", "原因"])
+                            "水位", "不均衡", "方向性", "耗时s", "原因"])
                 for r in self.rows:
                     trail_on = r.get("trail_on", True)
                     w.writerow([
@@ -305,6 +356,10 @@ class _TableMixin:
                         (("是" if r.get("satellite") else "否") if trail_on else "-"),
                         (("是" if r.get("airplane") else "否") if trail_on else "-"),
                         "%.4f" % float(r.get("sky_bg", 0.0)),
+                        # v3.1.25：CSV **始终全列**（不受界面「未启用隐藏列」影响）
+                        _fmt_opt(r.get("sky_adu"), "%.1f"),
+                        _fmt_opt(r.get("sky_grad"), "%.1f"),
+                        _fmt_opt(r.get("sky_lin"), "%.4f"),
                         "%.2f" % float(r.get("elapsed") or 0.0),
                         r.get("issues", "")])
             self.status_lb.setText("已导出 %d 行到 %s" % (len(self.rows), path))

@@ -7,7 +7,8 @@
 齿轮，点开弹出一张卡片，三档并排成三列可改可存，落盘到
 `config_dir()/screen_presets.json`。（v3.0.76 起入口搬到顶部「④ 全局设置」页，
 项目详情里只留「选哪一档」的下拉框；参数表也从 12 项扩到引擎全集 27 项。
-v3.0.77 起识别页也直接调这三档：页面上的值 = 该档全局值 + 本页微调（第 8 节护栏）。）
+v3.0.77 起识别页也直接调这三档：页面上的值 = 该档全局值 + 本页微调（第 8 节护栏）。
+v3.1.25 再补「背景光害」三项（水位 / 坡度 / 方向性）+ 三个判据开关 → 参数表 33 项。）
 
 本护栏七节，越往下越接近真相：
   1. 数据层：内置默认 / 参数表 / 未自定义时等于内置；
@@ -16,8 +17,8 @@ v3.0.77 起识别页也直接调这三档：页面上的值 = 该档全局值 + 
   4. 交叉校验：fwhm_min > fwhm_max 时丢弃该档 fwhm_max 覆盖；
   5. 端到端：filter_params_for_project 真的读到自定义值（**这条最关键**——
      参数能改但引擎读不到＝白改）；v3.0.36 起含拉线三项透传；
-  6. 全局设置页的三档卡结构：4 列（参数名 + 三档）× 27 行 = 60 输入框 + 21 开关；
-     所有格子一律可见（v3.0.76 起不再「关掉开关就藏起来」）；
+  6. 全局设置页的三档卡结构：4 列（参数名 + 三档）× 33 项（23 数值 + 10 开关）
+     = 69 输入框 + 30 开关；所有格子一律可见（v3.0.76 起不再「关掉开关就藏起来」）；
   7. 入口：项目详情里**只剩**选档下拉框（齿轮已迁走），tooltip 指向全局设置页；
   8. v3.0.77 识别页与三档参数的关系：档位下拉整片回填 / 微调只叠在本次运行上且
      **不落盘** / 留空规则 / 落盘往返 / 旧配置迁移 / 换档清空微调 / 写回全局默认关。
@@ -89,8 +90,9 @@ def main():
     print("== 1. 内置默认 / 参数表 ==")
     chk("内置快照与 SCREEN_PRESETS 同源",
         pm.SCREEN_PRESETS_DEFAULT == pm.SCREEN_PRESETS)
-    chk("参数表 27 项（v3.0.76 扩到引擎全集，v3.0.77 补 FWHM 上限开关）",
-        len(pm.SCREEN_PARAM_SPECS) == 27,
+    chk("参数表 33 项（v3.0.76 扩到引擎全集，v3.0.77 补 FWHM 上限开关，"
+        "v3.1.25 补背景光害三项 + 三个开关）",
+        len(pm.SCREEN_PARAM_SPECS) == 33,
         "实测 %d" % len(pm.SCREEN_PARAM_SPECS))
     chk("分组键集合 == 参数表键集合（单一出处）",
         set(k for _g, _ks in pm.SCREEN_PARAM_GROUPS for k in _ks)
@@ -106,7 +108,7 @@ def main():
                       "enable_sat", "enable_sky")))
     # v3.0.77：三档与识别页的判据开关一一对应（7 个），且「FWHM 上限 · 启用」
     # 必须与该项的值同步 —— 粗略档 fwhm_max 留空，开关就得是关的，不许自相矛盾。
-    chk("三档各含 7 个判据开关（与识别页一一对应）",
+    chk("三档各含 10 个判据开关（与识别页一一对应）",
         all(pm.SCREEN_PRESETS_DEFAULT[lv]["enable_fwhm_max"]
             == (lv != "coarse") for lv in pm.SCREEN_LEVELS),
         "实测 %r" % {lv: pm.SCREEN_PRESETS_DEFAULT[lv]["enable_fwhm_max"]
@@ -278,9 +280,9 @@ def main():
     page = spg.GlobalSettingsPage(host)
     card = page.preset_card
     cells = card.findChildren(LineEdit, "presetCell")
-    chk("输入框 60 个（20 数值项 × 3 档）", len(cells) == 60, "实测 %d" % len(cells))
+    chk("输入框 69 个（23 数值项 × 3 档）", len(cells) == 69, "实测 %d" % len(cells))
     sws = card.findChildren(SwitchButton)
-    chk("开关 21 个（7 个判据开关 × 3 档）", len(sws) == 21, "实测 %d" % len(sws))
+    chk("开关 30 个（10 个判据开关 × 3 档）", len(sws) == 30, "实测 %d" % len(sws))
     heads = [lb.text() for lb in card.findChildren(StrongBodyLabel, "presetLevelHead")]
     chk("列头是严格 / 适中 / 粗略三档",
         heads == ["严格", "适中", "粗略"], "实测 %r" % heads)
@@ -413,8 +415,8 @@ def main():
         [fpg.level_box.itemText(i) for i in range(fpg.level_box.count())]
         == ["严格", "适中", "粗略"])
     chk("首次打开默认「适中」", fpg._screen_level == "balanced")
-    chk("数值格 20 个 / 判据开关 7 个，键名全在参数表里",
-        len(fpg.params_vars) == 20 and len(fpg.judge_switches) == 7
+    chk("数值格 23 个 / 判据开关 10 个，键名全在参数表里",
+        len(fpg.params_vars) == 23 and len(fpg.judge_switches) == 10
         and set(fpg._row_by_key) <= pm.SCREEN_PARAM_KEYS,
         "格 %d 开关 %d" % (len(fpg.params_vars), len(fpg.judge_switches)))
     chk("按「适中」档整片回填（最少星点 30→50、FWHM 上限 6.0→5.0）",

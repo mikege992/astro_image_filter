@@ -14,6 +14,9 @@ AstroImageFilter —— 天文摄影照片质量识别工具
         3. 卫星线 / 流星轨迹（连续细亮线）
         4. 飞机线（一串等间距亮点的点状轨迹）
         5. 星点拉线（赤道仪跟踪失败、极轴未对准）
+        6. 背景光害不均（月亮夜 / 光害整幅照亮 = 水位；背景一头亮一头暗 = 坡度；
+           平面解释不了的驳杂分布 = 方向性）。v2.11.0 起，后两项按「本批全体帧的
+           中位数 × 倍数」判定 —— 只在**相对本批**明显偏离时才判 BAD。
     顺带统计星点数量、背景天光、FWHM 等指标，辅助判断云量 / 雾霾 / 光害。
 
 依赖：
@@ -195,8 +198,27 @@ AstroImageFilter —— 天文摄影照片质量识别工具
 #                       「参与叠加 N 帧 ｜ 剔除 M 帧 ｜ 分带 T ｜ 画幅 W×H」，并列出
 #                       剔除原因分布（对齐失败 / 读取失败）；③ 开始堆栈时日志提示
 #                       「带数与帧数无关」。本文件仅同步版本号，改动在 stack_page.py。
+#     v2.11.0 2026-10-14  新增「背景光害」三判据（引擎**首次**破例改动，用户 2026-10-
+#                       14 逐条确认后授权）：
+#                       · 新增 `_bg_uniformity()`：在**未拉伸**的原始亮度（ADU）上算
+#                         水位（5×5 网格块背景中位数的中位数）、坡度（块中位数极差）、
+#                         方向性（25 块拟合倾斜平面的残差 RMS ÷ 坡度）；沿用引擎同款
+#                         背景估计（4 倍降采样 + 31 中值），不额外读图。
+#                       · 为什么必须用未拉伸图：筛选在算指标前会先把整帧拉进 0~1，
+#                         整幅一起变亮时拉伸上下限跟着变、拉完回原位 → 水位差异被抵消
+#                         （实测月亮夜实际亮 35%~61%，拉伸后的 sky_bg 只在 0.298~0.304
+#                         晃、甚至判 OK）。
+#                       · 新增 `apply_relative_verdicts()`：门槛 = **本批全体帧中位数
+#                         × 倍数**，只能在批量跑完后回判（`analyze_batch` 收尾调用，
+#                         图像不重读）。逐帧 `analyze_image()` 只算指标、不下结论，老判据
+#                         的逐条结论存进 `_base_issues` 供叠加。
+#                       · 分工：坡度=主判据（修不了）；水位=兜底（归一化能修，门槛放宽）；
+#                         方向性=**仅当坡度也超标时**才参与（单独判会误伤幅度极小、形态
+#                         驳杂的干净帧 —— 实测 1005 夜 146 帧全部误伤）。
+#                       红线：老判据（星点 / FWHM / 过曝 / 拉线 / 轨迹 / 天光）的阈值
+#                       与算法逐位不变；新判据默认参数下**只在背景真的不均时才剔除**。
 # --------------------------------------------------------------------------- #
-__version__ = "2.10.2"
+__version__ = "2.11.0"
 
 import os
 import sys
@@ -653,12 +675,69 @@ def detect_trails(gray, bg, stars, params):
 # 单帧分析
 # --------------------------------------------------------------------------- #
 
+def _bg_uniformity(raw, meta, grid=5):
+    """在**未拉伸**的原始亮度上估「水位 / 坡度 / 方向性」（v3.1.25）。
+
+    水位  = 5×5 网格块背景中位数的中位数（ADU）—— 整幅被照亮了多少
+    坡度  = 这些块中位数的「最大 − 最小」（ADU）—— 背景平不平（不分方向）
+    方向性 = 把 25 个块拟合成一块倾斜平面后的残差 RMS ÷ 坡度
+             （小 = 规整单向倾斜；大 = 平面解释不了的驳杂分布，如多区域光害）
+
+    为什么不用拉伸后的图：筛选在算任何指标前会先把整帧拉进 0~1，整幅一起变亮时
+    拉伸上下限跟着变亮、拉完就回原位 —— **水位差异正好被抵消**（实测月亮夜实际亮
+    35%~61%，拉伸后的 sky_bg 却只在 0.298~0.304 之间晃，甚至判 OK）。所以这三项
+    一律在原始图上算，三者同域、可横向比大小。
+
+    实现沿用引擎同款背景估计（4 倍降采样 + 31 像素中值滤波，等效约 124 px 尺度），
+    在降采样小图上取块中位数，最后按拉伸系数反换算回 ADU —— 不额外读图、不多跑
+    全尺寸滤波，代价接近零。
+
+    返回 (water, grad, lin)；数据不足时一律回 (0.0, 0.0, 0.0)。
+    """
+    if raw is None:
+        return (0.0, 0.0, 0.0)
+    lo, hi = float(meta.get("p01", 0.0)), float(meta.get("p999", 0.0))
+    if not (hi > lo):
+        return (0.0, 0.0, 0.0)
+    h, w = raw.shape
+    u8 = np.clip((raw - lo) / (hi - lo) * 255.0, 0, 255).astype(np.uint8)
+    scale = 4
+    sw, sh = max(2, w // scale), max(2, h // scale)
+    small = cv2.resize(u8, (sw, sh), interpolation=cv2.INTER_AREA)
+    small_bg = cv2.medianBlur(small, 31)
+    vals = []
+    for gy in range(grid):
+        y0 = int(round(gy * sh / grid))
+        y1 = int(round((gy + 1) * sh / grid))
+        for gx in range(grid):
+            x0 = int(round(gx * sw / grid))
+            x1 = int(round((gx + 1) * sw / grid))
+            blk = small_bg[y0:y1, x0:x1]
+            if blk.size:
+                vals.append(float(np.median(blk)))
+    if len(vals) != grid * grid:
+        return (0.0, 0.0, 0.0)
+    adu = np.asarray(vals, dtype=np.float64) / 255.0 * (hi - lo) + lo
+    water = float(np.median(adu))
+    grad = float(adu.max() - adu.min())
+    lin = 0.0
+    if grad > 1e-9:
+        xs = np.tile((np.arange(grid) + 0.5) / grid, grid)
+        ys = np.repeat((np.arange(grid) + 0.5) / grid, grid)
+        A = np.column_stack([np.ones_like(xs), xs, ys])
+        coef = np.linalg.lstsq(A, adu, rcond=None)[0]
+        resid = adu - (A @ coef)
+        lin = float(np.sqrt(np.mean(resid ** 2)) / grad)
+    return (round(water, 1), round(grad, 1), round(lin, 4))
+
+
 def analyze_image(path, params):
     """分析单张图像，返回指标 dict；读取失败返回 None。"""
-    loaded = load_image(path, sat_level=params["sat_level"], return_meta=True)
+    loaded = load_image(path, sat_level=params["sat_level"], return_meta=True,
+                        return_raw=True)
     if loaded is None:
         return None
-    gray, meta = loaded
+    gray, meta, raw_gray = loaded
     if gray is None:
         return None
     h, w = gray.shape
@@ -673,6 +752,10 @@ def analyze_image(path, params):
     bg_u8 = cv2.resize(small_bg, (w, h), interpolation=cv2.INTER_LINEAR)
     bg = bg_u8.astype(np.float32) / 255.0
     sub = gray - bg
+
+    # v3.1.25：背景光害三指标 —— 一律在**未拉伸**的原始亮度上算（见 _bg_uniformity
+    # 的说明：拉伸会把「整幅一起变亮」抵消掉）。此处只用已有数据，不额外读图。
+    sky_adu, sky_grad, sky_lin = _bg_uniformity(raw_gray, meta)
 
     # 1) 过曝检测：饱和像素占比（在 load_image 中基于原始数据计算）
     sat_ratio = meta["sat_ratio"]
@@ -752,9 +835,14 @@ def analyze_image(path, params):
         "airplane": trail["airplane"],
         "trail_info": trail_info,
         "sky_bg": round(sky_bg, 4),
+        "sky_adu": sky_adu, "sky_grad": sky_grad, "sky_lin": sky_lin,
         "trail_on": enable_trail,
         "verdict": "BAD" if notes else "OK",
         "issues": "; ".join(notes),
+        # v3.1.25：老判据的逐条结论存档 —— 水位 / 坡度 / 方向性要等**全体帧跑完**
+        # 才能判（门槛 = 本批中位数 × 倍数），届时由 apply_relative_verdicts() 在
+        # 这份存档上追加新判据，而不是把逐帧算出来的结论推翻重算。
+        "_base_issues": list(notes),
     }
 
 
@@ -842,7 +930,72 @@ def make_error_row(path, reason):
             "sat_ratio": 0.0, "n_sat_stars": 0, "n_elongated": 0,
             "satellite": False, "airplane": False, "trail_info": "",
             "trail_on": True, "sky_bg": 0.0, "elapsed": 0.0,
+            # v3.1.25：三个背景光害指标置 None（而非 0）—— 回判时靠 None 把 ERROR
+            # 行排除在「本批中位数」的统计之外，否则一堆 0 会把中位数拉垮。
+            "sky_adu": None, "sky_grad": None, "sky_lin": None,
+            "_base_issues": [],
             "verdict": "ERROR", "issues": reason}
+
+
+def apply_relative_verdicts(rows, params):
+    """按「相对本批中位数」的门槛回判 水位 / 坡度 / 方向性（v3.1.25）。
+
+    为什么必须放在汇总处、而不是逐帧判：门槛 = **本批全体帧的中位数 × 倍数**。
+    筛选是逐帧独立并行跑的，算单帧时拿不到全体分布，所以 analyze_image 只算指标
+    值、不下结论，由这里等全部跑完统一回判。**图像不重读**（指标每帧已算好），
+    所以这一步的代价≈0。
+
+    三条判据的分工（用户 2026-10-14 逐条确认）：
+
+    · **坡度 = 主判据** —— 帧内坡度修不了（全项目没有这个开关），只能靠剔帧；
+    · **水位 = 兜底** —— 它是天光归一化本来就能拉平的东西，判掉等于白丢帧数，
+      所以门槛刻意放宽（默认 1.6 倍），只在极端月亮夜（归一化都压不平）才出手；
+    · **方向性 = 只联合坡度** —— 仅当该帧坡度**已超本档门槛**时，再看方向性是否
+      也超（「坡又大又乱」= 1 阶平面也修不掉的多区域光害，才是真正只能剔的）。
+      ⚠️ 刻意不给它独立触发路径：方向性 = 残差 ÷ 坡度，坡度小时分母小、比值天然
+      虚高，单独按它判会误伤幅度极小、形态驳杂的**干净**帧（实测 1005 夜 146 帧
+      全部被误伤，而那是全批坡度最平的一夜）。
+
+    就地更新每行的 verdict / issues，返回 (n_ok, n_bad)。
+    """
+    live = [r for r in rows
+            if r.get("verdict") != "ERROR" and r.get("sky_adu") is not None]
+    if not live:
+        return (0, 0)
+    adus = np.asarray([float(r.get("sky_adu") or 0.0) for r in live])
+    grads = np.asarray([float(r.get("sky_grad") or 0.0) for r in live])
+    lins = np.asarray([float(r.get("sky_lin") or 0.0) for r in live])
+    med_adu = float(np.median(adus))
+    med_grad = float(np.median(grads))
+    thr_adu = med_adu * float(params.get("max_water", 1.60))
+    thr_grad = med_grad * float(params.get("max_grad", 1.50))
+    lim_lin = float(params.get("max_lin", 0.22))
+    en_water = bool(params.get("enable_water", True))
+    en_grad = bool(params.get("enable_grad", True))
+    en_lin = bool(params.get("enable_lin", True))
+
+    n_ok = n_bad = 0
+    for r in live:
+        notes = list(r.get("_base_issues") or [])
+        a = float(r.get("sky_adu") or 0.0)
+        g = float(r.get("sky_grad") or 0.0)
+        lin = float(r.get("sky_lin") or 0.0)
+        over_grad = en_grad and med_grad > 0 and g > thr_grad
+        if over_grad:
+            notes.append("背景不均(坡度): %.0f ADU（本批中位 %.0f 的 %.2f 倍）"
+                         % (g, med_grad, (g / med_grad) if med_grad else 0.0))
+        if en_water and med_adu > 0 and a > thr_adu:
+            notes.append("背景偏亮(水位): %.0f ADU（本批中位 %.0f 的 %.2f 倍）"
+                         % (a, med_adu, (a / med_adu) if med_adu else 0.0))
+        if en_lin and over_grad and lin > lim_lin:
+            notes.append("多区域光害(方向性): 杂乱度 %.3f（上限 %.2f）" % (lin, lim_lin))
+        r["issues"] = "; ".join(notes)
+        r["verdict"] = "BAD" if notes else "OK"
+        if notes:
+            n_bad += 1
+        else:
+            n_ok += 1
+    return (n_ok, n_bad)
 
 
 def analyze_batch(files, params, workers=None, use_parallel=True, reserved_cores=0,
@@ -880,6 +1033,18 @@ def analyze_batch(files, params, workers=None, use_parallel=True, reserved_cores
         if on_row:
             on_row(idx, row, total)
 
+    def finalize():
+        """v3.1.25：全部帧跑完 → 按「本批中位数 × 倍数」回判背景光害三判据。
+
+        emit 时累加的计数器记的是**逐帧老判据**的结论，回判后可能整批变化，所以
+        必须在这里重算一遍再返回。图像不重读，代价≈0。
+        """
+        apply_relative_verdicts(rows, params)
+        c = {"OK": 0, "BAD": 0, "ERROR": 0}
+        for r in rows:
+            c[r["verdict"]] = c.get(r["verdict"], 0) + 1
+        return c
+
     # ---------------- 串行 ---------------- #
     if workers <= 1:
         for idx, fp in enumerate(files, 1):
@@ -898,6 +1063,7 @@ def analyze_batch(files, params, workers=None, use_parallel=True, reserved_cores
             except Exception as e:
                 row, err = None, "%s: %s" % (type(e).__name__, e)
             emit(idx, to_row(fp, row, err, time.perf_counter() - t_f))
+        counters = finalize()
         return (rows, counters["OK"], counters["BAD"], counters["ERROR"],
                 stopped, 1)
 
@@ -970,6 +1136,7 @@ def analyze_batch(files, params, workers=None, use_parallel=True, reserved_cores
             emit(idx, to_row(fp, row, err, time.perf_counter() - t_f))
         workers = 1
 
+    counters = finalize()
     return (rows, counters["OK"], counters["BAD"], counters["ERROR"],
             stopped, workers)
 
@@ -1047,6 +1214,15 @@ def main():
     parser.add_argument("--max-sky-bg", type=float, default=0.30,
                         help="背景天光上限（归一化亮度），过高说明光害/月光严重")
 
+    # 背景光害三判据（v3.1.25）—— 前两项是「相对本批中位数的倍数」，需要全体帧统计，
+    # 所以只在批量跑完后的汇总阶段判定（单张输入时等于拿它自己当基准）。
+    parser.add_argument("--max-water", type=float, default=1.60,
+                        help="水位上限（本批背景中位数的倍数），过高说明整幅被月光/光害照亮")
+    parser.add_argument("--max-grad", type=float, default=1.50,
+                        help="坡度上限（本批坡度中位数的倍数），过高说明背景一头亮一头暗")
+    parser.add_argument("--max-lin", type=float, default=0.22,
+                        help="方向性（杂乱度）上限，仅当坡度也超标时才参与判定")
+
     # 判据开关（默认全部启用；加对应 --no-xxx 即停用该条判据，不参与判定）
     parser.add_argument("--no-min-stars", dest="enable_min_stars", action="store_false",
                         help="停用判据：星点数量偏少")
@@ -1062,6 +1238,12 @@ def main():
                         help="停用判据：轨迹检出（同时跳过轨迹检测计算）")
     parser.add_argument("--no-sky", dest="enable_sky", action="store_false",
                         help="停用判据：背景天光")
+    parser.add_argument("--no-water", dest="enable_water", action="store_false",
+                        help="停用判据：水位偏高（整幅被照亮）")
+    parser.add_argument("--no-grad", dest="enable_grad", action="store_false",
+                        help="停用判据：背景不均衡（坡度）")
+    parser.add_argument("--no-lin", dest="enable_lin", action="store_false",
+                        help="停用判据：多区域光害（方向性）")
 
     args = parser.parse_args()
 
@@ -1092,6 +1274,10 @@ def main():
         "trail_votes": args.trail_votes,
         "trail_max_gap": args.trail_max_gap,
         "max_sky_bg": args.max_sky_bg,
+        # v3.1.25：背景光害三判据（水位 / 坡度是倍数，方向性是绝对值）
+        "max_water": args.max_water,
+        "max_grad": args.max_grad,
+        "max_lin": args.max_lin,
         # 判据开关（默认全开）
         "enable_min_stars": args.enable_min_stars,
         "enable_fwhm_min": args.enable_fwhm_min,
@@ -1100,6 +1286,9 @@ def main():
         "enable_elong": args.enable_elong,
         "enable_trail": args.enable_trail,
         "enable_sky": args.enable_sky,
+        "enable_water": args.enable_water,
+        "enable_grad": args.enable_grad,
+        "enable_lin": args.enable_lin,
     }
 
     files = collect_files(args.input, exts)
@@ -1144,6 +1333,15 @@ def main():
         max_workers=args.max_workers, on_row=_print_row)
 
     elapsed = (datetime.datetime.now() - t0).total_seconds()
+    # v3.1.25：背景光害三判据的门槛取决于「本批全体帧中位数」，只能在全部跑完之后
+    # 定 —— 上面逐行打印时看到的是老判据的即时结论，最终判定以下面这份汇总为准。
+    _bg_tags = ("背景不均(坡度)", "背景偏亮(水位)", "多区域光害(方向性)")
+    _bg_bad = [r for r in rows if r.get("verdict") == "BAD"
+               and any(t in (r.get("issues") or "") for t in _bg_tags)]
+    if _bg_bad:
+        print("\n---- 背景光害判据（按本批中位数判定）判出的 BAD ----")
+        for r in _bg_bad:
+            print("  %s | %s" % (r["file"], r["issues"]))
     print("\n================ 判定完成 ================")
     print("总数: %d | 合格(OK): %d | 不合格(BAD): %d | 失败(ERROR): %d" % (
         len(rows), n_ok, n_bad, n_err))

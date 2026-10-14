@@ -21,6 +21,7 @@ import ui_metrics as M
 
 from ._optional import project_lib, settings_page_qt, stack_qt
 from .config import load_config, parse_geometry, save_config
+from .styles import FILTER_SASH_MAX, FILTER_SASH_MIN
 from .filterpage import FilterPageQt
 from .pipeline import PipelineCard
 from .theme import _apply_tooltip_style, _dark_palette, _seg_clear
@@ -981,11 +982,14 @@ class MainWindow(FluentWindow):
         mx = cfg.get("maximized") if isinstance(cfg, dict) else None
         self._start_maximized = True if mx is None else bool(mx)
         # 分栏位置（布局完成后再设）
+        # v3.1.25：取出时也钳到合理区间 —— 旧配置里可能存着 136 这种「窗口被挤窄时
+        # 被压出来的最小宽度」，直接照搬会让左栏永远宽不起来（存的一端在 cfg.py 同钳）。
         try:
             sash = int(cfg.get("sash"))
         except (TypeError, ValueError):
             sash = 0
-        if sash > 100:
+        if sash > 0:
+            sash = max(FILTER_SASH_MIN, min(FILTER_SASH_MAX, sash))
             QTimer.singleShot(300, lambda: self._set_sash(sash))
         if self.stack_page is not None:
             try:

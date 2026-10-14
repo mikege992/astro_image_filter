@@ -96,7 +96,12 @@ class _BuildMixin:
         tv.setContentsMargins(*M.PAD_CARD)
         tv.setSpacing(M.GAP_SM)
         thead = QHBoxLayout()
-        thead.addWidget(Lbl(StrongBodyLabel, "识别结果（单击行预览 / 双击改判定）"))
+        # v3.1.25：标题缩短为「识别结果」。原来那串「（单击行预览 / 双击改判定）」把
+        # 中栏的最小宽度撑到 546px，三栏最小宽度之和（1301）于是超过小窗口宽度
+        # （1254），三栏被迫一起压到最小、表格只剩 522px。提示改挂悬停，信息不丢。
+        _res_title = Lbl(StrongBodyLabel, "识别结果")
+        _res_title.setToolTip("单击行预览该帧 / 双击行切换 OK↔BAD")
+        thead.addWidget(_res_title)
         thead.addStretch(1)
         self.btn_export = PBtn("导出 CSV", FluentIcon.SAVE)
         self.btn_export.clicked.connect(self.export_csv)
@@ -119,7 +124,9 @@ class _BuildMixin:
         self.table.verticalHeader().setVisible(False)
         self.table.setWordWrap(False)
         # v3.0.9：判定列改用徽章绘制（BAD 实心红块，OK / ERROR 描边）
-        self.table.setItemDelegateForColumn(1, VerdictDelegate(self.table))
+        # v3.1.25：列号按列名取 —— 中间插列也不会指错列
+        self.table.setItemDelegateForColumn(TABLE_COLS.index("verdict"),
+                                            VerdictDelegate(self.table))
         hh = self.table.horizontalHeader()
         wds = col_widths()
         for i, c in enumerate(TABLE_COLS):
@@ -145,33 +152,44 @@ class _BuildMixin:
         pvv = QVBoxLayout(pv_card)
         pvv.setContentsMargins(*M.PAD_CARD)
         pvv.setSpacing(M.GAP_SM)
+        # v3.1.25：预览操作区由「一行六控件」拆成三行。原来全挤一行，把右栏最小宽度
+        # 撑到 620px（三栏里最大的一块），小窗口下三栏一起被压扁、表格看不到右边几列。
+        # 拆行后右栏最小宽度降到约 380px，功能一个不少。
         ph = QHBoxLayout()
         ph.addWidget(Lbl(StrongBodyLabel, "单帧预览"))
         ph.addStretch(1)
+        self.zoom_lb = Lbl(CaptionLabel, "100%")
+        self.zoom_lb.setMinimumWidth(48)
+        self.zoom_lb.setAlignment(Qt.AlignCenter)
+        ph.addWidget(self.zoom_lb, 0)
+        pvv.addLayout(ph)
+
+        ph2 = QHBoxLayout()          # 第二行：缩放三键
         self.btn_zoom_out = PBtn("－ 缩小")
         self.btn_zoom_out.clicked.connect(lambda: self.zoom_preview(0.8))
         self.btn_zoom_in = PBtn("＋ 放大")
         self.btn_zoom_in.clicked.connect(lambda: self.zoom_preview(1.25))
         self.btn_fit = PBtn("适应窗口")
         self.btn_fit.clicked.connect(self.fit_preview)
-        # v3.0.8：彩色 / 黑白显示切换（按钮文案＝当前模式，无彩色信息时置灰）
-        ph.addWidget(Lbl(CaptionLabel, "色彩"), 0)
+        for w in (self.btn_zoom_out, self.btn_zoom_in, self.btn_fit):
+            ph2.addWidget(w, 0)
+        ph2.addStretch(1)
+        pvv.addLayout(ph2)
+
+        ph3 = QHBoxLayout()          # 第三行：色彩 + 显示标记
+        ph3.addWidget(Lbl(CaptionLabel, "色彩"), 0)
         self.btn_color = PBtn("黑白")
         self.btn_color.setEnabled(False)
         self.btn_color.clicked.connect(self.toggle_color_mode)
-        ph.addWidget(self.btn_color, 0)
+        ph3.addWidget(self.btn_color, 0)
         self.marks_sw = SwitchButton()
         self.marks_sw.setOnText("显示标记")
         self.marks_sw.setOffText("显示标记")
         self.marks_sw.setChecked(True)
         self.marks_sw.checkedChanged.connect(lambda _b: self.toggle_marks())
-        self.zoom_lb = Lbl(CaptionLabel, "100%")
-        self.zoom_lb.setMinimumWidth(48)
-        self.zoom_lb.setAlignment(Qt.AlignCenter)
-        for w in (self.btn_zoom_out, self.btn_zoom_in, self.btn_fit, self.marks_sw,
-                  self.zoom_lb):
-            ph.addWidget(w, 0)
-        pvv.addLayout(ph)
+        ph3.addWidget(self.marks_sw, 0)
+        ph3.addStretch(1)
+        pvv.addLayout(ph3)
         self.view = PvView()
         self.view.setMinimumHeight(220)
         self.view.clear("点击左侧表格行，查看该帧星点检测结果")
@@ -180,7 +198,19 @@ class _BuildMixin:
         self.pv_info.setWordWrap(True)
         pvv.addWidget(self.pv_info)
         split.addWidget(pv_card)
-        split.setSizes([420, 560, 620])
+
+        # v3.1.25：三栏最小宽度与初值。此前实测三栏最小宽度 135 / 546 / 620，合计
+        # 1301px —— 比小窗口（1254）还大，三栏被迫全部压到最小，表格只剩 522px
+        # （13 列约需 1300px），右边几列必然看不到。中栏缩短标题、右栏按钮拆行后，
+        # 中 / 右的最小值自然降下来；左栏反而要提上去（135px 连它自己 150px 的
+        # 参数标签都放不下，标签被裁）。
+        left.setMinimumWidth(300)
+        table_card.setMinimumWidth(420)
+        pv_card.setMinimumWidth(380)
+        # 初值让**中栏（表格）占大头** —— 它是唯一真正需要横向空间的栏，左 / 右栏按
+        # 各自内容的最小宽度保底即可。窗口再拉大时，多出来的宽度也归中栏（stretch 1）。
+        split.setStretchFactor(1, 1)
+        split.setSizes([300, 900, 380])
 
         self._splitter = split
         apply_splitter_style(self._splitter)   # v3.0.1：分栏手柄配色随主题
@@ -192,6 +222,7 @@ class _BuildMixin:
         self._stat_timer.timeout.connect(self._tick_stat)
 
         self._sync_marks_state()
+        self._sync_column_visibility()   # v3.1.25：未启用的判据 → 隐藏对应列
 
     # ---- 任务设置 ---- #
     def _build_task_card(self, parent):
@@ -338,3 +369,5 @@ class _BuildMixin:
                 lbl = getattr(fr, "_label_widget", None)
                 if lbl is not None and is_switch_row:
                     lbl.setEnabled(bool(on))
+        # v3.1.25：判据开关一变，结果表里对应的列跟着收起 / 展开（所见即所得）
+        self._sync_column_visibility()

@@ -51,9 +51,11 @@ def base_filter_params():
         "trail_sig_frac": 0.50, "trail_sig_mean": 1.2,
         "trail_downsample": 2, "trail_votes": 100, "trail_max_gap": 60,
         "max_sky_bg": 0.30,
+        "max_water": 1.60, "max_grad": 1.50, "max_lin": 0.22,
         "enable_min_stars": True, "enable_fwhm_min": True, "enable_fwhm_max": True,
         "enable_sat": True, "enable_elong": True, "enable_trail": True,
-        "enable_sky": True,
+        "enable_sky": True, "enable_water": True, "enable_grad": True,
+        "enable_lin": True,
     }
 
 
@@ -214,24 +216,32 @@ SCREEN_LEVELS = {"strict": "严格", "balanced": "适中", "coarse": "粗略"}
 # v3.0.76：三档从 12 项扩到**引擎全集**（20 项数值 + 6 个判据开关）。新增项的内置
 # 默认一律取「与识别引擎基准值 base_filter_params() 相同的值」→ 扩表本身**不改变**
 # 任何档位现有的判定结果，只是把原先写死在代码里的旋钮交到用户手里。
+# v3.1.25：新增三个「背景光害」判据的档位值（v3.1.25 前不存在，故三档必须都写全）。
+#   max_water / max_grad = 相对**本批全体帧中位数**的倍数上限（> 系数即判 BAD）；
+#   max_lin = 方向性（杂乱度）的**绝对**上限。
+# 三档方向一律「严格更紧」：严格档系数最小 / 门限最低 → 剔得最多 → 留下的最干净。
+# 坡度是主判据（修不了），水位是兜底（归一化能修，故门槛宽）、方向性只联合坡度用。
 _SCREEN_TIER_BASE = {
     "strict":   {"min_stars": 80, "fwhm_min": 1.8, "fwhm_max": 3.5,
                  "star_sigma": 6.0, "sat_level": 0.90, "max_sat_ratio": 0.02,
                  "elong": True, "elongated_ratio": 1.8,
                  "small_elongated_ratio": 1.4, "max_elongated_ratio": 0.02,
                  "trail": True, "trail_sig_frac": 0.60,
+                 "max_water": 1.50, "max_grad": 1.30, "max_lin": 0.20,
                  "enable_fwhm_max": True},
     "balanced": {"min_stars": 50, "fwhm_min": 1.2, "fwhm_max": 5.0,
                  "star_sigma": 5.0, "sat_level": 0.95, "max_sat_ratio": 0.05,
                  "elong": True, "elongated_ratio": 2.2,
                  "small_elongated_ratio": 1.6, "max_elongated_ratio": 0.05,
                  "trail": True, "trail_sig_frac": 0.50,
+                 "max_water": 1.65, "max_grad": 1.50, "max_lin": 0.22,
                  "enable_fwhm_max": True},
     "coarse":   {"min_stars": 20, "fwhm_min": 0.5, "fwhm_max": None,
                  "star_sigma": 4.0, "sat_level": 0.98, "max_sat_ratio": 0.15,
                  "elong": False, "elongated_ratio": 2.8,
                  "small_elongated_ratio": 2.0, "max_elongated_ratio": 0.12,
                  "trail": False, "trail_sig_frac": 0.35,
+                 "max_water": 1.80, "max_grad": 1.70, "max_lin": 0.24,
                  "enable_fwhm_max": False},
 }
 
@@ -244,6 +254,7 @@ _SCREEN_EXTRA_COMMON = {
     "max_sky_bg": 0.30,
     "enable_min_stars": True, "enable_fwhm_min": True,
     "enable_sat": True, "enable_sky": True,
+    "enable_water": True, "enable_grad": True, "enable_lin": True,
 }
 
 SCREEN_PRESETS = dict(
@@ -265,8 +276,12 @@ SCREEN_PARAM_GROUPS = (
     ("轨迹与天光", ("trail_pix_sigma", "trail_min_line_frac", "trail_sig_frac",
                     "trail_sig_mean", "trail_downsample", "trail_votes",
                     "trail_max_gap", "max_sky_bg")),
+    # v3.1.25：背景光害三判据（水位 / 坡度 / 方向性）。数值一律在**未拉伸**的
+    # 原始亮度（ADU）上算；水位与坡度是「相对本批中位数的倍数」，方向性是绝对值。
+    ("背景光害", ("max_water", "max_grad", "max_lin")),
     ("判据开关", ("enable_min_stars", "enable_fwhm_min", "enable_fwhm_max",
-                  "enable_sat", "elong", "trail", "enable_sky")),
+                  "enable_sat", "elong", "trail", "enable_sky",
+                  "enable_water", "enable_grad", "enable_lin")),
 )
 
 # key → (中文名, 类型, 是否允许留空)
@@ -291,6 +306,9 @@ _SCREEN_SPEC_ATTR = {
     "trail_votes":           ("轨迹 Hough 票数",          "int",   False),
     "trail_max_gap":         ("轨迹最大断裂 (px)",        "int",   False),
     "max_sky_bg":            ("背景天光上限",             "float", False),
+    "max_water":             ("水位倍数上限",             "float", False),
+    "max_grad":              ("坡度倍数上限",             "float", False),
+    "max_lin":               ("方向性上限",               "float", False),
     "enable_min_stars":      ("最少星点数量 · 启用",      "bool",  False),
     "enable_fwhm_min":       ("FWHM 下限 · 启用",         "bool",  False),
     "enable_fwhm_max":       ("FWHM 上限 · 启用",         "bool",  False),
@@ -298,6 +316,9 @@ _SCREEN_SPEC_ATTR = {
     "elong":                 ("拉线检出",                 "bool",  False),
     "trail":                 ("轨迹检出",                 "bool",  False),
     "enable_sky":            ("背景天光上限 · 启用",      "bool",  False),
+    "enable_water":          ("水位兜底 · 启用",          "bool",  False),
+    "enable_grad":           ("不均衡光害 · 启用",        "bool",  False),
+    "enable_lin":            ("方向性 · 启用",            "bool",  False),
 }
 
 assert set(_SCREEN_SPEC_ATTR) == set(
@@ -346,7 +367,14 @@ SCREEN_JUDGE_CARDS = (
                                     "trail_sig_frac", "trail_sig_mean",
                                     "trail_downsample", "trail_votes",
                                     "trail_max_gap")),)),
-    ("sky", "背景天光", (("enable_sky", ("max_sky_bg",)),)),
+    ("sky", "背景天光", (("enable_sky", ("max_sky_bg",)),
+                        ("enable_water", ("max_water",)))),
+    # v3.1.25：不均衡光害 —— 坡度是**主判据**；方向性**只联合坡度**用：仅当坡度
+    # 已超本档门槛时，再看方向性决定是否判 BAD（「坡又大又乱」= 1 阶平面也修不掉的
+    # 多区域光害，才是真正只能剔的）。单独按方向性判 BAD 会误伤幅度极小、形态驳杂的
+    # 干净帧（实测 1005 夜 146 帧全部误伤），故引擎侧刻意不给它独立触发路径。
+    ("grad", "不均衡光害", (("enable_grad", ("max_grad",)),
+                            ("enable_lin", ("max_lin",)))),
 )
 
 # 没有判据开关可挂的**检测阈值**（决定「怎么算」，不决定「判不判」）：单独一张卡，
@@ -378,7 +406,7 @@ assert not (SCREEN_CARD_SWITCH_KEYS & SCREEN_CARD_PARAM_KEYS), \
 SCREEN_JUDGE_SECTIONS = (
     ("shape", "星点形态", "星点有多少、多大、圆不圆、有没有拉线",
      ("stars", "fwhm", "elong", "trail")),
-    ("frame", "画面整体", "整幅画面的曝光与背景", ("sat", "sky")),
+    ("frame", "画面整体", "整幅画面的曝光与背景", ("sat", "sky", "grad")),
     ("basic", "检测基础", "数星星用的阈值，不决定「判不判」", ("basic",)),
 )
 _SECTION_CARD_KEYS = [_k for _s, _t, _n, _ks in SCREEN_JUDGE_SECTIONS for _k in _ks]
@@ -411,6 +439,11 @@ SCREEN_PARAM_RANGES = {
     "trail_votes":          (1, 1000000),
     "trail_max_gap":        (0, 1000000),
     "max_sky_bg":           (0.0, 10.0),
+    # v3.1.25：水位 / 坡度是「相对本批全体帧中位数的倍数」，下限 1.0 —— 小于 1 会把
+    # 中位数以下的帧也判 BAD，没有物理意义；方向性是无量纲比值，0~10 足够。
+    "max_water":            (1.0, 10.0),
+    "max_grad":             (1.0, 10.0),
+    "max_lin":              (0.0, 10.0),
 }
 
 _SCREEN_DROP = object()      # 「非法，丢弃」哨兵：不能与合法的 None（关闭上限）混用

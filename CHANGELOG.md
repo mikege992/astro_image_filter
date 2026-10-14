@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.24**（堆栈引擎 `astro_stack.py` 至 v1.28.0；无限画布模块 `canvas_module/` 至 v0.9.28） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.25**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.28.0；无限画布模块 `canvas_module/` 至 v0.9.28） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -37,6 +37,74 @@ AIGC:
 ## 1. v3.x —— Qt（WinUI-Fluent）界面期
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
+
+### GUI v3.1.25 + 识别引擎 v2.11.0 — 2026-10-14 「背景光害三判据（水位 / 坡度 / 方向性）」
+
+**用户需求**（原文，按时间顺序）：先问「不平均的光害，归一化方式现在是平均值对吗？针对不同方案
+是不是该有不同方案？」→ 梳理出三条路（①筛选时剔除 ②归一化分档 ③成品 subsky）→ 定下路 1 的
+做法：「在筛选引擎里增加判断，把最脏的帧筛出来给用户看，让用户决定要不要删；一键堆栈时调用
+筛选引擎的三档标准里就放入『脏』的标准，预设三档」→ 提 5 条界面要求（只标 bad 不删、脏帧自然
+不进堆栈、bad 原因列 + 新增一列显示不均衡光害值、未启用的筛选参数不显示那一列、筛选页三栏宽度
+初始值有问题）→ 追问「水位是什么意思」「坡度不是帧内可修吗」→ 要求逐条对齐 → 「按清单开工」。
+
+**先查实的现状**：
+
+- 筛选引擎算任何指标前会先做 p0.1 / p99.9 百分位拉伸把亮度拉进 0~1。整幅一起变亮时拉伸上下限
+  跟着变，拉完回原位 —— **水位差异正好被抵消**：实测那一夜实际亮 35%，拉伸后 `sky_bg` 只在
+  0.298~0.304 晃、甚至判 OK。故三个新指标必须在**未拉伸的原始 ADU** 上算。
+- ⚠️ 注意区分两处「天光」：筛选引擎的 `sky_bg` 是**全画幅平均值**；堆栈引擎的天光估计是画幅
+  **中心 256 行**的逐通道 **sigma-clipped 中位数**。两者不是一回事。
+
+**三个新指标**（口径写在引擎 docstring 第 6 条）：
+
+| 指标 | 口径 | 角色 |
+|---|---|---|
+| **水位** `sky_adu` | 5×5 网格块背景中位数的中位数（ADU）—— 整幅被照亮了多少 | **兜底**（归一化能修，门槛放宽） |
+| **坡度** `sky_grad` | 上述块中位数的「最大 − 最小」（ADU）—— 背景平不平（不分方向） | **主判据**（现无开关可修） |
+| **方向性** `sky_lin` | 把 25 个块拟合成倾斜平面后的残差 RMS ÷ 坡度（小 = 规整单向倾斜；大 = 平面解释不了的驳杂分布） | **修饰坡度**（联合触发） |
+
+⚠️ **方向性必须联合坡度**：它是「残差 ÷ 坡度」，坡度小时分母小、比值天然虚高 → 单独判会误伤
+幅度极小、形态驳杂的干净帧（实测 1005 夜 146 帧全部误伤，而那是全批**坡度最平**的一夜：
+`lin>0.20` 剔 146 帧全是 1005，放宽到 `lin>0.24` 仍误伤 87 帧）。改为仅当坡度已超本档门槛时才看
+方向性，本批降到 0 帧。故 `apply_relative_verdicts()` 内 `over_grad = en_grad and med_grad > 0
+and g > thr_grad`，方向性只在 `over_grad` 成立时参与。
+
+**相对门槛**：门槛 = **本批全体帧中位数 × 倍数**，在批量汇总处回判（图像不重读，代价≈0）。
+原先以为要「两遍扫描图像」，实为只需汇总处多一步。⚠️ 曾想用「坡度 ÷ 本帧天光」的无量纲百分比，
+实测被推翻：干净夜 6.1% / 1002 夜 6.8% 几乎相同，分不开。
+
+**三档语义**：严格档系数最小 / 门限最低 → 剔得最多 → 留下的最干净；粗略反之。沿用既有
+`_SCREEN_TIER_BASE` 的方向（`min_stars` 80/50/20、`fwhm_max` 3.5/5.0/None 一致）。
+
+| 位置 | 变更 |
+|---|---|
+| `astro_image_filter.py` | **v2.10.2 → v2.11.0（识别引擎首次破例）**：新增 `_bg_uniformity(raw, meta, grid=5)`（未拉伸原始亮度上算三指标，沿用引擎同款背景估计：4 倍降采样 + 31 中值，反换算回 ADU；数据不足回 `(0,0,0)`）；`analyze_image()` 的 `load_image(...)` 加 `return_raw=True`、改收 `gray, meta, raw_gray`，返回 dict 加三字段 + `"_base_issues"`；新增 `apply_relative_verdicts(rows, params)`（按本批中位数 × 倍数回判，三判据分工）；`make_error_row()` 加三字段（值 `None` 而非 0，避免拖垮中位数）+ `"_base_issues"`；`analyze_batch()` 新增内层 `finalize()`，串行/并行两条 `return` 前都调用；CLI 加 `--max-water 1.60 / --max-grad 1.50 / --max-lin 0.22` 与 `--no-water / --no-grad / --no-lin` |
+| `project_model/screen.py` | `base_filter_params()` 加三参数 + 三开关；`_SCREEN_TIER_BASE` 三档加值（严格 1.50/1.30/0.20、适中 1.65/1.50/0.22、粗略 1.80/1.70/0.24）；`_SCREEN_EXTRA_COMMON` 加三 `enable_*`；`SCREEN_PARAM_GROUPS` 新增 `("背景光害", ("max_water","max_grad","max_lin"))`；`_SCREEN_SPEC_ATTR` 加中文名（`max_lin` 用短名「方向性上限」避免全局设置页标签被裁）；`SCREEN_JUDGE_CARDS` 的 `enable_water` 挂到 `sky` 卡、新增 `("grad","不均衡光害",(("enable_grad",("max_grad",)),("enable_lin",("max_lin",))))`；`SCREEN_JUDGE_SECTIONS` 的 `frame` 加 `"grad"`；`SCREEN_PARAM_RANGES` 加三范围 |
+| `astro_gui/styles.py` | `TABLE_COLS` 10 → **13 列**（`"sky"` 后插 `"water","grad","lin"`，`"issues"` 保持最后）；`HEADERS` 加「水位 / 不均衡 / 方向性」；新增 **`COL_JUDGE_KEYS`**（列 → 管它的判据开关，常显列不在此表；FWHM 双向、卫星/飞机同属 trail）；新增 **`LEFT_ALIGN_COLS`**；新增 `FILTER_SASH_MIN=240 / FILTER_SASH_MAX=560`；`col_widths()` 加三列 64/66/66；`PARAM_GROUPS` 末尾加「背景光害」三项 |
+| `astro_gui/filterpage/table.py` | `_row_values()` 加三列（`_fmt_opt`：None → `"-"`）；对齐与 BAD 行前景色改按**列名**定位（原写死 `c==0` / `c not in (0,9)`）；`_sort_key()` 加三条；`export_csv()` 加三列（**CSV 始终全列**，不受隐藏列影响）；新增 **`_sync_column_visibility()`**：按 `screen_params_merged(level, overlay)[0]` 的**当前实际生效值**决定列隐藏 |
+| `astro_gui/filterpage/build.py` | 中栏标题缩短为「识别结果」+ 悬停提示；`setItemDelegateForColumn` 改按列名取索引；右栏预览按钮由一行拆成**三行**（标题+缩放标签 / 缩小·放大·适应窗口 / 色彩+显示标记）；三栏最小宽度 300/420/380 + `setStretchFactor(1,1)` + `setSizes([300,900,380])`；`_build()` 与 `_apply_fold()` 末尾各调一次 `_sync_column_visibility()` |
+| `astro_gui/filterpage/run.py` | `_on_batch_done()` 开头加 `self.refresh_table()`（引擎相对门槛在汇总处回判，表格却是流式填充的 → 必须重刷） |
+| `astro_gui/filterpage/cfg.py` | `collect_config()` 的 sash 由「`> 100` 才存」改为**钳到 `[240,560]`**（杜绝窗口被挤窄时把 136 之类的坏值写进 config，导致左栏永远宽不起来） |
+| `astro_gui/mainwindow.py` | `_apply_config` 的 sash 取出后同样钳到 `[FILTER_SASH_MIN, FILTER_SASH_MAX]` |
+| `_selftest_3034_presets.py` | 参数表扩容触发护栏计数同步：参数表 27→**33**、输入框 60→**69**、开关 21→**30**、识别页数值格 20→**23** / 开关 7→**10** |
+| 版本号四处 | `astro_gui/version.py`、`stack_page_qt/version.py`、`project_lib_qt/__init__.py` 3.1.24 → **3.1.25**；`启动_GUI.bat` 字节级替换（CRLF 保留） |
+
+**红线**：不传新参数时引擎行为与 v2.10.2 **逐位一致**；三个新指标只在 `apply_relative_verdicts()`
+里影响 OK/BAD 判定与 `issues` 文案，**图像像素、既有指标数值、返回结构零变化**。
+
+**验证**：`dev.py compile` 112 文件 PASS；`dev.py verify` fast 档 6/6 PASS；`--only
+presets/layout/grid` 3/3、`--only pipeline/consistency` 2/2 PASS；`dev.py smoke` 主程序 + 画布 OK；
+`_selftest_version.py` VERSION_GUARD PASS。**566 帧全量实测**（5 分 20 秒，零失败）：水位 P50=1175
+P75=1204 P90=1260 P95=1588；坡度 P50=68.8 P75=73 P90=84.4 P95=107；方向性 P50=0.163 P75=0.218
+P90=0.246。按夜：0921(154) 1171/71.2/0.158、0922(163) 1169/67.9/0.160、**1002(51) 1590/108.6/0.107**、
+1004(52) 1253/83.2/0.163、1005(146) 1203/**36.8**/**0.243**。
+
+**这批拉不开档**（供后续决策）：① 目录现为 **566 帧**（1001 夜那 2 帧已被移走，此前说的 568 =
+566 + 那 2 帧）；② 水位呈**双峰**（干净夜 ~1170 / 1002 夜 ~1590，中间空档）；③ 坡度有**明显空档**
+（1004 最高 87 → 1002 最低 102，89~100 是平台）；④ **水位与坡度挑的是同一批 1002 帧** → 水位在本批
+冗余；⑤ 三档效果 51/47/1 帧；⑥ 方向性联合坡度后 = 0 帧（本批没有「坡又大又乱」的帧）→ 它的作用
+在**本批**转为「原因说明」（区分「规整·路 2 可修」与「杂乱·只能删」）。小样本冒烟通路符合预期
+（1002 夜全判 BAD、1005 夜零误伤、水位未触发）。
 
 ### 引擎 v1.28.0（GUI 仍为 v3.1.24，界面零改动）— 2026-10-12 「画幅计算不再静默：补进度日志」
 
@@ -5345,6 +5413,7 @@ OSC / Mono、型号、像素尺寸、增益、Offset、制冷温度、Bin、望�
 
 | 版本 | 变化 |
 |---|---|
+| v2.11.0 | 识别引擎 `astro_image_filter.py` **首次破例**：背景光害三判据（水位 `sky_adu` / 坡度 `sky_grad` / 方向性 `sky_lin`，在未拉伸原始 ADU 上算）+ `apply_relative_verdicts()` 按本批中位数回判；随 GUI v3.1.25 落地，详见 §1 对应条目 |
 | v2.10.2 | 识别引擎 `astro_image_filter.py` 的版本号（文件内声明），随 GUI v3.0.x 并行存在；详细条目见该文件头部修订记录 |
 | v2.10.1 | Tkinter 版 `astro_filter_gui.py` 的版本号（被 Qt 版 v3.0.0 完整承接）；详细条目见该文件头部修订记录 |
 | v2.10.0 | 成品预览默认口径改为「方案 D」＋ 新增「自动」「打开 FITS」按钮（引擎 **astro_stack v1.15.0**）：① 黑点由固定 `png_lo_pct = 0.25%` 低分位改为自动口径 `png_lo_mode = auto_sigma`——各通道中位数 − `png_lo_sigma`（默认 **2.8**）× 稳健噪声 σ（1.4826×MAD）；固定分位在不同图上不稳定（实测两张成品：一张整体压死、一张背景发灰），稳健 σ 对亮星 / 星云 / 天光梯度不敏感，实测背景中位 32 / 90 均干净可用；统计**不剔除边缘压框暗区**。② 白点 99.5% → **99.0%**，asinh 10 / 亮度 0EV 不变。③ GUI 预览区新增「自动」与「打开 FITS」按钮，亮度 / 白点 / asinh 三滑块保留。④ CLI 新增 `--png-lo-mode` / `--png-lo-sigma`，FITS 头新增 `PREVLOMD` / `PREVSIG`。⑤ `default_params()` 默认即新口径，PNG 落盘与 GUI 预览口径一致。识别与堆栈算法、配置格式未改动 |

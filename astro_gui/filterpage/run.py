@@ -270,6 +270,13 @@ class _RunMixin:
                 pass
 
     def _on_batch_done(self, n_ok, n_bad, n_err, total, stopped, workers):
+        # v3.1.25：引擎的「背景光害」三判据门槛 = 本批全体帧中位数 × 倍数，只能在
+        # 全部跑完后回判（`analyze_batch` 收尾已就地更新每行 verdict/issues）。表格
+        # 是边跑边填的（on_row 流式），所以这里必须重刷一遍，否则显示的还是逐帧老结论。
+        try:
+            self.refresh_table()
+        except Exception:
+            traceback.print_exc()
         # v3.0.70：收尾运行流水（applog 容忍重复收尾：worker 崩溃时 error 先到，
         # 这里再调一次是空操作）
         applog.finish(self._runlog, ok=not stopped,

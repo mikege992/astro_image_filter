@@ -7,7 +7,8 @@ params / judges）向「档位 + 微调」的迁移（`_legacy_overlay`）。
 （自 `astro_gui/filterpage.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
 from .._optional import pm
-from ..styles import INT_PARAM_KEYS, TABLE_COLS, WORKER_VALUES, _preset_key_of
+from ..styles import (FILTER_SASH_MAX, FILTER_SASH_MIN, INT_PARAM_KEYS,
+                      TABLE_COLS, WORKER_VALUES, _preset_key_of)
 
 
 class _ConfigMixin:
@@ -139,8 +140,13 @@ class _ConfigMixin:
                              for k, sw in self.judge_switches.items()}
         try:
             sizes = self._splitter.sizes()
-            if sizes and sizes[0] > 100:
-                cfg["sash"] = int(sizes[0])
+            if sizes:
+                # v3.1.25：**钳到合理区间再存**。窗口被挤窄时左栏会被压到它的最小
+                # 宽度（旧版 135px），照存下去就成了「下次启动又按最小值摆」的死循环
+                # —— 用户实测拿到过 sash=136，左栏因此永远宽不起来。读取端同钳
+                # （mainwindow._apply_config）。
+                cfg["sash"] = int(max(FILTER_SASH_MIN,
+                                      min(FILTER_SASH_MAX, sizes[0])))
         except Exception:
             pass
         return cfg
