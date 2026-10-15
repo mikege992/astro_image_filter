@@ -11,6 +11,8 @@
 
 （自 `project_lib_qt/detail.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
+import traceback
+
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import QFileDialog, QGridLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (CardWidget, ComboBox, DoubleSpinBox, InfoBar,
@@ -36,6 +38,21 @@ class _DetailBase(QWidget):
 
     STATUS = ["进行中", "已完成", "搁置"]
 
+    # ---- 运行进度卡（v3.1.28）--------------------------------------------- #
+    # 后台队列的三个阶段（与 `pipeline_runner._ProjectWorker.sig_stage` 的 stage
+    # 取值一一对应）。顺序即先后，用于识别「阶段回退 = 换了一片天区重新跑」。
+    RUN_ORDER = ("filter", "align", "stack")
+    RUN_STAGE_TEXT = {"filter": "筛选识别", "align": "对齐", "stack": "叠加输出"}
+    RUN_IDLE_TEXT = "空闲 —— 点右下「一键执行本项目」开始"
+    # 总进度条口径：三阶段**等权**（各占 1/3），段内按「第几帧 / 共几帧」插值。
+    # 为什么等权而不是按帧数加权：三个阶段各自的 total 口径不同（筛选 / 对齐是
+    # 「帧」，堆栈是「帧次」= 帧数 × 内存分带数，见 astro_gui/pipeline.py 的
+    # v3.1.18 注释），拿它们算加权必然错。等权至少「三段各推进一次」的观感是对的，
+    # 且不依赖任何总量假设。代价：耗时最长的堆栈段与最快的筛选段占同样宽度。
+    RUN_PHASE = {"filter": 0.0, "align": 100.0 / 3.0, "stack": 200.0 / 3.0}
+    RUN_SPAN = 100.0 / 3.0
+    RUN_LOG_H = 112        # 消息框高 = 14 × 8（约 6 行小字）—— 8pt 栅格
+
     def __init__(self, lib=None):
         super().__init__()
         self.lib = lib
@@ -50,6 +67,13 @@ class _DetailBase(QWidget):
         self._auto_tol = False
         # v3.0.30：封面改由页头图标按钮管理，路径存这里（不再是一个输入框控件）
         self._cover_path = ""
+        # v3.1.28：运行进度卡的状态。本卡只**观察**后台队列，自己不跑流水线；
+        # 下面这几个字段全部由 `pipeline_queue` 的信号驱动。
+        self._run_bound = False        # 队列信号是否已绑定（惰性：主窗口队列建得比本页晚）
+        self._run_stage = ""           # 当前阶段 key（filter / align / stack）
+        self._run_group = {}           # 当前片号信息 {"seq","total","frames"}
+        self._run_last_running = None  # 上次快照里「正在运行」的项目 id（识别换项目/换片重跑）
+        self._run_done_text = ""       # 本项目上一次跑完的结论文案（给状态字用）
         self._build_ui()
         # v3.0.22：ESC 返回项目库。WidgetWithChildrenShortcut 保证只在详情页
         # 可见且焦点落在本页内时触发，不影响筛选/堆栈页的同键行为。
@@ -84,7 +108,254 @@ class _DetailBase(QWidget):
             except Exception:
                 pass
             return
+        # v3.1.28：跑之前先把「运行进度」卡清零并开始观察队列 —— 提交后队列立刻
+        # 发快照，本卡才接得住（信号是惰性绑定的，见 _ensure_run_bound）。
+        try:
+            self._ensure_run_bound()
+            self._reset_run_view()
+        except Exception:
+            traceback.print_exc()
         app.run_project_from_library(self.proj)
+
+    # ---------------- 运行进度卡（v3.1.28） ---------------- #
+    #
+    # 设计前提（看一眼就能明白为什么这么绕）：
+    #   · 主窗口的 `pipeline_queue` 建在 ProjectLibraryPage **之后**（见
+    #     astro_gui/mainwindow.py 的构造顺序）→ 详情页构造时它还不存在，所以
+    #     信号只能**惰性绑定**：每次显示本页 / 载入项目 / 点一键执行时都试一次。
+    #   · 队列可能同时在跑**别的**项目，故所有槽第一件事就是按项目 id 过滤。
+    #   · 本卡与左下角的浮动进度卡并存但职责不同：浮动卡看全局队列（谁在跑、谁
+    #     在排队），本卡看「我这个项目跑到哪了」，消息也只留本项目本次的。
+    def _run_app(self):
+        """主窗口（与 `_run_project` 同一套取法，保持一条路径）。"""
+        app = getattr(self.lib, "app", None) if self.lib is not None else None
+        return app if app is not None else self.window()
+
+    def _run_queue(self):
+        """主窗口的后台处理队列；不可用时返回 None（离屏自检里就没有）。"""
+        app = self._run_app()
+        return getattr(app, "pipeline_queue", None) if app is not None else None
+
+    def _run_pid(self):
+        """当前详情页展示的项目 id（字符串；没有项目时为空串）。"""
+        return str((self.proj or {}).get("id") or "")
+
+    def _ensure_run_bound(self):
+        """惰性绑定后台队列信号。绑上了返回 True；队列还不存在返回 False（下次再试）。"""
+        if self._run_bound:
+            return True
+        q = self._run_queue()
+        if q is None:
+            return False
+        try:
+            q.sig_snapshot.connect(self._on_run_snapshot)
+            q.sig_stage.connect(self._on_run_stage)
+            q.sig_log.connect(self._on_run_log)
+            q.sig_group.connect(self._on_run_group)
+            q.sig_project_done.connect(self._on_run_done)
+        except Exception:
+            traceback.print_exc()
+            return False
+        self._run_bound = True
+        return True
+
+    def showEvent(self, ev):
+        """每次显示详情页时补绑队列信号，并按队列现状校正状态字（v3.1.28）。
+
+        补绑是必须的：本页可能在主窗口队列建好之前就被构造过。校正也是必须的：
+        用户离开本页期间别的项目可能在跑，回来时状态字不能还停在旧结论上。
+        """
+        super().showEvent(ev)
+        try:
+            if self._ensure_run_bound():
+                self._sync_run_state()
+        except Exception:
+            traceback.print_exc()
+
+    # ---- 队列信号槽 ---- #
+    def _on_run_snapshot(self, items):
+        """队列快照变了：判断本项目是在跑、在排队、还是没它的事。"""
+        items = list(items or [])
+        running = next((x for x in items if x.get("state") == "running"), None)
+        rid = str(running.get("id") or "") if running else ""
+        if rid != self._run_last_running:
+            # 「正在跑的项目换人了」。⚠️ 只在 **rid 非空**（＝真有项目开跑）时归零：
+            # 队列跑空时也会发一次空快照，而它紧跟在 sig_project_done **之后**
+            # （见 pipeline_runner.ProjectPipelineQueue._finish）—— 那时若无脑归零，
+            # 刚被 _on_run_done 补满的进度条会被立刻打回 0，成功也看着像没跑完。
+            if rid:
+                self._run_stage = ""
+                self._run_group = {}
+                self._set_run_bar(0)
+            self._run_last_running = rid
+        self._sync_run_state()
+
+    def _on_run_stage(self, pid, stage, i, total):
+        """阶段进度：更新状态字与总进度条（本项目才认）。"""
+        if str(pid or "") != self._run_pid():
+            return
+        stage = str(stage or "")
+        if stage not in self.RUN_ORDER:
+            return
+        # 阶段回退（叠加输出 → 筛选识别）= 一键执行换了下一片天区重新从头跑，
+        # 进度条归零重来；否则进度条会接着上一片的尾巴往前走（与浮动卡同一判据）。
+        if (self._run_stage in self.RUN_ORDER
+                and self.RUN_ORDER.index(stage) <= self.RUN_ORDER.index(self._run_stage)):
+            self._set_run_bar(0)
+        self._run_stage = stage
+        i, total = int(i or 0), int(total or 0)
+        label = self.RUN_STAGE_TEXT.get(stage, stage)
+        if total > 0:
+            ratio = min(1.0, max(0.0, float(i) / float(total)))
+            if stage == "stack":
+                # 堆栈段的 i/total 是「帧次」（帧数 × 内存分带数，引擎 v1.24.0 起），
+                # 标「帧」或「条带」都是错的 → 一律报百分比（同浮动卡 v3.1.18 的处理）。
+                text = "%s中 %d%%" % (label, int(round(ratio * 100)))
+            else:
+                text = "%s中 %d/%d 帧" % (label, i, total)
+        else:
+            # total 还没报上来（如筛选刚开跑那一发 (0, 0)）：只报阶段名。
+            ratio = 0.0
+            text = "%s中…" % label
+        g = self._run_group or {}
+        if int(g.get("total") or 0) > 1:
+            # 多片天区：带上片号，否则看不出「现在跑的是哪一片」
+            text += "（第 %d/%d 片天区）" % (int(g.get("seq") or 0), int(g["total"]))
+        self._set_run_text(text)
+        self._set_run_bar(self.RUN_PHASE.get(stage, 0.0) + self.RUN_SPAN * ratio)
+        self._set_stop_visible(True)
+
+    def _on_run_group(self, pid, info):
+        """进入新的一片天区：记下片号（状态字由 _on_run_stage 带出来）。"""
+        if str(pid or "") != self._run_pid():
+            return
+        self._run_group = dict(info or {})
+
+    def _on_run_log(self, pid, line):
+        """一行运行消息：只收本项目的，追加到消息框并滚到底。"""
+        if str(pid or "") != self._run_pid():
+            return
+        txt = str(line or "").rstrip()
+        if not txt:
+            return
+        try:
+            self.run_log.appendPlainText(txt)
+            sb = self.run_log.verticalScrollBar()
+            sb.setValue(sb.maximum())
+        except Exception:
+            traceback.print_exc()
+
+    def _on_run_done(self, pid, ok, msg, extra=None):
+        """本项目跑完（成功 / 失败 / 中止都走这里）。"""
+        if str(pid or "") != self._run_pid():
+            return
+        msg = str(msg or ("完成" if ok else "已中止"))
+        self._run_done_text = msg if ok else ("未完成 —— " + msg)
+        self._run_group = {}
+        self._run_stage = ""
+        self._set_run_text(self._run_done_text)
+        if ok:
+            self._set_run_bar(100)      # 成功才补满；失败/中止就停在断点处（不假装跑完）
+        self._set_stop_visible(False)
+        try:
+            self.run_log.appendPlainText(("✓ " if ok else "✗ ") + self._run_done_text)
+        except Exception:
+            pass
+        # 跑完自动刷新左栏成品预览 —— 新出的图立刻出现在切换卡条里，不必手动翻页
+        try:
+            self.refresh_preview()
+        except Exception:
+            traceback.print_exc()
+
+    def _stop_run(self):
+        """卡上的「停止」：取消本项目这次运行（排队中直接抽掉，在跑到断点退出）。"""
+        pid, q = self._run_pid(), self._run_queue()
+        if not pid or q is None:
+            return
+        try:
+            res = q.cancel(pid)
+        except Exception:
+            res = None
+        if res == "removed":
+            self._run_done_text = ""
+            self._set_run_text("已取消排队")
+            self._set_run_bar(0)
+            self._set_stop_visible(False)
+        elif res == "stopping":
+            self._set_run_text("正在停止…（当前断点处退出）")
+            try:
+                self.b_stop_run.setEnabled(False)   # 防连点；跑完/取消时统一复位
+            except Exception:
+                pass
+
+    # ---- 小工具 ---- #
+    def _sync_run_state(self):
+        """按队列现状刷新状态字与停止按钮（**不动消息框**）。"""
+        pid = self._run_pid()
+        q = self._run_queue()
+        items = []
+        if q is not None:
+            try:
+                items = list(q.snapshot() or [])
+            except Exception:
+                items = []
+        running = next((x for x in items if x.get("state") == "running"), None)
+        pos = 0
+        if q is not None and pid:
+            try:
+                pos = int(q.position_of(pid) or 0)
+            except Exception:
+                pos = 0
+        if running is not None and str(running.get("id") or "") == pid:
+            # 「正在跑哪一阶段」只能等下一个 sig_stage 才知道；此处先给个不骗人的说法。
+            _s = self.RUN_STAGE_TEXT.get(self._run_stage, "") if self._run_stage else ""
+            self._set_run_text(("%s中…" % _s) if _s else "运行中…")
+            self._set_stop_visible(True)
+        elif pos >= 2:
+            self._set_run_text("排队中，第 %d 位" % (pos - 1))
+            self._set_stop_visible(True)
+        elif self._run_done_text:
+            self._set_run_text(self._run_done_text)
+            self._set_stop_visible(False)
+        else:
+            self._set_run_text(self.RUN_IDLE_TEXT)
+            self._set_stop_visible(False)
+
+    def _reset_run_view(self):
+        """载入项目 / 提交运行前调用：清空消息框并把状态对齐到队列现状。"""
+        self._run_stage = ""
+        self._run_group = {}
+        self._run_done_text = ""
+        try:
+            self.run_log.clear()
+        except Exception:
+            pass
+        self._set_run_bar(0)
+        self._sync_run_state()
+
+    def _set_run_text(self, text):
+        try:
+            self.run_state.setText(str(text))
+        except Exception:
+            pass
+
+    def _set_run_bar(self, value):
+        """总进度条取值（0 ~ 100，越界自动夹住）。
+
+        用 round 而不是截断：状态字里堆栈段报的就是四舍五入口径的百分比，
+        两处取整方式不一致时会出现「字说 39% 条子停在 38」。
+        """
+        try:
+            self.run_bar.setValue(int(round(max(0.0, min(100.0, float(value))))))
+        except Exception:
+            pass
+
+    def _set_stop_visible(self, visible):
+        try:
+            self.b_stop_run.setEnabled(True)     # 「正在停止…」时置灰过，这里统一复位
+            self.b_stop_run.setVisible(bool(visible))
+        except Exception:
+            pass
 
     def _goto(self, key):
         """旧接口保留（v3.0.24 单页布局后不再翻页）：滚动回顶部并刷新继承摘要。"""

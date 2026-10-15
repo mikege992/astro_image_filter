@@ -45,6 +45,14 @@ class _LoadSaveMixin:
             self.refresh_preview()
         except Exception:
             traceback.print_exc()
+        # v3.1.28：运行进度卡 —— 绑定后台队列信号（主窗口的队列建得比本页晚，
+        # 故只能惰性绑）并把消息框清空：本卡**只显示本次运行**的消息（用户
+        # 2026-10-15 定案），换项目时不能把上一个项目的日志留在框里。
+        try:
+            self._ensure_run_bound()
+            self._reset_run_view()
+        except Exception:
+            traceback.print_exc()
         # v3.0.26：记录「刚载入」的界面值快照，作为未保存修改判断的基线
         self._baseline = self._snapshot()
         if auto_scan:

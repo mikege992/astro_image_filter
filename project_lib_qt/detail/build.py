@@ -11,8 +11,8 @@ import traceback
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLabel,
-                               QProgressBar, QSizePolicy, QTreeWidget, QVBoxLayout,
-                               QWidget)
+                               QPlainTextEdit, QProgressBar, QSizePolicy, QTreeWidget,
+                               QVBoxLayout, QWidget)
 from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, LineEdit,
                             StrongBodyLabel)
 from qt_ui_kit import (Lbl, PBtn, TTBtn, accent_text_color,
@@ -43,11 +43,12 @@ class _BuildMixin:
 
     # ---------------- 骨架 ---------------- #
     def _build_ui(self):
-        """单页紧凑布局（v3.0.26 版式重排）。
+        """单页紧凑布局（v3.0.26 版式重排；v3.1.27 / v3.1.28 续改）。
 
         头部只留「返回 + 面包屑 + 项目名」（只读标题）——项目名输入框移到概览卡、
-        状态显示与保存按钮从此行移除；正文三段：
-        概览 | 器材 | 校准 三列并排 → 帧组整行 → 处理 | 输出 并排；
+        状态显示与保存按钮从此行移除；正文两段：
+        上栏**帧组整行** → 下栏**左右分栏**（v3.1.27）＝ 左「成品预览 + 成品切换
+        卡条」，右「处理 / 输出 / 运行进度」三卡竖排（v3.1.28 加第三张）；
         底部操作栏 = 保存 + 一键执行本项目（保存在一键执行左侧）。
         QScrollArea 仅作小窗口兜底。
         """
@@ -122,9 +123,11 @@ class _BuildMixin:
         c_frames.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         bv.addWidget(c_frames)
         # v3.1.27：下栏改**左右分栏**（用户 2026-10-15 定案）——左 = 成品预览
-        # （+ 下方成品切换卡条），右 = 处理 / 输出 两卡竖排（分步执行卡后续接在
-        # 输出卡下方）。原先是「处理 | 输出」并排，而处理卡字段是输出卡的 5 倍、
-        # 两卡却强制等高 → 输出卡下方空一大片（v3.0.27 起的老问题）。
+        # （+ 下方成品切换卡条），右 = 处理 / 输出 / 运行进度 三卡竖排。原先是
+        # 「处理 | 输出」并排，而处理卡字段是输出卡的 5 倍、两卡却强制等高 →
+        # 输出卡下方空一大片（v3.0.27 起的老问题）。
+        # v3.1.28：右栏第三张原定「分步执行」，用户 2026-10-15 改口「先不做分步，
+        # 只做进度+日志」→ 这个位置改放「运行进度」卡（观察后台队列，不自己跑活）。
         bot = QHBoxLayout()
         bot.setContentsMargins(0, 0, 0, 0)
         bot.setSpacing(M.CARD_GAP)
@@ -136,13 +139,15 @@ class _BuildMixin:
         # v3.0.30：概览 / 器材 / 校准三张卡取消，字段按用途并入处理卡三段
         c_proc, c_out = (self._card("处理", self._page_process, pairs=2),
                          self._card("输出", self._page_output, pairs=2))
-        for c in (c_proc, c_out):
+        c_run = self._card("运行进度", self._page_run)
+        for c in (c_proc, c_out, c_run):
             c.setMinimumWidth(300)
             # 水平方向忽略 sizeHint，宽度纯按 1:1 分（否则内容会把列撑出视口）
             c.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         right.addWidget(c_proc)
         right.addWidget(c_out)
-        right.addStretch(1)      # 余量补在右栏底部：两卡贴顶，不上下摊开
+        right.addWidget(c_run)
+        right.addStretch(1)      # 余量补在右栏底部：三卡贴顶，不上下摊开
         bot.addLayout(right, 1)
         bv.addLayout(bot, 1)
         root.addWidget(self._scroll(body), 1)
@@ -539,6 +544,82 @@ class _BuildMixin:
         # v3.0.57：改铺进**折叠块内层的同构栅格**（同样的列数 / 列宽 / 列距、
         # 零内边距），展开后仍与外层各行同一条列线。
         cfold.param([("温度±℃", tt), ("增益", gt), ("曝光±s", et)], ncols=2)
+
+    # ---------------- 运行进度卡（v3.1.28） ---------------- #
+    def _page_run(self, fg):
+        """运行进度卡内容（v3.1.28）：状态字 + 总进度条 + 消息框 + 停止按钮。
+
+        用户 2026-10-15 逐条定案：这块放在下栏右栏第三张卡（原定「分步执行」的
+        位置，后改口「先不做分步，只做进度+日志」）；形态 =「一行字 + 一条总进度
+        条 + 消息框」；消息只显示**本项目本次**运行；卡上带「停止」；跑完自动刷新
+        左栏成品预览。
+
+        ⚠️ 本卡**不自己跑流水线** —— 它只是主窗口 `pipeline_queue` 的第二个观察者
+        （第一个是左下角那张浮动进度卡）。真正跑活的是后台队列；本卡只消费它发出来
+        的信号（`sig_snapshot / sig_stage / sig_log / sig_group / sig_project_done`），
+        槽函数全在 `page.py::_DetailBase` 里。两张卡并存不是重复：浮动卡管**全局
+        队列**（哪个项目在跑 / 谁在排队），本卡管**当前这个项目**跑到哪了。
+        """
+        box = QWidget(self)
+        lay = QVBoxLayout(box)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(M.GAP_SM)
+
+        # ① 状态字（左）+ 停止按钮（右）
+        top = QWidget(box)
+        tl = QHBoxLayout(top)
+        tl.setContentsMargins(0, 0, 0, 0)
+        tl.setSpacing(M.GAP_SM)
+        self.run_state = Lbl(BodyLabel, self.RUN_IDLE_TEXT, top)
+        self.run_state.setObjectName("runStateLabel")   # 供自检定位
+        tl.addWidget(self.run_state, 1)
+        b_stop = PBtn("停止", _icon("CANCEL"), parent=top)
+        b_stop.setObjectName("btnRunStop")              # 供自检定位
+        b_stop.setFixedSize(76, M.CTRL_H)               # 76 = 「添加」按钮同宽
+        b_stop.setToolTip("停止本项目这次运行：还在排队就直接抽掉，"
+                          "已经在跑就到断点处退出")
+        b_stop.clicked.connect(self._stop_run)
+        b_stop.hide()                                   # 没在跑就不占位（与浮动卡同一做法）
+        tl.addWidget(b_stop, 0)
+        self.b_stop_run = b_stop
+        lay.addWidget(top)
+
+        # ② 总进度条（三阶段合成一个百分比）。深色槽 + 品牌蓝，配色写死 ——
+        #    与帧组区那条「扫描」进度条同一套（见 _page_sessions 的 scanBar）。
+        bar = QProgressBar(box)
+        bar.setObjectName("runBar")
+        bar.setFixedHeight(6)                           # 6 = 4+2，贴近控件高但不抢视觉
+        bar.setTextVisible(False)                       # 具体数字由上面的状态字报
+        bar.setRange(0, 100)
+        bar.setValue(0)
+        bar.setStyleSheet(                              # 深色槽 + 品牌蓝（写死，见 v3.0.30 铁律）
+            "QProgressBar#runBar{background-color:#3a3a3a;border:none;"
+            "border-radius:3px;}"
+            "QProgressBar#runBar::chunk{background-color:#60cdff;"
+            "border-radius:3px;}")
+        lay.addWidget(bar)
+        self.run_bar = bar
+
+        # ③ 消息框：只读、不换行（日志行本来就短）、最多留 400 行（够回看本次运行）。
+        log = QPlainTextEdit(box)
+        log.setObjectName("runLogView")
+        log.setReadOnly(True)
+        log.setFixedHeight(self.RUN_LOG_H)              # 定高 = 整页纵向预算可控（约 6 行小字）
+        log.setMaximumBlockCount(400)                   # 超出自动丢最老的，不会无限占内存
+        log.setLineWrapMode(QPlainTextEdit.NoWrap)
+        log.setStyleSheet(                              # QPlainTextEdit 是 Qt 原生控件，可直接设样式
+            "QPlainTextEdit#runLogView{background-color:#2b2b2b;color:#d6d6d6;"
+            "border:none;border-radius:4px;padding:4px;"
+            "font-family:Consolas,'Microsoft YaHei Mono',monospace;"
+            "font-size:12px;}")
+        try:
+            install_fluent_scrollbars(log)
+        except Exception:
+            traceback.print_exc()
+        lay.addWidget(log)
+        self.run_log = log
+
+        fg.full(box)
 
     # ---------------- 帧组：目录扫描 + 分组树（v3.0.14 重构） ---------------- #
     def _page_sessions_card(self, fg):

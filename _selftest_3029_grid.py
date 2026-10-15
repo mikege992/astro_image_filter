@@ -181,8 +181,11 @@ def test_detail_runtime(app):
         cards[title] = card
     # v3.0.30：概览/器材/校准三卡取消，字段并入处理卡三段
     # v3.1.27：下栏改「左成品预览 | 右 处理 / 输出 竖排」→ 卡片集合多出「成品预览」
-    chk("详情页四张卡：帧组/成品预览/处理/输出",
-        {"帧组", "成品预览", "处理", "输出"} <= set(cards) and len(cards) == 4,
+    # v3.1.28：右栏第三张卡「运行进度」落地（原定「分步执行」的位置，用户改口
+    #          只做进度+日志）→ 卡片集合再多一张
+    chk("详情页五张卡：帧组/成品预览/处理/输出/运行进度",
+        {"帧组", "成品预览", "处理", "输出", "运行进度"} <= set(cards)
+        and len(cards) == 5,
         "实测 %r" % sorted(cards))
 
     # 卡片内边距
@@ -210,6 +213,10 @@ def test_detail_runtime(app):
     if proc and out:
         g = out.geometry().y() - (proc.geometry().y() + proc.geometry().height())
         chk("处理→输出 纵间距 == SECTION_GAP(12)", g == M.SECTION_GAP, "实测 %d" % g)
+    runc = cards.get("运行进度")
+    if out and runc:
+        g = runc.geometry().y() - (out.geometry().y() + out.geometry().height())
+        chk("输出→运行进度 纵间距 == SECTION_GAP(12)", g == M.SECTION_GAP, "实测 %d" % g)
 
     # 表单节距 / 控件高 / 对齐线
     #
@@ -271,7 +278,9 @@ def test_detail_runtime(app):
         inner.sizeHint().width() <= sa.viewport().width(),
         "内容 %d vs 视口 %d" % (inner.sizeHint().width(), sa.viewport().width()))
     over = inner.sizeHint().height() - sa.viewport().height()
-    chk("1600x940 纵向溢出 <= 60px（8pt 化后实测约 55px）", over <= 60,
+    # v3.1.28：下栏右栏加第三张卡「运行进度」后，1600×940 实测仍留 74px 余量
+    #（内容 778 / 视口 852）—— 阈值 60 不变，它守的是「不出现明显纵向滚动」。
+    chk("1600x940 纵向溢出 <= 60px（v3.1.28 实测 -74px，仍有余量）", over <= 60,
         "溢出 %d" % over)
     print("     （参考）纵向溢出 %dpx，内容 %d / 视口 %d"
           % (over, inner.sizeHint().height(), sa.viewport().height()))
