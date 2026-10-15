@@ -38,6 +38,13 @@ class _LoadSaveMixin:
         self._fill_sessions()
         self._goto("overview")
         self._refresh_cover_hint()
+        # v3.1.27：左栏成品预览——按输出目录里的成品刷新画布与切换卡条。
+        # 一张成品都没有时画布显示提示文案（不是错误）；读图失败也不抛出，
+        # 免得一个坏成品把整个详情页载入打断。
+        try:
+            self.refresh_preview()
+        except Exception:
+            traceback.print_exc()
         # v3.0.26：记录「刚载入」的界面值快照，作为未保存修改判断的基线
         self._baseline = self._snapshot()
         if auto_scan:

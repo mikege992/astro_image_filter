@@ -180,8 +180,9 @@ def test_detail_runtime(app):
                 break
         cards[title] = card
     # v3.0.30：概览/器材/校准三卡取消，字段并入处理卡三段
-    chk("详情页三张卡：帧组/处理/输出",
-        {"帧组", "处理", "输出"} <= set(cards) and len(cards) == 3,
+    # v3.1.27：下栏改「左成品预览 | 右 处理 / 输出 竖排」→ 卡片集合多出「成品预览」
+    chk("详情页四张卡：帧组/成品预览/处理/输出",
+        {"帧组", "成品预览", "处理", "输出"} <= set(cards) and len(cards) == 4,
         "实测 %r" % sorted(cards))
 
     # 卡片内边距
@@ -194,14 +195,21 @@ def test_detail_runtime(app):
         chk("「%s」卡内边距 == PAD_CARD%s" % (t, M.PAD_CARD), got == M.PAD_CARD,
             "实测 %r" % (got,))
 
-    # 卡片间距：帧组→处理（纵）、处理→输出（横）
-    frames, proc, out = cards.get("帧组"), cards.get("处理"), cards.get("输出")
-    if frames and proc:
-        g = proc.geometry().y() - (frames.geometry().y() + frames.geometry().height())
-        chk("帧组→处理 纵间距 == SECTION_GAP(12)", g == M.SECTION_GAP, "实测 %d" % g)
+    # 卡片间距：帧组→下栏（纵）、成品预览→处理（横）、处理→输出（纵）
+    # v3.1.27：原来断言的是「处理→输出 横间距」（两卡左右并排），版式改为
+    # 「左预览 | 右两卡竖排」后，横方向的邻居变成「成品预览 ↔ 处理」，
+    # 处理与输出之间改为**纵**间距（SECTION_GAP，与卡片竖排的段距一致）。
+    frames, prev = cards.get("帧组"), cards.get("成品预览")
+    proc, out = cards.get("处理"), cards.get("输出")
+    if frames and prev:
+        g = prev.geometry().y() - (frames.geometry().y() + frames.geometry().height())
+        chk("帧组→下栏 纵间距 == SECTION_GAP(12)", g == M.SECTION_GAP, "实测 %d" % g)
+    if prev and proc:
+        g = proc.geometry().x() - (prev.geometry().x() + prev.geometry().width())
+        chk("成品预览→处理 横间距 == CARD_GAP(16)", g == M.CARD_GAP, "实测 %d" % g)
     if proc and out:
-        g = out.geometry().x() - (proc.geometry().x() + proc.geometry().width())
-        chk("处理→输出 横间距 == CARD_GAP(16)", g == M.CARD_GAP, "实测 %d" % g)
+        g = out.geometry().y() - (proc.geometry().y() + proc.geometry().height())
+        chk("处理→输出 纵间距 == SECTION_GAP(12)", g == M.SECTION_GAP, "实测 %d" % g)
 
     # 表单节距 / 控件高 / 对齐线
     #

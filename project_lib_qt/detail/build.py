@@ -6,20 +6,36 @@
 
 （自 `project_lib_qt/detail.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
+import os
+import traceback
+
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLabel,
                                QProgressBar, QSizePolicy, QTreeWidget, QVBoxLayout,
                                QWidget)
-from qfluentwidgets import BodyLabel, CaptionLabel, LineEdit
-from qt_ui_kit import Lbl, PBtn, TTBtn, install_fluent_scrollbars
+from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, LineEdit,
+                            StrongBodyLabel)
+from qt_ui_kit import (Lbl, PBtn, TTBtn, accent_text_color,
+                       install_fluent_scrollbars)
 
 import project_model as pm
 import ui_metrics as M
+
+# v3.1.27：详情页左栏的成品预览**复用堆栈页同一套控件**（用户要求「不要重复实现」）。
+# stack_page_qt 不反向依赖 project_lib_qt，且主窗口启动时本就导入它 → 无循环、
+# 无额外启动代价。真缺包时（PvView is None）退化为一行文字提示，不让整页挂掉。
+try:
+    from stack_page_qt.pvview import PvView
+except Exception:                       # pragma: no cover - 仅包缺失时走
+    PvView = None
 
 from ..style import (FORM_BTN_W_ADD, FORM_BTN_W_DEL, FORM_BTN_W_RESPLIT,
                      FORM_BTN_W_SCAN, FORM_CTRL_H, FORM_ICON_W, FORM_LABEL_W,
                      FORM_PATH_W)
 from ..widgets import _BtnRow, _FoldBox, _icon
+
+# 预览框最小高度（8pt 栅格）：左栏不能比右栏两卡矮太多，否则预览只剩一条缝
+PREVIEW_MIN_H = 288
 
 
 class _BuildMixin:
@@ -105,9 +121,18 @@ class _BuildMixin:
         c_frames = self._card("帧组", self._page_sessions_card)
         c_frames.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         bv.addWidget(c_frames)
+        # v3.1.27：下栏改**左右分栏**（用户 2026-10-15 定案）——左 = 成品预览
+        # （+ 下方成品切换卡条），右 = 处理 / 输出 两卡竖排（分步执行卡后续接在
+        # 输出卡下方）。原先是「处理 | 输出」并排，而处理卡字段是输出卡的 5 倍、
+        # 两卡却强制等高 → 输出卡下方空一大片（v3.0.27 起的老问题）。
         bot = QHBoxLayout()
         bot.setContentsMargins(0, 0, 0, 0)
         bot.setSpacing(M.CARD_GAP)
+        c_prev = self._preview_card()
+        bot.addWidget(c_prev, 1)
+        right = QVBoxLayout()
+        right.setContentsMargins(0, 0, 0, 0)
+        right.setSpacing(M.SECTION_GAP)
         # v3.0.30：概览 / 器材 / 校准三张卡取消，字段按用途并入处理卡三段
         c_proc, c_out = (self._card("处理", self._page_process, pairs=2),
                          self._card("输出", self._page_output, pairs=2))
@@ -115,8 +140,10 @@ class _BuildMixin:
             c.setMinimumWidth(300)
             # 水平方向忽略 sizeHint，宽度纯按 1:1 分（否则内容会把列撑出视口）
             c.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        bot.addWidget(c_proc, 1)
-        bot.addWidget(c_out, 1)
+        right.addWidget(c_proc)
+        right.addWidget(c_out)
+        right.addStretch(1)      # 余量补在右栏底部：两卡贴顶，不上下摊开
+        bot.addLayout(right, 1)
         bv.addLayout(bot, 1)
         root.addWidget(self._scroll(body), 1)
 
@@ -183,6 +210,136 @@ class _BuildMixin:
                 "「④ 全局设置」）"
                 % (base, pm.SCREEN_LEVELS[lv], mark, brief,
                    len(pm.SCREEN_PARAM_SPECS)))
+    # ---------------- 成品预览卡（v3.1.27） ---------------- #
+
+    def _preview_card(self):
+        """成品预览卡：预览画布 + 下方成品切换卡条（用户 2026-10-15 定案）。
+
+        左栏看的是**成品**（不是单帧）；一个项目多片天区会出多张成品，用下方的
+        小卡片在它们之间切换。画布复用堆栈页的 `PvView`（滚轮缩放 / 拖拽平移），
+        不另写一份实现。
+        """
+        card = CardWidget(self)
+        v = QVBoxLayout(card)
+        v.setContentsMargins(*M.PAD_CARD)
+        v.setSpacing(M.TITLE_GAP)
+        t = Lbl(StrongBodyLabel, "成品预览", card)
+        t.setStyleSheet("color:%s;" % accent_text_color())
+        v.addWidget(t)
+        if PvView is None:                       # pragma: no cover - 兜底
+            self.pv = None
+            v.addWidget(Lbl(CaptionLabel, "预览控件不可用（堆栈页模块未加载）", card), 1)
+        else:
+            self.pv = PvView(card)
+            self.pv.setMinimumHeight(PREVIEW_MIN_H)
+            v.addWidget(self.pv, 1)
+        bar_host = QWidget(card)
+        bar = QHBoxLayout(bar_host)
+        bar.setContentsMargins(0, 0, 0, 0)
+        bar.setSpacing(M.GAP_SM)
+        bar.addStretch(1)
+        self._pv_bar = bar
+        self._pv_bar_host = bar_host
+        self._pv_items = []          # [(完整路径, 短标签), ...]，最新的在前
+        self._pv_index = -1
+        v.addWidget(bar_host)
+        # 预览 + 标题 + 一行卡条：给个下限，免得窗口矮时预览只剩一条缝
+        card.setMinimumHeight(PREVIEW_MIN_H + 64)
+        return card
+
+    def _scan_products(self):
+        """列出输出目录里的堆栈成品位图（最新的在前）→ [(路径, 短标签), ...]。
+
+        与封面自动更新同一口径：只认引擎命名规则（`is_stack_product_file`）且
+        扩展名是可看的位图，不含 FITS。目录未设 / 不存在 / 没有成品 → `[]`。
+        """
+        out = []
+        try:
+            d = pm.stack_product_dir(self.proj)
+            if not d or not os.path.isdir(d):
+                return out
+            for fn in os.listdir(d):
+                if os.path.splitext(fn)[1].lower() not in pm.COVER_BITMAP_EXTS:
+                    continue
+                if not pm.is_stack_product_file(fn):
+                    continue
+                fp = os.path.join(d, fn)
+                if not os.path.isfile(fp):
+                    continue
+                try:
+                    mt = os.path.getmtime(fp)
+                except OSError:
+                    mt = 0.0
+                out.append((mt, fp, os.path.splitext(fn)[0]))
+        except Exception:
+            traceback.print_exc()
+            return []
+        out.sort(key=lambda t: -t[0])
+        return [(fp, label) for _mt, fp, label in out]
+
+    def refresh_preview(self, reset_view=True):
+        """按输出目录的成品刷新预览框与切换卡条（载入项目后调用）。
+
+        默认显示**最新**那张成品；一张都没有时预览框显示提示文案，不报错。
+        """
+        if not hasattr(self, "_pv_bar"):
+            return
+        self._pv_items = self._scan_products()
+        self.show_preview(0 if self._pv_items else -1, reset_view=reset_view)
+
+    def show_preview(self, index, reset_view=True):
+        """切到第 `index` 张成品（-1 = 没有成品），并重建下方卡条的高亮。"""
+        items = getattr(self, "_pv_items", [])
+        if not items:
+            self._pv_index = -1
+            if getattr(self, "pv", None) is not None:
+                self.pv.clear("还没有成品。跑一次「一键执行本项目」，"
+                              "成品会出现在这里（滚轮缩放 / 拖拽平移）。")
+            self._rebuild_preview_bar()
+            return
+        index = max(0, min(int(index), len(items) - 1))
+        self._pv_index = index
+        path = items[index][0]
+        if getattr(self, "pv", None) is not None:
+            try:
+                from PIL import Image
+                with Image.open(path) as im:
+                    pil = im.convert("RGB")
+                self.pv.set_pil(pil, reset_view=reset_view)
+            except Exception as exc:
+                traceback.print_exc()
+                self.pv.clear("成品读取失败：%s" % exc)
+                try:                                    # 失败也要看得见原因
+                    self._info("成品预览", "读取失败：%s" % exc)
+                except Exception:
+                    pass
+        self._rebuild_preview_bar()
+
+    def _rebuild_preview_bar(self):
+        """重建成品切换卡条；只有一张成品时整条隐藏（不留空行）。"""
+        bar = getattr(self, "_pv_bar", None)
+        if bar is None:
+            return
+        while bar.count():                    # 先清空（takeAt 会递减 count）
+            it = bar.takeAt(0)
+            w = it.widget()
+            if w is not None:
+                w.deleteLater()
+        items = getattr(self, "_pv_items", [])
+        if len(items) < 2:
+            self._pv_bar_host.setVisible(False)
+            return
+        self._pv_bar_host.setVisible(True)
+        for i, (path, label) in enumerate(items):
+            short = label if len(label) <= 22 else label[:20] + "…"
+            b = PBtn(short, None, primary=(i == getattr(self, "_pv_index", 0)),
+                     parent=self._pv_bar_host)
+            b.setFixedHeight(FORM_CTRL_H)
+            b.setToolTip(path)
+            b.clicked.connect(lambda _c=False, k=i: self.show_preview(k))
+            bar.addWidget(b)
+        bar.addStretch(1)
+
     # ---------------- 各配置卡片 ---------------- #
 
     def _page_output(self, fg):
@@ -212,14 +369,23 @@ class _BuildMixin:
             "process_dir", "留空＝素材目录下的 process_files（自动，可手填覆盖）"), 1)])
 
     def _page_process(self, fg):
-        """处理卡（v3.0.30 三段式）：分割线分成「堆栈参数 / 器材匹配 / 校准」。
+        """处理卡（v3.1.27 拆两段）：**常显区 + 「高级参数」折叠区**。
 
-        v3.0.30 结构重构：原「器材」「校准」两张独立卡取消，其中**真的会被堆栈
-        引擎读到**的字段并入本卡——增益 / 传感器温度 / Binning / 已用滤镜（暗场
+        常显区只留日常最常改的四项——筛选参数 / 叠加方式 / 画幅 / 天光处理
+        （含它按档位带出的 0~2 行细节）；对齐 / Kappa / 分段 / 稳健 σ / 器材匹配
+        全部挪进「高级参数」折叠区，校准段仍单独折叠。**用户 2026-10-15 定案**：
+        下栏改「左预览 | 右三卡竖排」后处理卡 478px 太高（实测下栏要多出约 350px
+        才装得下），而这些项多数项目定一次就不再动。
+        ⚠️ **控件一个没删**，`self._w` 的键名一个没改 → 回填 / 收集 / 既有护栏
+        全不受影响；折叠区内的控件几何不可测（`setVisible(False)` 后布局不分配），
+        要量它们须先 `self.adv_fold.set_collapsed(False)`。
+
+        v3.0.30 结构重构（沿革）：原「器材」「校准」两张独立卡取消，其中**真的会被
+        堆栈引擎读到**的字段并入本卡——增益 / 传感器温度 / Binning / 已用滤镜（暗场
         匹配与滤镜分组的判据）+ 校准 9 项；其余仅作记录的器材字段（相机类型 /
         型号 / 传感器 / 像元 / 偏置 / 口径 / 焦距 / 焦比 / 赤道仪 / 导星）界面
         下线，但**数据层字段全部保留**，旧项目打开只是少显示、不丢值。
-        三段共用一套两列栅格，跨段仍然是同一条对齐线。
+        各段共用一套两列栅格（`_FoldBox` 内层也是同构栅格），跨段仍是同一条对齐线。
         """
         screen = self._combo("screen", list(pm.SCREEN_LEVELS.values()),
                              pm.SCREEN_LEVELS["balanced"])
@@ -268,28 +434,10 @@ class _BuildMixin:
         rsig = self._switch("robust_sigma", False)
         self._tip(rsig, "稳健 σ（清固定图案热像素）。实测会把星翼当真离群裁掉、亮星测光"
                         "暗约 3%，素材无孤立热点时保持关闭；关闭时输出与旧版逐位一致")
+        # ---- 常显区：只留日常最常改的四项（用户 2026-10-15 定案） ---- #
         fg.row([("筛选参数", screen, 1),
                 ("叠加方式", self._combo("stack", list(pm.STACK_VALUES.values()),
                                          pm.STACK_VALUES["kappa"]), 1)])
-        fg.row([("对齐模式", self._combo("align", list(pm.ALIGN_VALUES.values()),
-                                         pm.ALIGN_VALUES["similarity"]), 1),
-                ("对齐策略", astr, 1)])
-        fg.row([("参考帧", self._combo("ref", list(pm.REF_VALUES.values()),
-                                       pm.REF_VALUES["best"]), 1),
-                ("手动参考帧", self._edit("ref_frame", placeholder="序号或文件名"), 1)])
-        fg.row([("Kappa 倍数", kap, 1),
-                ("Kappa 迭代", self._edit("kappa_iters", "3"), 1)])
-        fg.row([("Kappa 低侧", klo, 1),
-                ("Kappa 高侧", khi, 1)])
-        # v3.0.51：「指定段号」策略与「段号」参数一并移除；单字段行由 FormGrid
-        # 末字段自动横跨整卡宽度，无需补位。
-        # v3.0.57：默认改为「不分段：全部帧一起叠加」（= SEG_TEXTS[-1]，
-        # 列表末项；v3.0.51 起索引含义变过，不要再写死数字下标）
-        fg.row([("分段策略", self._combo("seg", pm.SEG_TEXTS, pm.SEG_TEXTS[-1]), 1)])
-        fg.row([("交集门限", self._combo("seg_min_frac",
-                                         ["0.60", "0.70", "0.80", "0.90", "0.95"],
-                                         "0.80"), 1),
-                ("最小覆盖", mc, 1)])
         # v3.1.11：「并行档位 / GPU」撤出本卡 —— 它们是**全局设置**（所有项目共用），
         # 入口统一到「全局设置 → 性能」（唯一出口 project_model.screen.perf_settings）。
         fg.row([("画幅", self._combo("canvas", list(pm.CANVAS_VALUES.values()),
@@ -299,7 +447,35 @@ class _BuildMixin:
         fg.row([("归一化方式", smode, 1)])
         _r_ord = fg.r                      # 「帧内阶数」所在行（只在带帧内的档出现）
         fg.row([("帧内阶数", sord, 1)])
-        fg.row([("稳健 σ", rsig, 1)])
+
+        # ---- 折叠区①：高级参数（对齐 / Kappa / 分段 / 稳健 σ） ---- #
+        # v3.1.27：这三段从常显挪进折叠区。为什么：下栏改「左预览 | 右三卡竖排」后
+        # 处理卡 478px 太高（实测下栏多出约 350px 要滚），而这些项多数项目定一次就
+        # 不再动。**控件一个没删**（`self._w` 键名不变），只是默认收起。
+        adv = _FoldBox(self, "高级参数", pairs=2)
+        self.adv_fold = adv               # 自检用（折叠时几何不可测，量之前先展开）
+        fg.full(adv)
+        af = adv.form
+        af.row([("对齐模式", self._combo("align", list(pm.ALIGN_VALUES.values()),
+                                         pm.ALIGN_VALUES["similarity"]), 1),
+                ("对齐策略", astr, 1)])
+        af.row([("参考帧", self._combo("ref", list(pm.REF_VALUES.values()),
+                                       pm.REF_VALUES["best"]), 1),
+                ("手动参考帧", self._edit("ref_frame", placeholder="序号或文件名"), 1)])
+        af.row([("Kappa 倍数", kap, 1),
+                ("Kappa 迭代", self._edit("kappa_iters", "3"), 1)])
+        af.row([("Kappa 低侧", klo, 1),
+                ("Kappa 高侧", khi, 1)])
+        # v3.0.51：「指定段号」策略与「段号」参数一并移除；单字段行由 FormGrid
+        # 末字段自动横跨整卡宽度，无需补位。
+        # v3.0.57：默认改为「不分段：全部帧一起叠加」（= SEG_TEXTS[-1]，
+        # 列表末项；v3.0.51 起索引含义变过，不要再写死数字下标）
+        af.row([("分段策略", self._combo("seg", pm.SEG_TEXTS, pm.SEG_TEXTS[-1]), 1)])
+        af.row([("交集门限", self._combo("seg_min_frac",
+                                         ["0.60", "0.70", "0.80", "0.90", "0.95"],
+                                         "0.80"), 1),
+                ("最小覆盖", mc, 1)])
+        af.row([("稳健 σ", rsig, 1)])
 
         def _sync_sky_rows(*_a):
             """v3.1.26：按天光档位显隐两个细节行（未启用的不显示、也不留空行）。"""
@@ -311,13 +487,13 @@ class _BuildMixin:
         self._sync_sky_rows = _sync_sky_rows    # loadsave 回填后要再同步一次
         _sync_sky_rows()
 
-        # ② 器材匹配：暗场匹配（温度 / 增益 / Binning）与滤镜分组的判据
-        fg.section("器材匹配")
+        # ---- 折叠区①续：器材匹配（暗场匹配与滤镜分组的判据） ---- #
+        af.section("器材匹配")
         gain = self._spin("gain", 100, 0, 100000)
         self._tip(gain, "增益：暗场按增益匹配时的判据")
         temp = self._dspin("sensor_temp", -10.0, -80.0, 60.0, 1)
         self._tip(temp, "传感器温度：暗场匹配的关键参数，建议与暗场库一致")
-        fg.row([("增益", gain, 1), ("温度 ℃", temp, 1)])
+        af.row([("增益", gain, 1), ("温度 ℃", temp, 1)])
         binning = self._combo("binning", ["1", "2", "3", "4"], "1")
         self._tip(binning, "Binning：与暗场匹配时需一致")
         f_edit = self._edit("filters", placeholder="逗号分隔，如 L, R, G, B")
@@ -325,10 +501,11 @@ class _BuildMixin:
         b_add = self._btn("添加", "ADD", FORM_BTN_W_ADD,
                           tip="从常用滤镜里挑一个，追加到「已用滤镜」")
         b_add.clicked.connect(lambda: self._pop_filters(b_add))
-        fg.row([("Binning", binning, 1),
+        af.row([("Binning", binning, 1),
                 ("已用滤镜", _BtnRow(self, f_edit, [b_add]), 1)])
+        adv.set_summary("对齐 · Kappa · 分段 · 器材")
 
-        # ③ 校准：9 项全留（有路径才走校准，空着就是「不校准」）
+        # ---- 折叠区②：校准（v3.0.57 起默认折叠） ---- #
         # v3.0.57：整段**默认折叠**（用户「校准下面的参数全部折叠起来」）——日常
         # 只是偶尔才动暗场库 / 容差，铺开纯属噪音。点标题行展开 / 收起，收起时
         # 标题右侧给「暗平 开 / 关」摘要（自动判断的结果仍要看得见）。
@@ -417,14 +594,17 @@ class _BuildMixin:
     TREE_PAD_H = 4
 
     def _tree_height_for(self, rows):
-        """按「可见行数」折算帧组树高度（v3.0.58；v3.1.9 上限 8 → 12 行）。
+        """按「可见行数」折算帧组树高度（v3.0.58；v3.1.27 上限 12 → 6 行）。
 
         行少时只占 3 行（保持紧凑，不白占纵向空间）；行多时逐行长高，
-        封顶 12 行——再多由树自身滚动，整页不被撑高。
+        **封顶 6 行**——再多由树自身滚动，整页不被撑高。
+        v3.1.27：用户 2026-10-15 定案把上限从 12 行收到 6 行 —— 下栏改「左预览 |
+        右三卡竖排」后纵向很紧，树满 12 行要占 372px，收成 6 行只需 204px（省
+        168px）；代价是分组数多于 6 时要在树内滚动。
         v3.1.9 起「行数」= 分组行 + 展开后的**文件夹子行**（见 `_sync_tree_height`），
-        因为多了一层子行，上限从 8 提到 12，多数项目不用滚就能看全。
+        所以按可见行数折算，而不是数顶层分组。
         """
-        rows = max(3, min(int(rows), 12))
+        rows = max(3, min(int(rows), 6))
         return self.TREE_HEAD_H + self.TREE_ROW_H * rows + self.TREE_PAD_H
 
     def _page_sessions(self):
