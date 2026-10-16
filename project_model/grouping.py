@@ -298,35 +298,56 @@ def _ang_sep_signed(ra1, ra2):
 
 
 def cluster_by_pointing(points, half_fov_x, half_fov_y):
-    """按指向把帧聚簇（v3.0.61）。
+    """按指向把帧聚簇（v3.0.61 引入；**v3.1.34 判据换成「完整链接」**）。
 
     points: [(ra, dec, path), ...]
-    判据：与**簇内任一成员**的 X 与 Y 方向偏移**都** < 对应半视场 → 归入该簇。
-    两个方向都要满足（**与**关系）——任一方向超出半视场就说明视角移动超过半个
-    画幅，属于不同指向。用户口径：「X 方向或 Y 方向只要有一个方向位移超过一半
-    视场」即为马赛克移动（阈值由帧头光学参数现算，见 detect_pointing_split）。
-    连接式聚簇：与簇内任一成员满足即归入，避免「第一个点恰在边缘」导致误分。
+    判据：与**簇内所有成员**的 X 与 Y 方向偏移**都** < 对应半视场 → 才能归入该簇。
+    等价说法（本实现用的就是它）：**簇内坐标跨度 < hx / hy**。两个方向都要满足
+    （**与**关系）——任一方向超出半视场就说明视角移动超过半个画幅，属于不同指向。
+    用户口径：「X 方向或 Y 方向只要有一个方向位移超过一半视场」即为马赛克移动
+    （阈值由帧头光学参数现算，见 detect_pointing_split）。
+
+    ⚠️ **v3.1.34 之前是「与簇内任一成员够近即归入」的单链（连接式）聚簇**：顺着一串
+    慢慢漂移的帧，能把**头尾指向差 1° 以上**的两片串进同一簇。NGC 1499 马赛克项目
+    实测：两片相邻面板被并进同一片，成品 PNG 白茫茫、FITS 里出现**边界笔直**的大块
+    背景不均（正是「两套覆盖叠在一起」）。当时门槛已收到默认值的 1/3.5（14% vs 50%）
+    仍然串 —— 所以**不是门槛太松，是判据天生有缺陷**。换成完整链接后，同一批 6109 帧
+    的分组与「按面板切」的真值一致（见 `PROJECT_MAP.md` §8.1 / 当日日志）。
+
+    实现用「簇内跨度」而不是逐成员比一遍：跨度 < h 与「所有两两偏移都 < h」等价
+    （赤经按 cos δ 折算，两者只差 δ 的二阶项，量级 1e-5 相对误差），复杂度从
+    O(n × Σ组内成员) 降到 O(n × 组数)。
+
     返回 [[path, ...], ...]，按簇内帧数降序。
     """
     hx = max(0.02, float(half_fov_x or DEFAULT_HALF_FOV_DEG))
     hy = max(0.02, float(half_fov_y or DEFAULT_HALF_FOV_DEG))
-    clusters = []                       # 每簇: {"pts": [(ra,dec)], "paths": [...]}
+    clusters = []       # 每簇: {"ra0": 参考赤经, "paths": [...],
+                        #        "u_lo"/"u_hi": 相对 ra0 的赤经偏移范围,
+                        #        "d_lo"/"d_hi": 赤纬范围}
     for ra, dec, path in points:
         if ra is None or dec is None:
             continue
         placed = False
         for c in clusters:
-            for (pra, pdec) in c["pts"]:
-                dx, dy = _ang_offsets_deg(ra, dec, pra, pdec)
-                if dx < hx and dy < hy:     # 两方向都在半视场内 → 同簇
-                    c["pts"].append((ra, dec))
-                    c["paths"].append(path)
-                    placed = True
-                    break
-            if placed:
+            u = _ang_sep_signed(ra, c["ra0"])
+            u_lo = min(c["u_lo"], u)
+            u_hi = max(c["u_hi"], u)
+            d_lo = min(c["d_lo"], dec)
+            d_hi = max(c["d_hi"], dec)
+            # 加进去之后这一簇的跨度（X 方向折算成弧长，口径同 _ang_offsets_deg）
+            span_x = (u_hi - u_lo) * math.cos(math.radians((d_lo + d_hi) / 2.0))
+            if span_x < hx and (d_hi - d_lo) < hy:
+                c["paths"].append(path)
+                c["u_lo"], c["u_hi"] = u_lo, u_hi
+                c["d_lo"], c["d_hi"] = d_lo, d_hi
+                placed = True
                 break
         if not placed:
-            clusters.append({"pts": [(ra, dec)], "paths": [path]})
+            # 跨度只增不减 → 被拒过一次的簇不必再看第二次，首配（first-fit）即稳定
+            clusters.append({"ra0": ra, "paths": [path],
+                             "u_lo": 0.0, "u_hi": 0.0,
+                             "d_lo": dec, "d_hi": dec})
     clusters.sort(key=lambda c: -len(c["paths"]))
     return [c["paths"] for c in clusters]
 
@@ -1056,10 +1077,14 @@ _PT_ID_RE = re.compile(r"_pt\d+$")
 # 旧算法算出来的组（实测 NGC 1499 存着旧版 6 片，其中一组把 LP 750 帧与
 # IRCUT 192 帧粘在一起，新版该是 7 片；hudie2-1 存着 3 个拍摄批次，新版该是
 # 1 片），没这个版本号就永远等不到校正。
+# 2026-10-16.v1：`cluster_by_pointing` 由单链（与任一成员够近即归入）改为完整
+# 链接（组内跨度 < 半视场）。NGC 1499 马赛克 tol=14% 时，旧算法把跨度 1.52° 的
+# 2351 帧并成一片（成品两套覆盖叠在一起），新算法按面板正确切开。老项目一律
+# 需要重算一次 → 所以必须换号，不能沿用旧值。
 # 注意：只有**真跑过 `split_sessions_by_pointing` 并落盘**的地方才写它；
 # 扫描出来的「原始批次」不算（那是没归并过的中间态）。
 # --------------------------------------------------------------------------- #
-GROUP_ALGO = "2026-10-12.v1"
+GROUP_ALGO = "2026-10-16.v1"
 
 
 def needs_regroup(proj):
