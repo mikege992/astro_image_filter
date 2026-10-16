@@ -823,7 +823,8 @@ class PerfCard(CardWidget):
     解析配置文件）。
 
     v3.1.24：新增「内存预算」档位（引擎口径「可用物理内存 − 预留 2048MB」再乘百分比，
-    每次开跑时实时探测；原先写死 60%）与并行档位的「自定义进程数」第 4 档。
+    每次开跑时实时探测；v3.1.30 起默认 90%，上限按本机物理内存动态算、不再写死）与
+    并行档位的「自定义进程数」第 4 档。
     内存预算直接影响叠加时分几条带跑 —— 带数少一半，堆栈那一段耗时差不多也少一半。
     """
 
@@ -976,8 +977,12 @@ class PerfCard(CardWidget):
         pct_txt = ("%.0f%%" % (frac * 100)) if frac else (
             "%.0f%%" % (ast.MEM_AUTO_FRAC * 100))
         tail = ""
-        if budget >= int(getattr(ast, "MEM_MAX_MB", budget)):
-            tail = "（已到上限）"
+        try:
+            _ceil = int(ast.mem_ceiling_mb())      # v1.31.0：上限按本机物理内存动态算
+        except Exception:
+            _ceil = budget
+        if budget >= _ceil:
+            tail = "（已到本机上限）"
         self.lb_mem_note.setText(
             "本机当前可用 %.1f GB，预留 %.1f GB 给系统 → 本次预算约 %.1f GB（取 %s）%s"
             % (avail / 1024.0, ast.MEM_RESERVE_MB / 1024.0, budget / 1024.0,

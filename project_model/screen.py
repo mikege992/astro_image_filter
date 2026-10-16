@@ -175,10 +175,11 @@ REF_VALUES = {"best": "星点最多", "cover": "覆盖优先", "first": "首帧"
 PAR_VALUES = {"eco": "省电（单进程）", "balanced": "均衡（推荐）",
               "aggressive": "激进（最快）", "custom": "自定义（指定进程数）"}
 # v3.1.24：内存预算百分比 —— 引擎口径「(当前可用物理内存 − 预留 2048MB) × 比例」，
-# 每次开始堆栈时实时探测。原先比例写死 60%、上限 8192MB（见 astro_stack 的
-# MEM_AUTO_FRAC / MEM_MAX_MB）；这里只存**档位**，比例换算见 mem_frac_of()。
-# "auto" = 沿用引擎默认（当前 60%），与显式 "60" 行为相同、但跟随引擎默认值走。
-MEM_PCT_VALUES = {"auto": "自动（60%）", "40": "40%", "50": "50%", "60": "60%",
+# 每次开始堆栈时实时探测。v3.1.30：上限不再写死（原引擎 MEM_MAX_MB=32768，现按本机
+# 物理内存总量 − 2GB 动态推导），默认比例 60% → 90%（引擎 MEM_AUTO_FRAC）。
+# 这里只存**档位**，比例换算见 mem_frac_of()。
+# "auto" = 沿用引擎默认（当前 90%），与显式 "90" 行为相同、但跟随引擎默认值走。
+MEM_PCT_VALUES = {"auto": "自动（90%）", "40": "40%", "50": "50%", "60": "60%",
                   "70": "70%", "80": "80%", "90": "90%"}
 # v3.1.20：GPU「强制」档**下线** —— 实测它对速度零影响（开关只改日志文字，像素路径
 # 仍是 CPU 的 warpAffine，见 CHANGELOG v3.1.20），留着一个"看着像用了显卡"的档只会
@@ -631,7 +632,7 @@ def reset_screen_presets():
 SETTINGS_PERF_SECTION = "perf"
 DEFAULT_PERF_PARALLEL = "balanced"      # = PAR_VALUES 里的默认档
 DEFAULT_PERF_GPU = "auto"               # = GPU_VALUES 里的默认档
-DEFAULT_PERF_MEM = "auto"               # = MEM_PCT_VALUES 里的默认档（引擎默认 60%）
+DEFAULT_PERF_MEM = "auto"               # = MEM_PCT_VALUES 里的默认档（引擎默认 90%）
 DEFAULT_PERF_WORKERS = 0                # 「自定义」档之外的进程数恒为 0（按档位自动）
 
 _PERF_PARALLEL_KEY = "parallel"
@@ -657,7 +658,7 @@ def _norm_perf_workers(v):
 def mem_frac_of(pct):
     """内存预算档位 → 引擎 `auto_mem_budget_mb(frac=...)` 的比例；"auto" → None。
 
-    界面只认 MEM_PCT_VALUES 里的档；非法值一律回 None（= 引擎默认 60%）。
+    界面只认 MEM_PCT_VALUES 里的档；非法值一律回 None（= 引擎默认 90%）。
     """
     if pct in MEM_PCT_VALUES and pct != "auto":
         try:

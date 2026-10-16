@@ -371,7 +371,53 @@
           sky_plane_skip。
        ⑥ 红线：`sky_flat=False`（默认）时，`sky_planes` 恒为 None，`_finish_band`
           走原分支、`_estimate_sky_shifts` 不做减法 —— **输出与 v1.28.0 逐位一致**。
-          帧内修正只作用于 warp 后的像素，不改动任何源帧。"""
+          帧内修正只作用于 warp 后的像素，不改动任何源帧。
+      1.30.0 分带合成的内存账重算（用户 2026-10-16 报「12219 帧不分段、画幅 max 并集
+      2160x3840、并行激进 15 进程 → 未出图：MemoryError: Unable to allocate 402. MiB
+      for an array with shape (12196, 16, 2160) and data type bool」）：
+       ① 病根：分带内存只按「单带缓冲 × 6」估（本批 4823.6MB），而**并行进程数完全不
+          进内存账**；主进程在合成一步同时压着「band_buf + 一整份 subs + 合成本身 4~6 份
+          同尺寸临时数组」—— 崩的正是 `combine_band` 开头 `np.isfinite(data)` 那张
+          (参与帧数 × 带高 × 带宽) 的 bool 表。此缺陷自 v1.16 分带并行起就存在。
+       ② 合成改按列分块（`combine_chunk_cols`，单块目标 96MB）：输出像素在帧轴上各算
+          各的、互不影响，故按列切块与整带**逐位一致**，只是临时数组降为块大小。
+       ③ 不再攒一整带的 subs：收到一帧就按掩码 / 天光修正写进 `band_buf`（写的是互不
+          重叠的第 k 行），主进程少留一份与 band_buf 等大的列表。
+       ④ 分带前把主进程的整帧缓存（`FrameSource` 类级，额度 = 内存预算）清零让出来 ——
+          它与分带缓冲是两笔独立开销，同时压着更容易顶爆。
+       ⑤ 新增带高保险丝 `_shrink_band_h`：单带缓冲超过可用内存四成就逐次减半（下限
+          4 行）—— 帧数特别大时 16 行地板自己就能吃光内存。带高只改切分、不改数值。
+       ⑥ 红线：算法、像素数值、返回字段、日志文案一律不变 —— ②③④⑤ 只改「同一批数据
+          怎么切、临时数组多大」，成品与 v1.29.0 **逐位一致**。
+      1.31.0 内存上限不再写死（用户 2026-10-16：「内存使用上限肯定不能写死，应该看实际
+      运行的电脑的物理内存大小和可用内存大小，不是每一台电脑的内存大小都是一样的」）：
+       ① 废除写死常数 `MEM_MAX_MB = 32768`，改为**按本机物理内存总量动态推导**：
+          新增 `total_memory_mb()`（探测物理内存总量，与 `available_memory_mb()` 同一
+          套路：psutil → GlobalMemoryStatusEx.ullTotalPhys → /proc/meminfo）与
+          `mem_ceiling_mb()`（= 物理内存总量 − 预留 2GB；探测失败回退保守值
+          `MEM_CEILING_FALLBACK_MB`）。64GB / 96GB 的机器不再被一律削到 32GB。
+       ② 预算口径本身不变，仍是「（可用 − 预留 2GB）× 比例」，只是把天花板从固定常数
+          换成「本机物理内存 − 2GB」。两处夹幅（`normalize_params` 的正数路径与
+          `auto_mem_budget_mb` 的自动路径）同步改；日志撞顶时写「（已到本机上限 NMB）」。
+       ③ 自动档默认比例 `MEM_AUTO_FRAC` 0.60 → **0.90**（用户 2026-10-16 明确要求）。
+          界面只存**档位**（`"auto"` = 跟随引擎默认），故档位表数值不用动，但 `"auto"`
+          一档的显示文案要跟着改（见 `project_model/screen.py` 的 `MEM_PCT_VALUES`）。
+       ④ 红线：分带高度、像素数值、算法、返回字段一律不变 —— 只改「预算这个数怎么封顶」。
+          同一台机器若显式给了 `mem_budget_mb`（正数，不超本机物理内存）或显式给了比例
+          0.60，结果与 v1.30.0 **逐位一致**；只有「自动档」因默认比例 0.60→0.90 而变化。
+
+    1.31.1 2026-10-16  保命线纳入「整带回传结果」（第 11 次破例）
+       ① 病根（20000 帧 × 16MB/帧 模拟实测查实）：并行路径一次把**整条带**的 warp 任务
+          全部 submit，取回前每个任务的结果都驻留（`inflight[bi]` 列表 + 各自的结果），
+          直到整带逐帧取完才释放 → 主进程峰值 = **单带缓冲 × 2 + 合成块**，而
+          `_shrink_band_h` 只按「单带 × 1」跟 `BAND_SAFE_FRAC` 比，等于漏算了一份。
+          实测：20000 帧、2900×2900、3 通道时每行带 664MB，保险丝把带高从 16 砍到 8、
+          单带 5310MB，但真实峰值仍到 11247MB（可用 17976MB，靠机器内存够才没崩）。
+       ② `_shrink_band_h()` 新增 `copies=1` 参数，比较时按「单带 × copies」；调用处把
+          `resolve_parallel_workers()` 提到保险丝之前，`workers > 1` 时传 `copies=2`
+          （串行路径不驻留回传结果，仍是 1 份，口径不变）。
+       ③ 红线：只改「带高怎么切」，像素数值、算法、返回字段一律不变 → 成品与 v1.31.0
+          **逐位一致**；帧数少的普通单（单带远小于可用内存四成）带高不变，行为完全相同。"""
 
 
 from __future__ import annotations
@@ -398,7 +444,7 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.29.0"
+__version__ = "1.31.1"
 
 
 # --------------------------------------------------------------------------- #
@@ -454,12 +500,12 @@ DEFAULTS = {
     "sky_flat_order": 1,          # 1=倾斜平面（默认，对应识别引擎「方向性」小的规整倾斜）；
                                   # 2=平面 + 弯曲（能修拱形 / 碗形背景，更易贴到星云尺度）
     # v1.16：内存预算自助 —— 0 表示「启动时按本机可用物理内存自动推算」（预留 2GB、
-    # 取可用量的 60%）；显式给正数则沿用原值（旧配置 / 手动压测兼容），
-    # 范围 64..MEM_MAX_MB（v1.27.0 起上限 32768，原 8192）
+    # 取可用量的比例，v1.31.0 起默认 90%）；显式给正数则沿用原值（旧配置 / 手动压测兼容），
+    # 范围 64..本机物理内存−2GB（v1.31.0 起上限不再写死；原 MEM_MAX_MB=32768）
     "mem_budget_mb": 0,           # 单带处理的内存预算（MB）；0=自动（探测可用物理内存）
-    # v1.27.0：自动档的比例（None=用 MEM_AUTO_FRAC 0.60）。界面「全局设置 → 性能 →
-    # 内存预算」传 0.40~0.90；只在 mem_budget_mb<=0 时起作用。
-    "mem_auto_frac": None,        # 自动预算取「可用 − 预留」的比例；None=默认 0.60
+    # v1.27.0：自动档的比例（None=用 MEM_AUTO_FRAC，v1.31.0 起默认 0.90）。界面
+    # 「全局设置 → 性能 → 内存预算」传 0.40~0.90；只在 mem_budget_mb<=0 时起作用。
+    "mem_auto_frac": None,        # 自动预算取「可用 − 预留」的比例；None=默认 0.90
     # v1.16 性能自适应：并行档位 / 进程数 / GPU 旁路（详见文件头 v1.16.0 修订记录）
     "parallel_level": "balanced",  # eco=省电（单进程）/ balanced=均衡（物理核-1，默认）/
                                    # aggressive=激进（逻辑核-1）/ custom=自定义（配合
@@ -588,8 +634,8 @@ def normalize_params(params):
     # v1.16 性能自适应：内存预算（0=自动推算，正数=沿用原值并夹幅）、并行档位 / 进程数
     # 与 GPU 旁路。自动推算在 _prepare 启动时执行（那时才探测本机可用物理内存）。
     p["mem_budget_mb"] = 0 if p["mem_budget_mb"] <= 0 else max(
-        64, min(MEM_MAX_MB, p["mem_budget_mb"]))
-    # v1.27.0：自动档比例（None=默认 60%），夹到 MEM_AUTO_FRAC_MIN..MAX
+        64, min(mem_ceiling_mb(), p["mem_budget_mb"]))
+    # v1.27.0：自动档比例（None=引擎默认，v1.31.0 起为 90%），夹到 MEM_AUTO_FRAC_MIN..MAX
     _mfrac = p.get("mem_auto_frac", None)
     if _mfrac is None:
         p["mem_auto_frac"] = None
@@ -622,13 +668,14 @@ def normalize_params(params):
 # --------------------------------------------------------------------------- #
 
 MEM_RESERVE_MB = 2048      # 自动推算内存预算时留给系统 / 桌面 / GUI 的余量
-MEM_AUTO_FRAC = 0.60       # 自动预算取「可用 - 预留」的**默认**比例（界面可覆盖，见下）
+MEM_AUTO_FRAC = 0.90       # 自动预算取「可用 - 预留」的**默认**比例（界面可覆盖，见下）
 # v1.27.0：比例可由界面指定（全局设置 → 性能 → 内存预算），并放开硬上限。
-# 原上限 8192MB 是在「比例写死 60%」的年代定的；比例可调之后它成了天花板——
-# 例如 16GB 可用内存取 60% 本应 8.4GB，却全被削到 8192，之上再调也毫无变化。
+# v1.31.0：默认比例 0.60 → 0.90（用户 2026-10-16 明确要求）；同时**废除写死的上限
+# 常数 MEM_MAX_MB(32768)** —— 每台机器内存不同，上限改由 mem_ceiling_mb() 按本机
+# 物理内存总量动态推导（物理内存 − 预留 2GB）。64GB / 96GB 机器不再被一律削到 32GB。
 MEM_AUTO_FRAC_MIN = 0.10   # 比例夹幅（界面给 40%~90%，这里留更宽的余量给 CLI）
 MEM_AUTO_FRAC_MAX = 0.95
-MEM_MAX_MB = 32768         # 单带内存预算硬上限（原 8192）
+MEM_CEILING_FALLBACK_MB = 8192  # 物理内存总量探测失败时的保守上限（原写死的 32768）
 MEM_FALLBACK_MB = 512      # 探测失败时的保守回退值（= v1.15.1 的历史写死值）
 
 PARALLEL_LEVEL_TEXT = {
@@ -715,14 +762,78 @@ def available_memory_mb():
     return None
 
 
+def total_memory_mb():
+    """本机物理内存总量（MB）；探测不到返回 None。
+
+    v1.31.0：内存预算上限改由本机物理内存决定（不再写死常数），需要的是「总量」而非
+    「可用量」。探测顺序与 `available_memory_mb` 完全一致：① psutil →
+    ② Windows kernel32.GlobalMemoryStatusEx.ullTotalPhys → ③ Linux /proc/meminfo
+    MemTotal。只读探测，不加载额外依赖、不改动系统状态。
+    """
+    try:
+        import psutil
+        return max(0, int(psutil.virtual_memory().total) // (1024 * 1024))
+    except Exception:
+        pass
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            class _MEMORYSTATUSEX(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong),
+                            ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong),
+                            ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong),
+                            ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong),
+                            ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+            st = _MEMORYSTATUSEX()
+            st.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+                return max(0, int(st.ullTotalPhys) // (1024 * 1024))
+        except Exception:
+            pass
+    else:
+        try:
+            with open("/proc/meminfo", "r") as fh:
+                for line in fh:
+                    if line.startswith("MemTotal:"):
+                        return max(0, int(line.split()[1]) // 1024)
+        except Exception:
+            pass
+    return None
+
+
+def mem_ceiling_mb(log=None):
+    """本机内存预算上限（MB，v1.31.0）：物理内存总量 − 预留 2GB。
+
+    v1.31.0 起**不再写死常数**（原 `MEM_MAX_MB = 32768`）—— 每台机器的物理内存不同，
+    上限跟着本机走：96GB 机器 ≈ 94GB、64GB 机器 ≈ 62GB、16GB 机器 ≈ 14GB。
+    物理内存总量探测失败时回退保守值 `MEM_CEILING_FALLBACK_MB`（绝不放行到无穷大）。
+    """
+    total = total_memory_mb()
+    if total is None or int(total) <= 0:
+        if log:
+            log("内存上限：探测物理内存总量失败，回退保守值 %dMB"
+                % MEM_CEILING_FALLBACK_MB)
+        return MEM_CEILING_FALLBACK_MB
+    return max(64, int(total) - MEM_RESERVE_MB)
+
+
 def auto_mem_budget_mb(log=None, avail_mb=None, frac=None):
     """按当前可用物理内存自动推算单带内存预算（v1.16；v1.27.0 起比例可指定）。
 
-    口径：budget =（可用 - 预留 2GB）× frac，再夹到 64..MEM_MAX_MB；可用内存不足
-    预留量时走 64MB 下限（不会算出 0 / 负数）；探测失败回退 512MB 并如实写日志。
+    口径：budget =（可用 - 预留 2GB）× frac，再夹到 `64 .. mem_ceiling_mb()`；可用内存
+    不足预留量时走 64MB 下限（不会算出 0 / 负数）；探测失败回退 512MB 并如实写日志。
 
-    frac=None 用默认 MEM_AUTO_FRAC(0.60)；界面「全局设置 → 性能 → 内存预算」会传
-    0.40~0.90（见 MEM_AUTO_FRAC_MIN/MAX 夹幅）。比例只影响**自动档**——
+    v1.31.0：上限不再是写死的 32768MB，而是 `mem_ceiling_mb()`（本机物理内存总量 −
+    预留 2GB）—— 每台机器按自己的物理内存封顶。
+
+    frac=None 用默认 MEM_AUTO_FRAC(0.90，v1.31.0 起)；界面「全局设置 → 性能 → 内存
+    预算」会传 0.40~0.90（见 MEM_AUTO_FRAC_MIN/MAX 夹幅）。比例只影响**自动档**——
     mem_budget_mb>0（手动填 MB）时不走本函数。
     """
     if frac is None:
@@ -734,14 +845,15 @@ def auto_mem_budget_mb(log=None, avail_mb=None, frac=None):
     frac = max(MEM_AUTO_FRAC_MIN, min(MEM_AUTO_FRAC_MAX, frac))
     if avail_mb is None:
         avail_mb = available_memory_mb()
+    ceiling = mem_ceiling_mb(log=log)
     if avail_mb is None or int(avail_mb) <= 0:
         if log:
             log("内存预算：探测可用物理内存失败，回退保守值 %dMB" % MEM_FALLBACK_MB)
         return MEM_FALLBACK_MB
     usable = max(0, int(avail_mb) - MEM_RESERVE_MB)
-    budget = max(64, min(MEM_MAX_MB, int(round(usable * frac))))
+    budget = max(64, min(ceiling, int(round(usable * frac))))
     if log:
-        _top = "" if budget < MEM_MAX_MB else "（已到上限 %dMB）" % MEM_MAX_MB
+        _top = "" if budget < ceiling else "（已到本机上限 %dMB）" % ceiling
         log("内存预算：可用物理内存 %dMB，预留 %dMB 后取 %.0f%% → 自动预算 %dMB%s"
             % (int(avail_mb), MEM_RESERVE_MB, frac * 100.0, budget, _top))
     return budget
@@ -2395,6 +2507,60 @@ def _band_height(n_frames, width, channels, budget_mb):
     return max(16, min(512, rows))
 
 
+COMBINE_CHUNK_MB = 96      # v1.30.0：合成分块时「单块 float32 数组」的目标上限（MB）
+BAND_SAFE_FRAC = 0.40      # v1.30.0：单带缓冲占「可用物理内存」的上限（减带高保险丝）
+BAND_MIN_H = 4             # v1.30.0：保险丝的带高下限（行）
+
+
+def combine_chunk_cols(n_frames, band_h, chunk_mb=None):
+    """合成按列分块的块宽（v1.30.0）。
+
+    `combine_band` 内部会为整块数据开好几份同尺寸临时数组（finite / masked / 每轮
+    迭代的 dev·keep 等，实测 4~6 份）。一次拿整带时，这几份就是「单带缓冲的 4~6 倍」
+    —— 2026-10-16 实测：12219 帧不分段（参与 12196 帧）、画幅 2160x3840、每带 16 行
+    时单带缓冲 4823.6MB，合成一上来就在 `np.isfinite` 的 (12196, 16, 2160) bool
+    （402MB）上 MemoryError。输出像素在「帧轴」上各算各的、互不影响，故按列切块的
+    结果与整带逐位一致，只是临时数组降为块大小。
+    """
+    per_col = max(1, int(n_frames) * max(1, int(band_h)) * 4)   # 每列 float32 字节数
+    cols = int((chunk_mb or COMBINE_CHUNK_MB) * 1024 * 1024 // per_col)
+    return max(1, min(2048, cols))
+
+
+def _shrink_band_h(n_frames, width, channels, band_h, avail_mb=None, log=None,
+                   copies=1):
+    """带高保险丝（v1.30.0）：单带缓冲超过可用内存四成就逐次减半（下限 4 行）。
+
+    `_band_height` 的 16 行地板在「参与帧数 × 带宽」极大时会自己就吃光内存（本批
+    12196 帧 × 2160 列 × 3 通道 = 每行 301MB → 16 行即 4.8GB）。带高只决定「画幅
+    怎么切成竖条」，每条带各算各的输出像素、合成结果与带高无关，故减半不影响任何
+    数值，代价只是带数变多（同样的活切成更多条）。可用内存探测失败时原样返回。
+
+    v1.31.1：`copies` = 同一时刻要同时驻留几份带量级的内存。并行路径下，一条带的
+    全部 warp 任务会一次提交、取回前逐份结果都留在内存里，与 `band_buf` 同时存在
+    → 按 2 份复核（串行路径不存在这份，仍是 1 份）。只改切分，成品逐位一致。
+    """
+    h = max(BAND_MIN_H, int(band_h))
+    if not avail_mb or int(avail_mb) <= 0 or int(n_frames) <= 0:
+        return h
+    copies = max(1, int(copies))
+    limit = float(avail_mb) * BAND_SAFE_FRAC
+    while h > BAND_MIN_H:
+        mb = (int(n_frames) * h * int(width) * int(channels) * 4) / 1048576.0 * copies
+        if mb <= limit:
+            break
+        h = max(BAND_MIN_H, h // 2)
+    if log and h != int(band_h):
+        if copies > 1:
+            log("内存分带：单带缓冲 ×%d 份超可用内存的 %.0f%%，带高 %d → %d 行"
+                "（只影响切分，不影响成品）" % (copies, BAND_SAFE_FRAC * 100,
+                                                int(band_h), h))
+        else:
+            log("内存分带：单带缓冲超可用内存的 %.0f%%，带高 %d → %d 行"
+                "（只影响切分，不影响成品）" % (BAND_SAFE_FRAC * 100, int(band_h), h))
+    return h
+
+
 # --------------------------------------------------------------------------- #
 # 输出
 # --------------------------------------------------------------------------- #
@@ -2934,7 +3100,7 @@ def _prepare(files, p, on_step=None, stop_flag=None, log=None):
 
     # ---------------- ⓪ 性能自适应（v1.16）：内存预算 / GPU 旁路 ---------------- #
     # 只读探测本机可用物理内存 → 自动推算单带内存预算（不再写死 512MB）；比例由
-    # mem_auto_frac 给（None=默认 60%，v1.27.0 起界面可调）。并行进程数在下列逐帧
+    # mem_auto_frac 给（None=引擎默认，v1.31.0 起 90%；v1.27.0 起界面可调）。并行进程数在下列逐帧
     # 检测开工前按档位确定。结果都写回 params，run_stack 分带阶段复用同一口径。
     if int(p.get("mem_budget_mb", 0) or 0) <= 0:
         p["mem_budget_mb"] = auto_mem_budget_mb(log=_log,
@@ -3835,13 +4001,19 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
              % (cw, ch, W, H, "开" if p["crop"] else "关"))
 
         # ---------------- ④ 分带堆栈（v1.16：逐帧 warp 走进程池） ---------------- #
-        bh = _band_height(len(aligns), cw, C, p["mem_budget_mb"])
         stack_out = np.zeros((ch, cw, C), np.float32)
-        total_bands = int(np.ceil(ch / float(bh)))
-        # 并行进程数（与星点检测同口径：档位 / 显式覆盖 / 强制串行）
-        workers = resolve_parallel_workers(p, n_tasks=None, log=None)
-        # 并发带数由可用内存决定：每份带缓冲 ≈ 参与帧数 × 带高 × 带宽 × 通道 × 4B
         avail_mb = prep.get("avail_mb") or available_memory_mb()
+        # 并行进程数（与星点检测同口径：档位 / 显式覆盖 / 强制串行）
+        # v1.31.1：提到保险丝之前 —— 并行时「一条带的全部回传结果」会在取回前一直驻留，
+        # 与 band_buf 同时在内存里，故保险丝按 2 份复核（串行路径没有这份，仍是 1 份）。
+        workers = resolve_parallel_workers(p, n_tasks=None, log=None)
+        bh = _band_height(len(aligns), cw, C, p["mem_budget_mb"])
+        # v1.30.0 保险丝：单带缓冲超过可用内存四成就减带高（只改切分，不改数值）
+        # v1.31.1：并行时按 2 份算（band_buf + 整带回传结果）
+        bh = _shrink_band_h(len(aligns), cw, C, bh, avail_mb=avail_mb, log=_log,
+                            copies=2 if workers > 1 else 1)
+        total_bands = int(np.ceil(ch / float(bh)))
+        # 并发带数由可用内存决定：每份带缓冲 ≈ 参与帧数 × 带高 × 带宽 × 通道 × 4B
         L, one_bytes = compute_bands_in_flight(
             len(aligns), bh, cw, C, avail_mb=avail_mb, total_bands=total_bands)
         # v1.15.1：把「内存分带」显式写进日志与进度文案 —— 带数只反映内存预算切分，
@@ -3867,6 +4039,17 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
             sky_shift, sky_base, sky_gain = _estimate_sky_shifts(
                 sources, aligns, x0, y0, cw, ch, W, H, C, p, log=_log,
                 planes=sky_planes, plane_order=sky_plane_order)
+
+        # v1.30.0：分带前把主进程的整帧缓存让出来。天光估计（sky_norm / sky_flat）会在
+        # 主进程逐帧读图，而 FrameSource 的整帧缓存额度就是「内存预算」—— 它和分带缓冲
+        # 是两笔独立开销，同时压着更容易把内存顶爆。缓存只是「不重复读盘」的加速，清掉
+        # 只影响速度、不影响任何数值。
+        FrameSource._cache_left = 0
+        for _s in sources:
+            try:
+                _s._cache = None
+            except Exception:
+                pass
 
         # 分带任务只用帧路径（子进程按路径重建只读来源，像素不回传）；keep_bands 是各带
         # 在主进程侧的覆盖掩码切片，合成前应用，与串行路径同一套 NaN 口径
@@ -3898,58 +4081,66 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                   "参与叠加 %d 帧 ｜ 内存分带 %d/%d ｜ 本带已完成 %d/%d 帧"
                   % (n_frames, bi + 1, total_bands, k, n_frames))
 
-        def _finish_band(bi, subs):
-            """覆盖掩码 → band_buf → 逐通道合成（进度已由各路径 warp 完成时逐帧上报）。"""
+        _vm_xx = np.arange(cw, dtype=np.float64)[None, :] if canvas == "max" else None
+        # v1.30.0：逐通道合成按列分块的块宽（见 combine_chunk_cols 的说明）
+        _cc = combine_chunk_cols(len(aligns), bh)
+
+        def _band_geom(bi):
+            """本带的几何（yy0 / yy1 / 带高）与全局覆盖掩码切片，每带只解一次。"""
             yy0 = bi * bh
             yy1 = min(ch, yy0 + bh)
-            hh = yy1 - yy0
-            km = keep_bands[bi]
+            return yy0, yy1, yy1 - yy0, keep_bands[bi]
+
+        def _put_frame(k, sub, yy0, hh, km):
+            """把第 k 帧本带的结果按掩码 / 天光修正后写进 band_buf。
+
+            v1.30.0：由「先把整带的 subs 攒齐、再统一写」改为「收到一帧写一帧」——
+            两者写的是互不重叠的第 k 行、掩码与天光系数输入完全相同，故叠加数值与
+            v1.29.0 逐位一致；但主进程不再多留一份与 band_buf 等大的 subs 列表
+            （本批 12196 帧 × 16 行 × 2160 列 × 3 通道 float32 ≈ 4.8GB）。
+            """
+            failed = sub is None            # 本帧本带 warp 失败：按零值参与
+            if failed:
+                sub = np.zeros((hh, cw, C), np.float32)
             # v1.18.0：max 画幅下每帧各自只有一片有效区，越界区被 warp 填 0。全局
             # keep_mask 只保证「该像素有 ≥min_cover 帧覆盖」，并不意味着每一帧都覆盖
             # 到它 —— 不按帧屏蔽就会把越界 0 计入逐像素平均的分母，低覆盖区被整体乘上
             # 覆盖率而变暗（实测左缘亮度比 ≈ 该列覆盖率，相关系数 0.978）。此处按每帧
             # 自身有效区（valid_cols_in_band 解析区间，与 valid_mask_for 同口径）再屏蔽
-            # 一次。min/cog 画幅每个输出像素本就被全部帧覆盖，vmb_list 恒为 None，行为
-            # 与 v1.17.0 完全一致。
-            vmb_list = None
-            if canvas == "max":
-                xx = np.arange(cw, dtype=np.float64)[None, :]
-                vmb_list = []
-                for _i4, _M4 in aligns:
-                    _xl, _xr = valid_cols_in_band(_M4, x0, y0 + yy0, cw, hh, W, H)
-                    vmb_list.append((xx >= _xl[:, None]) & (xx <= _xr[:, None]))
-            for k, sub in enumerate(subs):
-                failed = sub is None            # 本帧本带 warp 失败：按零值参与
-                if failed:
-                    sub = np.zeros((hh, cw, C), np.float32)
-                vm = None if vmb_list is None else vmb_list[k]
-                if km is None:
-                    mask = vm
-                elif vm is None:
-                    mask = km
+            # 一次。min/cog 画幅每个输出像素本就被全部帧覆盖，mask 恒等于 km，行为与
+            # v1.17.0 完全一致。
+            mask = km
+            if _vm_xx is not None:
+                _xl, _xr = valid_cols_in_band(aligns[k][1], x0, y0 + yy0, cw, hh, W, H)
+                vm = (_vm_xx >= _xl[:, None]) & (_vm_xx <= _xr[:, None])
+                mask = vm if km is None else (km & vm)
+            if mask is not None:
+                sub = np.where(mask[:, :, None], sub, np.nan)
+            if sky_planes is not None and not failed and sky_plane_order > 0:
+                # v1.29.0：帧内背景压平（先帧内、后组）。曲面按全画幅中心归一化，
+                # 任意分带上取值连续 —— 带间不会出现台阶。NaN 减有限值仍为 NaN。
+                sub = sub - _plane_band(sky_planes[k], sky_plane_order,
+                                        x0, y0 + yy0, cw, hh, cw, ch)
+            if sky_shift is not None and not failed:
+                # v1.19.0：天光背景归一化（NaN 保持 NaN，不新增无效像素；
+                # warp 失败帧仍按原语义以零值参与，不平移到基准）
+                # v1.21.0：add=加性平移（默认）；mul=乘性缩放（拉平混滤镜透过率差）
+                if str(p.get("sky_norm_mode") or "add") == "mul":
+                    sub = sub * sky_gain[k]
                 else:
-                    mask = km & vm
-                if mask is not None:
-                    sub = np.where(mask[:, :, None], sub, np.nan)
-                if sky_planes is not None and not failed and sky_plane_order > 0:
-                    # v1.29.0：帧内背景压平（先帧内、后组）。曲面按全画幅中心归一化，
-                    # 任意分带上取值连续 —— 带间不会出现台阶。NaN 减有限值仍为 NaN。
-                    sub = sub - _plane_band(sky_planes[k], sky_plane_order,
-                                            x0, y0 + yy0, cw, hh, cw, ch)
-                if sky_shift is not None and not failed:
-                    # v1.19.0：天光背景归一化（NaN 保持 NaN，不新增无效像素；
-                    # warp 失败帧仍按原语义以零值参与，不平移到基准）
-                    # v1.21.0：add=加性平移（默认）；mul=乘性缩放（拉平混滤镜透过率差）
-                    if str(p.get("sky_norm_mode") or "add") == "mul":
-                        sub = sub * sky_gain[k]
-                    else:
-                        sub = sub + sky_shift[k]
-                band_buf[k, :hh, :, :] = sub
+                    sub = sub + sky_shift[k]
+            band_buf[k, :hh, :, :] = sub
+
+        def _finish_band(bi, yy0, yy1, hh):
+            """本带全部帧写完 → 逐通道**分块**合成（进度已由各路径 warp 时逐帧上报）。"""
             for c in range(C):
-                stack_out[yy0:yy1, :, c] = combine_band(
-                    band_buf[:, :hh, :, c], p["stack_mode"], p["kappa"], p["kappa_iters"],
-                    p.get("kappa_low"), p.get("kappa_high"),        # v1.21：可分侧阈值
-                    bool(p.get("robust_sigma")))                    # v1.21：稳健 σ（默认关）
+                for _x0 in range(0, cw, _cc):
+                    _x1 = min(cw, _x0 + _cc)
+                    stack_out[yy0:yy1, _x0:_x1, c] = combine_band(
+                        band_buf[:, :hh, _x0:_x1, c], p["stack_mode"], p["kappa"],
+                        p["kappa_iters"],
+                        p.get("kappa_low"), p.get("kappa_high"),      # v1.21：可分侧阈值
+                        bool(p.get("robust_sigma")))                  # v1.21：稳健 σ（默认关）
 
         if workers <= 1:
             # 串行：调用序与 v1.15.1 完全相同（逐带逐帧 warp_band → combine_band），
@@ -3958,14 +4149,12 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                 if _stopped():
                     res["stopped"] = True
                     return res
-                yy0 = bi * bh
-                hh = min(ch, yy0 + bh) - yy0
-                subs = []
+                yy0, yy1, hh, km = _band_geom(bi)
                 for _k, (i, M) in enumerate(aligns, start=1):
-                    subs.append(warp_band(sources[i], M, x0, y0 + yy0,
-                                          cw, hh, W, H, C, p))
+                    _put_frame(_k - 1, warp_band(sources[i], M, x0, y0 + yy0,
+                                                 cw, hh, W, H, C, p), yy0, hh, km)
                     _report(bi, _k)
-                _finish_band(bi, subs)
+                _finish_band(bi, yy0, yy1, hh)
         else:
             # 并行：滑动窗口按带提交（窗口 = 并发带数 L），收齐最小编号带即按序合成 ——
             # 分带切分、合成顺序与串行完全一致，故叠加数值逐位一致；进度只在主进程上报
@@ -3989,7 +4178,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                             for i, M in aligns]
                         next_band += 1
                     bi = min(inflight)
-                    subs = []
+                    yy0, yy1, hh, km = _band_geom(bi)
                     # v1.24.0：取回一个 warp 结果就报一帧（此前整带收齐后才报一次，
                     # 且报的是「帧次」而非帧数）；收池顺序仍按最小编号带、逐帧取回，
                     # 与 v1.23.0 的 subs 排列完全一致
@@ -3998,9 +4187,9 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                         if err is not None:
                             _log("行带 warp 失败（该帧本带按零值参与）：%s" % err)
                             sub = None
-                        subs.append(sub)
+                        _put_frame(_k - 1, sub, yy0, hh, km)
                         _report(bi, _k)
-                    _finish_band(bi, subs)
+                    _finish_band(bi, yy0, yy1, hh)
             finally:
                 pool.shutdown(wait=not bool(res.get("stopped")),
                               cancel_futures=bool(res.get("stopped")))
@@ -4368,8 +4557,8 @@ def cli_main(argv=None):
                     help="拜耳图案（默认 auto=读 FITS 头 BAYERPAT）")
     ap.add_argument("--mem-mb", type=int, default=DEFAULTS["mem_budget_mb"],
                     help="分带堆栈内存预算 MB（默认 0=自动：探测可用物理内存，"
-                         "预留 2GB 后取 60%%，夹到 64..%d；给正数则沿用原值）"
-                         % MEM_MAX_MB)
+                         "预留 2GB 后取 %.0f%%，夹到 64..本机物理内存-2GB；给正数则沿用原值）"
+                         % (MEM_AUTO_FRAC * 100))
     ap.add_argument("--parallel-level", default=DEFAULTS["parallel_level"],
                     choices=["eco", "balanced", "aggressive", "custom"],
                     help="并行档位（默认 balanced）：eco=省电（单进程）/ "

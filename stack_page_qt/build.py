@@ -238,7 +238,7 @@ class _BuildMixin:
     def _global_mem_frac(self):
         """内存预算档位来自「全局设置 → 性能」（本页没有自己的控件）→ 引擎比例。
 
-        取不到数据层 / 配置坏了都回 None（＝引擎默认 60%），绝不因此拦住开跑。
+        取不到数据层 / 配置坏了都回 None（＝引擎默认，v3.1.30 起 90%），绝不因此拦住开跑。
         """
         if pm is None:
             return None
