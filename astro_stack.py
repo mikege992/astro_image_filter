@@ -417,7 +417,35 @@
           `resolve_parallel_workers()` 提到保险丝之前，`workers > 1` 时传 `copies=2`
           （串行路径不驻留回传结果，仍是 1 份，口径不变）。
        ③ 红线：只改「带高怎么切」，像素数值、算法、返回字段一律不变 → 成品与 v1.31.0
-          **逐位一致**；帧数少的普通单（单带远小于可用内存四成）带高不变，行为完全相同。"""
+          **逐位一致**；帧数少的普通单（单带远小于可用内存四成）带高不变，行为完全相同。
+
+    1.31.2 2026-10-16  对齐小图（smalls）不再整批常驻内存（第 12 次破例）
+       ① 病根：为对齐校验算出来的高通小图（2160×3840 时 **1.98MB/帧**）由 `_prepare`
+          逐帧算好后塞进一个普通 list，**整批一直留到运行结束**（堆栈阶段压根用不到），
+          没有任何上限 —— 20000 帧就是 38.6GB，与并行档位 / 内存预算设置都无关。
+          这是「不管内存多大都不能崩」这句话当前唯一的硬钉子。
+       ② 新增 `SmallStore`（像 list 一样用：`len()` / `smalls[i]` / `... is None`）与
+          `plan_smalls_store()`，按「放不放得进内存」三档走：
+            · **mem**（总量 ≤ 可用内存 − 2GB）：全留内存 —— 与旧行为、旧速度完全一致；
+            · **disk**（超出但盘够）：整批改写硬盘暂存（`过程文件目录/smalls_cache/`，
+              一帧一个 float32 文件，**不压缩不降精度**），用到哪帧读哪帧；
+            · **none**（盘用不了 / 空间不足）：什么都不存，由调用方既有的「取不到就
+              到时现算」兜底。
+          判据在检测开工前一次算清，不做跑到一半再切换；可用内存探测不到按「装不下」走。
+       ③ 并行路径也改掉两处「整批小图压在父进程」的写法：星点检测子进程**自己写盘**
+          （只回传星点），并行对齐的每个任务只带**暂存路径**、由子进程自己读回（读不到
+          或现算档就在子进程里按源帧现算）—— 否则「一次全提交」会把刚省下的内存吃回去。
+       ④ 分段与对齐的取数点不写法术：小图容器取不到值时返回 None，两处本来就有的
+          「取不到就现算」分支自然接管；`split_segments` 新增可选 `recompute` 回调补上
+          它此前缺的兜底（只保留最近两张，自己不成一笔新账）。
+       ⑤ 新增「跑完即删」：小图暂存是纯中间产物，成功 / 失败 / 中止都清（`_drop_smalls_temp`，
+          与 `clean_process` 开关无关；逐段堆栈在整批结束后统一清）。对齐阶段一结束
+          （进分带之前）就把手上这份放掉。
+       ⑥ 顺带补一个边角：带高保险丝依赖的可用内存两次探测都失败时，回退用**物理内存
+          总量**，不再「原样返回」而让保险丝整个失效。
+       ⑦ 红线：小图仍由同一段代码、从同一帧算出（现算档也一样），故三种档位的成品与
+          v1.31.1 **逐位一致**，代价只是「多读一遍盘」；内存档（普通批次）行为、速度、
+          日志都看不出变化。"""
 
 
 from __future__ import annotations
@@ -428,6 +456,7 @@ import json
 import math
 import os
 import re
+import shutil
 import sys
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -444,7 +473,7 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.31.1"
+__version__ = "1.31.2"
 
 
 # --------------------------------------------------------------------------- #
@@ -998,13 +1027,25 @@ def _detect_worker(task):
     「首帧致命 / 其余帧计入读取失败」处置 —— 损坏 .fit（非 FITS 内容）因此走既有
     load_fail 容错路径，不再中断整批任务。
     """
-    path, params = task
+    path, params = task[0], task[1]
+    # v1.31.2：task 可带第 3、4 项 —— small_path（直接落盘，不回传）/ keep_small
+    small_path = task[2] if len(task) > 2 else None
+    keep_small = bool(task[3]) if len(task) > 3 else True
     try:
         src = FrameSource(path, params).probe(params)
         hwc = src.full(params)
         luma = frame_luma(hwc)
         pts, flux, _fac, fw = detect_align_stars(luma, params)
         small = highpass_small(luma)
+        if small_path:
+            # 小图暂存档：子进程自己写盘，只把星点回传 —— 主进程手上不攒小图
+            try:
+                save_small_file(small_path, small)
+            except Exception:
+                small_path = None
+            small = None
+        elif not keep_small:
+            small = None
         return (pts, flux, float(fw or 0.0), small, (src.H, src.W, src.C),
                 src.layout, src.bayer, None)
     except Exception as exc:
@@ -1052,21 +1093,46 @@ def _align_one(ref_pts, ref_small, pts, small, p):
         return None, "%s: %s" % (type(exc).__name__, exc)
 
 
-def _align_pool_init(ref_pts, ref_small, params):
+def _align_pool_init(ref_pts, ref_small, params, files=None):
     """对齐全并行子进程初始化（v1.17）：OpenCV 限单线程 + 缓存参考帧星点 / 小图。
 
     参考帧的星点与高通小图每个子进程只驻留一份（不随任务反复 pickle），任务里只带
     本帧的星点与高通小图 —— 与星点检测并行一样，只在小图量级上通信，不回传像素。
+    v1.31.2：另下发帧路径表 —— 任务里给的是**小图暂存路径**（而不是小图本身）时，
+    子进程自己读盘；实在没有（落盘失败 / 现算档）就在子进程里用源帧现算。
     """
     _pool_init_worker(1)
     _ALIGN_REF["pts"] = ref_pts
     _ALIGN_REF["small"] = ref_small
     _ALIGN_REF["params"] = dict(params or {})
+    _ALIGN_REF["files"] = files
+
+
+def _align_small_of(idx, small, params=None, files=None):
+    """子进程（或串行兜底）侧取本帧小图（v1.31.2）：数组原样用 / 路径读回来 / 都没有就现算。
+
+    现算与检测阶段是同一段代码、同一帧，结果逐位相同 —— 只是慢一点。
+    """
+    if isinstance(small, np.ndarray):
+        return small
+    v = load_small_ref(small)
+    if v is not None:
+        return v
+    if params is None:
+        params = _ALIGN_REF.get("params") or {}
+    if files is None:
+        files = _ALIGN_REF.get("files") or []
+    try:
+        src = FrameSource(files[idx], params).probe(params)
+        return highpass_small(frame_luma(src.full(params)))
+    except Exception:
+        return None
 
 
 def _align_worker(task):
-    """对齐全并行子进程单元（v1.17）：(帧下标, 星点, 高通小图) -> (下标, info, err)。"""
+    """对齐全并行子进程单元（v1.17）：(帧下标, 星点, 小图或暂存路径) -> (下标, info, err)。"""
     idx, pts, small = task
+    small = _align_small_of(idx, small)
     ref_pts = _ALIGN_REF.get("pts")
     ref_small = _ALIGN_REF.get("small")
     params = _ALIGN_REF.get("params") or {}
@@ -1096,8 +1162,11 @@ def solve_align_parallel(sel, ref_i, star_pts, smalls, ref_pts, ref_small, p,
     for i in sel:
         if i == ref_i:
             continue
-        si = smalls[i] if i < len(smalls) else None
-        if si is None and sources is not None:
+        # v1.31.2：取「引用」而不是数组 —— 落盘档下是暂存路径，由子进程自己读回，
+        # 主进程因此不会为整批小图各持一份数组（一次全提交时那才是真正的内存大头）
+        si = _small_ref(smalls, i)
+        if (si is None and sources is not None
+                and getattr(smalls, "mode", "mem") == "mem"):
             # 极少见：检测阶段未产出高通小图时（如缓存只存了星点）在主进程补一份，
             # 保证与链式路径取到同一份小图，不让两档位出现无谓的像素差
             try:
@@ -1129,7 +1198,7 @@ def solve_align_parallel(sel, ref_i, star_pts, smalls, ref_pts, ref_small, p,
     if workers > 1:
         pool = ProcessPoolExecutor(max_workers=workers,
                                    initializer=_align_pool_init,
-                                   initargs=(ref_pts, ref_small, dict(p)))
+                                   initargs=(ref_pts, ref_small, dict(p), files))
         futs = {}
         try:
             for idx, pts, si in tasks:
@@ -1159,7 +1228,9 @@ def solve_align_parallel(sel, ref_i, star_pts, smalls, ref_pts, ref_small, p,
         for idx, pts, si in tasks:
             if stop_flag is not None and stop_flag():
                 return None, workers
-            info, err = _align_one(ref_pts, ref_small, pts, si, p)
+            info, err = _align_one(ref_pts, ref_small, pts,
+                                   _align_small_of(idx, si, params=p, files=files),
+                                   p)
             n_done += 1
             infos[idx] = (info, small_map.get(idx))
             if err is not None and log:
@@ -2035,7 +2106,8 @@ def _matrix_bbox(M, W, H):
             float(dst[:, 0].max()), float(dst[:, 1].max()))
 
 
-def split_segments(star_pts, smalls, p, log=None, W=0, H=0, on_step=None):
+def split_segments(star_pts, smalls, p, log=None, W=0, H=0, on_step=None,
+                   recompute=None):
     """把帧序列切成若干「指向段」，返回按时间顺序排列的帧索引列表的列表。
 
     判据（两级）：
@@ -2050,12 +2122,37 @@ def split_segments(star_pts, smalls, p, log=None, W=0, H=0, on_step=None):
 
     v1.26.0：新增可选参数 `on_step`，每比较一对相邻帧前回调一次
     `on_step("seg", 第几对, 总对数, "")`（纯进度上报，不影响任何计算与日志）。
+    v1.31.2：新增可选参数 `recompute`（帧下标 → 小图）。小图存放改成「内存 / 落盘 /
+    现算」三档后，取不到小图的帧由它现算 —— 只保留最近两张，避免这里自己也变成一笔
+    内存账。不传时行为与旧版完全一致（取不到就按「无法对齐」切开）。
     """
     n = len(star_pts)
     if n == 0:
         return []
     frac = float(p.get("seg_min_frac", 0.0) or 0.0)
     use_box = bool(frac > 0.0 and W > 0 and H > 0)
+    _rcomp = {}
+
+    def _small(i):
+        """取第 i 帧的小图：容器里有就用，没有（落盘读失败 / 现算档）就用时现算。"""
+        try:
+            v = smalls[i] if 0 <= i < len(smalls) else None
+        except Exception:
+            v = None
+        if v is not None or recompute is None:
+            return v
+        if i in _rcomp:
+            return _rcomp[i]
+        try:
+            v = recompute(i)
+        except Exception:
+            v = None
+        _rcomp[i] = v
+        if len(_rcomp) > 2:                  # 只留最近两张（下一帧还要用 i+1）
+            for k in sorted(_rcomp)[:-2]:
+                _rcomp.pop(k, None)
+        return v
+
     segs, cur = [], [0]
     acc = np.eye(3)                              # 段首 → 当前帧的累积变换
     box = (0.0, 0.0, float(W), float(H))         # 段内公共交集（段首坐标系）
@@ -2072,11 +2169,11 @@ def split_segments(star_pts, smalls, p, log=None, W=0, H=0, on_step=None):
                 pass
         ok = False
         M_rel = None
-        if (smalls[i] is not None and smalls[i + 1] is not None
+        si, sj = _small(i), _small(i + 1)
+        if (si is not None and sj is not None
                 and len(star_pts[i]) >= 4 and len(star_pts[i + 1]) >= 4):
             try:
-                info = solve_pair(star_pts[i], smalls[i],
-                                  star_pts[i + 1], smalls[i + 1], p)
+                info = solve_pair(star_pts[i], si, star_pts[i + 1], sj, p)
                 ok = bool(info["ok"])
                 M_rel = info.get("M")
             except Exception:
@@ -2534,7 +2631,10 @@ def _shrink_band_h(n_frames, width, channels, band_h, avail_mb=None, log=None,
     `_band_height` 的 16 行地板在「参与帧数 × 带宽」极大时会自己就吃光内存（本批
     12196 帧 × 2160 列 × 3 通道 = 每行 301MB → 16 行即 4.8GB）。带高只决定「画幅
     怎么切成竖条」，每条带各算各的输出像素、合成结果与带高无关，故减半不影响任何
-    数值，代价只是带数变多（同样的活切成更多条）。可用内存探测失败时原样返回。
+    数值，代价只是带数变多（同样的活切成更多条）。
+
+    v1.31.2：`avail_mb` 缺失时**不再原样返回**（那等于保险丝整个失效）—— 按 0 处理会
+    被调用方先回退成物理内存总量，见 run_stack 里 avail_mb 的取值链。
 
     v1.31.1：`copies` = 同一时刻要同时驻留几份带量级的内存。并行路径下，一条带的
     全部 warp 任务会一次提交、取回前逐份结果都留在内存里，与 `band_buf` 同时存在
@@ -2815,6 +2915,290 @@ def process_file(p, files, name):
     return os.path.join(process_dir(p, files), name)
 
 
+# --------------------------------------------------------------------------- #
+# 对齐小图的存放（v1.31.2）：内存 → 硬盘暂存 → 用时现算
+# --------------------------------------------------------------------------- #
+# 背景：小图（highpass_small）只在分段与对齐用得到，堆栈阶段一点用不到，但此前是
+# 一整批常驻内存的普通 list（2160x3840 时 1.98MB/帧 → 20000 帧 38.6GB，没有任何
+# 上限）。现在按「放不放得进内存」三档走：够放就全留（与旧行为完全一致）；超出就
+# 整批改写硬盘暂存、用到哪帧读哪帧；硬盘也写不进去（空间不足 / 没权限）就什么都不
+# 存，由调用方既有的「取不到就用时现算」兜底。三档算法完全一致 —— 小图始终由同一段
+# 代码从同一帧算出来，故成品逐位不变，代价只是「多读一遍盘」。
+SMALLS_SUBDIR = "smalls_cache"      # 小图暂存子目录名（落在过程文件目录下）
+SMALLS_RAM_RESERVE_MB = 2048        # 判「装得下」时先给系统留的量（MB）
+SMALLS_DISK_RESERVE_MB = 512        # 选硬盘暂存时要求的最低剩余空间（MB）
+
+
+def smalls_dir(p, files):
+    """本次运行的小图暂存目录（独占，跑完即删）。"""
+    return os.path.join(process_dir(p, files), SMALLS_SUBDIR)
+
+
+def small_bytes_of(H, W, factor=VERIFY_FACTOR):
+    """一帧高通小图的字节数（与 highpass_small 的尺寸口径严格一致）。"""
+    try:
+        return max(8, int(W) // int(factor)) * max(8, int(H) // int(factor)) * 4
+    except Exception:
+        return 0
+
+
+def save_small_file(path, arr):
+    """把一帧小图**原样（float32）**写成单独文件：不压缩、不降精度，读回逐位一致。"""
+    np.save(path, np.ascontiguousarray(arr, np.float32))
+
+
+def load_small_ref(ref):
+    """把「小图引用」变成数组：ndarray 原样返回，字符串按路径读回，失败返回 None。"""
+    if ref is None or isinstance(ref, np.ndarray):
+        return ref
+    try:
+        return np.ascontiguousarray(np.load(str(ref), allow_pickle=False),
+                                    np.float32)
+    except Exception:
+        return None
+
+
+def clear_smalls_dir(path, log=None):
+    """清空小图暂存目录：只删本目录内自己写出的 .npy / .part，再尝试删空目录。"""
+    if not path or not os.path.isdir(path):
+        return 0
+    n = 0
+    try:
+        for nm in os.listdir(path):
+            if not (nm.endswith(".npy") or nm.endswith(".part")):
+                continue
+            try:
+                os.remove(os.path.join(path, nm))
+                n += 1
+            except OSError:
+                pass
+        try:
+            os.rmdir(path)
+        except OSError:
+            pass
+    except OSError:
+        pass
+    return n
+
+
+def _drop_smalls_temp(prep, log=None):
+    """删掉本次运行写出的小图暂存目录（内存档 / 现算档没有目录 → 什么都不做）。
+
+    成功、失败、中止三条路径都要走到 —— 小图暂存是纯中间产物，跑完一律清掉；
+    `clean_process` 开不开都一样（它管的是星点缓存那类可复用的过程文件）。
+    """
+    try:
+        st = (prep or {}).get("smalls")
+        d = getattr(st, "dir", None)
+        if d and getattr(st, "mode", "") == "disk":
+            n = clear_smalls_dir(d)
+            if log and n:
+                log("对齐小图暂存：已清理 %d 个临时文件" % n)
+    except Exception:
+        pass
+
+
+class SmallStore(object):
+    """对齐小图容器：够放内存就全留、否则落盘按需读回、都不行就让调用方现算。
+
+    对调用方保持「像 list 一样」的接口（`len()` / `smalls[i]` / `... is None`）：
+    磁盘档下 `smalls[i]` 现场读回，读得到就给数组、读不到给 None —— 而两个取用处
+    本来就有「取不到就用时现算」的写法，所以第三档不需要任何额外分支。
+    内存档与磁盘档共用一个最多 3 张的小图缓存：分段阶段是「i 与 i+1 交替访问」，
+    因此每帧只读一次盘，且磁盘档常驻内存不超过 3 张（≈6MB）。
+    """
+
+    LRU = 3
+
+    def __init__(self, n, mode="mem", dir_path=None, log=None):
+        self.n = int(n)
+        self.mode = mode                 # mem（全留内存）/ disk（落盘）/ none（现算）
+        self.dir = dir_path
+        self.mem = [None] * self.n
+        self.paths = [None] * self.n
+        self.failed = 0
+        self._lru = {}
+        self._log = log
+
+    # ---------------- 写入侧 ----------------
+    def path_of(self, i):
+        return os.path.join(self.dir or "", "s_%07d.npy" % int(i))
+
+    def new_path(self, i):
+        """给子进程预留一帧的落盘路径（内存档 / 现算档返回 None = 不写盘）。"""
+        if self.mode != "disk":
+            return None
+        path = self.path_of(i)
+        self.paths[i] = path
+        return path
+
+    def put_array(self, i, arr):
+        """本进程算出来的小图（串行检测 / 星点缓存命中）。arr 为 None 时什么都不做。"""
+        if arr is None or not (0 <= int(i) < self.n):
+            return
+        if self.mode == "mem":
+            self.mem[i] = arr
+            return
+        if self.mode == "disk":
+            path = self.path_of(i)
+            try:
+                save_small_file(path, arr)
+                self.paths[i] = path
+            except Exception as exc:
+                self.paths[i] = None
+                self._note("小图写盘失败（%s: %s）→ 该帧改用时现算"
+                           % (type(exc).__name__, exc))
+            return
+        # mode == "none"：什么都不留，调用方用时现算
+
+    # ---------------- 读取侧 ----------------
+    def ref(self, i):
+        """本帧的小图引用：内存档给数组、磁盘档给路径、没有给 None。
+
+        并行对齐把引用原样交给子进程（磁盘档下子进程自己读盘），主进程因此不必为
+        整批小图各持一份数组 —— 这正是「一次全提交」时内存被吃回去的那笔账。
+        """
+        if not (0 <= int(i) < self.n):
+            return None
+        if self.mode == "mem":
+            return self.mem[i]
+        if self.mode == "disk":
+            path = self.paths[i]
+            try:
+                return path if (path and os.path.isfile(path)) else None
+            except OSError:
+                return None
+        return None
+
+    def __len__(self):
+        return self.n
+
+    def __getitem__(self, i):
+        try:
+            i = int(i)
+        except Exception:
+            return None
+        if not (0 <= i < self.n):
+            return None
+        hit = self._lru.get(i)
+        if hit is not None:
+            return hit
+        ref = self.ref(i)
+        if isinstance(ref, np.ndarray):
+            arr = ref
+        elif isinstance(ref, str):
+            arr = load_small_ref(ref)
+            if arr is None:
+                self._note("小图暂存读失败（%s）→ 该帧改用时现算"
+                           % os.path.basename(ref))
+        else:
+            arr = None
+        if arr is not None and self.LRU > 0:
+            try:
+                self._lru[i] = arr
+                while len(self._lru) > self.LRU:
+                    self._lru.pop(next(iter(self._lru)))
+            except Exception:
+                pass
+        return arr
+
+    def _note(self, msg):
+        self.failed += 1
+        if self.failed == 1 and self._log:
+            self._log(msg + "（后续同类提示不再重复）")
+
+    def release(self):
+        """放掉内存里的小图（分带阶段完全用不到）—— 磁盘档只是清掉几张缓存。"""
+        self.mem = [None] * self.n
+        try:
+            self._lru.clear()
+        except Exception:
+            pass
+
+
+def plan_smalls_store(files, p, H, W, avail_mb, log=None):
+    """决定这批小图怎么放：内存 → 硬盘暂存 → 用时现算（v1.31.2）。
+
+    判据只看「放不放得进内存」：总量 ≤（当时可用内存 − 2GB）就全留内存（与旧行为
+    一致）；超出就**整批**改写硬盘暂存（不做跑到一半再切换，行为好预测）；硬盘空间
+    不够或写不进去，就什么都不存，由调用方「用时现算」兜底。可用内存探测不到时按
+    「装不下」处理 —— 宁可慢一点，也不赌内存。
+    """
+    n = int(len(files or []))
+    per = small_bytes_of(H, W)
+    if n <= 0 or per <= 0:
+        return SmallStore(n, "none", log=log)
+    total_mb = n * per / 1048576.0
+    avail = float(avail_mb or 0)
+    if avail > 0 and total_mb <= max(0.0, avail - SMALLS_RAM_RESERVE_MB):
+        if log:
+            log("对齐小图：%d 帧共 %.2f GB，装得进本机可用内存（%dMB）→ 全部留在内存"
+                % (n, total_mb / 1024.0, int(avail)))
+        return SmallStore(n, "mem", log=log)
+
+    d = smalls_dir(p, files)
+    free_mb = 0.0
+    try:
+        clear_smalls_dir(d)                  # 清掉上次异常退出留下的残件
+        os.makedirs(d, exist_ok=True)
+        free_mb = shutil.disk_usage(d).free / 1048576.0
+    except Exception as exc:
+        if log:
+            log("对齐小图：%d 帧共 %.2f GB，超出可用内存，但硬盘暂存目录不可用（%s: %s）"
+                "→ 改为用到时重新计算（成品不变，慢一些）"
+                % (n, total_mb / 1024.0, type(exc).__name__, exc))
+        return SmallStore(n, "none", log=log)
+
+    if free_mb >= total_mb + SMALLS_DISK_RESERVE_MB:
+        if log:
+            log("对齐小图：%d 帧共 %.2f GB，超出本机可用内存（%s）→ 改写硬盘暂存"
+                "（%s，占 %.2f GB），用到时按需读回，跑完自动删除"
+                % (n, total_mb / 1024.0,
+                   ("%dMB" % int(avail)) if avail > 0 else "探测不到",
+                   d, total_mb / 1024.0))
+        return SmallStore(n, "disk", dir_path=d, log=log)
+
+    if log:
+        log("对齐小图：%d 帧共 %.2f GB，超出可用内存，而暂存目录所在盘只剩 %.2f GB"
+            "（需 %.2f GB）→ 改为用到时重新计算（成品不变，慢一些）"
+            % (n, total_mb / 1024.0, free_mb / 1024.0,
+               (total_mb + SMALLS_DISK_RESERVE_MB) / 1024.0))
+    try:
+        os.rmdir(d)
+    except OSError:
+        pass
+    return SmallStore(n, "none", log=log)
+
+
+def _small_ref(store, i):
+    """取第 i 帧的小图引用：SmallStore 给「数组或路径」，普通 list 给数组。"""
+    if hasattr(store, "ref"):
+        return store.ref(i)
+    try:
+        return store[i] if 0 <= int(i) < len(store) else None
+    except Exception:
+        return None
+
+
+def _small_or_recompute(store, i, sources, p):
+    """取第 i 帧的对齐小图：容器里有就直接用，没有就用时现算（第三档兜底）。"""
+    v = None
+    try:
+        if 0 <= int(i) < len(store):
+            v = store[i]
+    except Exception:
+        v = None
+    if v is not None:
+        return v
+    try:
+        src = sources[i] if (sources and 0 <= int(i) < len(sources)) else None
+        if src is None:
+            return None
+        return highpass_small(frame_luma(src.full(p)))
+    except Exception:
+        return None
+
+
 def clean_process_files(p, files, results=None, log=None):
     """删除本次运行写出的**纯中间产物**（星点缓存）。返回删除的文件数。
 
@@ -3059,12 +3443,16 @@ def load_reg_csv(path):
 
 
 def _prepare(files, p, on_step=None, stop_flag=None, log=None):
-    """探测几何 + 逐帧星点检测 + 指向分段（v1.5.0 起不缓存像素、零临时文件）。
+    """探测几何 + 逐帧星点检测 + 指向分段（v1.5.0 起不缓存像素；除小图暂存外零临时文件）。
 
     逐帧只读一次用于星点检测，读完即丢；像素始终留在源文件里，堆栈阶段由
     FrameSource 按行带只读映射取用。run_stack 与 run_stack_all_segments 共用：
     逐段堆栈只准备一次，各段复用同一份 sources / star_pts / smalls / segs。
     返回 dict（ok=False 时 error 给出原因）。
+
+    v1.31.2：对齐小图（1.98MB/帧）不再无条件整批常驻内存 —— `plan_smalls_store()`
+    按「放不放得进内存」选三档：全留内存 / 落盘暂存（跑完即删）/ 到时现算。前两档
+    对下游透明（`prep["smalls"]` 仍像 list 一样用）。
     """
     prep = {"ok": False, "error": "", "stopped": False, "elapsed": 0.0,
             "layout": "", "H": 0, "W": 0, "C": 0, "bayer": "",
@@ -3122,6 +3510,13 @@ def _prepare(files, p, on_step=None, stop_flag=None, log=None):
         if bayer:
             _log("彩色去马赛克：BAYERPAT=%s（warp 前完成）" % bayer)
 
+        # 对齐小图怎么放（v1.31.2）：装得进内存就全留（旧行为）/ 超出就落盘 / 盘用不了
+        # 就现算。放不住整批小图时，这一步同时决定了后面分段与对齐的取数方式。
+        store = plan_smalls_store(files, p, H, W, prep.get("avail_mb"), log=_log)
+        prep["smalls"] = store
+        prep["smalls_mode"] = store.mode
+        prep["smalls_dir"] = store.dir or ""
+
         # 星点缓存（可选，默认关）：命中帧直接复用星点 / 帧级 FWHM / 高通小图，
         # 连源文件都不用读 —— 同批数据反复调堆栈参数时省下来的就是读盘 + 检测时间
         geom = (H, W, C, str(layout), str(bayer or ""))
@@ -3139,7 +3534,6 @@ def _prepare(files, p, on_step=None, stop_flag=None, log=None):
         pts_slot = [None] * n_files
         flux_slot = [None] * n_files
         fw_slot = [0.0] * n_files
-        small_slot = [None] * n_files
         err_slot = [None] * n_files
         src_slot[0] = src0
         pending = {}
@@ -3147,9 +3541,10 @@ def _prepare(files, p, on_step=None, stop_flag=None, log=None):
         def _slot(i, src, pts_, flux_, fw_, small_, err):
             """一帧的检测结果落槽 + 处理副作用（读取失败 / 星点缓存落盘）。"""
             src_slot[i], pts_slot[i] = src, pts_
-            flux_slot[i], small_slot[i] = flux_, small_
+            flux_slot[i] = flux_
             fw_slot[i] = float(fw_ or 0.0)
             err_slot[i] = err
+            store.put_array(i, small_)      # v1.31.2：按档位落内存 / 落盘 / 直接丢弃
             if err is not None:
                 if i == 0:
                     raise RuntimeError(err)      # 首帧读不了：致命，交外层报错
@@ -3157,10 +3552,16 @@ def _prepare(files, p, on_step=None, stop_flag=None, log=None):
                 return
             if (p["star_cache"] and not skip_detect and pts_ is not None
                     and cache_in.get(_frame_key(files[i])) is None):
-                pending[_frame_key(files[i])] = (pts_, flux_slot[i], fw_slot[i], small_)
-                if len(pending) >= 8:           # 边跑边落盘：长任务中断也不白干
-                    save_star_cache(p, files, geom, pending, log=_log)
-                    pending.clear()
+                # 星点缓存要把小图一并写进去（它自己也是一份可复用的过程文件）：
+                # 落盘 / 现算档下小图不在手上，这里临时取一份，写完即弃
+                if small_ is None:
+                    small_ = store[i]
+                if small_ is not None:          # 取不到小图就不写这条（宁缺勿错）
+                    pending[_frame_key(files[i])] = (pts_, flux_slot[i],
+                                                     fw_slot[i], small_)
+                    if len(pending) >= 8:       # 边跑边落盘：长任务中断也不白干
+                        save_star_cache(p, files, geom, pending, log=_log)
+                        pending.clear()
 
         def _serial_one(i, f):
             """单帧检测（串行路径 / 并行不可用时）：(src, pts, flux, fw, small, err)。"""
@@ -3228,7 +3629,11 @@ def _prepare(files, p, on_step=None, stop_flag=None, log=None):
                           "%s: %s" % (type(exc).__name__, exc))
                     continue
                 src_slot[i] = src
-                futs[pool.submit(_detect_worker, (f, dict(p)))] = i
+                # v1.31.2：落盘档给子进程一条暂存路径，让它自己写、不回传小图；
+                # 现算档干脆让它算完就丢（主进程本来就不留小图）
+                futs[pool.submit(_detect_worker,
+                                 (f, dict(p), store.new_path(i),
+                                  store.mode == "mem"))] = i
             # 收池：按完成顺序报「已完成帧数 / 提交帧数」，异常帧统一走 load_fail 容错
             n_sent, n_done = len(futs), 0
             for fut in as_completed(list(futs.keys())):
@@ -3259,7 +3664,7 @@ def _prepare(files, p, on_step=None, stop_flag=None, log=None):
         star_pts = [pts_slot[i] for i in range(n_files)]
         star_flux = [flux_slot[i] for i in range(n_files)]
         star_fwhm = [fw_slot[i] for i in range(n_files)]
-        smalls = [small_slot[i] for i in range(n_files)]
+        smalls = store                        # 像 list 一样用（磁盘档按需读回）
         load_fail = [(files[i], err_slot[i]) for i in range(n_files) if err_slot[i]]
         n_fast = sum(1 for s in sources
                      if s is not None and getattr(s, "fast", False))
@@ -3271,9 +3676,19 @@ def _prepare(files, p, on_step=None, stop_flag=None, log=None):
 
         # ---------------- ①b 指向分段 ---------------- #
         # 复用对齐数据时没有星点可比，段划分改由数据文件给出，这里先合成单段占位
+        def _recompute_small(i):
+            """第三档兜底：暂存读不到时按帧现算（与检测阶段同一段代码、同一帧）。"""
+            try:
+                s = sources[i] if 0 <= i < len(sources) else None
+                if s is None:
+                    return None
+                return highpass_small(frame_luma(s.full(p)))
+            except Exception:
+                return None
+
         segs = ([list(range(len(files)))] if skip_detect
                 else split_segments(star_pts, smalls, p, log=_log, W=W, H=H,
-                                    on_step=_step))
+                                    on_step=_step, recompute=_recompute_small))
         prep["segs"] = segs
         prep["n_seg"] = max(1, len(segs))
         if prep["n_seg"] > 1:
@@ -3292,10 +3707,19 @@ def _prepare(files, p, on_step=None, stop_flag=None, log=None):
 
 
 def _release(prep):
-    """断开 _prepare() 持有的帧来源引用（v1.5.0 起无临时文件，多次调用安全）。"""
+    """断开 _prepare() 持有的帧来源引用（v1.5.0 起无临时文件，多次调用安全）。
+
+    v1.31.2：连带放掉对齐小图（内存档下这才是整批常驻的那笔账；磁盘档只是清几张缓存）。
+    """
     if not prep:
         return
     prep["sources"] = []
+    try:
+        st = prep.get("smalls")
+        if hasattr(st, "release"):
+            st.release()
+    except Exception:
+        pass
 
 
 REF_MODE_TEXT = {"best": "星点最多的帧", "cover": "覆盖优先（以帧数最多的段为准）",
@@ -3500,6 +3924,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
     if not prep.get("ok"):
         if own_prep:
             _release(prep)
+            _drop_smalls_temp(prep, log=_log)     # v1.31.2：失败的批次也把暂存清掉
         if prep.get("stopped"):
             res["stopped"] = True
         else:
@@ -3677,8 +4102,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                    else np.zeros((0, 2), np.float32))
         ref_small = None
         if not reg_in:
-            ref_small = smalls[ref_i] if smalls[ref_i] is not None else \
-                highpass_small(frame_luma(sources[ref_i].full(p)))
+            ref_small = _small_or_recompute(smalls, ref_i, sources, p)
         # v1.17 对齐全并行档位：先把全段帧的「独立对参考帧」解算批量提交进程池，再走
         # 同一套记账循环。chain 档位不进入（par_infos 保持 None → 与 v1.16.1 完全一致）。
         par_infos = None
@@ -3749,8 +4173,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                 if info is None:
                     info = _align_fail_info("未解出变换（星点不足或解算异常）")
             else:
-                small_i = smalls[i] if smalls[i] is not None else \
-                    highpass_small(frame_luma(sources[i].full(p)))
+                small_i = _small_or_recompute(smalls, i, sources, p)
                 # ① 直接与全局参考帧匹配
                 info = solve_pair(ref_pts, ref_small, star_pts[i], small_i, p)
                 # ② 直接匹配失败 → 与上一成功帧链式匹配，再复合到参考帧坐标系
@@ -4000,9 +4423,19 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
         _log("输出画幅：%dx%d（原图 %dx%d，裁边 %s）"
              % (cw, ch, W, H, "开" if p["crop"] else "关"))
 
+        # v1.31.2：对齐阶段到此结束，对齐小图就地放掉 —— 分带阶段一点用不到，留着只会
+        # 和分带缓冲抢内存（内存档下这是整批常驻的那笔账；磁盘档只是清掉几张缓存）
+        try:
+            smalls.release()
+        except Exception:
+            pass
+
         # ---------------- ④ 分带堆栈（v1.16：逐帧 warp 走进程池） ---------------- #
         stack_out = np.zeros((ch, cw, C), np.float32)
-        avail_mb = prep.get("avail_mb") or available_memory_mb()
+        # v1.31.2：可用内存两次探测都失败时退到**物理内存总量** —— 此前会让下面的带高
+        # 保险丝整个失效（原样返回 = 不限制），几万帧时会直接开出一条超大单带
+        avail_mb = (prep.get("avail_mb") or available_memory_mb()
+                    or total_memory_mb())
         # 并行进程数（与星点检测同口径：档位 / 显式覆盖 / 强制串行）
         # v1.31.1：提到保险丝之前 —— 并行时「一条带的全部回传结果」会在取回前一直驻留，
         # 与 band_buf 同时在内存里，故保险丝按 2 份复核（串行路径没有这份，仍是 1 份）。
@@ -4370,6 +4803,9 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
         # 帧来源引用只在「本次自行准备」时释放；复用外部 prep 时由调用方统一收尾
         if own_prep:
             _release(prep)
+            # v1.31.2：小图暂存是纯中间产物，成功 / 失败 / 中止一律删掉（与
+            # clean_process 开关无关；逐段堆栈由 all_segments 在整批后统一删）
+            _drop_smalls_temp(prep, log=_log)
         # v1.13：勾了「运行结束后自动清理」时，无论成功 / 失败 / 中止都清掉本次写出的
         # 过程文件（逐段堆栈由 run_stack_all_segments 在整批结束后统一清理，不重复删）
         if p.get("clean_process"):
@@ -4456,6 +4892,8 @@ def run_stack_all_segments(files, params=None, on_step=None, stop_flag=None, log
         return results
     finally:
         _release(prep)
+        # v1.31.2：整批（含逐段复用同一份 prep）跑完再删小图暂存 —— 逐段过程中还要用
+        _drop_smalls_temp(prep, log=log)
         # v1.13：整批结束后统一清理本次写出的过程文件（未勾选 clean_process 时为 no-op）
         if p.get("clean_process"):
             n_cleaned = clean_process_files(p, files, _all, log=log)
