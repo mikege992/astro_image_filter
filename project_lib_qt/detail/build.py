@@ -37,6 +37,34 @@ from ..widgets import _BtnRow, _FoldBox, _icon
 # 预览框最小高度（8pt 栅格）：左栏不能比右栏两卡矮太多，否则预览只剩一条缝
 PREVIEW_MIN_H = 288
 
+# v3.1.33：成品切换按钮**定宽**（8pt 栅格，10×8）。此前按钮宽度跟着名字走
+# （名字截到 21 字 → 实测约 178px），成品一多整排就能撑到 1600px 以上，把
+# 「成品预览」卡的最小宽度顶过窗口宽度 → 整页横向溢出、右栏三卡被推出视口
+# （用户 2026-10-16 报「详情页变成只有帧组 + 成品预览」）。定宽 + 短名之后，
+# 9 个成品只占约 780px，卡片最小宽不再随成品数量失控。
+PV_BTN_W = 80
+
+
+def _pv_short_label(label):
+    """成品标签 → 卡条按钮上的短名。
+
+    `stack_g9_1499-6_188f_IRCUT_20261016_004603` → `g9_188`（片号 + 参与帧数）；
+    有分段时连上 `segK`。完整名字仍在按钮 tooltip（成品路径）里，短名只负责
+    「一眼认出是哪一个」。解析不出片号 / 段号时退回旧的 21 字截断。
+    """
+    gnum = seg = nf = None
+    for p in str(label).split("_"):
+        if gnum is None and p[:1] == "g" and p[1:].isdigit():
+            gnum = p
+        elif seg is None and p[:3] == "seg" and p[3:].isdigit():
+            seg = p
+        elif nf is None and p[-1:] == "f" and p[:-1].isdigit():
+            nf = p[:-1]
+    if gnum or seg:
+        return "_".join(x for x in (gnum, seg, nf) if x)
+    s = str(label)
+    return s if len(s) <= 22 else s[:20] + "\u2026"
+
 
 class _BuildMixin:
     """界面搭建：页头 / 正文 / 底栏 + 处理卡、输出卡、帧组卡。"""
@@ -336,10 +364,12 @@ class _BuildMixin:
             return
         self._pv_bar_host.setVisible(True)
         for i, (path, label) in enumerate(items):
-            short = label if len(label) <= 22 else label[:20] + "…"
-            b = PBtn(short, None, primary=(i == getattr(self, "_pv_index", 0)),
+            # v3.1.33：定宽 + 短名（见模块顶部 PV_BTN_W / _pv_short_label）——
+            # 按钮宽度不再随成品名字长度变化，卡条总宽因此可预测。
+            b = PBtn(_pv_short_label(label), None,
+                     primary=(i == getattr(self, "_pv_index", 0)),
                      parent=self._pv_bar_host)
-            b.setFixedHeight(FORM_CTRL_H)
+            b.setFixedSize(PV_BTN_W, FORM_CTRL_H)
             b.setToolTip(path)
             b.clicked.connect(lambda _c=False, k=i: self.show_preview(k))
             bar.addWidget(b)
