@@ -347,6 +347,12 @@ class _ScanMixin:
           · 当前值**不在**区间内 → 变色 + 补「（当前 N 在区间外）」。
         三种状态都**可点**：点一下把建议值填进门槛框（不自动重新分组）。
         """
+        # v3.1.37：门槛数字一变，漂移图上那个「门槛方框」（尺子）跟着变 —— 纯内存
+        # 重画，不重读素材、也不重新分组。放在最前：它不依赖那行小字是否存在。
+        try:
+            self._groupmap_sync_tol()
+        except Exception:
+            pass
         h = getattr(self, "tol_hint", None)
         if h is None:
             return

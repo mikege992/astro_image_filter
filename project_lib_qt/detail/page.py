@@ -25,6 +25,7 @@ import ui_metrics as M
 from ..style import FORM_COL_GAP, FORM_CTRL_H, FORM_ICON_W, FORM_ROW_GAP
 from ..widgets import FormGrid, _BtnRow, _icon
 from .build import _BuildMixin
+from .groupmap import _GroupMapMixin
 from .loadsave import _LoadSaveMixin
 from .scan import _ScanMixin
 from .tree import _TreeMixin
@@ -539,19 +540,18 @@ class _DetailBase(QWidget):
 
 
 class ProjectDetailView(_BuildMixin, _ScanMixin, _TreeMixin, _LoadSaveMixin,
-                        _DetailBase):
-    """单个项目的详细配置（v3.0.30 结构重构；v3.1.27 下栏改左右分栏）。
+                        _GroupMapMixin, _DetailBase):
+    """单个项目的详细配置（v3.0.30 结构重构；v3.1.27 下栏分栏；**v3.1.36 左右两列**）。
 
-    页头保留「返回 / 面包屑 / 项目名 / 改名 / 器材 / 封面 / 统计」，正文两段：
+    页头保留「返回 / 面包屑 / 项目名 / 改名 / 器材 / 封面 / 统计」，正文**左右两列**：
 
-      · **上栏 = 帧组整行**（目录行 + 分组树，树高封顶 6 行，v3.1.27）；
-      · **下栏 = 左「成品预览 + 成品切换卡条」｜右「处理 / 输出」两卡竖排**
-        （v3.1.27 改版；原先是「处理 | 输出」并排，处理卡字段数是输出卡的 5 倍
-        却强制等高，输出卡下方空一大片）。分步执行卡与进度后续接在输出卡下方。
+      · **左列** = 「帧组」（目录行 + 分组树，树高封顶 6 行）→「处理」→「运行进度」；
+      · **右列** = 「成品预览」（预览画布吃剩余高度 → **天区门槛漂移图**（v3.1.37）
+        → 成品切换卡条）→「输出」。
 
     处理卡自身拆成「常显四项 + 高级参数折叠区」（详见 `build._page_process`）。
     底栏 = 保存 + 一键执行本项目。
 
-    方法按职责分散在四个 mixin（各自模块 docstring 已注明），本类只负责组装；
+    方法按职责分散在五个 mixin（各自模块 docstring 已注明），本类只负责组装；
     对调用方而言 `ProjectDetailView` 的方法集合与拆分前完全一致。
     """

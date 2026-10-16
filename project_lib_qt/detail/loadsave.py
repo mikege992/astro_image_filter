@@ -224,6 +224,12 @@ class _LoadSaveMixin:
         # v3.1.35：门槛「建议区间」小字（存在项目里、不现算）——框里的值可能没
         # 变（setText 不触发 textChanged），所以这里显式重画一次。
         self._refresh_tol_hint()
+        # v3.1.37：天区门槛漂移图 —— 有缓存立刻画；没有就后台读帧头，读完自己出现
+        # （不阻塞进页面）。读到的坐标回填也走这里，故必须放在 proj 已就位之后。
+        try:
+            self._groupmap_start()
+        except Exception:
+            traceback.print_exc()
         st = pm.project_stats(p)
         # v3.0.27：统计挪到页头（概览卡省一行）——单行省略，全文进 tooltip
         self._set_elided(w["stat"],

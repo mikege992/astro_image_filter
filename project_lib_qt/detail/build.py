@@ -21,6 +21,8 @@ from qt_ui_kit import (Lbl, PBtn, TTBtn, accent_text_color,
 import project_model as pm
 import ui_metrics as M
 
+from .groupmap import GROUPMAP_H, GroupMapView   # v3.1.37：预览卡内的天区门槛漂移图
+
 # v3.1.27：详情页左栏的成品预览**复用堆栈页同一套控件**（用户要求「不要重复实现」）。
 # stack_page_qt 不反向依赖 project_lib_qt，且主窗口启动时本就导入它 → 无循环、
 # 无额外启动代价。真缺包时（PvView is None）退化为一行文字提示，不让整页挂掉。
@@ -303,11 +305,15 @@ class _BuildMixin:
     # ---------------- 成品预览卡（v3.1.27） ---------------- #
 
     def _preview_card(self):
-        """成品预览卡：预览画布 + 下方成品切换卡条（用户 2026-10-15 定案）。
+        """成品预览卡（v3.1.27 引入；v3.1.37 并入漂移图）＝ 三段竖排：
 
-        左栏看的是**成品**（不是单帧）；一个项目多片天区会出多张成品，用下方的
-        小卡片在它们之间切换。画布复用堆栈页的 `PvView`（滚轮缩放 / 拖拽平移），
-        不另写一份实现。
+        上＝预览画布（**吃剩余高度**，滚轮缩放 / 拖拽平移，复用堆栈页 `PvView`）；
+        中＝**天区门槛漂移图**（定高 `GROUPMAP_H`）—— 用户 2026-10-16 定「并在
+        预览卡里，同屏上下两块」，它回答「门槛切在哪」：每帧指向按夜着色 + 叠一个
+        与门槛同尺寸的虚框当尺子，门槛数字一动虚框立刻变（纯内存重画）；
+        下＝成品切换卡条（只有一个成品时整条隐藏）。
+
+        数据由 `detail/groupmap.py` 的 `_GroupMapMixin` 备好（后台读帧头 + 落盘缓存）。
         """
         card = CardWidget(self)
         v = QVBoxLayout(card)
@@ -323,6 +329,13 @@ class _BuildMixin:
             self.pv = PvView(card)
             self.pv.setMinimumHeight(PREVIEW_MIN_H)
             v.addWidget(self.pv, 1)
+        # v3.1.37：漂移图。小标题用 CaptionLabel（一行字，宽不会撑卡片）；
+        # 图本身 `setFixedHeight` + 水平 `Ignored`，宽度跟着卡片走。
+        lb_map = Lbl(CaptionLabel, "天区门槛漂移图（按夜着色；虚框 ＝ 门槛范围）", card)
+        lb_map.setObjectName("groupMapTitle")
+        v.addWidget(lb_map)
+        self.gmap = GroupMapView(card)
+        v.addWidget(self.gmap)
         bar_host = QWidget(card)
         bar = QHBoxLayout(bar_host)
         bar.setContentsMargins(0, 0, 0, 0)
@@ -333,8 +346,8 @@ class _BuildMixin:
         self._pv_items = []          # [(完整路径, 短标签), ...]，最新的在前
         self._pv_index = -1
         v.addWidget(bar_host)
-        # 预览 + 标题 + 一行卡条：给个下限，免得窗口矮时预览只剩一条缝
-        card.setMinimumHeight(PREVIEW_MIN_H + 64)
+        # 预览 + 小标题 + 漂移图 + 一行卡条：给个下限，免得窗口矮时预览只剩一条缝
+        card.setMinimumHeight(PREVIEW_MIN_H + GROUPMAP_H + 64 + M.TITLE_GAP + 20)
         return card
 
     def _scan_products(self):
