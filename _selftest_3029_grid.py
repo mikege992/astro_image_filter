@@ -168,7 +168,9 @@ def test_detail_runtime(app):
     sa = page.findChild(QScrollArea)
     body = sa.widget()
     bv = body.layout()
-    chk("正文块间距 == SECTION_GAP(12)", bv.spacing() == M.SECTION_GAP,
+    # v3.1.36：正文由「帧组整行 + 下栏分栏」的纵向排布改为**左右两列**，
+    # 根布局由 QVBoxLayout 换成 QHBoxLayout → 列间距走 CARD_GAP（并列卡片同档）。
+    chk("正文列间距 == CARD_GAP(16)", bv.spacing() == M.CARD_GAP,
         "实测 %d" % bv.spacing())
 
     cards = {}
@@ -198,25 +200,38 @@ def test_detail_runtime(app):
         chk("「%s」卡内边距 == PAD_CARD%s" % (t, M.PAD_CARD), got == M.PAD_CARD,
             "实测 %r" % (got,))
 
-    # 卡片间距：帧组→下栏（纵）、成品预览→处理（横）、处理→输出（纵）
-    # v3.1.27：原来断言的是「处理→输出 横间距」（两卡左右并排），版式改为
-    # 「左预览 | 右两卡竖排」后，横方向的邻居变成「成品预览 ↔ 处理」，
-    # 处理与输出之间改为**纵**间距（SECTION_GAP，与卡片竖排的段距一致）。
+    # 卡片间距（v3.1.36 **左右两列**版式）：
+    #   左列竖排「帧组 → 处理 → 运行进度」，段距 SECTION_GAP；
+    #   右列竖排「成品预览 → 输出」，段距 SECTION_GAP；
+    #   两列之间（帧组右缘 ↔ 预览左缘）用 CARD_GAP。
+    # 沿革：v3.1.27 是「帧组整行 → 下栏 左预览 | 右三卡竖排」，断言写的是
+    # 「帧组→下栏（纵）」「预览→处理（横）」「处理→输出（纵）」「输出→运行进度（纵）」
+    # —— 新布局把这些相邻关系整体换掉了，故整段重写。
     frames, prev = cards.get("帧组"), cards.get("成品预览")
     proc, out = cards.get("处理"), cards.get("输出")
-    if frames and prev:
-        g = prev.geometry().y() - (frames.geometry().y() + frames.geometry().height())
-        chk("帧组→下栏 纵间距 == SECTION_GAP(12)", g == M.SECTION_GAP, "实测 %d" % g)
-    if prev and proc:
-        g = proc.geometry().x() - (prev.geometry().x() + prev.geometry().width())
-        chk("成品预览→处理 横间距 == CARD_GAP(16)", g == M.CARD_GAP, "实测 %d" % g)
-    if proc and out:
-        g = out.geometry().y() - (proc.geometry().y() + proc.geometry().height())
-        chk("处理→输出 纵间距 == SECTION_GAP(12)", g == M.SECTION_GAP, "实测 %d" % g)
     runc = cards.get("运行进度")
-    if out and runc:
-        g = runc.geometry().y() - (out.geometry().y() + out.geometry().height())
-        chk("输出→运行进度 纵间距 == SECTION_GAP(12)", g == M.SECTION_GAP, "实测 %d" % g)
+    if frames and proc:
+        g = proc.geometry().y() - (frames.geometry().y() + frames.geometry().height())
+        chk("左列 帧组→处理 纵间距 == SECTION_GAP(12)", g == M.SECTION_GAP, "实测 %d" % g)
+    if proc and runc:
+        g = runc.geometry().y() - (proc.geometry().y() + proc.geometry().height())
+        chk("左列 处理→运行进度 纵间距 == SECTION_GAP(12)", g == M.SECTION_GAP,
+            "实测 %d" % g)
+    if prev and out:
+        g = out.geometry().y() - (prev.geometry().y() + prev.geometry().height())
+        chk("右列 成品预览→输出 纵间距 == SECTION_GAP(12)", g == M.SECTION_GAP,
+            "实测 %d" % g)
+    if frames and prev:
+        g = prev.geometry().x() - (frames.geometry().x() + frames.geometry().width())
+        chk("左列右缘→右列左缘 横间距 == CARD_GAP(16)", g == M.CARD_GAP, "实测 %d" % g)
+        # 两列 1:1 —— 容差放到 SECTION_GAP：窄窗口（本用例 1600 宽）下两列都可能
+        # 触到自己的最小宽（帧组卡 ≈765），分配会因此有几十像素级偏差，属正常。
+        dw = abs(frames.geometry().width() - prev.geometry().width())
+        chk("左右两列等宽（±%d）" % M.SECTION_GAP, dw <= M.SECTION_GAP,
+            "左 %d / 右 %d" % (frames.geometry().width(), prev.geometry().width()))
+        # 两列各自竖直贴顶（y 相同）—— 一个列里卡再多也不该把另一列推下去
+        chk("左右两列顶部对齐", frames.geometry().y() == prev.geometry().y(),
+            "左 %d / 右 %d" % (frames.geometry().y(), prev.geometry().y()))
 
     # 表单节距 / 控件高 / 对齐线
     #

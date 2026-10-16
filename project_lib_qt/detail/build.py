@@ -120,13 +120,12 @@ class _BuildMixin:
 
     # ---------------- 骨架 ---------------- #
     def _build_ui(self):
-        """单页紧凑布局（v3.0.26 版式重排；v3.1.27 / v3.1.28 续改）。
+        """单页紧凑布局（v3.0.26 版式重排；v3.1.27 / v3.1.28 续改；v3.1.36 两列）。
 
         头部只留「返回 + 面包屑 + 项目名」（只读标题）——项目名输入框移到概览卡、
-        状态显示与保存按钮从此行移除；正文两段：
-        上栏**帧组整行** → 下栏**左右分栏**（v3.1.27）＝ 左「成品预览 + 成品切换
-        卡条」，右「处理 / 输出 / 运行进度」三卡竖排（v3.1.28 加第三张）；
-        底部操作栏 = 保存 + 一键执行本项目（保存在一键执行左侧）。
+        状态显示与保存按钮从此行移除；正文**左右两列**（v3.1.36，用户 2026-10-16
+        定案）——**左列**「帧组 → 处理 → 运行进度」，**右列**「成品预览（占余高）
+        → 输出」；底部操作栏 = 保存 + 一键执行本项目（保存在一键执行左侧）。
         QScrollArea 仅作小窗口兜底。
         """
         root = QVBoxLayout(self)
@@ -191,42 +190,51 @@ class _BuildMixin:
         hl.addWidget(self._w["stat"])
         root.addWidget(head)
 
-        # ---------------- 正文：帧组整行 → 处理 | 输出 并排 ---------------- #
+        # ---------------- 正文：左右两列（v3.1.36） ---------------- #
+        # 用户 2026-10-16 定版式：**右列** = 成品预览（上，吃掉整列余高）+ 输出
+        # （下）；**左列** = 帧组（上）+ 处理 + 运行进度（最下）。此前是「帧组
+        # 整行 → 下面左预览 | 右三卡竖排」（v3.1.27）。
+        # 为什么改：预览卡在旧版式里要跟右栏三卡比高度，被挤在左半边；改两列后
+        # 它独占一列、是右列唯一可拉伸的卡，纵向高度终于够用 —— 为下一步在卡内
+        # 并列「分组漂移图」留出空间（详见 PROJECT_MAP §8.2）。
         body = QWidget(self)
-        bv = QVBoxLayout(body)
-        bv.setContentsMargins(0, 0, 0, 0)
-        bv.setSpacing(M.SECTION_GAP)
+        bl = QHBoxLayout(body)
+        bl.setContentsMargins(0, 0, 0, 0)
+        bl.setSpacing(M.CARD_GAP)
+
+        # 左列：帧组 → 处理 → 运行进度
+        left = QVBoxLayout()
+        left.setContentsMargins(0, 0, 0, 0)
+        left.setSpacing(M.SECTION_GAP)
         c_frames = self._card("帧组", self._page_sessions_card)
-        c_frames.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        bv.addWidget(c_frames)
-        # v3.1.27：下栏改**左右分栏**（用户 2026-10-15 定案）——左 = 成品预览
-        # （+ 下方成品切换卡条），右 = 处理 / 输出 / 运行进度 三卡竖排。原先是
-        # 「处理 | 输出」并排，而处理卡字段是输出卡的 5 倍、两卡却强制等高 →
-        # 输出卡下方空一大片（v3.0.27 起的老问题）。
-        # v3.1.28：右栏第三张原定「分步执行」，用户 2026-10-15 改口「先不做分步，
-        # 只做进度+日志」→ 这个位置改放「运行进度」卡（观察后台队列，不自己跑活）。
-        bot = QHBoxLayout()
-        bot.setContentsMargins(0, 0, 0, 0)
-        bot.setSpacing(M.CARD_GAP)
-        c_prev = self._preview_card()
-        bot.addWidget(c_prev, 1)
+        # v3.0.30：概览 / 器材 / 校准三张卡取消，字段按用途并入处理卡三段
+        c_proc = self._card("处理", self._page_process, pairs=2)
+        c_run = self._card("运行进度", self._page_run)
+        for c in (c_frames, c_proc, c_run):
+            c.setMinimumWidth(300)
+            # 水平方向忽略 sizeHint —— 宽度纯按左右两列分（否则卡内容会反过来把
+            # 列撑出视口，v3.1.33 的教训）。帧组卡尤其需要：里面那行目录控件
+            # （路径框 460 + 扫描 + 门槛组 + 两个 108 按钮）总宽超过半屏。
+            c.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        left.addWidget(c_frames)
+        left.addWidget(c_proc)
+        left.addWidget(c_run)
+        left.addStretch(1)       # 余量补在左列底部：三卡贴顶，不上下摊开
+
+        # 右列：预览（上，占余高）→ 输出
         right = QVBoxLayout()
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(M.SECTION_GAP)
-        # v3.0.30：概览 / 器材 / 校准三张卡取消，字段按用途并入处理卡三段
-        c_proc, c_out = (self._card("处理", self._page_process, pairs=2),
-                         self._card("输出", self._page_output, pairs=2))
-        c_run = self._card("运行进度", self._page_run)
-        for c in (c_proc, c_out, c_run):
+        c_prev = self._preview_card()
+        c_out = self._card("输出", self._page_output, pairs=2)
+        for c in (c_prev, c_out):
             c.setMinimumWidth(300)
-            # 水平方向忽略 sizeHint，宽度纯按 1:1 分（否则内容会把列撑出视口）
             c.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        right.addWidget(c_proc)
+        right.addWidget(c_prev, 1)   # 右列唯一吃余高的卡：预览区随窗口长高
         right.addWidget(c_out)
-        right.addWidget(c_run)
-        right.addStretch(1)      # 余量补在右栏底部：三卡贴顶，不上下摊开
-        bot.addLayout(right, 1)
-        bv.addLayout(bot, 1)
+
+        bl.addLayout(left, 1)
+        bl.addLayout(right, 1)
         root.addWidget(self._scroll(body), 1)
 
         # 底部操作栏（v3.0.26）：保存 + 一键执行本项目（保存在左）
