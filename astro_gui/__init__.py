@@ -20,6 +20,11 @@ AstroImageFilter GUI（Qt / WinUI-Fluent 版）—— 天文摄影照片识别�
 
 界面修订记录
 ------------
+v3.1.35 2026-10-16  同步版本标识（**主框架无逻辑改动**）：门槛「建议值」升级为区间 + 重叠核算，
+                    改动全在 `project_model/grouping.py`（`suggest_pointing_tol_range` 加两条
+                    重叠判据，选段不再只看片数最多）与 `project_lib_qt/detail/`（常驻小字
+                    `_HintLink`、增删素材重扫也重算），见 `project_lib_qt/__init__.py` 修订记录。
+                    主框架参数、进度文案、成品口径一律不变。
 v3.1.34 2026-10-16  同步版本标识（**主框架无逻辑改动**）：修复落在项目模型 + 项目库包
                     （`project_model/grouping.py::cluster_by_pointing` 天区聚簇判据由单链改
                     完整链接，修「马赛克相邻面板被并成同一片」，见 `project_lib_qt/__init__.py`

@@ -130,23 +130,26 @@ class _ScanMixin:
             return
 
         # ③ 素材有增减（或首次扫描）→ 按三级规则完整重跑
-        #    · 首次扫描：先按 C1 断崖法自适应给个门槛建议，**填入门槛框**
-        #    · 有增减：门槛取**门槛框里的值**
+        #    · 首次扫描：给个门槛建议并**填入门槛框**
+        #    · 有增减：v3.1.35 起**也给**（此前只有首扫给，加了新素材后建议会一直
+        #      停在老值上）—— 但**框里是你自己填的值就一个字不动**
         sug = None
-        if is_first or self._auto_tol:
+        if is_first or self._auto_tol or has_change:
             all_f = [f for s in sessions for f in (s.get("frames") or [])
                      if isinstance(f, dict) and f.get("path")]
             try:
-                sug = pm.suggest_pointing_tol(all_f)
+                sug = pm.suggest_pointing_tol_range(all_f)
             except Exception:
                 sug = None
-            if sug is not None:
-                try:
-                    self.tol_edit.setText("%g" % sug)
-                except Exception:
-                    pass
+            self._store_tol_suggest(sug)      # 算不出 → 保留上次的值不动
         self._auto_tol = False
-        use_pct = sug if sug is not None else cur_pct
+        keep_box = (not is_first) and (not self._tol_is_program_value(cur_pct))
+        if sug is not None and not keep_box:
+            try:
+                self.tol_edit.setText("%g" % sug["mid"])
+            except Exception:
+                pass
+        use_pct = cur_pct if (sug is None or keep_box) else sug["mid"]
 
         self._fill_sessions(sessions)
         self.proj["sessions"] = sessions
@@ -164,7 +167,8 @@ class _ScanMixin:
         if is_first:
             msg = "识别 %d 个分组、共 %d 帧原始帧" % (len(sessions), total)
             if sug is not None:
-                msg += "。位移门槛已按素材自动建议为视场 %g%%" % sug
+                msg += ("。位移门槛已按素材自动建议为视场 %s"
+                        % pm.format_pointing_tol_range(sug))
         else:
             bits = []
             if added:
@@ -174,6 +178,13 @@ class _ScanMixin:
             msg = ("素材%s（现共 %d 帧、%d 个分组）→ 已按"
                    "「尺寸 → 滤镜 → 位移」重新分组，门槛取门槛框里的 %g%%"
                    % ("，".join(bits) or "有变化", total, len(sessions), use_pct))
+            if sug is not None:
+                if keep_box:
+                    msg += ("；按新素材重算的门槛建议为视场 %s，你手填的值未改动"
+                            % pm.format_pointing_tol_range(sug))
+                else:
+                    msg += ("；门槛建议按新素材重算为视场 %s，已同步到门槛框"
+                            % pm.format_pointing_tol_range(sug))
         self._success("扫描完成", msg, 4200 if sug is not None else 3500)
 
         # v3.0.61 / v3.1.2：扫完检查「按三级规则会分成几组」——有就弹窗问是否重组
@@ -294,6 +305,98 @@ class _ScanMixin:
             return pm.normalize_pointing_tol((self.proj or {}).get("pointing_tol_pct"))
         except Exception:
             return pm.DEFAULT_POINTING_TOL_PCT
+
+    # ------------------------------------------------------------------ #
+    # 天区门槛的「建议区间」（v3.1.35）—— 门槛框右边那行常驻小字
+    #   算：`pm.suggest_pointing_tol_range()`（只在首扫 / 素材有增减时跑一次）
+    #   存：`proj["pointing_tol_suggest"]`（显示路径**绝不现算** —— 千帧项目秒级）
+    # ------------------------------------------------------------------ #
+    def _store_tol_suggest(self, sug):
+        """把建议区间写进项目（v3.1.35）。算不出 / 不合法 → **保留旧值不动**。
+
+        为什么失败时保留：算不出通常只说明「素材太少 / 只有一片天区」，那种项目
+        本来就没有分组问题；上一次的观测值仍比空白有用，抹掉反而像是坏了。
+        """
+        d = pm.normalize_pointing_suggest(sug)
+        if d:
+            self.proj["pointing_tol_suggest"] = d
+        self._refresh_tol_hint()
+
+    def _tol_is_program_value(self, cur_pct):
+        """门槛框里的值是不是**程序填的**（＝用户没手改过）。
+
+        判据 = 与上次存下的建议中值相等 → 重扫时跟着素材更新；不等 = 用户手填
+        → 一个字不动。⚠️ 别改成「与上次算分组用的值比」：用户手填 14% 并点了
+        「重新分组」之后那两个值就相等了，再重扫会被误判成「没改过」而冲掉。
+        """
+        d = pm.normalize_pointing_suggest(
+            (self.proj or {}).get("pointing_tol_suggest"))
+        if not d:
+            return False
+        try:
+            return abs(float(cur_pct) - float(d["mid"])) < 0.05
+        except (TypeError, ValueError):
+            return False
+
+    def _refresh_tol_hint(self):
+        """重画门槛框右边那行建议小字（v3.1.35）。
+
+        三种状态：
+          · 没有建议（没算过 / 算不出）→ 整条隐藏，不留空壳；
+          · 当前值**在**建议区间内 → 灰色「建议 X~Y%」；
+          · 当前值**不在**区间内 → 变色 + 补「（当前 N 在区间外）」。
+        三种状态都**可点**：点一下把建议值填进门槛框（不自动重新分组）。
+        """
+        h = getattr(self, "tol_hint", None)
+        if h is None:
+            return
+        d = pm.normalize_pointing_suggest(
+            (self.proj or {}).get("pointing_tol_suggest"))
+        if not d:
+            h.apply("")
+            return
+        txt = pm.format_pointing_tol_range(d)
+        try:
+            cur = self._tol_pct()
+        except Exception:
+            cur = None
+        # 悬停提示：把「为什么选中这一段」讲清楚 —— 片内最松处 vs 片间最密处
+        # （v3.1.35）。数字直接取自算建议时顺手算出的重叠率，不重算、不落盘以外
+        # 的来源；缺了就少说一句，不影响显示。
+        bits = []
+        if d.get("clusters"):
+            bits.append("共分 %d 片" % d["clusters"])
+        if d.get("cov_in") is not None:
+            bits.append("片内最松处重合 %.0f%%" % (d["cov_in"] * 100))
+            if d.get("cov_out") is not None:
+                bits.append("片间最密处重合 %.0f%%" % (d["cov_out"] * 100))
+        more = "（%s）" % "，".join(bits) if bits else ""
+        tip = ("建议 %s%s：这一段里任取一值，分组结果相同。\n"
+               "「片内最松处」低于 %.0f%% 说明一片里塞了两片天区（成品会看到"
+               "两块背景拼在一起）；\n「片间最密处」比它高，说明同一片被拆碎了。\n"
+               "点一下把 %g%% 填入门槛框；真分组仍要点「重新分组」。"
+               % (txt, more, pm.SUGGEST_COV_MIN_INSIDE * 100, d["mid"]))
+        if cur is not None and not (d["lo"] - 1e-9 <= cur <= d["hi"] + 1e-9):
+            h.apply("建议 %s（当前 %g 在区间外）" % (txt, cur),
+                    warn=True, clickable=True, tip=tip)
+        else:
+            h.apply("建议 %s" % txt, warn=False, clickable=True, tip=tip)
+
+    def _apply_tol_suggest(self):
+        """点建议小字 → 把建议值填进门槛框（**不自动重新分组**，v3.1.35）。
+
+        与页面既有口径一致：改数字不联动分组，真分组仍要点「重新分组」。
+        """
+        d = pm.normalize_pointing_suggest(
+            (self.proj or {}).get("pointing_tol_suggest"))
+        if not d:
+            return
+        try:
+            self.tol_edit.setText("%g" % d["mid"])
+        except Exception:
+            return
+        self._info("已填入建议门槛",
+                   "视场 %g%% —— 点「重新分组」才会按它重分" % d["mid"], 3000)
 
     def _resplit_pointing(self):
         """「重新分组」按钮 —— **只做门槛改动判断**（v3.1.3 重写）。

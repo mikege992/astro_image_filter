@@ -111,6 +111,17 @@ DEFAULT_POINTING_TOL_PCT = 50.0
 POINTING_TOL_MIN = 1.0     # v3.0.95：5 → 1（用户口径「范围改为 1~100%」）
 POINTING_TOL_MAX = 100.0
 
+# 门槛建议的「扫门槛」参数（v3.1.35，算法见 `suggest_pointing_tol_range`）
+SUGGEST_STEP_PCT = 0.5       # 扫描步长（%）：够分辨「8~11%」这种量级的稳定段
+SUGGEST_STEP_BIG_PCT = 1.0   # 帧数超过 SUGGEST_BIG_N 时放宽到 1.0，把耗时压在几秒内
+SUGGEST_BIG_N = 8000         # 6109 帧实测 20ms/档 → 199 档约 4s
+SUGGEST_MIN_SPAN_PCT = 1.0   # 只认宽度 ≥ 它的稳定段 —— 更窄的是噪声，不是「一段都行」
+# v3.1.35：组内公共覆盖下限 —— 「一组里所有帧共同覆盖的面积 / 单帧面积」不能低于它。
+# 低了就说明这一组里塞进了两片天区（成品会出现边界笔直的大块背景不均）。实测
+# 1499 马赛克：8~11% 档 90%、25% 档 72%、62% 档只剩 22%。取 0.40 是「还能用」的
+# 底线，再低不如拆开堆。**别拿它当精度指标**，它只负责挡掉明显粘住的档位。
+SUGGEST_COV_MIN_INSIDE = 0.40
+
 
 def normalize_pointing_tol(v):
     """把用户填的天区门槛百分比夹到合法区间 → float。
@@ -748,27 +759,11 @@ def _payload_path(payload):
     return ""
 
 
-def suggest_pointing_tol(frames, min_pct=None, max_pct=None):
-    """★ 按全部帧的位移分布**自动给一个门槛建议**（v3.1.2，C1「找最大断崖」法）。
+def _pointing_buckets(frames):
+    """帧列表 → 分桶坐标：[(桶键, [(ra, dec, path), ...], 视场宽, 视场高), ...]。
 
-    为什么：新建项目第一次扫描时用户根本不知道该填多少。与其让他猜，不如把
-    全部帧的位移分布算出来，看它在哪个位置「断得最厉害」——那通常正是
-    「同一片天区」与「另一片天区」之间的分界。
-
-    算法（C1）：
-      1. 逐帧读指向，先按统一入口 `group_frames()` 的**前两级**（尺寸 → 滤镜）
-         分桶（同一桶内的帧才比位移，不同尺寸/滤镜的本来就会分开）；
-      2. 每个桶内取「离该桶第一帧最远」的那帧的距离当**跨度**，把所有桶的跨度
-         收成一个数列；
-      3. 若跨度 ≤ 1 个（只有一片）→ 返回 None（**没必要给建议**，保持默认）；
-      4. 把跨度升序排，找**相邻两跨度之间比值最大**的那个缝（断崖）；
-         门槛建议 = 断崖下方那个跨度 **× 1.05**（留 5% 余量，别卡在分界线上），
-         再折算成「视场百分比」；
-      5. 夹到 `POINTING_TOL_MIN ~ POINTING_TOL_MAX`，并且**不小于
-         默认值的一半**（避免噪声把小位移放大成极端小门槛）。
-
-    frames: 帧 dict 列表。
-    返回：建议的百分比 float，或 None（数据不足 / 只有一片 → 不给建议）。
+    分桶口径与 `group_frames()` 的**前两级**（尺寸 → 滤镜）一致；取不到坐标 /
+    视场的帧直接丢掉，取不到视场的**整桶**丢掉。两个 `suggest_*` 共用。
     """
     rows = []
     for f in (frames or []):
@@ -784,56 +779,261 @@ def suggest_pointing_tol(frames, min_pct=None, max_pct=None):
         rows.append((bk[0], bk[1], (bk[2], ra, dec, p, fx, fy)))
 
     if len(rows) < 4:
-        return None
+        return []
 
-    # 只按前两级分桶（位移这一级留着由建议值决定）
     buckets = {}
-    for w, h, payload in rows:
-        key = group_key_of(w, h, payload[0])
-        buckets.setdefault(key, []).append(payload)
+    for w, h, pay in rows:
+        key = group_key_of(w, h, pay[0])
+        buckets.setdefault(key, []).append(pay)
 
-    # 每桶的「最大跨度（占视场宽度的百分比）」——同一桶内才比，避免跨尺寸乱比
-    spans = []
+    out = []
     for key, pts in buckets.items():
-        if len(pts) < 2:
+        fx = next((p[4] for p in pts if p[4] > 0), 0.0)
+        fy = next((p[5] for p in pts if p[5] > 0), 0.0)
+        if fx <= 0 or fy <= 0:
             continue
-        fov = next((p[4] for p in pts if p[4] > 0), 0.0)
-        if fov <= 0:
+        out.append((key, [(p[1], p[2], p[3]) for p in pts], fx, fy))
+    return out
+
+
+def _bucket_uv(buckets):
+    """预计算「每帧中心 → 以**各自桶内首帧**为锚的 (u, v) 偏移（度）」→ {path: (u,v)}。
+
+    为什么预计算：偏移只跟帧头坐标有关、与门槛**无关**，而门槛要扫近 200 档 ——
+    每档重算 6000 帧的三角函数是纯浪费（`_ang_offsets_deg` 是纯 Python）。
+    同一个桶内 fx/fy 相同，于是「一组帧的公共覆盖」可以只看跨度：
+    `(1 - 跨度_u / fx) × (1 - 跨度_v / fy)`（＝该组里**最差帧对**重叠的下界）。
+    """
+    uv = {}
+    for _key, pts, _fx, _fy in buckets:
+        if not pts:
             continue
         anchor = pts[0]
-        far = 0.0
-        for p in pts[1:]:
-            dx, dy = _ang_offsets_deg(anchor[1], anchor[2], p[1], p[2])
-            far = max(far, dx, dy)
-        if far > 0:
-            spans.append(far / fov * 100.0)
+        for ra, dec, path in pts:
+            uv[path] = _ang_offsets_deg(ra, dec, anchor[0], anchor[1])
+    return uv
 
-    if len(spans) < 2:
+
+def _sweep_point(buckets, tol_pct, order, uv):
+    """一个门槛档位 → (签名, 每桶片数, 组内最少公共覆盖, 组间最多公共覆盖)。
+
+    签名 = 按**固定帧序**排开的「每帧属于第几个簇」元组。为什么不用「每桶片数」
+    代替：片数相同、成员不同的两种分组必须判为**不同** —— 整句话就是「这一段里
+    分组结果不变」，比错了就成假话（实测 NGC 7000 在 50.1% 与 52.7% 两档片数
+    一样但成员不同）。
+
+    ★ 两个覆盖率（v3.1.35，只用于**选段**，不改变分组本身）：
+      · **组内最少** ＝ 每个组里所有帧共同覆盖的面积 / 单帧面积，取最小的那个组。
+        它偏低就是「这一组里塞了两片天区」的证据（成品会出现边界笔直的大块背景
+        不均）—— 实测 1499 在 8~11% 是 90%、25% 是 72%、62% 只剩 22%。
+      · **组间最多** ＝ 两个**不同组**并起来后的公共覆盖，取最大的那一对。
+        它一旦**大于**「组内最少」，就说明「切开的位置比片内任何一对都还密」＝
+        **同一片被拆碎了**。
+      ⚠️ 为什么拆碎不能只靠一条绝对线判：马赛克相邻面板本来就互相重叠（实测
+      1499 到 88.7%、6960 到 87.1%），与「拆碎对」（85~91%）区间重合，分不开；
+      只有**比较**「片间最密处 vs 片内最松处」才分得开。
+
+    order: {path: 全局下标}；uv: 见 `_bucket_uv`。
+    """
+    sig = [0] * len(order)
+    counts = []
+    base = 0
+    cov_in = 1.0
+    cov_out = 0.0
+    for _key, pts, fx, fy in buckets:
+        clusters = cluster_by_pointing(pts, fx * tol_pct / 100.0,
+                                       fy * tol_pct / 100.0)
+        counts.append(len(clusters))
+        for ci, cl in enumerate(clusters):
+            for path in cl:
+                sig[order[path]] = base + ci
+        base += len(clusters)
+
+        boxes = []
+        for cl in clusters:
+            us = [uv[p][0] for p in cl]
+            vs = [uv[p][1] for p in cl]
+            boxes.append((min(us), max(us), min(vs), max(vs)))
+            c = (max(0.0, 1.0 - (max(us) - min(us)) / fx)
+                 * max(0.0, 1.0 - (max(vs) - min(vs)) / fy))
+            if c < cov_in:
+                cov_in = c
+        for i in range(len(boxes)):
+            a = boxes[i]
+            for j in range(i + 1, len(boxes)):
+                b = boxes[j]
+                su = max(a[1], b[1]) - min(a[0], b[0])
+                sv = max(a[3], b[3]) - min(a[2], b[2])
+                c = (max(0.0, 1.0 - su / fx) * max(0.0, 1.0 - sv / fy))
+                if c > cov_out:
+                    cov_out = c
+    return tuple(sig), counts, cov_in, cov_out
+
+
+def suggest_pointing_tol_range(frames, min_pct=None, max_pct=None):
+    """★ 门槛建议的**真区间**（v3.1.35）—— 「这一段里任取一值，分组结果相同」。
+
+    怎么做：把门槛从 1% 扫到 100%（步长见 `SUGGEST_STEP_PCT`），每一档都把全部帧
+    （先按尺寸 → 滤镜分桶）重聚一次簇，记下「每帧属于哪个簇」的签名；**签名完全
+    相同的连续档位**就是一段结果不变的区间。再取其中**片数最多**的一段当建议 ——
+    片数最多 ＝ 在不乱拆的前提下该分开的都分开了。并列时取更宽的一段，再取更靠上的。
+    再在这些段里筛出**既没粘住、也没拆碎**的（v3.1.35，实测依据见 `_sweep_point`）：
+      · **没粘住** ＝ 组内最少公共覆盖 ≥ `SUGGEST_COV_MIN_INSIDE`；
+      · **没拆碎** ＝ 组间最多公共覆盖 **<** 组内最少公共覆盖。
+    ⚠️ 「没拆碎」只能用这种**比较**，不能用一条绝对线 —— 马赛克相邻面板本来就
+    重叠到 88.7%（1499）/ 87.1%（6960），与「拆碎对」的 85~91% 区间重合。
+    这三条合起来在 1499 上正好选出 **8~11%（14 片，LP 10 ＝按面板切的真值）**；
+    旧口径「只看片数最多」会选中 6.5~7.5%（15 片，其中一对组互相重合 90.1%，
+    比片内最松的 89.7% 还密 → 拆碎）。找不到合格段（如 NGC 7000）→ 返回 None，
+    界面就不显示建议（诚实结果，不硬凑一个数）。
+
+    为什么不再用 v3.1.2~v3.1.34 的「C1 找最大断崖」（本版已删）：
+      · 实测它给出的「缝」**不是**结果不变的区间 —— NGC 7000 上 50.1 / 52.7 / 100
+        三档分组互不相同（前两档片数相同、成员不同），界面上说「区间内任取一值
+        结果相同」就是假话；
+      · 它按「桶」的最大跨度找缝，而马赛克项目通常只有 1~2 个桶 → 直接给不出
+        （1499 马赛克 2 个桶、比值 1.56 < 1.6 → None），恰恰是**最需要建议**的场景。
+
+    成本：一档一次聚簇 + 一次重叠核算，都随帧数线性。6109 帧实测 199 档约 **5.8s**
+    （1414 帧 1.4s、280 帧 0.3s）。只在「首次扫描 / 素材有增减重扫」时跑一次，
+    **显示路径绝不现算**（用落盘值）。
+    ⚠️ 只夹到 `POINTING_TOL_MIN ~ POINTING_TOL_MAX`，**不套旧版那个「不小于默认值
+    一半（25）」的地板** —— 那个地板会把真区间（如 8~11%）硬抬到 25，把分组打乱。
+
+    返回 `{"lo", "hi", "mid", "clusters", "split", "cov_in", "cov_out"}`（`mid` 取
+    区间中点，离两头最远最稳；`clusters` ＝ 这一段分出的总片数，`split` ＝ 有几个桶
+    被拆开了；`cov_in` / `cov_out` ＝ 这一段的组内最少 / 组间最多公共覆盖，0~1，
+    只用于把「为什么选中这一段」显示给用户）；
+    数据不足 / 只有一片天区 / 找不到合格段（粘住或拆碎）→ None。
+    """
+    buckets = _pointing_buckets(frames)
+    if not buckets:
+        return None
+    n_pts = sum(len(pts) for _k, pts, _fx, _fy in buckets)
+    step = (SUGGEST_STEP_PCT if n_pts <= SUGGEST_BIG_N
+            else SUGGEST_STEP_BIG_PCT)
+
+    lo_g = max(POINTING_TOL_MIN, float(min_pct or POINTING_TOL_MIN))
+    hi_g = min(POINTING_TOL_MAX, float(max_pct or POINTING_TOL_MAX))
+    grid = []
+    t = lo_g
+    while t <= hi_g + 1e-9:
+        grid.append(round(t, 3))
+        t += step
+    if len(grid) < 3:
         return None
 
-    spans.sort()
-    # C1：找相邻比值最大的那道缝（断崖）
-    best_gap_ratio = 0.0
-    best_low = 0.0
-    for i in range(len(spans) - 1):
-        lo, hi = spans[i], spans[i + 1]
-        if lo <= 0:
+    order = {}
+    for _key, pts, _fx, _fy in buckets:
+        for _ra, _dec, path in pts:
+            order.setdefault(path, len(order))
+
+    prev_sig = None
+    runs = []
+    uv = _bucket_uv(buckets)
+    for g in grid:
+        sig, counts, cov_in, cov_out = _sweep_point(buckets, g, order, uv)
+        if runs and sig == prev_sig:
+            runs[-1]["hi"] = g
+        else:
+            runs.append({"lo": g, "hi": g})
+        runs[-1]["counts"] = counts
+        runs[-1]["cov_in"] = cov_in
+        runs[-1]["cov_out"] = cov_out
+        prev_sig = sig
+
+    # 只认同时满足四条的段：
+    #   ① 宽度 ≥ SUGGEST_MIN_SPAN_PCT —— 滤掉噪声级别的窄段；
+    #   ② 至少有一个桶真的被拆开 —— 滤掉「本来就只有一片天区」的项目（那种项目
+    #      门槛调多少结果都一样，给建议等于误导）；
+    #   ③ 组内最少公共覆盖 ≥ SUGGEST_COV_MIN_INSIDE —— 挡「粘住」；
+    #   ④ 组间最多 < 组内最少 —— 挡「拆碎」（切开的位置比片内任何一对都还密）。
+    cands = [r for r in runs
+             if r["hi"] - r["lo"] + 1e-9 >= SUGGEST_MIN_SPAN_PCT
+             and any(c > 1 for c in r["counts"])
+             and r["cov_in"] >= SUGGEST_COV_MIN_INSIDE
+             and r["cov_out"] < r["cov_in"]]
+    if not cands:
+        return None
+    best = max(cands, key=lambda r: (sum(r["counts"]),        # 片数最多
+                                     r["hi"] - r["lo"],       # 再取更宽的
+                                     r["lo"]))                # 再取更靠上的
+    lo, hi = round(best["lo"], 1), round(best["hi"], 1)
+    mid = round((lo + hi) / 2.0, 1)
+    return {"lo": lo, "hi": hi, "mid": min(hi, max(lo, mid)),
+            "clusters": sum(best["counts"]),
+            "split": sum(1 for c in best["counts"] if c > 1),
+            "cov_in": round(best["cov_in"], 4),
+            "cov_out": round(best["cov_out"], 4)}
+
+
+def suggest_pointing_tol(frames, min_pct=None, max_pct=None):
+    """门槛建议的**单点值** ＝ `suggest_pointing_tol_range` 的区间中点。
+
+    返回建议百分比 float，或 None（条件同区间版）。
+    ★ v3.1.35：算法已由「C1 找最大断崖」换成「扫门槛找结果不变的段」（见上），
+    本函数只留给脚本 / 旧调用方；**界面用区间版**。
+    """
+    rng = suggest_pointing_tol_range(frames, min_pct, max_pct)
+    return None if rng is None else rng["mid"]
+
+
+def normalize_pointing_suggest(v):
+    """建议区间 dict → 规范化副本；认不出来 → None。
+
+    为什么需要它：这个值要落进 `projects.json`，会被手改、被老版本读、被写坏。
+    只认「lo / hi / mid 三个都是正的普通数字」的 dict；缺键 / 字符串 / NaN /
+    inf / 零或负数 一律当「**没有建议**」—— 界面按「没有建议」处理（不显示
+    小字），而不是在读它的时候崩。
+    """
+    if not isinstance(v, dict):
+        return None
+    out = {}
+    for k in ("lo", "hi", "mid"):
+        try:
+            x = float(v.get(k))
+        except (TypeError, ValueError):
+            return None
+        if x != x or x in (float("inf"), float("-inf")) or x <= 0:
+            return None
+        out[k] = x
+    if out["hi"] < out["lo"]:
+        out["lo"], out["hi"] = out["hi"], out["lo"]
+    out["mid"] = max(out["lo"], min(out["hi"], out["mid"]))
+    try:
+        out["ratio"] = round(float(v.get("ratio")), 2)
+    except (TypeError, ValueError):
+        pass
+    # v3.1.35：扫门槛版还会带「这一段分几片 / 有几个桶被拆开」——只用于 tooltip，
+    # 缺了不影响显示，写坏也不影响（读的时候 .get 不到就不提）。
+    for k in ("clusters", "split"):
+        try:
+            out[k] = int(v.get(k))
+        except (TypeError, ValueError):
+            pass
+    # v3.1.35：组内最少 / 组间最多公共覆盖（0~1），同样只用于把「为什么选中这一段」
+    # 讲给用户听。越界 / 非数字一律丢掉 —— 显示端按「没有这个数」处理。
+    for k in ("cov_in", "cov_out"):
+        try:
+            x = float(v.get(k))
+        except (TypeError, ValueError):
             continue
-        ratio = hi / lo
-        if ratio > best_gap_ratio:
-            best_gap_ratio = ratio
-            best_low = lo
-    # 断崖不明显（相邻跨度都差不多，说明是连续漂移而非换片）→ 不给建议
-    if best_gap_ratio < 1.6:
-        return None
+        if x == x and 0.0 <= x <= 1.0:
+            out[k] = round(x, 4)
+    return out
 
-    pct = best_low * 1.05
-    lo_lim = max(POINTING_TOL_MIN,
-                 (min_pct if min_pct is not None
-                  else DEFAULT_POINTING_TOL_PCT / 2.0))
-    hi_lim = (max_pct if max_pct is not None else POINTING_TOL_MAX)
-    pct = max(lo_lim, min(hi_lim, pct))
-    return round(pct, 1)
+
+def format_pointing_tol_range(sug):
+    """建议区间 → 显示文本（含 `%`，不含「建议」二字）。没有建议 → 空串。
+
+    上下界四舍五入后一样时退化成单点（`≈5%`）—— 免得显示成「5~5%」。
+    """
+    d = normalize_pointing_suggest(sug)
+    if not d:
+        return ""
+    if abs(d["hi"] - d["lo"]) < 0.05:
+        return "≈%g%%" % d["mid"]
+    return "%g~%g%%" % (d["lo"], d["hi"])
 
 
 def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):

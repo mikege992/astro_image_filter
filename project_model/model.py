@@ -9,7 +9,7 @@ import time
 
 import gear_presets as gp
 
-from .grouping import DEFAULT_POINTING_TOL_PCT
+from .grouping import DEFAULT_POINTING_TOL_PCT, normalize_pointing_suggest
 from .paths import LIB_SCHEMA, config_dir, library_path, project_stats
 from .screen import (ALIGN_STRGY_VALUES, ALIGN_VALUES, CAMERA_TYPES, CANVAS_VALUES,
                      FRAME_KINDS, GPU_VALUES, PAR_VALUES, REF_VALUES, SCREEN_LEVELS,
@@ -70,6 +70,12 @@ def default_project(name="新建项目"):
         # 门槛框）。与 `pointing_tol_pct` 分开：后者是「当前在用值」，
         # 这个是「上次算分组时用的值」，两者不等 = 用户改过 → 需要重算第三层。
         "group_tol_pct": 0.0,
+        # v3.1.35：天区门槛的**建议区间**（详情页门槛框旁边那行小字），
+        # `{"lo","hi","mid","ratio"}` 或 None（＝算不出 / 还没算过 → 不显示小字）。
+        # 由 `pm.suggest_pointing_tol_range()` 算，只在「首次扫描 / 素材有增减重扫」
+        # 时更新一次（那时本来就要读全部帧头，增量成本可忽略）。
+        # ⚠️ 别在**显示路径**上现算 —— 它要逐帧读头卡，千帧项目是秒级。
+        "pointing_tol_suggest": None,
         "cover": "",              # 封面图路径（空=用默认星空占位）
         # v3.0.49：封面缩略图**落盘**。`cover` 是**源图**（用户选的那张大图），
         # `cover_file` 才是界面显示用的小缩略图——二者不要混用。
@@ -226,6 +232,10 @@ def normalize_project(proj):
     # 若被写成 None / 数字，界面 `os.path.isfile(None)` 会抛，故再兜一层。
     for _k in ("cover", "cover_file", "cover_origin", "cover_error"):
         p[_k] = str(p.get(_k) or "")
+    # v3.1.35：天区门槛「建议区间」只认规范 dict，其余（缺键 / 手改坏 / NaN）
+    # 一律清成 None —— 界面按「没有建议」处理（不显示小字），而不是读的时候崩。
+    p["pointing_tol_suggest"] = normalize_pointing_suggest(
+        p.get("pointing_tol_suggest"))
     g = p["gear"]
     if g.get("camera_type") not in CAMERA_TYPES:
         g["camera_type"] = "osc"

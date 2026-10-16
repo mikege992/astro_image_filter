@@ -31,7 +31,7 @@ except Exception:                       # pragma: no cover - 仅包缺失时走
 
 from ..style import (FORM_BTN_W_ADD, FORM_BTN_W_DEL, FORM_BTN_W_RESPLIT,
                      FORM_BTN_W_SCAN, FORM_CTRL_H, FORM_ICON_W, FORM_LABEL_W,
-                     FORM_PATH_W)
+                     FORM_PATH_W, HINT_COLOR, TOL_HINT_W, WARN_COLOR)
 from ..widgets import _BtnRow, _FoldBox, _icon
 
 # 预览框最小高度（8pt 栅格）：左栏不能比右栏两卡矮太多，否则预览只剩一条缝
@@ -43,6 +43,55 @@ PREVIEW_MIN_H = 288
 # （用户 2026-10-16 报「详情页变成只有帧组 + 成品预览」）。定宽 + 短名之后，
 # 9 个成品只占约 780px，卡片最小宽不再随成品数量失控。
 PV_BTN_W = 80
+
+
+class _HintLink(QLabel):
+    """门槛建议小字（v3.1.35）：常驻、可点、可换色。
+
+    用的是**原生 QLabel + QSS**，不是 Fluent 的 `CaptionLabel` —— Fluent 的标签
+    会被全局样式表夺走颜色，`setStyleSheet` 里写 `color:` 不生效。这个坑
+    `newproject.py` 的校验提示已经踩过一次（那里的注释就是这么写的），照它办。
+
+    点一下 = 把建议值填进门槛框（**只填数字，不自动重新分组**）。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__("", parent)
+        self._on_click = None
+        self.setFixedHeight(FORM_CTRL_H)
+        self.apply("")                      # 空文本 → 隐藏，不留空壳
+
+    def apply(self, text, warn=False, clickable=False, tip=""):
+        """显示一行小字。`text` 为空 → 整条隐藏（隐藏的控件不占布局空间）。
+
+        文本超宽一律省略（宽度上限见 `TOL_HINT_W`）—— 整行宽度因此**有界**，
+        不会像 v3.1.33 的成品按钮那样把卡片最小宽顶大。
+        """
+        full = str(text or "")
+        shown = ""
+        if full:
+            shown = self.fontMetrics().elidedText(
+                full, Qt.ElideRight, max(40, self.width() - 4))
+        self.setText(shown)
+        self.setToolTip(tip or "")
+        self.setStyleSheet("color:%s;background:transparent;"
+                           % (WARN_COLOR if warn else HINT_COLOR))
+        self.setCursor(Qt.PointingHandCursor if clickable else Qt.ArrowCursor)
+        self.setVisible(bool(full))
+
+    def set_click(self, fn):
+        """设置点击回调（None = 不可点）。"""
+        self._on_click = fn
+
+    def mouseReleaseEvent(self, e):
+        if (self._on_click is not None and e.button() == Qt.LeftButton
+                and self.rect().contains(e.position().toPoint())):
+            try:
+                self._on_click()
+            except Exception:
+                traceback.print_exc()
+            return
+        super().mouseReleaseEvent(e)
 
 
 def _pv_short_label(label):
@@ -781,9 +830,21 @@ class _BuildMixin:
         self.tol_edit.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         self.tol_edit.setToolTip("视场的百分比，1 ~ 100")
         dl.addWidget(self.tol_edit)
+        # v3.1.35：门槛值一变就重算那行建议小字（含「当前值在不在区间内」）。
+        self.tol_edit.textChanged.connect(self._refresh_tol_hint)
         lb_pct = Lbl(BodyLabel, "% 视场", self)
         lb_pct.setFixedHeight(FORM_CTRL_H)
         dl.addWidget(lb_pct)
+        # v3.1.35：「建议区间」小字 —— 常驻、点一下即填。
+        # 为什么常驻：门槛的语义本来就是「落在哪个区间」，区间才是该常看的东西；
+        # 而此前唯一的提示是首扫时那 4 秒气泡，错过就再也看不到。
+        # 文案 / 颜色 / 可点性全部由 `_refresh_tol_hint()`（detail/scan.py）一处决定；
+        # 宽度上限 TOL_HINT_W，超宽省略 + 全文进 tooltip —— **不许不限宽**（v3.1.33 的教训）。
+        self.tol_hint = _HintLink(self)
+        self.tol_hint.setObjectName("pointingTolHint")
+        self.tol_hint.setFixedWidth(TOL_HINT_W)
+        self.tol_hint.set_click(self._apply_tol_suggest)
+        dl.addWidget(self.tol_hint)
         b_tol = self._btn("重新分组", "SYNC", FORM_BTN_W_RESPLIT,
                           tip="按新的天区门槛重新检测并分组（不重新读盘）")
         b_tol.setObjectName("btnResplitPointing")
