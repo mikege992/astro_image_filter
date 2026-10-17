@@ -9,13 +9,14 @@
 import os
 import traceback
 
-from PySide6.QtCore import QEvent, QPointF, Qt, QTimer
+from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPolygonF
 from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLabel,
                                QPlainTextEdit, QProgressBar, QProxyStyle, QSizePolicy,
                                QSplitter, QStackedWidget, QStyle,
                                QTreeWidget, QVBoxLayout, QWidget)
-from qfluentwidgets import BodyLabel, CaptionLabel, CardWidget, LineEdit
+from qfluentwidgets import (Action, BodyLabel, CaptionLabel, CardWidget, LineEdit,
+                            RoundMenu)
 from qt_ui_kit import Lbl, PBtn, TTBtn, install_fluent_scrollbars
 
 import project_model as pm
@@ -45,6 +46,13 @@ PREVIEW_MIN_H = 288
 # （用户 2026-10-16 报「详情页变成只有帧组 + 成品预览」）。定宽 + 短名之后，
 # 9 个成品只占约 780px，卡片最小宽不再随成品数量失控。
 PV_BTN_W = 80
+# v3.1.51：一行**最多**摆 6 个成品按钮，第 7 张起收进「更多」下拉菜单。
+# 用户 2026-10-17 报「成品预览下面的按钮怎么弄成这样了」—— 实测 9 张成品时
+# 9×80 + 8×8 = 784px 塞进 589px 的卡里，QHBoxLayout 在空间不足时**不会换行、
+# 也不会滚动**，而是把按钮位置压得比宽度还紧（实测重叠 14px）→ 后一个盖住前一个
+# 的左半边、最右一个直接超出卡片边缘。现在按**容器实际宽度**算出这一行能摆几个
+# （上限 6），摆不下的进「更多」，布局不再出现「放不下还硬塞」。
+PV_MAX_BTNS = 6
 
 # ---- 左右两列比例（v3.1.47：从写死改成可拖） ---------------------------------- #
 # 用户 2026-10-17：「我想看下左边 2 右边 1 比例，能不能这个比例不要写死，让用户
@@ -183,6 +191,29 @@ class _FlowRow(QWidget):
         super().resizeEvent(ev)
         try:
             self._owner._dir_relayout()
+        except Exception:
+            traceback.print_exc()
+
+
+class _PvBarHost(QWidget):
+    """成品切换卡条的容器（v3.1.51）。
+
+    只做一件事：宽度一变就把「这一行能摆几个按钮」重算一遍（规则在
+    `_rebuild_preview_bar` 里）。卡片被左右拖分隔条改变宽度时也能跟上。
+    """
+
+    def __init__(self, parent, owner):
+        super().__init__(parent)
+        self._owner = owner
+        # 卡条高度固定、宽度不参与「撑开卡片」的计算（§v3.1.33 的教训：
+        # 卡里横排控件的最小宽会反向把整张卡片顶宽 → 整页横向溢出）。
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.setMinimumWidth(0)
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        try:
+            self._owner._pv_bar_resized(self.width())
         except Exception:
             traceback.print_exc()
 
@@ -630,7 +661,7 @@ class _BuildMixin:
             self.pv = PvView(pg_pv)
             self.pv.setMinimumHeight(PREVIEW_MIN_H)
             l2.addWidget(self.pv, 1)
-        bar_host = QWidget(pg_pv)
+        bar_host = _PvBarHost(pg_pv, self)
         bar = QHBoxLayout(bar_host)
         bar.setContentsMargins(0, 0, 0, 0)
         bar.setSpacing(M.GAP_SM)
@@ -639,6 +670,7 @@ class _BuildMixin:
         self._pv_bar_host = bar_host
         self._pv_items = []          # [(完整路径, 短标签), ...]，最新的在前
         self._pv_index = -1
+        self._pv_fit = 0             # 上次布局时「这一行能摆几个」（v3.1.51）
         l2.addWidget(bar_host)
         stack.addWidget(pg_pv)
 
@@ -724,32 +756,116 @@ class _BuildMixin:
                     pass
         self._rebuild_preview_bar()
 
-    def _rebuild_preview_bar(self):
-        """重建成品切换卡条；只有一张成品时整条隐藏（不留空行）。"""
-        bar = getattr(self, "_pv_bar", None)
-        if bar is None:
+    # ---------------- 成品切换卡条（v3.1.51 重做排布） ---------------- #
+
+    def _pv_fit_of(self, width):
+        """这一行能摆几个按钮（按容器实际宽度算，至少 1 个）。
+
+        一个按钮占 `PV_BTN_W`，相邻再吃 `GAP_SM`：n 个按钮需要
+        `n*PV_BTN_W + (n-1)*GAP_SM` ≤ width。宽度还没定（0）时先按 1 算，
+        等第一次 resize 再重排。
+        """
+        gap = M.GAP_SM
+        if width <= 0:                 # 还没上屏：先按上限摆，第一次 resize 会重排
+            return PV_MAX_BTNS
+        return max(1, (int(width) + gap) // (PV_BTN_W + gap))
+
+    def _pv_bar_resized(self, width):
+        """卡条容器宽度变了：能摆的个数变了才重建（拖动分隔条 / 缩放窗口都会来）。
+
+        `_pv_busy` 是防重入闸 —— 重建过程里加 / 删按钮本身会让容器改尺寸，
+        再回调到这里就无限递归了（和 v3.1.47 分隔器 `_busy` 同一个坑）。
+        """
+        if getattr(self, "_pv_busy", False):
             return
+        n = self._pv_fit_of(width)
+        if n != getattr(self, "_pv_fit", 0):
+            self._rebuild_preview_bar()
+
+    def _rebuild_preview_bar(self):
+        """重建成品切换卡条；只有一张成品时整条隐藏（不留空行）。
+
+        v3.1.51（用户 2026-10-17：「成品预览下面的按钮怎么弄成这样了」）：
+        以前**成品有几张就摆几个**，9 张时 784px 硬塞进 589px 的卡里，Qt 不换行
+        也不滚动，而是把按钮压得互相重叠 14px（后一个盖住前一个的字、最右一个
+        跑出卡片）。现在改成：
+
+        * 这一行最多 `PV_MAX_BTNS`（6）个，且不超过**放得下的个数**；
+        * 放不下的收进「更多 N」按钮，点开是下拉菜单（当前选中的那条标「当前」）；
+        * 选中的成品若被收起来了，「更多」按钮本身变主色 —— 一眼知道正在看的那张
+          不在按钮里，而是藏在菜单里。
+        """
+        if getattr(self, "_pv_bar", None) is None:
+            return
+        self._pv_busy = True
+        try:
+            self._pv_rebuild_impl()
+        finally:
+            self._pv_busy = False
+
+    def _pv_rebuild_impl(self):
+        """真正的重建（外面 `_rebuild_preview_bar` 只管防重入闸）。"""
+        bar = self._pv_bar
         while bar.count():                    # 先清空（takeAt 会递减 count）
             it = bar.takeAt(0)
             w = it.widget()
             if w is not None:
                 w.deleteLater()
+        self._pv_more_btn = None
         items = getattr(self, "_pv_items", [])
         if len(items) < 2:
+            self._pv_fit = self._pv_fit_of(self._pv_bar_host.width())
             self._pv_bar_host.setVisible(False)
             return
         self._pv_bar_host.setVisible(True)
-        for i, (path, label) in enumerate(items):
+
+        fit = self._pv_fit_of(self._pv_bar_host.width())
+        self._pv_fit = fit
+        # 「最多 6 张成品」+ 一个「更多」= 上限 7 个按钮，但**不能超过放得下的个数**
+        # （卡片 589px 时只放得下 6 个 → 5 张 + 更多）。
+        room = min(fit, PV_MAX_BTNS + 1)
+        show_n = len(items) if len(items) <= room else max(1, room - 1)
+        self._pv_show_n = show_n
+        cur = getattr(self, "_pv_index", 0)
+
+        for i, (path, label) in enumerate(items[:show_n]):
             # v3.1.33：定宽 + 短名（见模块顶部 PV_BTN_W / _pv_short_label）——
             # 按钮宽度不再随成品名字长度变化，卡条总宽因此可预测。
-            b = PBtn(_pv_short_label(label), None,
-                     primary=(i == getattr(self, "_pv_index", 0)),
+            b = PBtn(_pv_short_label(label), None, primary=(i == cur),
                      parent=self._pv_bar_host)
             b.setFixedSize(PV_BTN_W, FORM_CTRL_H)
             b.setToolTip(path)
             b.clicked.connect(lambda _c=False, k=i: self.show_preview(k))
             bar.addWidget(b)
+
+        if show_n < len(items):
+            rest = len(items) - show_n
+            more = PBtn("更多 %d" % rest, None, primary=(cur >= show_n),
+                        parent=self._pv_bar_host)
+            more.setFixedSize(PV_BTN_W, FORM_CTRL_H)
+            more.setToolTip("还有 %d 张成品没摆下，点这里选" % rest)
+            more.clicked.connect(self._pv_more_menu)
+            bar.addWidget(more)
+            self._pv_more_btn = more
         bar.addStretch(1)
+
+    def _pv_more_menu(self):
+        """「更多 N」下拉：列出被收起的成品，当前那张标「（当前）」。"""
+        btn = getattr(self, "_pv_more_btn", None)
+        items = getattr(self, "_pv_items", [])
+        start = int(getattr(self, "_pv_show_n", 0))
+        if btn is None or start >= len(items):
+            return
+        cur = getattr(self, "_pv_index", -1)
+        menu = RoundMenu(parent=btn)
+        for i in range(start, len(items)):
+            path, label = items[i]
+            txt = _pv_short_label(label)
+            if i == cur:
+                txt += "（当前）"
+            menu.addAction(Action(txt, triggered=(
+                lambda _c=False, k=i: self.show_preview(k))))
+        menu.exec(btn.mapToGlobal(QPoint(0, btn.height() + 4)))
 
     # ---------------- 各配置卡片 ---------------- #
 
