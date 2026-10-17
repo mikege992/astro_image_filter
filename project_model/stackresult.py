@@ -106,38 +106,54 @@ def save_stack_result(proj, frames, outputs=None, extra=None):
 def merge_stack_result(proj, frames, outputs=None, extra=None):
     """把本次的堆栈结果**并入**已有的堆栈结果文件（v3.0.62）。
 
-    用于「按帧组分别堆栈」：每组堆完各调一次，帧清单取并集、输出取并集、
-    积分时长重算（`stack_integration_seconds` 按合并后的全部帧算），这样库首页
-    的「已堆栈 / 堆栈累计时间」反映的是**全部组**，而不是最后一组。
+    用于「按帧组分别堆栈」：每组堆完各调一次，帧清单取并集、输出取并集，
+    这样库首页的「已堆栈 / 堆栈累计时间」反映的是**全部组**，而不是最后一组。
 
-    首组（没有旧文件）时等价于 `save_stack_result`。失败返回 ""。
+    ⚠️ **时长是累加的**（v3.1.46）。v3.0.62 ～ v3.1.45 一直是「拿合并后的全部帧
+    重算一遍」，而重算时素材一旦被搬走 / 删掉，那些帧的曝光查不到就按 0 计 ——
+    于是累计时间**越堆越少**（NGC 1499 马赛克：素材 143.7h，显示成 86.3h，记录里
+    有 3658 帧的路径早已不存在）。现在只把**本次新增**的帧算出来，加在旧值上，
+    历史累计不再受素材变动影响；同一批帧重复并入不会重复计时。
+
+    首组（没有旧文件 / 旧文件没写时长）时等价于 `save_stack_result`。失败返回 ""。
     """
     path = stack_result_path(proj)
     if not path:
         return ""
-    old_frames, old_outs = [], []
+    old, old_frames, old_outs = {}, [], []
     try:
         if os.path.isfile(path):
             with open(path, "r", encoding="utf-8") as f:
-                old = json.load(f)
-            if isinstance(old, dict):
-                old_frames = [str(x) for x in (old.get("frames") or []) if x]
-                old_outs = [str(x) for x in (old.get("outputs") or []) if x]
+                got = json.load(f)
+            if isinstance(got, dict):
+                old = got
+                old_frames = [str(x) for x in (got.get("frames") or []) if x]
+                old_outs = [str(x) for x in (got.get("outputs") or []) if x]
     except (OSError, TypeError, ValueError):
-        old_frames, old_outs = [], []
+        old, old_frames, old_outs = {}, [], []
     # 并集（保持出现顺序）：老帧在前，本次新帧追加
     merged_frames = list(old_frames)
     seen = {os.path.normcase(p) for p in merged_frames}
+    new_only = []
     for f in (frames or []):
         f = str(f)
         if f and os.path.normcase(f) not in seen:
             merged_frames.append(f)
             seen.add(os.path.normcase(f))
+            new_only.append(f)
     merged_outs = list(old_outs)
     for o in (outputs or []):
         o = str(o)
         if o and o not in merged_outs:
             merged_outs.append(o)
+    # 旧记录里没按时长（更老的写法）→ 交给 save_stack_result 全量重算
+    if "stack_seconds" in old:
+        try:
+            base = float(old.get("stack_seconds") or 0.0)
+        except (TypeError, ValueError):
+            base = 0.0
+        extra = dict(extra or {})
+        extra["stack_seconds"] = round(base + stack_integration_seconds(new_only, proj), 3)
     return save_stack_result(proj, merged_frames, merged_outs, extra or None)
 
 
