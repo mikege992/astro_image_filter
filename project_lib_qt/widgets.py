@@ -390,6 +390,24 @@ class FormGrid:
                 pass
         return self
 
+    def set_cell_visible(self, row, index, visible):
+        """v3.1.52：行内**第 index 组**（0 起）的「标签 + 控件」一起显隐。
+
+        为什么需要它：`set_row_visible` 只能整行开关，而 v3.1.52 把「归一化方式」
+        和「帧内阶数」并到同一行（都属天光处理的细节）之后，天光档位只启用其中
+        一项时要单独藏掉另一格 —— 整行藏会把用得着的那项也藏了。
+
+        `index` 按 `row()` 里字段的先后顺序（0 = 第一个字段）。两组都隐藏时行高
+        同样自动收起（与 `set_row_visible(False)` 等价）。越界静默忽略。
+        """
+        ws = self._rows.get(int(row), ())
+        for w in ws[int(index) * 2:int(index) * 2 + 2]:
+            try:
+                w.setVisible(bool(visible))
+            except Exception:
+                pass
+        return self
+
     def caption(self, widget, height=18):
         """卡片尾注（无标签，控件列内）——封面来源 / 继承帧组等只读小字。"""
         try:

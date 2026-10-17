@@ -897,11 +897,11 @@ class _BuildMixin:
     def _page_process(self, fg):
         """处理卡（v3.1.27 拆两段）：**常显区 + 「高级参数」折叠区**。
 
-        常显区只留日常最常改的四项——筛选参数 / 叠加方式 / 画幅 / 天光处理
-        （含它按档位带出的 0~2 行细节）；对齐 / Kappa / 分段 / 稳健 σ / 器材匹配
-        全部挪进「高级参数」折叠区，校准段仍单独折叠。**用户 2026-10-15 定案**：
-        下栏改「左预览 | 右三卡竖排」后处理卡 478px 太高（实测下栏要多出约 350px
-        才装得下），而这些项多数项目定一次就不再动。
+        常显区**三行两列**（v3.1.52 排齐）：筛选参数｜叠加方式 / 画幅｜天光处理 /
+        归一化方式｜帧内阶数（后两项按天光档位逐格显隐）；对齐 / Kappa / 分段 /
+        稳健 σ / 器材匹配全部挪进「高级参数」折叠区，校准段仍单独折叠。**用户
+        2026-10-15 定案**：下栏改「左预览 | 右三卡竖排」后处理卡 478px 太高（实测
+        下栏要多出约 350px 才装得下），而这些项多数项目定一次就不再动。
         ⚠️ **控件一个没删**，`self._w` 的键名一个没改 → 回填 / 收集 / 既有护栏
         全不受影响；折叠区内的控件几何不可测（`setVisible(False)` 后布局不分配），
         要量它们须先 `self.adv_fold.set_collapsed(False)`。
@@ -960,19 +960,25 @@ class _BuildMixin:
         rsig = self._switch("robust_sigma", False)
         self._tip(rsig, "稳健 σ（清固定图案热像素）。实测会把星翼当真离群裁掉、亮星测光"
                         "暗约 3%，素材无孤立热点时保持关闭；关闭时输出与旧版逐位一致")
-        # ---- 常显区：只留日常最常改的四项（用户 2026-10-15 定案） ---- #
+        # ---- 常显区：只留日常最常改的项（用户 2026-10-15 定案；v3.1.52 排两列） ---- #
+        # v3.1.52：用户 2026-10-17 贴图报「布局调整」——此前 5 行里只有第一行是两列，
+        # 画幅 / 天光处理 / 归一化方式 / 帧内阶数 各占一整行、右半全空。现在两两并排：
+        #   ① 筛选参数 | 叠加方式
+        #   ② 画幅     | 天光处理
+        #   ③ 归一化方式 | 帧内阶数   ← 这两项都是「天光处理」的细节，同一行更贴语义
+        # 常显区 5 行 → 3 行，处理卡 259 → 约 195px（高度预算见 `_build_ui` 注释）。
         fg.row([("筛选参数", screen, 1),
                 ("叠加方式", self._combo("stack", list(pm.STACK_VALUES.values()),
                                          pm.STACK_VALUES["kappa"]), 1)])
         # v3.1.11：「并行档位 / GPU」撤出本卡 —— 它们是**全局设置**（所有项目共用），
         # 入口统一到「全局设置 → 性能」（唯一出口 project_model.screen.perf_settings）。
         fg.row([("画幅", self._combo("canvas", list(pm.CANVAS_VALUES.values()),
-                                     pm.CANVAS_VALUES["max"]), 1)])
-        fg.row([("天光处理", slv, 1)])
-        _r_grp = fg.r                      # 「归一化方式」所在行（只在带组的档出现）
-        fg.row([("归一化方式", smode, 1)])
-        _r_ord = fg.r                      # 「帧内阶数」所在行（只在带帧内的档出现）
-        fg.row([("帧内阶数", sord, 1)])
+                                     pm.CANVAS_VALUES["max"]), 1),
+                ("天光处理", slv, 1)])
+        # 第三行两格按天光档位**逐格**显隐（不是整行）：group 只留左格、flat 只留
+        # 右格、both 两格都留、off/auto 两格都藏 → 全藏时行高自动收起。
+        _r_sky2 = fg.r
+        fg.row([("归一化方式", smode, 1), ("帧内阶数", sord, 1)])
 
         # ---- 折叠区①：高级参数（对齐 / Kappa / 分段 / 稳健 σ） ---- #
         # v3.1.27：这三段从常显挪进折叠区。为什么：下栏改「左预览 | 右三卡竖排」后
@@ -1004,11 +1010,17 @@ class _BuildMixin:
         af.row([("稳健 σ", rsig, 1)])
 
         def _sync_sky_rows(*_a):
-            """v3.1.26：按天光档位显隐两个细节行（未启用的不显示、也不留空行）。"""
+            """v3.1.26：按天光档位显隐两个细节（未启用的不显示、也不留空行）。
+
+            v3.1.52：这两项并到**同一行的两格**了 → 从「整行显隐」改成**逐格显隐**
+            （`FormGrid.set_cell_visible`）：group 只留「归一化方式」、flat 只留
+            「帧内阶数」、both 两格都留、off/auto 两格都藏（行高自动收起）。
+            整行级开关会把另一格也带走，这里必须用格级。
+            """
             key = {v: k for k, v in pm.SKY_NORM_LEVELS.items()}.get(
                 slv.currentText(), "auto")
-            fg.set_row_visible(_r_grp, key in ("group", "both"))
-            fg.set_row_visible(_r_ord, key in ("flat", "both"))
+            fg.set_cell_visible(_r_sky2, 0, key in ("group", "both"))
+            fg.set_cell_visible(_r_sky2, 1, key in ("flat", "both"))
         slv.currentIndexChanged.connect(_sync_sky_rows)
         self._sync_sky_rows = _sync_sky_rows    # loadsave 回填后要再同步一次
         _sync_sky_rows()
