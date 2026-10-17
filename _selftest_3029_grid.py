@@ -231,11 +231,12 @@ def test_detail_runtime(app):
     if frames and prev:
         g = prev.geometry().x() - (frames.geometry().x() + frames.geometry().width())
         chk("左列右缘→右列预览卡 横间距 == CARD_GAP(16)", g == M.CARD_GAP, "实测 %d" % g)
-        # 两列 1:1 —— 容差放到 SECTION_GAP：窄窗口（本用例 1600 宽）下两列都可能
-        # 触到自己的最小宽（帧组卡 ≈765），分配会因此有几十像素级偏差，属正常。
-        dw = abs(frames.geometry().width() - prev.geometry().width())
-        chk("左右两列等宽（±%d）" % M.SECTION_GAP, dw <= M.SECTION_GAP,
-            "左 %d / 右 %d" % (frames.geometry().width(), prev.geometry().width()))
+        # 两列 5:2（v3.1.45 起；此前 1:1）。判据用「左宽 - 右宽×2.5」的偏差，
+        # 容差放到 SECTION_GAP：窄窗口下右列可能触到自己的最小宽（300），比例会被
+        # 压扁几十像素，属正常。
+        lw, rw = frames.geometry().width(), prev.geometry().width()
+        chk("左右两列 5:2（偏差 ≤%d）" % M.SECTION_GAP, abs(lw - rw * 2.5) <= M.SECTION_GAP,
+            "左 %d / 右 %d" % (lw, rw))
         # 两列各自竖直贴顶（y 相同）—— 一个列里卡再多也不该把另一列推下去
         chk("左右两列顶部对齐", frames.geometry().y() == prev.geometry().y(),
             "左 %d / 右 %d" % (frames.geometry().y(), prev.geometry().y()))

@@ -252,8 +252,14 @@ class _BuildMixin:
         c_prev.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         right.addWidget(c_prev, 1)
 
-        bl.addLayout(left, 1)
-        bl.addLayout(right, 1)
+        # 列宽比例 5:2（v3.1.45，用户 2026-10-17：「GUI 最大化之后右边的预览卡片
+        # 不需要这么宽」）。原来 1:1 —— 1920 下右列实测 916，而画面本身受高度限制
+        # 只有约 427 宽（S30 Pro 是 2160×3840 竖幅，装的是高度不是宽度），左右各白
+        # 扔 245 黑边，左列却被挤到 920（帧组卡目录行在 1143 窗口下还得折两行）。
+        # 5:2 之后右列约 526、黑边各剩 50 左右，左列涨到约 1310。比例不随窗口宽度
+        # 变（两列都还留着 300 的最小宽，窗口过窄时由最小宽兜底）。
+        bl.addLayout(left, 5)
+        bl.addLayout(right, 2)
         root.addWidget(self._scroll(body), 1)
 
         # 底部操作栏（v3.0.26）：保存 + 一键执行本项目（保存在左）
