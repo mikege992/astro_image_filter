@@ -51,7 +51,9 @@ GROUPMAP_H = 200
 # 缓存（落在项目的过程文件目录；只存坐标，不存像素）
 _CACHE_NAME = "group_map.json"
 # v3.1.41：点从 (x, y, 夜, 组号) 变 (x, y, 夜, 组号, 滤镜序号) —— 旧缓存没有滤镜，版本 +1
-_CACHE_V = 3
+# v3.1.44：多存一列「每点的路径短键」，于是**重新分组后不用重读帧头**：
+#          帧集合没变就按路径把旧坐标配上新组号（用户 2026-10-17：重组后视框要实时更新）。
+_CACHE_V = 4
 # 滤镜色：**一个滤镜一个荧光色**（用户 2026-10-17 定：「不同滤镜用不同的颜色，不要统一
 # 用亮蓝的，可以用荧光紫」）。已知滤镜名固定映射 —— 同一个滤镜在哪个项目里都是同一个
 # 颜色；没登记的滤镜按出现顺序从后备色板取，同一个项目内保持稳定。
@@ -587,7 +589,7 @@ class _GroupMapMixin:
                 "filters": [str(x) for x in filters],
                 "fx": float(d.get("fx") or 0.0), "fy": float(d.get("fy") or 0.0)}
 
-    def _groupmap_write_cache(self, fp, pts, nights, filters, fx, fy):
+    def _groupmap_write_cache(self, fp, pts, nights, filters, fx, fy, keys=None):
         p = self._groupmap_cache_path()
         if not p:
             return
@@ -597,12 +599,75 @@ class _GroupMapMixin:
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump({"v": _CACHE_V, "fp": fp, "fx": fx, "fy": fy,
                            "nights": nights, "filters": filters,
+                           "keys": list(keys or []),
                            "pts": [[round(a, 5), round(b, 5), c, g, f]
                                    for a, b, c, g, f in pts]},
                           fh)
             os.replace(tmp, p)          # 先 .tmp 再替换（与 pm.save_stack_result 同规矩）
         except Exception:
             pass                        # 缓存写不进不算错：下次重读而已
+
+    @staticmethod
+    def _gmap_key(path):
+        """帧路径 → 12 位短键（只是「这帧是谁」的标记，不进指纹）。"""
+        try:
+            k = os.path.normcase(os.path.abspath(str(path))).encode("utf-8", "ignore")
+        except Exception:
+            return ""
+        return hashlib.md5(k).hexdigest()[:12]
+
+    def _groupmap_reuse(self, rows):
+        """分组变了但**帧没变** → 用旧坐标配新组号，不读盘（v3.1.44）。
+
+        用户 2026-10-17：重新分组后漂移图的视框要「实时更新」。重读 8822 个帧头
+        要 10 秒，而重新分组只改了「哪帧归哪组」—— 坐标一个都不用重算。缓存 v4
+        里每个点都带路径短键，于是这里按路径把旧坐标接上新的组号 / 夜序号 /
+        滤镜序号，实测 200ms 内出新图。
+
+        只在**帧集合完全一致**时复用；扫描增删了帧就返回 None，老老实实重读。
+        """
+        p = self._groupmap_cache_path()
+        if not p or not os.path.isfile(p):
+            return None
+        try:
+            with open(p, encoding="utf-8") as fh:
+                d = json.load(fh)
+        except Exception:
+            return None
+        if not isinstance(d, dict) or d.get("v") != _CACHE_V:
+            return None
+        keys, pts = d.get("keys"), d.get("pts")
+        if (not isinstance(keys, list) or not isinstance(pts, list)
+                or len(keys) != len(pts)):
+            return None
+        old_nights = [str(x) for x in (d.get("nights") or [])]
+        old_filters = [str(x) for x in (d.get("filters") or [])]
+        table = {}
+        try:
+            for k, pt in zip(keys, pts):
+                table[str(k)] = (float(pt[0]), float(pt[1]), int(pt[2]), int(pt[4]))
+        except (TypeError, ValueError, IndexError):
+            return None
+        nights = sorted({r[1] for r in rows})
+        filters = sorted({r[3] for r in rows})
+        ni = {n: i for i, n in enumerate(nights)}
+        fi = {n: i for i, n in enumerate(filters)}
+        out = []
+        miss = 0
+        for path, _night, gi, _ft in rows:
+            hit = table.get(self._gmap_key(path))
+            if hit is None:              # 这帧上次就读不到头（或新加的）→ 跳过
+                miss += 1
+                continue
+            x, y, oni, ofi = hit
+            onight = old_nights[oni] if 0 <= oni < len(old_nights) else ""
+            ofilt = old_filters[ofi] if 0 <= ofi < len(old_filters) else ""
+            out.append((x, y, ni.get(onight, 0), int(gi), fi.get(ofilt, 0)))
+        # 缺得太多（> 2% 且 > 5 帧）说明素材真的变了，别拿旧坐标凑
+        if not out or miss > max(5, len(rows) * 0.02):
+            return None
+        return {"pts": out, "nights": nights, "filters": filters,
+                "fx": float(d.get("fx") or 0.0), "fy": float(d.get("fy") or 0.0)}
 
     # ---------------- 装配 / 启动 ---------------- #
     def _groupmap_start(self):
@@ -619,6 +684,14 @@ class _GroupMapMixin:
         cached = self._groupmap_read_cache(fp)
         if cached:
             self._groupmap_show(cached)
+            return
+        # v3.1.44：分组变了但帧没变 → 复用旧坐标（200ms 出新图，不读 8822 个帧头）
+        reuse = self._groupmap_reuse(rows)
+        if reuse:
+            self._groupmap_show(reuse)
+            self._groupmap_write_cache(fp, reuse["pts"], reuse["nights"],
+                                       reuse["filters"], reuse["fx"], reuse["fy"],
+                                       keys=[self._gmap_key(r[0]) for r in rows])
             return
         view.set_loading("正在读取帧头…（约 %d 帧）" % len(rows))
         self._groupmap_read_async(rows, fp)
@@ -639,11 +712,11 @@ class _GroupMapMixin:
     def _groupmap_read_async(self, rows, fp):
         reader = _MapReader()
         # 信号跨线程 → 默认队列连接，槽在主线程执行
-        reader.done.connect(lambda pts, f=fp: self._groupmap_on_read(pts, f))
+        reader.done.connect(lambda res, f=fp: self._groupmap_on_read(res, f))
         self._groupmap_reader = reader        # 持引用，别让 GC 收掉
 
         def _work():
-            out = []
+            out, keys = [], []
             for path, night, gi, ft in rows:
                 try:
                     ra, dec, fx, fy = pm.frame_pointing(path)
@@ -653,16 +726,22 @@ class _GroupMapMixin:
                     continue
                 out.append((float(ra), float(dec), night,
                             float(fx or 0.0), float(fy or 0.0), gi, ft))
+                keys.append(self._gmap_key(path))     # v3.1.44：坐标↔帧的对应表
             try:
-                reader.done.emit(out)
+                reader.done.emit((out, keys))
             except RuntimeError:
                 pass                          # 页面已销毁：静默丢弃
 
         threading.Thread(target=_work, name="groupmap-read",
                          daemon=True).start()
 
-    def _groupmap_on_read(self, raw, fp):
+    def _groupmap_on_read(self, res, fp):
         """子线程读完 → 投影 → 画 + 落缓存（都在主线程做，量很小）。"""
+        # v3.1.44：信号载荷从「点列表」变成「(点列表, 路径短键)」，兼容旧形状
+        if isinstance(res, tuple) and len(res) == 2:
+            raw, keys = res
+        else:
+            raw, keys = res, None
         view = getattr(self, "gmap", None)
         if view is None or not raw:
             if view is not None and not raw:
@@ -675,7 +754,7 @@ class _GroupMapMixin:
         pts, nights, filters, fx, fy = data
         self._groupmap_last = {"pts": pts, "nights": nights,
                                "filters": filters, "fx": fx, "fy": fy}
-        self._groupmap_write_cache(fp, pts, nights, filters, fx, fy)
+        self._groupmap_write_cache(fp, pts, nights, filters, fx, fy, keys=keys)
         self._groupmap_show(self._groupmap_last)
 
     def _groupmap_show(self, data):

@@ -233,10 +233,8 @@ class _LoadSaveMixin:
         self._refresh_tol_hint()
         # v3.1.37：天区门槛漂移图 —— 有缓存立刻画；没有就后台读帧头，读完自己出现
         # （不阻塞进页面）。读到的坐标回填也走这里，故必须放在 proj 已就位之后。
-        try:
-            self._groupmap_start()
-        except Exception:
-            traceback.print_exc()
+        # v3.1.44：调用点已收敛到 `_fill_sessions()` 末尾（分组一变就重算），
+        # 本页载入走 `_fill_from_project()` → `_fill_sessions()`，那里会画。
         # v3.1.42：顺手核对登记的帧还在不在盘上（只列目录，<0.1s，不阻塞进页面）
         try:
             self._verify_start()

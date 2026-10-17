@@ -102,6 +102,14 @@ class _TreeMixin:
         # 之后缺口会变，按钮不能停在旧文字上）。
         self._sync_scan_btn(sum(int(x or 0)
                                 for x in (getattr(self, "_miss_by_gi", None) or [])))
+        # v3.1.44：分组一变，漂移图里的坐标 / 组号 / 每帧数就全过期了 —— 这里统一
+        # 触发重算（用户 2026-10-17：重新分组后视框要实时更新）。指纹含组号：
+        # 分组变了自动后台重读帧头，没变就直接命中缓存（秒回）。
+        # 扫描 / 重新分组 / 按坐标拆分 三条路都经过本函数，所以只此一处即可。
+        try:
+            self._groupmap_start()
+        except Exception:
+            traceback.print_exc()
 
     def _group_days(self, s):
         """分组 → 按「拍摄日期 × 文件夹」拆分 `[(日期, 文件夹, 帧数), ...]`（v3.1.17）。
@@ -341,6 +349,12 @@ class _TreeMixin:
             self.proj["sessions"] = self._collect_sessions()
             self._refresh_stat()
             self._refresh_inherit_hint()
+            # v3.1.44：移除分组 = 分组变了 → 漂移图跟着重算（这条路径不重建树，
+            # 所以得自己触发；指纹含组号，会自动后台重读）
+            try:
+                self._groupmap_start()
+            except Exception:
+                traceback.print_exc()
         if removed:
             try:
                 InfoBar.success(
