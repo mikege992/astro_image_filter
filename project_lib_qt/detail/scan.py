@@ -9,13 +9,134 @@
 """
 import os
 
-from PySide6.QtCore import QTimer
-from PySide6.QtWidgets import QFileDialog
-from qfluentwidgets import InfoBar, InfoBarPosition
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtGui import QBrush, QColor
+from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHeaderView,
+                               QTableWidgetItem)
+from qfluentwidgets import (BodyLabel, CaptionLabel, InfoBar, InfoBarPosition,
+                            MessageBoxBase, SubtitleLabel, TableWidget)
 
 import project_model as pm
 
 from ..widgets import _ScanWorker
+
+# v3.1.49：分组建议表格的配色 —— 覆盖率低于「组内公共覆盖下限」时标暖橙，
+# 与缺帧提示同一支色（深色主题下不刺眼，但一眼能看到）。
+_COV_WARN = "#e5a14a"
+
+# 表格列（6 列）：漂移 X / Y 分开显示（用户 2026-10-17 明确要求「x y 两轴都显示」）
+_SPLIT_COLS = ("组", "帧数", "画幅 / 滤镜", "漂移 X", "漂移 Y", "组内重叠率")
+
+
+class _SplitReportDialog(MessageBoxBase):
+    """扫描结果「会分成 N 组」的明细弹窗（v3.1.49）。
+
+    用户口径（2026-10-17）：「这个提示窗口里的分组建议结果，我希望描述的详细一些，
+    以表格形式展现出来，按建议门槛值分组的话有多少组，每组多少帧，漂移距离是多少，
+    每组内的帧重叠率覆盖率是多少（相当于是最小画幅？）」。
+
+    · 漂移用**视场百分比**（与门槛同一把尺，能直接看出这道门槛把哪几片分开了），
+      X / Y 两个方向各一列，悬停补角度；
+    · 「组内重叠率」＝组内所有帧**共同覆盖面积 / 单帧面积**，也就是按这个门槛分组后
+      这一片最保守还能保住多大画幅（1 = 完全重合，越小说明帧散得越开）。
+    """
+
+    def __init__(self, title, summary, clusters, note="", parent=None):
+        super().__init__(parent)
+        self.viewLayout.setSpacing(8)
+        self.viewLayout.addWidget(SubtitleLabel(title, self))
+        head = BodyLabel(summary, self)
+        head.setWordWrap(True)
+        self.viewLayout.addWidget(head)
+        self.table = self._make_table(clusters)
+        self.viewLayout.addWidget(self.table)
+        if note:
+            n = CaptionLabel(note, self)
+            n.setWordWrap(True)
+            self.viewLayout.addWidget(n)
+        self.yesButton.setText("按此口径重组")
+        self.cancelButton.setText("暂不处理")
+        # 宽度**定死**：概述那段是自动换行的长文本，QLabel 的 sizeHint 按「一行」算，
+        # 不设上限会把弹窗撑到整屏宽（实测 1887px，1920 屏上几乎铺满）。
+        try:
+            self.widget.setFixedWidth(800)
+        except Exception:
+            pass
+
+    # ---- 表格 ---- #
+    def _make_table(self, clusters):
+        rows = list(clusters or [])
+        t = TableWidget(self)
+        t.setColumnCount(len(_SPLIT_COLS))
+        t.setHorizontalHeaderLabels(list(_SPLIT_COLS))
+        t.verticalHeader().setVisible(False)
+        t.setBorderVisible(True)
+        t.setBorderRadius(8)
+        t.setWordWrap(False)
+        t.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        t.setSelectionBehavior(QAbstractItemView.SelectRows)
+        t.setSelectionMode(QAbstractItemView.SingleSelection)
+        t.setRowCount(len(rows))
+        for i, c in enumerate(rows):
+            t.setRowHeight(i, 30)
+            self._fill_row(t, i, c)
+        hdr = t.horizontalHeader()
+        for col, width, mode in ((0, 76, QHeaderView.Fixed),
+                                 (1, 80, QHeaderView.Fixed),
+                                 (2, 0, QHeaderView.Stretch),
+                                 (3, 92, QHeaderView.Fixed),
+                                 (4, 92, QHeaderView.Fixed),
+                                 (5, 126, QHeaderView.Fixed)):
+            hdr.setSectionResizeMode(col, mode)
+            if mode == QHeaderView.Fixed:
+                t.setColumnWidth(col, width)
+        # 最多露 12 行，再多表内滚动（别把弹窗撑出屏幕）
+        n = max(1, min(len(rows), 12))
+        t.setFixedHeight(38 + 30 * n + 6)
+        return t
+
+    def _fill_row(self, t, i, c):
+        cnt = int(c.get("count") or 0)
+        it = QTableWidgetItem("组%d" % (i + 1))
+        t.setItem(i, 0, it)
+        it = QTableWidgetItem(str(cnt))
+        it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        t.setItem(i, 1, it)
+        t.setItem(i, 2, QTableWidgetItem(str(c.get("size_text") or "")))
+        for col, ax in ((3, "x"), (4, "y")):
+            pct = c.get("drift_%s_pct" % ax)
+            span = float(c.get("span_%s" % ax) or 0.0)
+            fov = float(c.get("fov_%s" % ax) or 0.0)
+            txt = "—" if pct is None else "%.1f%%" % pct
+            if fov > 0:
+                tip = ("%s 方向跨度 %.3f°（视场%s %.2f°）"
+                       % (ax.upper(), span, "宽" if ax == "x" else "高", fov))
+            else:
+                tip = "%s 方向跨度 %.3f°（视场读不到）" % (ax.upper(), span)
+            it = QTableWidgetItem(txt)
+            it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            it.setToolTip(tip)
+            t.setItem(i, col, it)
+        cov = c.get("cover")
+        fx = float(c.get("fov_x") or 0.0)
+        fy = float(c.get("fov_y") or 0.0)
+        sx = float(c.get("span_x") or 0.0)
+        sy = float(c.get("span_y") or 0.0)
+        if cov is None:
+            txt, tip = "—", "视场读不到，算不出覆盖率"
+        else:
+            txt = "%.0f%%" % (cov * 100.0)
+            tip = ("最小可用画幅 ≈ %.0f%% × %.0f%%（相对单帧；= 组内所有帧共同覆盖的面积）"
+                   % (max(0.0, (1.0 - sx / fx) * 100.0) if fx > 0 else 0.0,
+                      max(0.0, (1.0 - sy / fy) * 100.0) if fy > 0 else 0.0))
+        it = QTableWidgetItem(txt)
+        it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        it.setToolTip(tip)
+        if cov is not None and cov < pm.SUGGEST_COV_MIN_INSIDE:
+            it.setForeground(QBrush(QColor(_COV_WARN)))
+            it.setToolTip(tip + "\n低于 %.0f%%：这一组里可能塞进了两片天区"
+                          % (pm.SUGGEST_COV_MIN_INSIDE * 100.0))
+        t.setItem(i, 5, it)
 
 
 class _ScanMixin:
@@ -482,30 +603,25 @@ class _ScanMixin:
         }.get(rep.get("split_reason") or "", "素材属性不同")
 
         cl = rep.get("clusters") or []
-        detail = "、".join(
-            "第%d组 %d 帧%s" % (i, c.get("count", 0),
-                             ("（%s）" % c.get("size_text"))
-                             if c.get("size_text") else "")
-            for i, c in enumerate(cl[:8], 1))
-        if len(cl) > 8:
-            detail += "、… 另有 %d 组" % (len(cl) - 8)
-
         src = "帧头" if rep.get("fov_source") == "header" else "默认"
-        extra = ""
-        if rep.get("n_dropped"):
-            extra += "（另有 %d 帧按「孤立尺寸」排除，不参与分组）" % rep["n_dropped"]
-        if rep.get("n_no_coord"):
-            extra += "（另有 %d 帧无坐标）" % rep["n_no_coord"]
 
-        msg = ("按「尺寸 → 滤镜 → 位移」三级规则分组，这次扫描的 %d 个帧组、"
-               "共 %d 帧会分成 **%d 组**（主要因为%s）：\n\n· %s\n\n"
-               "门槛：位移超过视场 %g%%（视场按%s算）%s\n\n"
-               "要不要现在按这个口径重新分组？（同一组的帧合成一大组，"
-               "硬盘上的原始素材不动）"
-               % (n_sess, rep.get("n_total", 0), rep.get("n_clusters", 0),
-                  reason_txt, detail, rep.get("tol_pct", 0), src, extra))
-        box = self._msgbox("扫描结果会分成 %d 组" % rep.get("n_clusters", 0), msg,
-                           yes="按此口径重组", cancel="暂不处理")
+        # v3.1.49：正文从「一行一句罗列前 8 组」改成**表格**（用户 2026-10-17：
+        # 「描述得详细一些，以表格形式展现：有多少组、每组多少帧、漂移距离、
+        # 组内重叠率覆盖率」）。概况仍用一句话交代总量 / 原因 / 门槛。
+        summary = ("这次扫描的 %d 个帧组、共 %d 帧，按「尺寸 → 滤镜 → 位移」三级规则"
+                   "会分成 %d 组（主要因为%s）。\n"
+                   "门槛：位移超过视场 %g%%（视场按%s算）—— 下表「漂移」就是拿这把尺量的；"
+                   "「组内重叠率」即这一片堆出来最保守还能保住的画幅（相对单帧）。"
+                   % (n_sess, rep.get("n_total", 0), rep.get("n_clusters", 0),
+                      reason_txt, rep.get("tol_pct", 0), src))
+        notes = []
+        if rep.get("n_dropped"):
+            notes.append("另有 %d 帧按「孤立尺寸」排除，不参与分组。" % rep["n_dropped"])
+        if rep.get("n_no_coord"):
+            notes.append("另有 %d 帧读不到坐标，进不了分组。" % rep["n_no_coord"])
+        notes.append("同一组的帧会合成一大组，硬盘上的原始素材不动。")
+        box = _SplitReportDialog("扫描结果会分成 %d 组" % rep.get("n_clusters", 0),
+                                 summary, cl, note="".join(notes), parent=self)
         # v3.0.63：这里原来有一句把 yesButton 的 clicked 信号整个 disconnect 掉的代码，
         # 它连 qfluentwidgets MessageBox 里 yesButton 默认的 accept() 也一并断掉了 ——
         # 点「按天区重组」按钮不会关闭对话框（exec 不返回，看着像没反应），

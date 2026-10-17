@@ -297,6 +297,25 @@ handle == CARD_GAP」——**改默认比例要同时改这条断言**。
 ⚠️ `QProxyStyle` **必须无参构造**（传 `widget.style()` 会接管应用级样式的所有权 →
 双重释放）；`setStyle` 不接管所有权 → 页面上要留 `self._tree_style` 引用防回收。
 
+### 8.6 扫描结果弹窗：分组建议表格（v3.1.49）
+
+`detail/scan.py::_SplitReportDialog(MessageBoxBase)`，由
+`_check_pointing_split()` 在扫描完成后弹出（判据＝三级分组后不止 1 组）。
+
+| 列 | 内容 | 来源 |
+|---|---|---|
+| 组 | 组1…组N | 序号 |
+| 帧数 | 该组帧数 | `clusters[i]["count"]` |
+| 画幅 / 滤镜 | `2160×3840 / LP` | `size_text` |
+| 漂移 X / Y | 跨度占视场宽/高的 **%**（悬停补角度） | `drift_x_pct` / `drift_y_pct`；`span_x/span_y`、`fov_x/fov_y` |
+| 组内重叠率 | （1−跨度x/视场宽）×（1−跨度y/视场高） | `cover`；< 0.40 标 `_COV_WARN` |
+
+数据全部来自 `pm.detect_pointing_split()`（`project_model/grouping.py::_cluster_drift`），
+跨度口径与 `cluster_by_pointing` 一致（首帧为基准、带符号赤经差 ×cosδ）。
+
+⚠️ 弹窗宽度**必须定死**（`self.widget.setFixedWidth(800)`）：概述是自动换行长文本，
+`QLabel.sizeHint` 按一行算，不定宽实测撑到 1887px。「组」列 76px 才放得下「组10」。
+
 ---
 
 *（本文件由架构整改引入，随代码同步维护；发现与现状不符请直接改这里。）*

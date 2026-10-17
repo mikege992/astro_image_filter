@@ -363,6 +363,61 @@ def cluster_by_pointing(points, half_fov_x, half_fov_y):
     return [c["paths"] for c in clusters]
 
 
+def _cluster_drift(payloads, fx0=0.0, fy0=0.0):
+    """一簇帧的 X / Y 漂移跨度、与「组内覆盖率」（v3.1.49）。
+
+    口径与 `cluster_by_pointing` 完全一致（不然表格里的数会和分组判据对不上）：
+    以簇内**第一帧**为基准取带符号赤经差（×cosδ 折成弧长）与赤纬差，
+    跨度 = max − min。
+
+    返回 dict：
+      · span_x / span_y：X / Y 方向跨度（度）；
+      · fov_x / fov_y  ：该组的视场（度），取组内第一帧能算出的值，算不出用传入基准；
+      · drift_x_pct / drift_y_pct：跨度占视场宽 / 高的百分比（视场未知 → None）；
+      · cover：组内所有帧**共同覆盖的面积 / 单帧面积**
+        =（1−跨度x/视场宽）×（1−跨度y/视场高），夹到 0~1。
+        它就是「按这个门槛分组后，这一片堆出来最保守能用的画幅」——
+        1 表示组内帧完全重合，越小说明这组里帧散得越开（跨片时会算出负数，
+        夹成 0，说明这一组里塞了不止一片天区）。
+    """
+    pts = []
+    fx = fy = 0.0
+    for p in (payloads or []):
+        if not isinstance(p, (tuple, list)) or len(p) < 3:
+            continue
+        ra, dec = p[1], p[2]
+        if ra is None or dec is None:
+            continue
+        try:
+            pts.append((float(ra), float(dec)))
+        except (TypeError, ValueError):
+            continue
+        if len(p) >= 6 and fx <= 0:
+            try:
+                fx, fy = float(p[4] or 0), float(p[5] or 0)
+            except (TypeError, ValueError):
+                fx = fy = 0.0
+    out = {"span_x": 0.0, "span_y": 0.0,
+           "fov_x": fx or fx0, "fov_y": fy or fy0,
+           "drift_x_pct": None, "drift_y_pct": None, "cover": None}
+    if not pts:
+        return out
+    ra0 = pts[0][0]
+    us = [_ang_sep_signed(ra, ra0) for ra, _d in pts]
+    ds = [d for _r, d in pts]
+    dec_mid = (min(ds) + max(ds)) / 2.0
+    span_x = (max(us) - min(us)) * math.cos(math.radians(dec_mid))
+    span_y = max(ds) - min(ds)
+    out["span_x"], out["span_y"] = span_x, span_y
+    fx, fy = out["fov_x"] or 0.0, out["fov_y"] or 0.0
+    if fx > 0 and fy > 0:
+        out["drift_x_pct"] = span_x / fx * 100.0
+        out["drift_y_pct"] = span_y / fy * 100.0
+        cov = (1.0 - span_x / fx) * (1.0 - span_y / fy)
+        out["cover"] = max(0.0, min(1.0, cov))
+    return out
+
+
 def detect_pointing_split(frames, tol_pct=None):
     """检测一批帧里是否混了多个分组 → 报告 dict（v3.0.61，v3.1.2 改跨组统一口径）。
 
@@ -451,10 +506,18 @@ def detect_pointing_split(frames, tol_pct=None):
     for g in groups:
         paths_g = [x[3] for x in g["points"]]
         key = g.get("key")
+        # v3.1.49：每组给「漂移跨度 / 占视场百分比 / 组内覆盖率」—— 扫描结果弹窗
+        # 要用表格说明「按这个门槛分下来，每一片散开多少、成品还能保住多大画幅」。
+        drift = _cluster_drift(g.get("points") or [], fx, fy)
         clusters.append({"count": len(paths_g), "paths": paths_g,
                          "ra": g.get("ra", 0.0), "dec": g.get("dec", 0.0),
                          "key": key,
-                         "size_text": group_size_text(key)})
+                         "size_text": group_size_text(key),
+                         "span_x": drift["span_x"], "span_y": drift["span_y"],
+                         "fov_x": drift["fov_x"], "fov_y": drift["fov_y"],
+                         "drift_x_pct": drift["drift_x_pct"],
+                         "drift_y_pct": drift["drift_y_pct"],
+                         "cover": drift["cover"]})
 
     # 判定「分开的原因」：桶数 > 1 说明前两级（尺寸/滤镜）就不同了
     reason = ""
