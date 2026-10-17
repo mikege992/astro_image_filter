@@ -9,10 +9,11 @@
 import os
 import traceback
 
-from PySide6.QtCore import QEvent, Qt, QTimer
+from PySide6.QtCore import QEvent, QPointF, Qt, QTimer
+from PySide6.QtGui import QColor, QPainter, QPolygonF
 from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLabel,
-                               QPlainTextEdit, QProgressBar, QSizePolicy,
-                               QSplitter, QStackedWidget,
+                               QPlainTextEdit, QProgressBar, QProxyStyle, QSizePolicy,
+                               QSplitter, QStackedWidget, QStyle,
                                QTreeWidget, QVBoxLayout, QWidget)
 from qfluentwidgets import BodyLabel, CaptionLabel, CardWidget, LineEdit
 from qt_ui_kit import Lbl, PBtn, TTBtn, install_fluent_scrollbars
@@ -54,6 +55,53 @@ SPLIT_KEY = "detail_split"
 SPLIT_DEFAULT = 2.0 / 3.0      # 左列占比 → 左 2 : 右 1
 SPLIT_MIN = 0.30               # 再窄左列的帧组卡就该换行了，先挡住（0.30 时 1920 下左约 550）
 SPLIT_MAX = 0.80               # 右列留 20%：再窄预览就看不清
+
+
+class _TreeBranchStyle(QProxyStyle):
+    """帧组树的展开箭头：改成**浅色小三角**（v3.1.48）。
+
+    Windows 原生样式（QWindowsVistaStyle）画展开箭头用的是一张**深色位图**，
+    深色底上几乎看不见（用户 2026-10-17：「最前面那个箭头是黑色的，看都看不
+    出来」）。QSS 改不了它的颜色（只能整张换图，还得额外维护图标文件），所以
+    这里只接管 `PE_IndicatorBranch` 这一种绘制，其余原封不动转交原样式 ——
+    表头、行背景、选中态、滚动条都不受影响。
+
+    ⚠️ 构造时**不传 base style**：`QProxyStyle(QStyle*)` 会接管传进去那个对象的
+    所有权，而 `widget.style()` 返回的是应用级样式（归 QApplication 所有）——
+    传进去等于准备双重释放。无参构造走 `QApplication::style()`，不接管。
+    """
+
+    ARROW = "#d2d2d2"        # 常态（比表头字 #cfcfcf 略亮，深底上够醒目）
+    ARROW_HOT = "#ffffff"    # 悬停 / 选中行
+
+    def drawPrimitive(self, element, option, painter, widget=None):
+        try:
+            if (element == QStyle.PE_IndicatorBranch
+                    and (option.state & QStyle.State_Children)):
+                self._paint_arrow(option, painter)
+                return
+        except Exception:
+            traceback.print_exc()
+        super().drawPrimitive(element, option, painter, widget)
+
+    def _paint_arrow(self, option, painter):
+        r = option.rect
+        cx, cy = r.center().x(), r.center().y()
+        hot = bool(option.state & (QStyle.State_MouseOver | QStyle.State_Selected))
+        painter.save()
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor(self.ARROW_HOT if hot else self.ARROW))
+        if option.state & QStyle.State_Open:
+            # 展开：朝下的三角
+            tri = QPolygonF([QPointF(cx - 4.0, cy - 2.6), QPointF(cx + 4.0, cy - 2.6),
+                             QPointF(cx, cy + 3.4)])
+        else:
+            # 收起：朝右的三角
+            tri = QPolygonF([QPointF(cx - 1.8, cy - 4.2), QPointF(cx + 4.0, cy),
+                             QPointF(cx - 1.8, cy + 4.2)])
+        painter.drawPolygon(tri)
+        painter.restore()
 
 
 class _ColSplitter(QSplitter):
@@ -1228,6 +1276,10 @@ class _BuildMixin:
                 "拍摄日期", "目录 / 文件", "备注"]
         self.tree = QTreeWidget(self)
         self.tree.setObjectName("frameTree")   # v3.0.18：id 选择器提高优先级，杜绝被覆盖
+        # v3.1.48：展开箭头换成浅色小三角（原生深色位图在深底上几乎看不见）。
+        # ⚠️ 必须留一份 Python 引用：setStyle 不接管所有权，被回收就段错误。
+        self._tree_style = _TreeBranchStyle()
+        self.tree.setStyle(self._tree_style)
         self.tree.setColumnCount(len(cols))
         self.tree.setHeaderLabels(cols)
         self.tree.setAlternatingRowColors(False)
@@ -1275,6 +1327,10 @@ class _BuildMixin:
             self.tree.setColumnWidth(9, 150)
         except Exception:
             pass
+        # v3.1.48：展开 / 收起某一行时重算树高（收拢是默认态，展开后仍按「可见行数」
+        # 长高，最多 6 行，超出滚动）。
+        self.tree.itemExpanded.connect(lambda *_: self._sync_tree_height())
+        self.tree.itemCollapsed.connect(lambda *_: self._sync_tree_height())
         lay.addWidget(self.tree, 1)
         # v3.0.30：删掉卡尾那条固定长说明（用户要求）——扫描规则属于「实现细节」，
         # 不该占着卡片的视觉重量；卡尾只留「继承摘要」这类**状态反馈**（见

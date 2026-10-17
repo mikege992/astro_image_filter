@@ -282,6 +282,21 @@ python dev.py setup           # 一次性：装 lint 工具（隔离 venv，不�
 ⚠️ `_selftest_3029_grid.py` 里对应断言：「两列默认 2:1（偏差 ≤12）」+「分隔条
 handle == CARD_GAP」——**改默认比例要同时改这条断言**。
 
+### 8.5 帧组树：默认**全收拢** + 箭头自绘（v3.1.48）
+
+| 项 | 取值 / 位置 |
+|---|---|
+| 默认态 | 收拢（`tree._fill_sessions()` 末尾 `self.tree.collapseAll()`） |
+| 树高 | 按**可见**行数折算（`_visible_rows`，只数展开着的子行），封顶 6 行 |
+| 展开 / 收起 | `tree.itemExpanded` / `itemCollapsed` → `_sync_tree_height()` |
+| 箭头 | `build._TreeBranchStyle(QProxyStyle)`，只接管 `PE_IndicatorBranch`；常态 `#d2d2d2`、悬停/选中 `#ffffff` |
+
+**为什么箭头要自绘**：Windows 原生样式（QWindowsVistaStyle）的展开箭头是一张
+深色位图，深色底上几乎看不见（用户 2026-10-17 报）；QSS 只能整张换图，改不了颜色。
+
+⚠️ `QProxyStyle` **必须无参构造**（传 `widget.style()` 会接管应用级样式的所有权 →
+双重释放）；`setStyle` 不接管所有权 → 页面上要留 `self._tree_style` 引用防回收。
+
 ---
 
 *（本文件由架构整改引入，随代码同步维护；发现与现状不符请直接改这里。）*

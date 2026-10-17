@@ -96,7 +96,12 @@ class _TreeMixin:
             for day, folder, n in self._group_days(s):
                 kid = QTreeWidgetItem(top)
                 self._set_day_item(kid, day, folder, n)
-            top.setExpanded(True)      # 默认展开，直接看到日期层
+        # v3.1.48：**默认全部收拢**（用户 2026-10-17：「这个表格树默认不展开，全部
+        # 收拢，一般不会去展开看的，每次进项目详情页或者重新扫描分组都是展开的」）。
+        # 此前这里是 `top.setExpanded(True)`，一进页面就摊开「日期 × 文件夹」子行，
+        # 几十行把树撑到上限、要滚动。新建的 QTreeWidgetItem 本来就是收起态，
+        # 再显式 collapseAll 一次兜住「清空后复用」的情况。
+        self.tree.collapseAll()
         self._sync_tree_height()
         # v3.1.42：重建树时顺手把「扫描 / 重新扫描」按钮对齐（扫描完、重新分组
         # 之后缺口会变，按钮不能停在旧文字上）。
@@ -157,22 +162,28 @@ class _TreeMixin:
                                       "date": str(day or ""),
                                       "count": int(n or 0)})
 
-    def _sync_tree_height(self):
-        """按当前**可见行数**调整帧组树高度（v3.0.58；v3.1.17 递归计数）。
+    def _visible_rows(self, item):
+        """某个节点当前**看得见**的行数（自己 + 展开后的子树），v3.1.48。"""
+        n = 1
+        if item is not None and item.isExpanded():
+            for j in range(item.childCount()):
+                n += self._visible_rows(item.child(j))
+        return n
 
-        分组 + 子行（默认全展开）<=3 → 3 行；再多逐行长高，**封顶 6 行**
+    def _sync_tree_height(self):
+        """按当前**可见行数**调整帧组树高度（v3.0.58；v3.1.48 起算收拢后的行数）。
+
+        分组 + 子行（v3.1.48 起默认全收拢）<=3 → 3 行；再多逐行长高，**封顶 6 行**
         （v3.1.27：用户 2026-10-15 定案，原为 12 行，为下栏腾高度），
         超出由树内滚动，整页不被撑高。子行层级以后若再加一层，这里不用改
         （写成递归而不是「顶层 + 一层」）。
+
+        ⚠️ 只数**展开着的**子行：默认收拢时若还按全部子行折算，一棵只有 2 组的
+        树也会顶到 6 行封顶，白占 84px 高度（v3.1.48 之前的实际表现）。
         """
         try:
-            stack = [self.tree.topLevelItem(i)
-                     for i in range(self.tree.topLevelItemCount())]
-            n = 0
-            while stack:
-                it = stack.pop()
-                n += 1
-                stack.extend(it.child(j) for j in range(it.childCount()))
+            n = sum(self._visible_rows(self.tree.topLevelItem(i))
+                    for i in range(self.tree.topLevelItemCount()))
             self.tree.setFixedHeight(self._tree_height_for(n))
         except Exception:
             traceback.print_exc()
