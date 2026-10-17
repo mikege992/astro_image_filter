@@ -55,12 +55,20 @@ class _ScanMixin:
             pass
 
     def _scan_end(self):
-        """扫描结束（成功或失败都要收）：隐藏进度条（v3.0.61）。"""
+        """扫描结束（成功或失败都要收）：隐藏进度条（v3.0.61）。
+
+        v3.1.42：顺手重核一遍「帧还在不在盘上」—— 扫描就是把盘面搬进项目，
+        这次读完盘面上的缺口才是最新的（结果对位不上会自动重查）。
+        """
         try:
             self.scan_bar.hide()
             self.scan_hint.hide()
         except Exception:
             pass
+        try:
+            self._verify_start(force=True)
+        except Exception:
+            traceback.print_exc()
 
     def _on_scan_progress(self, n, name):
         """扫描进度回调（v3.0.61）：只更新帧数提示，进度条走循环态。"""

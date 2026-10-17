@@ -9,13 +9,59 @@
 import os
 import subprocess
 import sys
+import threading
 import traceback
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QObject, Qt, Signal
+from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import QTreeWidgetItem
 from qfluentwidgets import Action, InfoBar, InfoBarPosition, RoundMenu
 
 import project_model as pm
+
+from ..style import FORM_BTN_W_SCAN
+
+# v3.1.42：帧数是**扫描那一刻**登记的数量，素材被移走后不会自己变。进详情页时
+# 顺手核对一遍盘面：缺帧的组在「帧数」列显示 `2191（缺 160）`，「扫描」按钮自动
+# 变成「重新扫描」，卡尾也报一句。
+_MISS_COLOR = "#e5a14a"      # 缺帧提示（深色主题下的暖橙，不与选中蓝撞色）
+_SCAN_W_ALERT = 96           # 「重新扫描」四字要的宽度（8pt 栅格 12×8）
+
+
+class _MissReader(QObject):
+    """后台核对的回调口：信号跨线程 → 槽在主线程执行。"""
+    done = Signal(list)
+
+
+def _count_missing(sessions):
+    """每个分组里「文件已不在原目录」的帧数 → `[缺帧数, ...]`（v3.1.42）。
+
+    按目录 `scandir` 一次拿到全部文件名再比，**不逐帧 stat**：6109 帧只分布在
+    十来个文件夹里，列目录比 6109 次 `isfile` 快一个量级。目录不存在或列不出来
+    → 该目录的帧全部算缺（这正是用户看到的真实情况）。
+    """
+    cache = {}
+    out = []
+    for s in (sessions or []):
+        miss = 0
+        for f in ((s or {}).get("frames") or []):
+            p = f.get("path") if isinstance(f, dict) else None
+            if not p:
+                continue
+            d = os.path.dirname(os.path.abspath(p))
+            key = os.path.normcase(d)
+            names = cache.get(key)
+            if names is None:
+                try:
+                    names = {os.path.normcase(e.name) for e in os.scandir(d)
+                             if e.is_file()}
+                except OSError:
+                    names = set()
+                cache[key] = names
+            if os.path.normcase(os.path.basename(p)) not in names:
+                miss += 1
+        out.append(miss)
+    return out
 
 
 class _TreeMixin:
@@ -38,15 +84,24 @@ class _TreeMixin:
         """
         if sessions is None:
             sessions = (self.proj or {}).get("sessions", [])
+        # v3.1.42：核对结果是按**分组下标**对位的 —— 分组换了对象（扫描 / 重新
+        # 分组 / 移除）就整份作废，否则「组2 缺 160」会挂到别的组头上。
+        key = getattr(self, "_verify_key", None)
+        if not key or key[0] != id(sessions) or key[1] != len(sessions):
+            self._miss_by_gi = []
         self.tree.clear()
-        for s in sessions:
+        for gi, s in enumerate(sessions):
             top = QTreeWidgetItem(self.tree)
-            self._set_group_item(top, s)
+            self._set_group_item(top, s, gi)
             for day, folder, n in self._group_days(s):
                 kid = QTreeWidgetItem(top)
                 self._set_day_item(kid, day, folder, n)
             top.setExpanded(True)      # 默认展开，直接看到日期层
         self._sync_tree_height()
+        # v3.1.42：重建树时顺手把「扫描 / 重新扫描」按钮对齐（扫描完、重新分组
+        # 之后缺口会变，按钮不能停在旧文字上）。
+        self._sync_scan_btn(sum(int(x or 0)
+                                for x in (getattr(self, "_miss_by_gi", None) or [])))
 
     def _group_days(self, s):
         """分组 → 按「拍摄日期 × 文件夹」拆分 `[(日期, 文件夹, 帧数), ...]`（v3.1.17）。
@@ -154,7 +209,7 @@ class _TreeMixin:
             return "%d 种尺寸" % len(sizes)
         return ""
 
-    def _set_group_item(self, item, s):
+    def _set_group_item(self, item, s, gi=None):
         item.setText(0, pm.FRAME_KINDS.get(s.get("kind"), s.get("kind") or "light"))
         # v3.1.0：第 1 列「画幅」= 三级分组的**第一级**。分组行直接取
         # `size_text`（split_sessions_by_pointing 填好）；老数据 / 未分组行
@@ -163,7 +218,16 @@ class _TreeMixin:
         item.setText(1, self._size_text_of(s))
         item.setText(2, str(s.get("filter") or ""))
         item.setText(3, str(s.get("exposure") or 0))
-        item.setText(4, str(s.get("count") or len(s.get("frames", []))))
+        # v3.1.42：登记数 → 缺帧时显示 `盘上实际（缺 N）`，见 `_count_text`
+        n_frames = int(s.get("count") or len(s.get("frames", [])))
+        item.setText(4, self._count_text(gi, n_frames))
+        if self._miss_of(gi):
+            miss = self._miss_of(gi)
+            item.setForeground(4, QBrush(QColor(_MISS_COLOR)))
+            item.setToolTip(4, "登记的 %d 帧里有 %d 帧已不在原目录。\n"
+                               "盘上实际可用 %d 帧；分组仍是上次扫描的结果，\n"
+                               "点「重新扫描」可按当前素材重算。"
+                            % (n_frames, miss, n_frames - miss))
         item.setText(5, str(s.get("gain") or 0))
         item.setText(6, str(s.get("temp") or 0))
         item.setText(7, str(s.get("date") or ""))
@@ -180,6 +244,20 @@ class _TreeMixin:
         item.setText(8, shown)
         item.setText(9, str(s.get("note") or ""))
         item.setData(0, Qt.UserRole, dict(s))
+
+    def _miss_of(self, gi):
+        """分组下标 → 该组缺帧数（核对结果还没到 / 下标越界 → 0）。"""
+        try:
+            return int((getattr(self, "_miss_by_gi", None) or [])[gi])
+        except (IndexError, TypeError, ValueError):
+            return 0
+
+    def _count_text(self, gi, n):
+        """「帧数」列文字 —— 缺帧时是 `盘上实际（缺 N）`（v3.1.42）。"""
+        miss = self._miss_of(gi)
+        if not miss:
+            return str(int(n or 0))
+        return "%d（缺 %d）" % (int(n or 0) - miss, miss)
 
     def _source_root(self):
         """当前「原始素材目录」（帧组卡目录框里的值）——目录列短写法的基准。"""
@@ -286,10 +364,105 @@ class _TreeMixin:
                             self.proj.get("created") or "—",
                             self.proj.get("modified") or "—"), 560)
 
+    # ---------------- 素材在位核对（v3.1.42） ---------------- #
+    def _verify_start(self, force=False):
+        """进详情页 / 扫描完 → 后台核对「登记的帧还在不在盘上」。
+
+        为什么必须核对：帧组表的帧数是**上次扫描时**写进项目的登记值，素材被
+        移走 / 删掉不会自己变。用户 2026-10-17 看到「组1 2351 帧」而漂移图只有
+        2191 点，就是这么来的。核对只列目录、不读帧头，十来个文件夹 <0.1s，
+        所以每次进页面查一遍，不必做缓存。
+
+        结果按**分组下标**对位 → 核对期间分组被换过就整份丢弃重查
+        （见 `_verify_on_done`），免得「缺 160」挂错组。
+        """
+        sessions = (self.proj or {}).get("sessions") or []
+        self._miss_by_gi = []
+        if not sessions:
+            self._apply_miss()
+            return
+        self._verify_key = (id(sessions), len(sessions))
+        reader = _MissReader()
+        reader.done.connect(self._verify_on_done)
+        self._verify_reader = reader        # 持引用，别让 GC 收掉
+
+        def _work():
+            try:
+                out = _count_missing(sessions)
+            except Exception:
+                traceback.print_exc()
+                out = []
+            try:
+                reader.done.emit(out)
+            except RuntimeError:
+                pass                        # 页面已销毁：静默丢弃
+
+        threading.Thread(target=_work, name="detail-verify",
+                         daemon=True).start()
+
+    def _verify_on_done(self, miss):
+        """核对结果回到主线程 → 校验对位是否还有效 → 刷界面。"""
+        sessions = (self.proj or {}).get("sessions") or []
+        if getattr(self, "_verify_key", None) != (id(sessions), len(sessions)):
+            self._verify_start(force=True)   # 期间扫描 / 重新分组过：重查
+            return
+        self._miss_by_gi = [int(x or 0) for x in (miss or [])]
+        self._apply_miss()
+
+    def _apply_miss(self):
+        """缺帧结果刷到界面：帧数列 + 「扫描」按钮 + 卡尾提示（v3.1.42）。"""
+        miss = getattr(self, "_miss_by_gi", None) or []
+        total = sum(int(x or 0) for x in miss)
+        try:
+            for i in range(self.tree.topLevelItemCount()):
+                it = self.tree.topLevelItem(i)
+                s = it.data(0, Qt.UserRole) or {}
+                n = int(s.get("count") or len(s.get("frames") or []))
+                m = self._miss_of(i)
+                it.setText(4, self._count_text(i, n))
+                if m:
+                    it.setForeground(4, QBrush(QColor(_MISS_COLOR)))
+                    it.setToolTip(4, "登记的 %d 帧里有 %d 帧已不在原目录。\n"
+                                     "盘上实际可用 %d 帧；分组仍是上次扫描的结果，\n"
+                                     "点「重新扫描」可按当前素材重算。"
+                                  % (n, m, n - m))
+                else:
+                    # 清掉前景色 → 回归树自身的文字色（别留个死橙色）
+                    it.setData(4, Qt.ForegroundRole, None)
+                    it.setToolTip(4, "")
+        except Exception:
+            traceback.print_exc()
+        self._sync_scan_btn(total)
+        self._refresh_inherit_hint()
+
+    def _sync_scan_btn(self, total):
+        """缺帧总数 → 「扫描」按钮的文字与提示（v3.1.42）。
+
+        单拉一个出口：核对结果、扫描完成、重新分组三处都要对齐这个按钮，
+        散着写必然有一处漏掉（实测就是「扫描后按钮停在重新扫描」）。
+        """
+        b = getattr(self, "scan_btn", None)
+        if b is None:
+            return
+        try:
+            if int(total or 0) > 0:
+                b.setText("重新扫描")
+                b.setFixedWidth(_SCAN_W_ALERT)
+                b.setToolTip("有 %d 帧素材已不在原目录 —— 按当前素材重新扫描并分组"
+                             % int(total))
+            else:
+                b.setText("扫描")
+                b.setFixedWidth(FORM_BTN_W_SCAN)
+                b.setToolTip("递归读 FITS 头并按拍摄信息分组")
+        except Exception:
+            traceback.print_exc()
+
     def _refresh_inherit_hint(self):
         """帧组卡「已接入亮帧组」摘要（目录级继承，v3.0.14；v3.0.27 由处理卡移来）。
 
         卡尾注只有一行高度：单行省略 + 全文进 tooltip，不撑高卡片。
+        v3.1.42：有帧丢了 → 这一行先报缺帧（比目录摘要更急），
+        目录摘要退进 tooltip，不加控件、不改卡片高度。
         """
         lbl = self._w.get("inherit_hint")
         if lbl is None:
@@ -299,11 +472,27 @@ class _TreeMixin:
             if s.get("kind") == "light" and (s.get("dir") or "").strip():
                 light_dirs.append(s["dir"].strip())
         dirs = sorted(set(light_dirs))
+        summary = ("已接入 %d 个亮帧组目录（目录级继承）：\n%s"
+                   % (len(dirs), "\n".join(dirs))) if dirs else ""
+        miss = getattr(self, "_miss_by_gi", None) or []
+        total = sum(int(x or 0) for x in miss)
+        if total:
+            reg = sum(int((s or {}).get("count") or 0)
+                      for s in ((self.proj or {}).get("sessions") or []))
+            self._set_elided(
+                lbl, "⚠ %d 帧素材已不在原目录（登记 %d 帧，盘上可用 %d 帧）"
+                     "—— 点「重新扫描」按当前素材更新" % (total, reg, reg - total),
+                1100)
+            detail = ["各组缺口：" + "、".join(
+                "组%d 缺 %d" % (i + 1, m) for i, m in enumerate(miss) if m)]
+            if summary:
+                detail.append(summary)
+            lbl.setToolTip("\n".join(detail))
+            return
         if dirs:
             self._set_elided(lbl, "已接入 %d 个亮帧组目录（目录级继承，处理按此分组）：%s"
                                   % (len(dirs), "；".join(dirs)), 1100)
-            lbl.setToolTip("已接入 %d 个亮帧组目录（目录级继承）：\n%s"
-                           % (len(dirs), "\n".join(dirs)))
+            lbl.setToolTip(summary)
         else:
             lbl.setText("尚未在「帧组」扫描到亮帧目录，处理暂无可继承的帧。")
             lbl.setToolTip("")

@@ -872,6 +872,8 @@ class _BuildMixin:
         b_scan = self._btn("扫描", "SEARCH", FORM_BTN_W_SCAN,
                            tip="递归读 FITS 头并按拍摄信息分组")
         b_scan.clicked.connect(self._scan_clicked)
+        # v3.1.42：素材有帧被移走时，这个按钮要变成「重新扫描」（见 tree._apply_miss）
+        self.scan_btn = b_scan
         dl.addWidget(b_scan)
         # v3.0.61：扫描进度条——「扫描」按钮右边就地显示进度，扫完自动隐藏。
         # 用户口径：此前是静默扫描，看不到动静；现在扫描时进度条出现并走字。

@@ -237,6 +237,11 @@ class _LoadSaveMixin:
             self._groupmap_start()
         except Exception:
             traceback.print_exc()
+        # v3.1.42：顺手核对登记的帧还在不在盘上（只列目录，<0.1s，不阻塞进页面）
+        try:
+            self._verify_start()
+        except Exception:
+            traceback.print_exc()
         st = pm.project_stats(p)
         # v3.0.27：统计挪到页头（概览卡省一行）——单行省略，全文进 tooltip
         self._set_elided(w["stat"],
