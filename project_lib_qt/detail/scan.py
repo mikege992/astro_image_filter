@@ -395,6 +395,10 @@ class _ScanMixin:
                     warn=True, clickable=True, tip=tip)
         else:
             h.apply("建议 %s" % txt, warn=False, clickable=True, tip=tip)
+        # v3.1.43：目录行装不下这条小字时（≤ 993px）它不在任何布局里 ——
+        # 必须压住，否则 show() 后会浮在 (0,0) 盖住别的控件。
+        if not getattr(self, "_dir_show_hint", True):
+            h.hide()
 
     def _apply_tol_suggest(self):
         """点建议小字 → 把建议值填进门槛框（**不自动重新分组**，v3.1.35）。

@@ -45,6 +45,26 @@ PREVIEW_MIN_H = 288
 PV_BTN_W = 80
 
 
+class _FlowRow(QWidget):
+    """一换宽度就通知详情页重排「目录行」（v3.1.43）。
+
+    目录行有 11 个控件、单行最小宽 753px。窗口一窄，Qt 只会把里面每个控件
+    往下压 —— 用户 2026-10-17 截图里路径框、天区门槛、「重新扫描」全被挤扁。
+    这个类只做一件事：把 resize 转给 `_dir_relayout()`，规则留在那一处。
+    """
+
+    def __init__(self, owner):
+        super().__init__(owner)
+        self._owner = owner
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        try:
+            self._owner._dir_relayout()
+        except Exception:
+            traceback.print_exc()
+
+
 class _HintLink(QLabel):
     """门槛建议小字（v3.1.35）：常驻、可点、可换色。
 
@@ -847,6 +867,69 @@ class _BuildMixin:
         rows = max(3, min(int(rows), 6))
         return self.TREE_HEAD_H + self.TREE_ROW_H * rows + self.TREE_PAD_H
 
+    # 目录行换行阀值（v3.1.43，实测值）：单行最小宽 753；再加建议小字 240 → 993
+    _DIR_ROW_MIN = 753
+    _DIR_ROW_HINT = 993
+
+    def _dir_relayout(self):
+        """目录行按可用宽自动换行 —— 宁可多一行，不压任何控件（v3.1.43）。
+
+        三档（实测最小宽 753，见 `_probe_row` 的量的数据）：
+
+          · 宽 ≥ 993 —— 单行，含「建议区间」小字；
+          · 753 ~ 993 —— 单行，建议小字不参与布局（它 240 宽，会把整行顶爆）；
+          · < 753 —— 「天区门槛 + 输入 + % 视场 + 重新分组 + 移除分组」整组
+            换到第 2 行，第 1 行只留「标签 + 路径框 + 扫描按钮」。
+
+        每次清空两个布局重加：反复切换时弹簧会累积，行距会越拉越怪。
+        """
+        if not hasattr(self, "_dir_row1"):
+            return
+        w = self._dir_rowbox.width()
+        # 还没显示 / 还没布局时宽度是 QWidget 默认的 640 —— 会被误判成窄窗口，
+        # 先按宽窗口摆，真尺寸到了 resizeEvent 再来一次（避免进页面闪一下两行）。
+        if w <= 0 or not self._dir_rowbox.isVisible():
+            w = 9999
+        narrow = w < self._DIR_ROW_MIN
+        show_hint = w >= self._DIR_ROW_HINT
+        if (narrow == self._dir_narrow
+                and show_hint == getattr(self, "_dir_show_hint", None)):
+            return
+        self._dir_narrow = narrow
+        self._dir_show_hint = show_hint
+        l1, l2 = self._dir_row1.layout(), self._dir_row2.layout()
+        for lay in (l1, l2):
+            while lay.count():
+                lay.takeAt(0)            # 只摘布局项，控件本身不受影响
+        head = [self._dir_lb_raw, self._dir_pathbox, self.scan_btn,
+                self.scan_bar, self.scan_hint]
+        tail = [self._dir_lb_tol, self.tol_edit, self._dir_lb_pct]
+        if show_hint:
+            tail.append(self.tol_hint)
+        tail += [self._dir_b_tol, self._dir_b_del]
+        # 第 1 行：**路径框吃弹簧**（原布局 `addWidget(path_box, 1)` 的口径），
+        # 其余定宽控件按顺序排 —— 漏了这口 stretch，路径框只会缩到 160。
+        l1.addWidget(self._dir_lb_raw)
+        l1.addWidget(self._dir_pathbox, 1)
+        for wdg in head[2:]:
+            l1.addWidget(wdg)
+        l1.addStretch(1)                 # 中间留白：动作推到行尾（与 v3.0.27 一致）
+        if narrow:
+            for wdg in tail:
+                l2.addWidget(wdg)
+            l2.addStretch(1)
+            self._dir_row2.show()
+        else:
+            for wdg in tail:
+                l1.addWidget(wdg)
+            l1.addStretch(1)
+            self._dir_row2.hide()
+        self._dir_row1.show()
+        try:
+            self._refresh_tol_hint()     # 小字的显隐随这一档走（见 scan.py 尾注）
+        except Exception:
+            traceback.print_exc()
+
     def _page_sessions(self):
         box = QWidget(self)
         lay = QVBoxLayout(box)
@@ -854,10 +937,24 @@ class _BuildMixin:
         lay.setSpacing(M.GAP_SM)   # 8：目录行 / 树 / 尾注 三个不同性质的东西
         # ① 目录行（v3.0.27）：标签沿用同一标签列规格，路径框定宽，
         #    三个动作按钮一律固定尺寸——不再被布局抻成长条
-        dir_box = QWidget(self)
-        dl = QHBoxLayout(dir_box)
+        dir_box = _FlowRow(self)      # 宽度一变就自己重排（v3.1.43）
+        dv = QVBoxLayout(dir_box)
+        dv.setContentsMargins(0, 0, 0, 0)
+        dv.setSpacing(M.GAP_SM)       # 8：两行之间的行距
+        # 第 1 行：目录标签 + 路径框 + 扫描按钮（常驻这一行）
+        row1 = QWidget(dir_box)
+        dl = QHBoxLayout(row1)
         dl.setContentsMargins(0, 0, 0, 0)
         dl.setSpacing(M.LABEL_GAP)   # 12：与 FormGrid 的「标签↔控件」同一档
+        # 第 2 行：天区门槛组 + 两个分组按钮（只有窄窗口才用，默认收起）
+        row2 = QWidget(dir_box)
+        dl2 = QHBoxLayout(row2)
+        dl2.setContentsMargins(0, 0, 0, 0)
+        dl2.setSpacing(M.LABEL_GAP)
+        dv.addWidget(row1)
+        dv.addWidget(row2)
+        row2.hide()
+        self._dir_rowbox, self._dir_row1, self._dir_row2 = dir_box, row1, row2
         lb_raw = Lbl(BodyLabel, "原始素材目录", self)
         lb_raw.setFixedSize(FORM_LABEL_W, FORM_CTRL_H)
         lb_raw.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -895,7 +992,7 @@ class _BuildMixin:
         self.scan_hint.setObjectName("scanHint")
         self.scan_hint.hide()
         dl.addWidget(self.scan_hint)
-        dl.addStretch(1)                           # 中间留白：删除动作推到行尾
+        # v3.1.43：弹簧交给 `_dir_relayout()` 统一摆（窄窗口换行时行数会变）
         # v3.0.65：天区分组门槛——每项目可调（默认 50% = 半个视场）。
         # 用户口径：实际拍摄时移动范围不一定是 50%，可能只挪 30% 就该分开。
         # 放在「目录行」的中段留白里（帧组树正上方），与帧组语义就近；
@@ -932,11 +1029,17 @@ class _BuildMixin:
         b_tol.setObjectName("btnResplitPointing")
         b_tol.clicked.connect(self._resplit_pointing)
         dl.addWidget(b_tol)
-        dl.addStretch(1)                           # 后半段留白，删除动作仍靠行尾
         b_del = self._btn("移除分组", "DELETE", FORM_BTN_W_DEL,
                           tip="从项目清单移除选中分组（不删除硬盘上的原始文件）")
         b_del.clicked.connect(self._delete_selected)
         dl.addWidget(b_del)
+        # v3.1.43：窄窗口换行要挪的那一组控件（标签 / 输入框 / 「% 视场」/
+        # 建议小字 / 两个按钮）—— 引用存好，`_dir_relayout()` 按宽度决定摆哪一行。
+        self._dir_lb_raw, self._dir_pathbox = lb_raw, path_box
+        self._dir_lb_tol, self._dir_lb_pct = lb_tol, lb_pct
+        self._dir_b_tol, self._dir_b_del = b_tol, b_del
+        self._dir_narrow = None            # None → 首次一定排一次
+        self._dir_relayout()
         lay.addWidget(dir_box)
         # ② 分组树：一行 = 一个分组（v3.0.58 起不再展开逐帧明细）
         # v3.1.0：加「画幅」列，插在「滤镜」后 —— 与分组优先级
