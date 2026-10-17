@@ -870,29 +870,27 @@ class _BuildMixin:
     # ---------------- 各配置卡片 ---------------- #
 
     def _page_output(self, fg):
-        """输出卡（v3.1.38 起在**左列**、运行进度卡上方；v3.0.27 两列栅格）：
-        输出目录 + 四个开关。"""
-        # 输出目录留空时默认用帧组首个亮帧所在文件夹（引擎空 out_dir 即此行为）；
-        # 过程目录留空时默认用**素材目录下的 process_files**（v3.0.81，见 pm.process_dir_of）
-        # v3.0.96：「命名模板」下线 —— 它从未接入引擎（填了不生效），用户认定
-        # 鸡肋。成品名改由引擎按固定规则拼：
-        #   stack[_gN][_segK]_<主体>_<参与帧数>f_<滤镜>_<时间戳>
-        # 数据字段 name_tpl 保留（老项目里的记录不丢），只是界面不再出现
-        # （与 target.name / tags 等下线字段同一处理）。
+        """输出卡（v3.1.38 起在**左列**、运行进度卡上方）：只有两个路径。
+
+        v3.1.52（用户 2026-10-17）：「输出卡片里只保留输出目录；保存 FITS / PNG /
+        对齐报告 / 过程文件 四个开关全部下线，默认打开」。原因是左列四卡合计
+        907px > 最大化的可视高 840px，整页竖着滚 103px，成品切换卡条被顶到视口外
+        （用户报「预览卡片太高、卡条被挤下去」）—— 而实测撑高的正是这四行开关。
+        ⚠️ **四个字段一个没删**：`output.save_fits / save_png / save_report /
+        keep_process` 仍照写（恒 True，见 `loadsave.py::_collect_all` 输出段），
+        引擎与一键执行链路完全不变，老项目里存过 False 的保存一次就会被抬成 True。
+
+        输出目录留空时默认用帧组首个亮帧所在文件夹（引擎空 out_dir 即此行为）；
+        过程目录留空时默认用**素材目录下的 process_files**（v3.0.81，见
+        pm.process_dir_of）。
+        v3.0.96：「命名模板」下线 —— 它从未接入引擎（填了不生效），用户认定
+        鸡肋。成品名改由引擎按固定规则拼：
+          stack[_gN][_segK]_<主体>_<参与帧数>f_<滤镜>_<时间戳>
+        数据字段 name_tpl 保留（老项目里的记录不丢），只是界面不再出现
+        （与 target.name / tags 等下线字段同一处理）。
+        """
         fg.row([("输出目录", self._dir_box(
             "out_dir", "留空＝帧组首个亮帧所在文件夹（自动取，可手填覆盖）"), 1)])
-        kp = self._switch("keep_process", False)
-        self._tip(kp, "保留对齐 / 叠加的中间文件（过程文件目录）")
-        fg.row([("保存 FITS", self._switch("save_fits", True), 1),
-                ("PNG", self._switch("save_png", True), 1)])
-        # v3.0.71：标签由「报告」改为「对齐报告」—— 这个开关写的就是**对齐报告 /
-        # 对齐数据**那份 CSV（同一份文件：每帧变换矩阵 + FWHM + 统计），叫「报告」
-        # 一直被误认成「堆栈报告」（用户点名过）。
-        rep = self._switch("save_report", True)
-        self._tip(rep, "写对齐报告 / 对齐数据 CSV（每帧变换矩阵 + FWHM + 统计列）。"
-                       "一键执行时这份数据同时供下次复用对齐矩阵，落在过程文件目录")
-        fg.row([("对齐报告", rep, 1),
-                ("过程文件", kp, 1)])
         fg.row([("过程目录", self._dir_box(
             "process_dir", "留空＝素材目录下的 process_files（自动，可手填覆盖）"), 1)])
 
@@ -1127,7 +1125,7 @@ class _BuildMixin:
         log = QPlainTextEdit(box)
         log.setObjectName("runLogView")
         log.setReadOnly(True)
-        log.setFixedHeight(self.RUN_LOG_H)              # 定高 = 整页纵向预算可控（约 5 行小字）
+        log.setFixedHeight(self.RUN_LOG_H)              # 定高 = 整页纵向预算可控（约 3 行小字，v3.1.52）
         log.setMaximumBlockCount(400)                   # 超出自动丢最老的，不会无限占内存
         log.setLineWrapMode(QPlainTextEdit.NoWrap)
         log.setStyleSheet(                              # QPlainTextEdit 是 Qt 原生控件，可直接设样式
@@ -1198,17 +1196,21 @@ class _BuildMixin:
     TREE_PAD_H = 4
 
     def _tree_height_for(self, rows):
-        """按「可见行数」折算帧组树高度（v3.0.58；v3.1.27 上限 12 → 6 行）。
+        """按「可见行数」折算帧组树高度（v3.0.58；v3.1.27 上限 12 → 6 行；
+        **v3.1.52 6 → 5 行**）。
 
         行少时只占 3 行（保持紧凑，不白占纵向空间）；行多时逐行长高，
-        **封顶 6 行**——再多由树自身滚动，整页不被撑高。
+        **封顶 5 行**——再多由树自身滚动，整页不被撑高。
         v3.1.27：用户 2026-10-15 定案把上限从 12 行收到 6 行 —— 下栏改「左预览 |
         右三卡竖排」后纵向很紧，树满 12 行要占 372px，收成 6 行只需 204px（省
         168px）；代价是分组数多于 6 时要在树内滚动。
+        v3.1.52：用户 2026-10-17 报「最大化出现滚动条、成品卡条被挤下去」——实测
+        左列四卡 907px > 可视 840px。输出卡四个开关下线省 64 + 运行日志省 40 之后
+        还差一点余量，这里再收一行（204 → 176），整页落在 811px，最大化不再滚。
         v3.1.9 起「行数」= 分组行 + 展开后的**文件夹子行**（见 `_sync_tree_height`），
         所以按可见行数折算，而不是数顶层分组。
         """
-        rows = max(3, min(int(rows), 6))
+        rows = max(3, min(int(rows), 5))
         return self.TREE_HEAD_H + self.TREE_ROW_H * rows + self.TREE_PAD_H
 
     # 目录行换行阀值（v3.1.43，实测值）：单行最小宽 753；再加建议小字 240 → 993

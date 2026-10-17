@@ -184,8 +184,9 @@ chk("32 帧组树限高内嵌（3~12 行）",
 d.load_project(pm.default_project("布局"))
 # v3.0.26：状态控件已删（status 不再登记），关键字段改为校验现存字段
 # v3.0.30：name / camera_model / cover_hint 随三卡合并下线，改校验并入处理卡的字段
+# v3.1.52：save_fits 开关下线（四个输出开关改成恒 True，界面无控件）→ 换成 process_dir
 need = ["kappa", "screen", "stack", "gain", "sensor_temp", "binning", "filters",
-        "calib_mode", "dark_lib", "out_dir", "save_fits", "inherit_hint", "stat"]
+        "calib_mode", "dark_lib", "out_dir", "process_dir", "inherit_hint", "stat"]
 chk("33 关键字段全部登记", all(k in d._w for k in need),
     [k for k in need if k not in d._w])
 crumb = getattr(d, "crumb_lib", None)

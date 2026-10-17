@@ -265,10 +265,9 @@ class _LoadSaveMixin:
         w["match_gain_tol"].setValue(int(c.get("match_gain_tol") or 0))
         w["match_exp_tol"].setValue(float(c.get("match_exp_tol") or 0))
         w["out_dir"].setText(o.get("dir") or "")
-        w["save_fits"].setChecked(bool(o.get("save_fits")))
-        w["save_png"].setChecked(bool(o.get("save_png")))
-        w["save_report"].setChecked(bool(o.get("save_report")))
-        w["keep_process"].setChecked(bool(o.get("keep_process")))
+        # v3.1.52：save_fits / save_png / save_report / keep_process 四个开关已下线
+        # （用户 2026-10-17 定案，输出卡只留两条路径）→ 界面上没有对应控件，
+        # 回填跳过；写回时恒 True，见下面输出段。
         w["process_dir"].setText(o.get("process_dir") or "")
         w["screen"].setCurrentText(pm.SCREEN_LEVELS.get(pr.get("screen"),
                                                        pm.SCREEN_LEVELS["balanced"]))
@@ -353,10 +352,14 @@ class _LoadSaveMixin:
         c["match_exp_tol"] = float(w["match_exp_tol"].value())
         o = p.setdefault("output", {})
         o["dir"] = w["out_dir"].text().strip()
-        o["save_fits"] = bool(w["save_fits"].isChecked())
-        o["save_png"] = bool(w["save_png"].isChecked())
-        o["save_report"] = bool(w["save_report"].isChecked())
-        o["keep_process"] = bool(w["keep_process"].isChecked())
+        # v3.1.52：四个开关下线、行为固定为「全开」（用户 2026-10-17）。写死 True
+        # 而不是沿用旧值 —— 界面上已经没有入口，留 False 用户就再也改不回来。
+        # ⚠️ keep_process=True 的含义是**保留**过程文件（引擎侧 clean_process=not …），
+        # 所以对齐中间文件不再被自动清理。
+        o["save_fits"] = True
+        o["save_png"] = True
+        o["save_report"] = True
+        o["keep_process"] = True
         o["process_dir"] = w["process_dir"].text().strip()
         pr = p.setdefault("process", {})
         pr["screen"] = {v: k for k, v in pm.SCREEN_LEVELS.items()}.get(
