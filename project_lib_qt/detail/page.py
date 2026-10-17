@@ -53,14 +53,17 @@ class _DetailBase(QWidget):
     # 且不依赖任何总量假设。代价：耗时最长的堆栈段与最快的筛选段占同样宽度。
     RUN_PHASE = {"filter": 0.0, "align": 100.0 / 3.0, "stack": 200.0 / 3.0}
     RUN_SPAN = 100.0 / 3.0
-    RUN_LOG_H = 64         # 消息框高 = 8 × 8（约 3 行小字）—— 8pt 栅格。
+    RUN_LOG_H = 64         # 消息框**最小**高 = 8 × 8（约 3 行小字）—— 8pt 栅格。
     # v3.1.38：112 → 104。左列改成「帧组 → 处理 → 输出 → 运行进度」**四张卡**之后，
     # 1920×1040 最大化下整列比正文高出 7px → 右缘挂一条极细滚动条；让日志框退 8px
     # 正好抵消（四卡总高 879 < 视口 880）。代价只是少露半行日志。
     # v3.1.52：104 → 64（用户 2026-10-17「最大化出现滚动条、成品卡条被挤下去」）。
     # 该版把输出卡的四个开关下线（省 64）+ 帧组树封顶 6 → 5 行（省 28），日志框再
     # 退 40，左列四卡合计 907 → 811 < 可视 840，最大化整页不再滚动、卡条常驻可见。
-    # ⚠️ 日志框仍有 400 行滚动缓冲，只是**一次露出的行数**变少（约 3 行）。
+    # v3.1.54：语义由「定高」改「**最小**高」—— 运行进度卡改为吃满左列余高
+    # （`_card(..., fill=True)` + `FormGrid.set_row_stretch`），日志框跟着长
+    # （1920×1080 最大化约 8 行），窗口变小时缩到这个 64px 为止，再小由整页滚动兜底。
+    # 所以现在它守的是**下限**而不是上限，页面高度仍不会被日志框无限顶高。
 
     def __init__(self, lib=None):
         super().__init__()
@@ -433,8 +436,12 @@ class _DetailBase(QWidget):
         self._w[key] = sw
         return sw
 
-    def _card(self, title, builder, pairs=1):
+    def _card(self, title, builder, pairs=1, fill=False):
         """卡片容器：标题 + 表单栅格（v3.0.27）。
+
+        fill（v3.1.54）：True = 卡片吃满父布局分给它的高度、栅格一并拉伸
+        （运行进度卡用：日志区要「窗口多大就显示多少行」）。默认 False 保持原
+        行为 —— 余量补在卡尾、表单贴顶。
 
         pairs = 该卡每行放几组「标签 + 控件」（概览/器材/校准 = 1，处理/输出 = 2）。
         同一张卡的所有行共用一套列，标签右缘 / 控件左缘 / 控件右缘三类对齐由
@@ -453,11 +460,12 @@ class _DetailBase(QWidget):
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setHorizontalSpacing(FORM_COL_GAP)
         grid.setVerticalSpacing(FORM_ROW_GAP)
-        v.addLayout(grid)
+        v.addLayout(grid, 1 if fill else 0)
         builder(FormGrid(grid, card, pairs=pairs))
-        # 行有余量的卡片（如校准只有 6 行）：表单留在顶部，余量补在卡尾，
-        # 否则 QVBoxLayout 会把整块表单往下推，与旁边卡片第一行错位（v3.0.27）
-        v.addStretch(1)
+        if not fill:
+            # 行有余量的卡片（如校准只有 6 行）：表单留在顶部，余量补在卡尾，
+            # 否则 QVBoxLayout 会把整块表单往下推，与旁边卡片第一行错位（v3.0.27）
+            v.addStretch(1)
         return card
 
     def _btn(self, text, icon, width, primary=False, tip=None):

@@ -390,6 +390,16 @@ class FormGrid:
                 pass
         return self
 
+    def set_row_stretch(self, row, factor=1):
+        """v3.1.54：让某一**行吸收卡片的剩余高度**（配合 `_card(..., fill=True)`）。
+
+        用途：运行进度卡的日志区要「窗口有多大就显示多少行」。默认卡片余量补在
+        卡尾（`_card` 里的 `addStretch(1)`），栅格行自身不长大；把放日志的那一行
+        设上 stretch 之后，卡片变高时多余高度才会落到该行里。
+        """
+        self.g.setRowStretch(int(row), int(factor))
+        return self
+
     def set_cell_visible(self, row, index, visible):
         """v3.1.52：行内**第 index 组**（0 起）的「标签 + 控件」一起显隐。
 

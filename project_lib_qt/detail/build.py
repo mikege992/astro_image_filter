@@ -383,18 +383,21 @@ class _BuildMixin:
         # v3.0.30：概览 / 器材 / 校准三张卡取消，字段按用途并入处理卡三段
         c_proc = self._card("处理", self._page_process, pairs=2)
         c_out = self._card("输出", self._page_output, pairs=2)
-        c_run = self._card("运行进度", self._page_run)
+        c_run = self._card("运行进度", self._page_run, fill=True)
         for c in (c_frames, c_proc, c_out, c_run):
             c.setMinimumWidth(300)
             # 水平方向忽略 sizeHint —— 宽度纯按左右两列分（否则卡内容会反过来把
             # 列撑出视口，v3.1.33 的教训）。帧组卡尤其需要：里面那行目录控件
             # （路径框 460 + 扫描 + 门槛组 + 两个 108 按钮）总宽超过半屏。
             c.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        # v3.1.54：「运行进度」卡改成**吃满左列余高**（用户：「运行进度卡片的高度是不是
+        # 可以放一点了」→ 选「自动吃满剩余」）。左列不再用 addStretch 补底部空白，
+        # 而是把余量给它 → 日志区随窗口变高（1920×1080 最大化约 8 行，小窗口缩到 3 行）。
+        c_run.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
         left.addWidget(c_frames)
         left.addWidget(c_proc)
         left.addWidget(c_out)
-        left.addWidget(c_run)
-        left.addStretch(1)       # 余量补在左列底部：四卡贴顶，不上下摊开
+        left.addWidget(c_run, 1)      # 余量给运行进度卡（原来是 left.addStretch(1)）
 
         # 右列：预览卡独占（唯一可吃余高的卡，三个视图都靠它撑满）
         right = QVBoxLayout()
@@ -1137,7 +1140,11 @@ class _BuildMixin:
         log = QPlainTextEdit(box)
         log.setObjectName("runLogView")
         log.setReadOnly(True)
-        log.setFixedHeight(self.RUN_LOG_H)              # 定高 = 整页纵向预算可控（约 3 行小字，v3.1.52）
+        # v3.1.54：定高改**最小高** —— 用户「运行进度卡片的高度是不是可以放一点了」，
+        # 选了「自动吃满剩余」：本卡（`_card(..., fill=True)`）吃满左列余高，日志框
+        # 跟着长（1920×1080 最大化下约 8 行），窗口变小时缩到 RUN_LOG_H 为止（约 3 行），
+        # 再小就由整页滚动兜底 —— 页面高度依旧不会被日志框无限制顶高。
+        log.setMinimumHeight(self.RUN_LOG_H)
         log.setMaximumBlockCount(400)                   # 超出自动丢最老的，不会无限占内存
         log.setLineWrapMode(QPlainTextEdit.NoWrap)
         log.setStyleSheet(                              # QPlainTextEdit 是 Qt 原生控件，可直接设样式
@@ -1149,10 +1156,12 @@ class _BuildMixin:
             install_fluent_scrollbars(log)
         except Exception:
             traceback.print_exc()
-        lay.addWidget(log)
+        lay.addWidget(log, 1)                           # 余高给日志框（v3.1.54）
         self.run_log = log
 
         fg.full(box)
+        # 让 box 所在这一行吸收卡片的剩余高度（否则高度全落在栅格之外的空处）
+        fg.set_row_stretch(fg.r - 1, 1)
 
     # ---------------- 帧组：目录扫描 + 分组树（v3.0.14 重构） ---------------- #
     def _page_sessions_card(self, fg):
