@@ -11,17 +11,15 @@ import traceback
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLabel,
-                               QPlainTextEdit, QProgressBar, QSizePolicy, QTreeWidget,
-                               QVBoxLayout, QWidget)
-from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, LineEdit,
-                            StrongBodyLabel)
-from qt_ui_kit import (Lbl, PBtn, TTBtn, accent_text_color,
-                       install_fluent_scrollbars)
+                               QPlainTextEdit, QProgressBar, QSizePolicy,
+                               QStackedWidget, QTreeWidget, QVBoxLayout, QWidget)
+from qfluentwidgets import BodyLabel, CaptionLabel, CardWidget, LineEdit
+from qt_ui_kit import Lbl, PBtn, TTBtn, install_fluent_scrollbars
 
 import project_model as pm
 import ui_metrics as M
 
-from .groupmap import GROUPMAP_H, GroupMapView   # v3.1.37：预览卡内的天区门槛漂移图
+from .groupmap import GroupMapView   # v3.1.37：预览卡内的天区门槛漂移图
 
 # v3.1.27：详情页左栏的成品预览**复用堆栈页同一套控件**（用户要求「不要重复实现」）。
 # stack_page_qt 不反向依赖 project_lib_qt，且主窗口启动时本就导入它 → 无循环、
@@ -125,10 +123,10 @@ class _BuildMixin:
         """单页紧凑布局（v3.0.26 版式重排；v3.1.27 / v3.1.28 续改；v3.1.36 两列）。
 
         头部只留「返回 + 面包屑 + 项目名」（只读标题）——项目名输入框移到概览卡、
-        状态显示与保存按钮从此行移除；正文**左右两列**（v3.1.36，用户 2026-10-16
-        定案）——**左列**「帧组 → 处理 → 运行进度」，**右列**「成品预览（占余高）
-        → 输出」；底部操作栏 = 保存 + 一键执行本项目（保存在一键执行左侧）。
-        QScrollArea 仅作小窗口兜底。
+        状态显示与保存按钮从此行移除；正文**左右两列**（v3.1.36 起，v3.1.38 调卡片
+        归属）——**左列**「帧组 → 处理 → 输出 → 运行进度」，**右列**只有**预览卡**
+        （三个头切换原始帧 / 漂移图 / 成品图，吃满整列）；底部操作栏 = 保存 +
+        一键执行本项目（保存在一键执行左侧）。QScrollArea 仅作小窗口兜底。
         """
         root = QVBoxLayout(self)
         # v3.0.29 8pt 栅格：页面留白 PAD_PAGE(16,8,16,8)；
@@ -192,27 +190,28 @@ class _BuildMixin:
         hl.addWidget(self._w["stat"])
         root.addWidget(head)
 
-        # ---------------- 正文：左右两列（v3.1.36） ---------------- #
-        # 用户 2026-10-16 定版式：**右列** = 成品预览（上，吃掉整列余高）+ 输出
-        # （下）；**左列** = 帧组（上）+ 处理 + 运行进度（最下）。此前是「帧组
-        # 整行 → 下面左预览 | 右三卡竖排」（v3.1.27）。
-        # 为什么改：预览卡在旧版式里要跟右栏三卡比高度，被挤在左半边；改两列后
-        # 它独占一列、是右列唯一可拉伸的卡，纵向高度终于够用 —— 为下一步在卡内
-        # 并列「分组漂移图」留出空间（详见 PROJECT_MAP §8.2）。
+        # ---------------- 正文：左右两列（v3.1.36；v3.1.38 调卡片归属） ---------------- #
+        # 用户 2026-10-16 定版式：**右列只剩一张预览卡**（吃满整列高度），**左列**
+        # = 帧组（上）→ 处理 → 输出 → 运行进度（最下）。此前右列是「预览 → 输出」，
+        # 用户 2026-10-16 改口「输出栏放到左边，放在运行进度卡片上面」。
+        # 为什么预览独占一列：它内部改成「三个头切换」（原始帧 / 漂移图 / 成品图，
+        # 见 `_preview_card`），三个视图都要吃满整块才看得舒服 —— 再往下塞一张
+        # 输出卡，预览就矮了。
         body = QWidget(self)
         bl = QHBoxLayout(body)
         bl.setContentsMargins(0, 0, 0, 0)
         bl.setSpacing(M.CARD_GAP)
 
-        # 左列：帧组 → 处理 → 运行进度
+        # 左列：帧组 → 处理 → 输出 → 运行进度
         left = QVBoxLayout()
         left.setContentsMargins(0, 0, 0, 0)
         left.setSpacing(M.SECTION_GAP)
         c_frames = self._card("帧组", self._page_sessions_card)
         # v3.0.30：概览 / 器材 / 校准三张卡取消，字段按用途并入处理卡三段
         c_proc = self._card("处理", self._page_process, pairs=2)
+        c_out = self._card("输出", self._page_output, pairs=2)
         c_run = self._card("运行进度", self._page_run)
-        for c in (c_frames, c_proc, c_run):
+        for c in (c_frames, c_proc, c_out, c_run):
             c.setMinimumWidth(300)
             # 水平方向忽略 sizeHint —— 宽度纯按左右两列分（否则卡内容会反过来把
             # 列撑出视口，v3.1.33 的教训）。帧组卡尤其需要：里面那行目录控件
@@ -220,20 +219,18 @@ class _BuildMixin:
             c.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         left.addWidget(c_frames)
         left.addWidget(c_proc)
+        left.addWidget(c_out)
         left.addWidget(c_run)
-        left.addStretch(1)       # 余量补在左列底部：三卡贴顶，不上下摊开
+        left.addStretch(1)       # 余量补在左列底部：四卡贴顶，不上下摊开
 
-        # 右列：预览（上，占余高）→ 输出
+        # 右列：预览卡独占（唯一可吃余高的卡，三个视图都靠它撑满）
         right = QVBoxLayout()
         right.setContentsMargins(0, 0, 0, 0)
         right.setSpacing(M.SECTION_GAP)
         c_prev = self._preview_card()
-        c_out = self._card("输出", self._page_output, pairs=2)
-        for c in (c_prev, c_out):
-            c.setMinimumWidth(300)
-            c.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        right.addWidget(c_prev, 1)   # 右列唯一吃余高的卡：预览区随窗口长高
-        right.addWidget(c_out)
+        c_prev.setMinimumWidth(300)
+        c_prev.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
+        right.addWidget(c_prev, 1)
 
         bl.addLayout(left, 1)
         bl.addLayout(right, 1)
@@ -302,41 +299,90 @@ class _BuildMixin:
                 "「④ 全局设置」）"
                 % (base, pm.SCREEN_LEVELS[lv], mark, brief,
                    len(pm.SCREEN_PARAM_SPECS)))
-    # ---------------- 成品预览卡（v3.1.27） ---------------- #
+    # ---------------- 预览卡（v3.1.27；v3.1.38 改成三个头切换） ---------------- #
 
     def _preview_card(self):
-        """成品预览卡（v3.1.27 引入；v3.1.37 并入漂移图）＝ 三段竖排：
+        """预览卡（v3.1.27 引入；v3.1.37 并入漂移图；**v3.1.38 改「一张卡三个头」**）。
 
-        上＝预览画布（**吃剩余高度**，滚轮缩放 / 拖拽平移，复用堆栈页 `PvView`）；
-        中＝**天区门槛漂移图**（定高 `GROUPMAP_H`）—— 用户 2026-10-16 定「并在
-        预览卡里，同屏上下两块」，它回答「门槛切在哪」：每帧指向按夜着色 + 叠一个
-        与门槛同尺寸的虚框当尺子，门槛数字一动虚框立刻变（纯内存重画）；
-        下＝成品切换卡条（只有一个成品时整条隐藏）。
+        用户 2026-10-16 定案：「原始帧预览、漂移图预览、成品图预览 三张卡片叠在
+        一起，在上部设置卡片头切换」。所以本卡**没有文字标题** —— 顶上那排卡片头
+        就是标题行，结构只有两段：
 
-        数据由 `detail/groupmap.py` 的 `_GroupMapMixin` 备好（后台读帧头 + 落盘缓存）。
+          ① 卡片头：三个胶囊按钮（当前视图用主色），由 `_rebuild_pv_heads()` 重建；
+             ⚠️ 卡片头定宽（`preview.PV_HEAD_W`），别改成跟文字自适应 —— v3.1.33
+             就是「横排 + 不限宽」把整页顶宽的。
+          ② QStackedWidget 三页，顺序与 `_FramePreviewMixin.PV_HEADS` **一一对应**：
+               raw     = 原始帧画布 + 一行文件名说明（跟着帧组表选中走）
+               map     = 天区门槛漂移图（v3.1.37；切过来吃满整块，不再定高 200）
+               product = 成品画布 + 成品切换卡条
+
+        进页面默认停在 `product`（与 v3.1.37 看到的完全一样，不改变老习惯）。
+        三页的数据分别由 `detail/preview.py`（原始帧）与 `detail/groupmap.py`
+        （漂移图）两个 mixin 备好。
         """
         card = CardWidget(self)
+        card.setObjectName("cardPreview")     # 本卡没有文字标题，自检靠这个认它
         v = QVBoxLayout(card)
         v.setContentsMargins(*M.PAD_CARD)
         v.setSpacing(M.TITLE_GAP)
-        t = Lbl(StrongBodyLabel, "成品预览", card)
-        t.setStyleSheet("color:%s;" % accent_text_color())
-        v.addWidget(t)
-        if PvView is None:                       # pragma: no cover - 兜底
-            self.pv = None
-            v.addWidget(Lbl(CaptionLabel, "预览控件不可用（堆栈页模块未加载）", card), 1)
+
+        # ---- ① 卡片头（三个视图的切换按钮） ---- #
+        head_host = QWidget(card)
+        hh = QHBoxLayout(head_host)
+        hh.setContentsMargins(0, 0, 0, 0)
+        hh.setSpacing(M.GAP_SM)
+        self._pv_head_bar = hh                # 布局对象：_rebuild_pv_heads 往里塞按钮
+        self._pv_head_host = head_host
+        self._pv_head = "product"             # 默认视图（见 docstring）
+        v.addWidget(head_host)
+
+        # ---- ② 三页叠放 ---- #
+        stack = QStackedWidget(card)
+        stack.setObjectName("previewStack")   # 供自检定位
+        self._pv_stack = stack
+
+        # 页 0：原始帧预览 —— 画布吃满 + 一行「文件名 · 该行共 N 帧」
+        pg_raw = QWidget(stack)
+        l0 = QVBoxLayout(pg_raw)
+        l0.setContentsMargins(0, 0, 0, 0)
+        l0.setSpacing(M.TITLE_GAP)
+        if PvView is None:                    # pragma: no cover - 仅包缺失时走
+            self.pv_raw = None
+            l0.addWidget(Lbl(CaptionLabel, "预览控件不可用（堆栈页模块未加载）",
+                             pg_raw), 1)
         else:
-            self.pv = PvView(card)
+            self.pv_raw = PvView(pg_raw)
+            self.pv_raw.setMinimumHeight(PREVIEW_MIN_H)
+            self.pv_raw.clear("在左边「帧组」表里点一行，这里显示那一组的原始帧")
+            l0.addWidget(self.pv_raw, 1)
+        self.lb_raw = Lbl(CaptionLabel, "", pg_raw)
+        self.lb_raw.setObjectName("rawFrameCaption")
+        l0.addWidget(self.lb_raw)
+        stack.addWidget(pg_raw)
+
+        # 页 1：漂移图预览 —— 图自己吃满（GroupMapView 竖直 Expanding）
+        pg_map = QWidget(stack)
+        l1 = QVBoxLayout(pg_map)
+        l1.setContentsMargins(0, 0, 0, 0)
+        l1.setSpacing(0)
+        self.gmap = GroupMapView(pg_map)
+        l1.addWidget(self.gmap, 1)
+        stack.addWidget(pg_map)
+
+        # 页 2：成品图预览 —— 画布吃满 + 卡条（只有一个成品时整条隐藏）
+        pg_pv = QWidget(stack)
+        l2 = QVBoxLayout(pg_pv)
+        l2.setContentsMargins(0, 0, 0, 0)
+        l2.setSpacing(M.TITLE_GAP)
+        if PvView is None:                    # pragma: no cover - 仅包缺失时走
+            self.pv = None
+            l2.addWidget(Lbl(CaptionLabel, "预览控件不可用（堆栈页模块未加载）",
+                             pg_pv), 1)
+        else:
+            self.pv = PvView(pg_pv)
             self.pv.setMinimumHeight(PREVIEW_MIN_H)
-            v.addWidget(self.pv, 1)
-        # v3.1.37：漂移图。小标题用 CaptionLabel（一行字，宽不会撑卡片）；
-        # 图本身 `setFixedHeight` + 水平 `Ignored`，宽度跟着卡片走。
-        lb_map = Lbl(CaptionLabel, "天区门槛漂移图（按夜着色；虚框 ＝ 门槛范围）", card)
-        lb_map.setObjectName("groupMapTitle")
-        v.addWidget(lb_map)
-        self.gmap = GroupMapView(card)
-        v.addWidget(self.gmap)
-        bar_host = QWidget(card)
+            l2.addWidget(self.pv, 1)
+        bar_host = QWidget(pg_pv)
         bar = QHBoxLayout(bar_host)
         bar.setContentsMargins(0, 0, 0, 0)
         bar.setSpacing(M.GAP_SM)
@@ -345,9 +391,21 @@ class _BuildMixin:
         self._pv_bar_host = bar_host
         self._pv_items = []          # [(完整路径, 短标签), ...]，最新的在前
         self._pv_index = -1
-        v.addWidget(bar_host)
-        # 预览 + 小标题 + 漂移图 + 一行卡条：给个下限，免得窗口矮时预览只剩一条缝
-        card.setMinimumHeight(PREVIEW_MIN_H + GROUPMAP_H + 64 + M.TITLE_GAP + 20)
+        l2.addWidget(bar_host)
+        stack.addWidget(pg_pv)
+
+        v.addWidget(stack, 1)
+        self._rebuild_pv_heads()      # 先画一次卡片头（否则要等第一次点击才出现）
+        # ⚠️ **必须把栈同步到默认视图**：QStackedWidget 刚建好停在 index 0（原始帧页），
+        # 而卡片头默认高亮的是 product —— 漏了这一步就会出现「头说成品、下面显示
+        # 原始帧」的错位（v3.1.38 自测抓到）。索引从 PV_HEADS 推，别写死数字。
+        stack.setCurrentIndex([k for k, _t in self.PV_HEADS].index(self._pv_head))
+        # 卡片头(28) + 画布下限(288) + 页内说明行/卡条(48) —— 窗口矮时也不至于只剩一条缝
+        card.setMinimumHeight(PREVIEW_MIN_H + FORM_CTRL_H + 2 * M.GAP_XL)
+
+        # 原始帧预览跟着帧组表的选中行走（v3.1.38）。树在左列**先**建好，故这里能接。
+        if hasattr(self, "tree"):
+            self.tree.currentItemChanged.connect(self._raw_on_current)
         return card
 
     def _scan_products(self):
@@ -448,7 +506,8 @@ class _BuildMixin:
     # ---------------- 各配置卡片 ---------------- #
 
     def _page_output(self, fg):
-        """输出卡（底部右栏，v3.0.27 两列栅格）：输出目录 + 四个开关。"""
+        """输出卡（v3.1.38 起在**左列**、运行进度卡上方；v3.0.27 两列栅格）：
+        输出目录 + 四个开关。"""
         # 输出目录留空时默认用帧组首个亮帧所在文件夹（引擎空 out_dir 即此行为）；
         # 过程目录留空时默认用**素材目录下的 process_files**（v3.0.81，见 pm.process_dir_of）
         # v3.0.96：「命名模板」下线 —— 它从未接入引擎（填了不生效），用户认定
@@ -704,7 +763,7 @@ class _BuildMixin:
         log = QPlainTextEdit(box)
         log.setObjectName("runLogView")
         log.setReadOnly(True)
-        log.setFixedHeight(self.RUN_LOG_H)              # 定高 = 整页纵向预算可控（约 6 行小字）
+        log.setFixedHeight(self.RUN_LOG_H)              # 定高 = 整页纵向预算可控（约 5 行小字）
         log.setMaximumBlockCount(400)                   # 超出自动丢最老的，不会无限占内存
         log.setLineWrapMode(QPlainTextEdit.NoWrap)
         log.setStyleSheet(                              # QPlainTextEdit 是 Qt 原生控件，可直接设样式

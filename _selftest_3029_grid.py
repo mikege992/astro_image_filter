@@ -173,8 +173,13 @@ def test_detail_runtime(app):
     chk("正文列间距 == CARD_GAP(16)", bv.spacing() == M.CARD_GAP,
         "实测 %d" % bv.spacing())
 
+    # v3.1.38：预览卡改成「一张卡、三个卡片头」后**没有文字标题**（卡片头就是
+    # 标题行）→ 单独按 objectName 认它；其余四张仍按标题认。
+    prev = page.findChild(CardWidget, "cardPreview")
     cards = {}
     for card in body.findChildren(CardWidget):
+        if card is prev:
+            continue
         title = ""
         for lb in card.findChildren(QLabel):
             if lb.text() and lb.parent() is card:
@@ -182,16 +187,20 @@ def test_detail_runtime(app):
                 break
         cards[title] = card
     # v3.0.30：概览/器材/校准三卡取消，字段并入处理卡三段
-    # v3.1.27：下栏改「左成品预览 | 右 处理 / 输出 竖排」→ 卡片集合多出「成品预览」
+    # v3.1.27：下栏改「左成品预览 | 右 处理 / 输出 竖排」→ 卡片集合多出预览卡
     # v3.1.28：右栏第三张卡「运行进度」落地（原定「分步执行」的位置，用户改口
     #          只做进度+日志）→ 卡片集合再多一张
-    chk("详情页五张卡：帧组/成品预览/处理/输出/运行进度",
-        {"帧组", "成品预览", "处理", "输出", "运行进度"} <= set(cards)
-        and len(cards) == 5,
-        "实测 %r" % sorted(cards))
+    # v3.1.38：输出卡挪到左列、预览卡改三个头（无文字标题）
+    chk("详情页四张表单卡：帧组/处理/输出/运行进度",
+        set(cards) == {"帧组", "处理", "输出", "运行进度"}, "实测 %r" % sorted(cards))
+    chk("预览卡存在（objectName=cardPreview）", prev is not None)
+    chk("详情页共五张卡", len(body.findChildren(CardWidget)) == 5,
+        "实测 %d" % len(body.findChildren(CardWidget)))
 
-    # 卡片内边距
-    for t, c in cards.items():
+    # 卡片内边距（预览卡也算 —— 它同样走 PAD_CARD）
+    for t, c in list(cards.items()) + [("预览", prev)]:
+        if c is None:
+            continue
         lay = c.layout()
         if lay is None:
             continue
@@ -200,30 +209,28 @@ def test_detail_runtime(app):
         chk("「%s」卡内边距 == PAD_CARD%s" % (t, M.PAD_CARD), got == M.PAD_CARD,
             "实测 %r" % (got,))
 
-    # 卡片间距（v3.1.36 **左右两列**版式）：
-    #   左列竖排「帧组 → 处理 → 运行进度」，段距 SECTION_GAP；
-    #   右列竖排「成品预览 → 输出」，段距 SECTION_GAP；
-    #   两列之间（帧组右缘 ↔ 预览左缘）用 CARD_GAP。
-    # 沿革：v3.1.27 是「帧组整行 → 下栏 左预览 | 右三卡竖排」，断言写的是
-    # 「帧组→下栏（纵）」「预览→处理（横）」「处理→输出（纵）」「输出→运行进度（纵）」
-    # —— 新布局把这些相邻关系整体换掉了，故整段重写。
-    frames, prev = cards.get("帧组"), cards.get("成品预览")
-    proc, out = cards.get("处理"), cards.get("输出")
-    runc = cards.get("运行进度")
+    # 卡片间距（v3.1.38 **左列四卡 + 右列单卡**）：
+    #   左列竖排「帧组 → 处理 → 输出 → 运行进度」，段距 SECTION_GAP；
+    #   右列只有预览卡（吃满整列）；两列之间（帧组右缘 ↔ 预览左缘）用 CARD_GAP。
+    # 沿革：v3.1.27 是「帧组整行 → 下栏 左预览 | 右三卡竖排」，v3.1.36 改左右两列
+    # （左三卡 / 右预览+输出），v3.1.38 输出卡挪到左列、右列只剩预览 —— 相邻关系
+    # 又整体换了一次，故整段重写。
+    frames, proc = cards.get("帧组"), cards.get("处理")
+    out, runc = cards.get("输出"), cards.get("运行进度")
     if frames and proc:
         g = proc.geometry().y() - (frames.geometry().y() + frames.geometry().height())
         chk("左列 帧组→处理 纵间距 == SECTION_GAP(12)", g == M.SECTION_GAP, "实测 %d" % g)
-    if proc and runc:
-        g = runc.geometry().y() - (proc.geometry().y() + proc.geometry().height())
-        chk("左列 处理→运行进度 纵间距 == SECTION_GAP(12)", g == M.SECTION_GAP,
+    if proc and out:
+        g = out.geometry().y() - (proc.geometry().y() + proc.geometry().height())
+        chk("左列 处理→输出 纵间距 == SECTION_GAP(12)", g == M.SECTION_GAP,
             "实测 %d" % g)
-    if prev and out:
-        g = out.geometry().y() - (prev.geometry().y() + prev.geometry().height())
-        chk("右列 成品预览→输出 纵间距 == SECTION_GAP(12)", g == M.SECTION_GAP,
+    if out and runc:
+        g = runc.geometry().y() - (out.geometry().y() + out.geometry().height())
+        chk("左列 输出→运行进度 纵间距 == SECTION_GAP(12)", g == M.SECTION_GAP,
             "实测 %d" % g)
     if frames and prev:
         g = prev.geometry().x() - (frames.geometry().x() + frames.geometry().width())
-        chk("左列右缘→右列左缘 横间距 == CARD_GAP(16)", g == M.CARD_GAP, "实测 %d" % g)
+        chk("左列右缘→右列预览卡 横间距 == CARD_GAP(16)", g == M.CARD_GAP, "实测 %d" % g)
         # 两列 1:1 —— 容差放到 SECTION_GAP：窄窗口（本用例 1600 宽）下两列都可能
         # 触到自己的最小宽（帧组卡 ≈765），分配会因此有几十像素级偏差，属正常。
         dw = abs(frames.geometry().width() - prev.geometry().width())
@@ -232,6 +239,34 @@ def test_detail_runtime(app):
         # 两列各自竖直贴顶（y 相同）—— 一个列里卡再多也不该把另一列推下去
         chk("左右两列顶部对齐", frames.geometry().y() == prev.geometry().y(),
             "左 %d / 右 %d" % (frames.geometry().y(), prev.geometry().y()))
+
+    # v3.1.38：预览卡「三个卡片头 + 三页叠放」
+    heads = [page.findChild(QWidget, "pvHead_" + k)
+             for k in ("raw", "map", "product")]
+    chk("预览卡三个卡片头齐全（raw/map/product）",
+        all(h is not None for h in heads),
+        "实测 %r" % [h is not None for h in heads])
+    chk("三个卡片头等宽（定宽 PV_HEAD_W，不许跟文字自适应）",
+        len({h.width() for h in heads if h is not None}) == 1,
+        "实测 %r" % [h.width() for h in heads if h is not None])
+    chk("预览默认停在「成品图」页（卡片头与栈页**一致**）",
+        page._pv_head == "product" and page._pv_stack.currentIndex() == 2,
+        "head=%r 栈下标=%d" % (page._pv_head, page._pv_stack.currentIndex()))
+    page._pv_switch("raw")
+    for _ in range(2):
+        app.processEvents()
+    chk("切到「原始帧」页 → 栈下标 0", page._pv_stack.currentIndex() == 0,
+        "实测 %d" % page._pv_stack.currentIndex())
+    page._pv_switch("map")
+    for _ in range(2):
+        app.processEvents()
+    chk("切到「漂移图」页 → 栈下标 1", page._pv_stack.currentIndex() == 1,
+        "实测 %d" % page._pv_stack.currentIndex())
+    chk("漂移图在预览页里**吃满**（高 > 卡内下限 200，不再是死高 200）",
+        page.gmap.height() > 200 + M.SECTION_GAP, "实测 %d" % page.gmap.height())
+    page._pv_switch("product")
+    for _ in range(2):
+        app.processEvents()
 
     # 表单节距 / 控件高 / 对齐线
     #

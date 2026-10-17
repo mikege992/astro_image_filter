@@ -27,6 +27,7 @@ from ..widgets import FormGrid, _BtnRow, _icon
 from .build import _BuildMixin
 from .groupmap import _GroupMapMixin
 from .loadsave import _LoadSaveMixin
+from .preview import _FramePreviewMixin
 from .scan import _ScanMixin
 from .tree import _TreeMixin
 
@@ -52,7 +53,10 @@ class _DetailBase(QWidget):
     # 且不依赖任何总量假设。代价：耗时最长的堆栈段与最快的筛选段占同样宽度。
     RUN_PHASE = {"filter": 0.0, "align": 100.0 / 3.0, "stack": 200.0 / 3.0}
     RUN_SPAN = 100.0 / 3.0
-    RUN_LOG_H = 112        # 消息框高 = 14 × 8（约 6 行小字）—— 8pt 栅格
+    RUN_LOG_H = 104        # 消息框高 = 13 × 8（约 5 行小字）—— 8pt 栅格。
+    # v3.1.38：112 → 104。左列改成「帧组 → 处理 → 输出 → 运行进度」**四张卡**之后，
+    # 1920×1040 最大化下整列比正文高出 7px → 右缘挂一条极细滚动条；让日志框退 8px
+    # 正好抵消（四卡总高 879 < 视口 880）。代价只是少露半行日志。
 
     def __init__(self, lib=None):
         super().__init__()
@@ -540,18 +544,20 @@ class _DetailBase(QWidget):
 
 
 class ProjectDetailView(_BuildMixin, _ScanMixin, _TreeMixin, _LoadSaveMixin,
-                        _GroupMapMixin, _DetailBase):
-    """单个项目的详细配置（v3.0.30 结构重构；v3.1.27 下栏分栏；**v3.1.36 左右两列**）。
+                        _GroupMapMixin, _FramePreviewMixin, _DetailBase):
+    """单个项目的详细配置（v3.0.30 结构重构；v3.1.27 下栏分栏；**v3.1.36 左右两列**；
+    **v3.1.38 预览卡改三个头切换 + 输出卡移入左列**）。
 
     页头保留「返回 / 面包屑 / 项目名 / 改名 / 器材 / 封面 / 统计」，正文**左右两列**：
 
-      · **左列** = 「帧组」（目录行 + 分组树，树高封顶 6 行）→「处理」→「运行进度」；
-      · **右列** = 「成品预览」（预览画布吃剩余高度 → **天区门槛漂移图**（v3.1.37）
-        → 成品切换卡条）→「输出」。
+      · **左列** = 「帧组」（目录行 + 分组树，树高封顶 6 行）→「处理」→「输出」
+        →「运行进度」；
+      · **右列** = 「预览」一张卡，顶部三个卡片头切换 **原始帧预览 / 漂移图预览 /
+        成品图预览**，三个视图都吃满整张卡。
 
     处理卡自身拆成「常显四项 + 高级参数折叠区」（详见 `build._page_process`）。
     底栏 = 保存 + 一键执行本项目。
 
-    方法按职责分散在五个 mixin（各自模块 docstring 已注明），本类只负责组装；
+    方法按职责分散在六个 mixin（各自模块 docstring 已注明），本类只负责组装；
     对调用方而言 `ProjectDetailView` 的方法集合与拆分前完全一致。
     """

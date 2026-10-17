@@ -45,6 +45,13 @@ class _LoadSaveMixin:
             self.refresh_preview()
         except Exception:
             traceback.print_exc()
+        # v3.1.38：预览卡多了「原始帧 / 漂移图 / 成品图」三个视图 —— 换项目时把
+        # 原始帧那块清场（作废在途读帧请求、清缓存、清文件名说明），否则上一个
+        # 项目的帧会残留在画布上。
+        try:
+            self._raw_reset()
+        except Exception:
+            traceback.print_exc()
         # v3.1.28：运行进度卡 —— 绑定后台队列信号（主窗口的队列建得比本页晚，
         # 故只能惰性绑）并把消息框清空：本卡**只显示本次运行**的消息（用户
         # 2026-10-15 定案），换项目时不能把上一个项目的日志留在框里。

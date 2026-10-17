@@ -27,7 +27,9 @@ from PySide6.QtWidgets import QSizePolicy, QWidget
 
 import project_model as pm
 
-# 图高（8pt 栅格，25 格）。成品预览卡里分给漂移图的固定高度 —— 预览区吃剩余。
+# 图高下限（8pt 栅格，25 格）。v3.1.38 起漂移图**不再定死 200**：它和原始帧 /
+# 成品图并列为预览卡的一个视图，切过去就吃满整张卡（`QSizePolicy.Expanding`），
+# 这里只保一个「再挤也别小于 200」的下限。
 GROUPMAP_H = 200
 # 缓存（落在项目的过程文件目录；只存坐标，不存像素）
 _CACHE_NAME = "group_map.json"
@@ -45,9 +47,11 @@ class GroupMapView(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("groupMapView")
-        self.setFixedHeight(GROUPMAP_H)
-        # 水平方向忽略 sizeHint —— 宽度纯由卡片分，防内容撑宽（v3.1.33 的教训）
-        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.setMinimumHeight(GROUPMAP_H)
+        # v3.1.38：竖直方向**可拉伸** —— 切到「漂移图预览」时它就是预览卡的主体，
+        # 铺满整块区域（原先 `setFixedHeight` 把它钉在 200 高，多出来的高度全白）。
+        # 水平方向仍忽略 sizeHint —— 宽度纯由卡片分，防内容撑宽（v3.1.33 的教训）。
+        self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
         self._pts = []          # [(x_deg, y_deg, 夜序号)]，相对质心
         self._nights = []       # ["2026-09-12", ...]
         self._hx = self._hy = 0.0

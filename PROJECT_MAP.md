@@ -8,7 +8,7 @@
 |---|---|
 | 项目 | AstroImageFilter —— 天文摄影「筛选 + 对齐堆栈」工具 |
 | 项目根 | `H:\astro_image_filter`（git，分支 `master`） |
-| 主程序版本 | **v3.1.37**（`astro_gui/version.py` / `stack_page_qt/version.py` / `project_lib_qt/__init__.py` 三处 `__version__` + `启动_GUI.bat` 标题）；另有打包版 **v3.0.8_beta_0.1**（`_old_version/_v308beta01_fix_src`，引擎 v1.19.5） |
+| 主程序版本 | **v3.1.38**（`astro_gui/version.py` / `stack_page_qt/version.py` / `project_lib_qt/__init__.py` 三处 `__version__` + `启动_GUI.bat` 标题）；另有打包版 **v3.0.8_beta_0.1**（`_old_version/_v308beta01_fix_src`，引擎 v1.19.5） |
 | 画布模块版本 | **v0.9.28**（独立版本线，唯一出处 `canvas_module/main.py` 的 `__version__`） |
 | 引擎版本 | 识别引擎 **v2.11.0**、堆栈引擎 **v1.31.3**（⚠️ **两者冻结**，见 §5；识别引擎 v2.11.0 为**首次破例**，新增背景光害三判据；堆栈引擎 v1.31.3 为**第 13 次破例**（亮度图改两次 `np.maximum`，185.9→19.1ms/帧、逐位一致），v1.31.2 为第 12 次破例（对齐小图改「内存 / 落盘 / 现算」三档，内存与帧数脱钩），v1.31.1 为第 11 次破例（带高保命线纳入整带回传结果、并行时按 2 份复核），v1.31.0 为第 10 次破例（内存上限不再写死、按本机物理内存动态推导 + 默认比例 60%→90%），v1.30.0 为第 9 次破例（分带合成内存账重算），v1.29.0 为第 8 次破例（帧内背景压平），见 §5） |
 | 更新日期 | 2026-10-16 |
@@ -36,7 +36,7 @@ astro_image_filter/
 ├─ dev.py                  ★ 唯一开发入口（验证/编译/冒烟/检查，见 §3）
 ├─ canvas_module/          ★ 当前主线（节点式后期）
 ├─ project_lib_qt/         主程序·项目库界面层（包）
-│    └─ detail/            　└ 项目详情页子包（page 骨架 + build/scan/tree/loadsave 四个 mixin）
+│    └─ detail/            　└ 项目详情页子包（page 骨架 + build/scan/tree/loadsave/groupmap/preview 六个 mixin）
 ├─ project_model/          主程序·数据层（包，无 Qt 依赖）
 ├─ astro_gui/              主程序·主窗口 + 筛选识别页（包）
 │    └─ filterpage/        　└ 筛选识别页子包（page 骨架 + build/level/run/table/viewer/cfg 六个 mixin）
@@ -221,6 +221,11 @@ python dev.py setup           # 一次性：装 lint 工具（隔离 venv，不�
 > （`<过程文件目录>/group_map.json`，1499 马赛克 6109 帧 **145KB**，二次进页面 **0.1s**）。
 > 实现＝`project_lib_qt/detail/groupmap.py`（`GroupMapView` + `_GroupMapMixin`），
 > 沿革与实测见 CHANGELOG v3.1.37。
+>
+> ⚠️ **v3.1.38 位置又改了一次**：预览卡改成「**一张卡、三个头**」（原始帧 / 漂移图 /
+> 成品图**同位置切换**），漂移图不再是「卡里的中间一块」，而是切过去的**整页**、吃满
+> 整张卡（`GroupMapView` 由 `Fixed` 改 `Expanding`，`GROUPMAP_H` 变成"最小高"）。
+> 原始帧预览是这一版**新增**的（`detail/preview.py`），跟着帧组表选中行走。见 CHANGELOG v3.1.38。
 
 - 图上：每帧指向按 `(dRA·cosδ, dDec)` 投影 → **按夜着色**（8 色循环 + 图例）→
   叠一个与门槛同尺寸的**黄色虚线方框**当尺子；**改门槛数字方框立刻变**（纯内存重画），
