@@ -174,7 +174,8 @@ Get-FileHash astro_image_filter.py, astro_stack.py -Algorithm SHA256 | Format-Ta
 | 窗口模式 | `--windowed`（无控制台窗口） |
 | 入口文件 | **必须自建**：先 `multiprocessing.freeze_support()`，再转调界面 `main()` |
 | 为什么必须 freeze_support | 引擎用 `ProcessPoolExecutor` 多进程；缺它会在打包后无限重开窗口（见 `GOTCHAS.md` G05） |
-| 历史产物 | `AstroImageFilter_v3.0.4_win64_exe.zip`（114,588,936 字节 ≈ 109MB）、**`AstroImageFilter_v3.0.8_win64_exe.zip`（104.9 MB，当前）** |
+| 历史产物 | v3.0.4（109 MB）、v3.0.8（104.9 MB）、**v3.1.53（`AstroImageFilter_v3.1.53_win64_exe.zip`，105.8 MB，当前）** |
+| onefile 补充（v3.1.53 新增） | 另出**单文件版**：同一份源码加 `--onefile`（同样 `--windowed` + `freeze_support` 入口）再打一次，产物 **125.7 MB**（PyInstaller 内部压缩，比 onedir 的 252 MB 小一半）。⚠️ 单文件**没法事后瘦身**（内容已封进 exe）；启动后**任务管理器里是 2 个同名进程**（引导进程 ~9 MB + 主进程 ~191 MB），这是 onefile 的正常父子结构，**不是**「无限重开窗口」。冷启动 10～30 秒。打包耗时：onedir 2m53s / onefile 3m53s（同一台机器） |
 | 打包环境 | PyInstaller 6.22.3 + 真实解释器（§1.1） |
 | ⚠ 路径长度 | **不要把 onedir 目录展开在深路径下**：`_internal` 内文件全长会超 Windows 260 字符上限，导致静默丢文件、启动报「Unhandled exception in script」。工作区只放 **zip**；验证时解压到短路径。详见 `GOTCHAS.md` G19 |
 | ⚠ exclude 无效 | `--exclude-module PySide6.QtQml/QtQuick/QtPdf/...` **减不了体积**——PyInstaller 的 Qt hook 仍按 `Qt6Core` 全量收集 dll。要瘦身只能打完包后手动删 dll（见 5.2 ④） |
