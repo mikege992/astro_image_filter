@@ -7,12 +7,14 @@
 它回答的问题是「**门槛切在哪、切完各片成品的画幅有多大**」：
 
   · **底层 = 分组范围**：每个分组画**一个带编号的小框**（＝该组所有帧指向的包围范围，
-    只算跨度、不加视场），按分组着色、半透明填充 + 1px 同色描边 —— 框越大说明这一组
-    内部漂得越开，框与框错开多少就是组间距离。
-  · **上层 = 成品画幅**：悬停（或点击锁定）某一组时，才单独点亮那一组的**亮蓝框**，
-    边长按**处理卡里的画幅档**折算（最小化＝交集 / 重心＝避开未覆盖角 / 最大化＝并集）。
-    ⚠️ 默认**不画**这 9 个视场大小的蓝框 —— 它们互相重叠八成以上，同时画出来必然
-    交叉成网（用户 2026-10-17 反馈「眼花缭乱」的主因）。
+    只算跨度、不加视场），半透明填充 + 1px 描边 —— 框越大说明这一组内部漂得越开，
+    框与框错开多少就是组间距离。
+  · **上层 = 成品画幅**：**每个分组都画**（v3.1.41 起不再等悬停），边长按**处理卡里的
+    画幅档**折算（最小化＝交集 / 重心＝避开未覆盖角 / 最大化＝并集）—— 用户切一档就能
+    直接看到「这一片最终出片的画幅多大」。
+  · **颜色 = 滤镜**（v3.1.41，用户 2026-10-17 定）：同一滤镜的所有框用**同一种荧光色**
+    （主色荧光紫），不同滤镜换色 —— 于是「哪些片是同一个滤镜」一眼可辨，画幅框也不再
+    是一律亮蓝。组框用同色淡版、画幅框用同色浓版，靠深浅区分两层语义。
   · **尺子 = 门槛框**：灰白虚线，边长＝视场 × 门槛%，以质心为锚；门槛数字一动它就变
     （纯内存重画，不等「重新分组」；真分组仍要点按钮）。
 
@@ -20,7 +22,8 @@
 范围；用户 2026-10-17 指出「按夜画的框不对，要按原始帧分布画，分组结果统一亮蓝」，
 v3.1.39 改成「每帧一个取景框」；随即用户反馈**眼花缭乱**（5888 帧 × 4 条边 ≈ 2.3 万
 条线）。v3.1.40 按《分组预览优化》提示词的思路整层重做：线数压到「组数」量级、
-低饱和 4 色循环、只填色不画满边、默认安静 + 悬停聚焦。
+低饱和 4 色循环、只填色不画满边、默认安静 + 悬停聚焦。v3.1.41：用户要求**成品画幅框
+全部显示**、且**颜色按滤镜分**（主色荧光紫）—— 于是颜色语义从「组号」换成「滤镜」。
 
 数据来源与成本：每帧的中心坐标只能**读帧头**得到（`pm.frame_pointing`）。NGC 1499
 马赛克 6109 帧实测约 2.9s（J 盘）→ 必须**后台线程**读，读完**落盘缓存**
@@ -47,30 +50,65 @@ import project_model as pm
 GROUPMAP_H = 200
 # 缓存（落在项目的过程文件目录；只存坐标，不存像素）
 _CACHE_NAME = "group_map.json"
-# v3.1.39：点从 (x, y, 夜) 变 (x, y, 夜, 组号) —— 旧缓存结构对不上，版本 +1 作废
-_CACHE_V = 2
-# 组色：按《分组预览优化》提示词压到 **4 种低饱和**（饱和度 ≤50%、亮度 55~65%），
-# 按组号循环 —— 深色底上高饱和多色最跳眼，是「眼花」的第二个成因（第一个是线太多）。
-# ★ 刻意**不含蓝青系** —— 蓝青留给「分组画幅」的亮蓝框，否则两种蓝叠在一起分不清。
-_GROUP_COLORS = ("#7aa7c7", "#c7a86b", "#7fc78a", "#c78ab0")
+# v3.1.41：点从 (x, y, 夜, 组号) 变 (x, y, 夜, 组号, 滤镜序号) —— 旧缓存没有滤镜，版本 +1
+_CACHE_V = 3
+# 滤镜色：**一个滤镜一个荧光色**（用户 2026-10-17 定：「不同滤镜用不同的颜色，不要统一
+# 用亮蓝的，可以用荧光紫」）。已知滤镜名固定映射 —— 同一个滤镜在哪个项目里都是同一个
+# 颜色；没登记的滤镜按出现顺序从后备色板取，同一个项目内保持稳定。
+# ★ 这套色比底层组色（低饱和）**亮一档、饱和一档**：层级上画幅框是「结论」，要比
+#   组框显眼；色相则错开，不至于看成一类东西。
+_FILTER_COLORS = {
+    "LP": "#c77dff",        # 荧光紫（主色，用户点名）
+    "IRCUT": "#5ef0a8",     # 荧光绿
+    "HA": "#ff6ec7",        # 荧光粉
+    "OIII": "#5ce1f0",      # 荧光青
+    "SII": "#ffb454",       # 荧光橙
+    "UVIR": "#5ef0a8",
+    "": "#c9c9c9",          # 老项目没记滤镜 → 中性灰白
+}
+_FILTER_FALLBACK = ("#c77dff", "#5ef0a8", "#5ce1f0", "#ffb454",
+                    "#ff6ec7", "#b6f05e", "#ff8a5c", "#9fa8ff")
 # 没分到组的帧（组号 < 0）用这个灰
 _NO_GROUP_COLOR = "#7a7a7a"
-# 分组结果**统一**一个亮蓝（用户 2026-10-17 定：不按夜拆色）
-_GROUP_COLOR = "#00c8ff"
-# —— 绘制强度（《分组预览优化》提示词第一档）——
-# ★ 这张图**只用填充表达「组在哪」、用蓝框表达「成品多大」**：`max` 画幅档下两者
-#   面积恰好相等（并集），若覆盖框也画实描边就会跟蓝框完全重合、只剩一片蓝。
-_STROKE_ALPHA = 190        # 覆盖框描边：色块边界要看得清
-_FILL_ALPHA = 72           # 填充 ~28%（框已经小了、不再互相叠，可以给足）
-# 默认态不再压暗（提示词给 25%，那是给「几十个组、多层嵌套」的场景用的）；
-# 这里框数量已经降到十个上下，强度靠角标 + 细线控制，不靠压低透明度。
+# —— 绘制强度 ——
+# 底色块（组中心范围）：淡填充，只做「这一组拍在哪儿」的底
+_FILL_ALPHA = 58
+_STROKE_ALPHA = 150
+# 画幅框（成品范围）：v3.1.41 起**全部画**。只描边不填色 —— 它的面积通常覆盖好几个
+# 组（`max` 档下一整幅视场 + 跨度），填色会把底下所有东西糊掉。
+_CANVAS_ALPHA = 205
+_CANVAS_W = 1.8
+_CANVAS_W_HOT = 3.0
+# 悬停 / 点选：其余组降透明度（默认态不压暗 —— 框数量已是「组数」量级）
 _DIM_IDLE = 1.0
-_DIM_OTHER = 0.22          # 悬停 / 选中时，其余组再压到 22%
+_DIM_OTHER = 0.22
 _FILL_ALPHA_HOT = 96       # 悬停 / 选中：填充提到 ~38%
 _STROKE_W = 1.0            # 统一 1px（Qt 逻辑坐标已含设备像素比，高 DPI 自动适配）
 _STROKE_W_HOT = 2.6        # 悬停：+1.6px
 # 门槛框：灰白虚线（用户 2026-10-17 定：原方案的「白／灰门槛框」，不用黄）
 _TOL_COLOR = "#d8d8d8"
+
+
+def _filter_color_map(names):
+    """[滤镜名] → {滤镜名: 荧光色}。
+
+    已知滤镜（LP / IRCUT / HA / OIII / SII …）走固定表 —— 同一个滤镜在任何项目里
+    都是同一个颜色，用户不用重新认。没登记的按出现顺序从后备色板取，跳过已被占用的。
+    """
+    out = {}
+    for nm in names:
+        key = (nm or "").strip().upper()
+        if key in _FILTER_COLORS:
+            out[nm] = _FILTER_COLORS[key]
+    used = set(out.values())
+    free = [c for c in _FILTER_FALLBACK if c not in used] or list(_FILTER_FALLBACK)
+    i = 0
+    for nm in names:
+        if nm in out:
+            continue
+        out[nm] = free[i % len(free)]
+        i += 1
+    return out
 
 
 def _canvas_extent(mode, span_x, span_y, fx, fy):
@@ -92,7 +130,7 @@ def _canvas_extent(mode, span_x, span_y, fx, fy):
 
 
 class GroupMapView(QWidget):
-    """天区门槛漂移图：每组一个覆盖框（按分组着色）+ 分组亮蓝框 + 门槛框（尺子）。"""
+    """天区门槛漂移图：每组一个组色块（淡）+ 每个分组的成品画幅框（按**滤镜**上色）。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -102,10 +140,12 @@ class GroupMapView(QWidget):
         # 铺满整块区域（原先 `setFixedHeight` 把它钉在 200 高，多出来的高度全白）。
         # 水平方向仍忽略 sizeHint —— 宽度纯由卡片分，防内容撑宽（v3.1.33 的教训）。
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
-        self._pts = []          # [(x_deg, y_deg, 夜序号, 组号)]，相对质心
+        self._pts = []          # [(x_deg, y_deg, 夜序号, 组号, 滤镜序号)]，相对质心
         self._nights = []       # ["2026-09-12", ...]
-        self._areas = []        # [(cx, cy, 宽, 高, 组号)] —— 每组一个「覆盖框」（并集外轮廓）
-        self._gboxes = []       # [(cx, cy, 宽, 高, 组号)] —— 每个分组一个亮蓝框
+        self._filters = []      # ["LP", "IRCUT", ...]（按名字排序，序号即下标）
+        self._fcolor = {}       # 滤镜名 → 荧光色
+        self._areas = []        # [(cx, cy, 宽, 高, 组号, 帧数, 滤镜序号)]
+        self._gboxes = []       # [(cx, cy, 宽, 高, 组号, 帧数, 滤镜序号)] —— 成品画幅框
         self._below = None      # 未分组帧的覆盖框 (cx, cy, 宽, 高)，没有就是 None
         # 交互（提示词第二档）：默认整体压暗，鼠标所在组提亮，点击锁定。
         # 没有这两步的话，十几个框仍是「一样重」的，眼睛不知道先看哪儿。
@@ -125,6 +165,7 @@ class GroupMapView(QWidget):
         self._state = "loading"
         self._msg = msg
         self._pts = []
+        self._filters = []
         self._areas = []
         self._gboxes = []
         self._below = None
@@ -136,6 +177,7 @@ class GroupMapView(QWidget):
         self._state = "empty"
         self._msg = msg
         self._pts = []
+        self._filters = []
         self._areas = []
         self._gboxes = []
         self._below = None
@@ -143,14 +185,18 @@ class GroupMapView(QWidget):
         self._hit = []
         self.update()
 
-    def set_points(self, pts, nights, fx, fy, tol_pct=0.0, canvas_mode="max"):
-        """灌入投影后的点。`pts` ＝ [(x_deg, y_deg, 夜序号, 组号)]，已相对质心。
+    def set_points(self, pts, nights, fx, fy, tol_pct=0.0, canvas_mode="max",
+                   filters=None):
+        """灌入投影后的点。`pts` ＝ [(x_deg, y_deg, 夜序号, 组号, 滤镜序号)]，已相对质心。
 
-        `fx` / `fy` 是**一整幅视场**（度）—— 逐帧取景框的边长；门槛框由它乘门槛%
-        派生，所以改门槛时只调 `set_tol` 就够，不必重灌数据。
+        `fx` / `fy` 是**一整幅视场**（度）—— 画幅框由它 + 组内跨度派生；门槛框由它乘
+        门槛% 派生，所以改门槛时只调 `set_tol` 就够，不必重灌数据。
+        `filters` 是滤镜名列表（序号对应 `pts` 第 5 位），决定画幅框的颜色。
         """
         self._pts = list(pts)
         self._nights = list(nights)
+        self._filters = list(filters or [])
+        self._fcolor = _filter_color_map(self._filters)
         self._fx, self._fy = float(fx), float(fy)
         self._tol_pct = float(tol_pct)
         self._hx = self._fx * self._tol_pct / 100.0
@@ -188,17 +234,19 @@ class GroupMapView(QWidget):
     def _rebuild_boxes(self):
         """按组号聚合帧点 → 每组两个框。
 
-        · **覆盖框**（`_areas`）＝ 该组所有帧取景框的并集外轮廓，边长
-          `视场 + 组内跨度`，与画幅档无关（它表达「实际拍到了哪块天区」）；
+        · **组框**（`_areas`）＝ 该组所有帧指向的包围框（只算跨度、不加视场），
+          表达「这一组拍在哪儿、内部漂了多远」；
         · **画幅框**（`_gboxes`）＝ 按画幅档折算的成品大小（`min` 交集 / `cog` 重心 /
-          `max` 并集）；`max` 档与覆盖框同大，那时视觉上就是「蓝边包着色块」。
-        · 未分组帧（组号 < 0）只出一个灰色虚线的覆盖框（`_below`）。
+          `max` 并集）。v3.1.41 起**每个组都画**，供用户直接观察画幅档的效果。
+        · 未分组帧（组号 < 0）只出一个灰色虚线的组框（`_below`）。
+
+        两个框都带**滤镜序号** —— 颜色按滤镜取，不再按组号循环（见模块 docstring）。
         """
         acc = {}
-        for x, y, _ni, gi in self._pts:
+        for x, y, _ni, gi, fi in self._pts:
             a = acc.get(gi)
             if a is None:
-                acc[gi] = [x, x, y, y, 1]
+                acc[gi] = [x, x, y, y, 1, fi]
             else:
                 a[4] += 1               # 该组帧数（点击标签要显示）
                 if x < a[0]:
@@ -211,10 +259,10 @@ class GroupMapView(QWidget):
                     a[3] = y
         boxes, areas, below = [], [], None
         for gi in sorted(acc):
-            x0, x1, y0, y1, n = acc[gi]
+            x0, x1, y0, y1, n, fi = acc[gi]
             cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
             span_x, span_y = x1 - x0, y1 - y0
-            # 覆盖框：**组内帧中心的包围框**（只含跨度，不再加一整幅视场）。
+            # 组框：**组内帧中心的包围框**（只含跨度，不再加一整幅视场）。
             # ★ 为什么不加视场：门槛判据就是「组内坐标跨度 < 半视场」，画中心跨度才
             #   能直接跟门槛框比大小；加了视场后 9 个框几乎完全重合（实测重叠 87%+），
             #   无论怎么配色都只会叠成一团（v3.1.40 首版就是这么糊的）。
@@ -224,12 +272,12 @@ class GroupMapView(QWidget):
             if gi < 0:
                 below = (cx, cy, aw, ah)
                 continue
-            areas.append((cx, cy, aw, ah, gi, n))
+            areas.append((cx, cy, aw, ah, gi, n, fi))
             bw, bh = _canvas_extent(self._canvas_mode, span_x, span_y,
                                     self._fx, self._fy)
             if bw <= 0 or bh <= 0:          # 最小化档被压没了：这一组画不出画幅
                 continue
-            boxes.append((cx, cy, bw, bh, gi, n))
+            boxes.append((cx, cy, bw, bh, gi, n, fi))
         # 提示词第一档：**大框先画、小框后画**（面积降序）—— 小框压在大框上，
         # 否则小框的边会被大框的半透明填充盖住，看着发灰。
         areas.sort(key=lambda b: b[2] * b[3], reverse=True)
@@ -239,6 +287,21 @@ class GroupMapView(QWidget):
         self._below = below
 
     # ---------------- 绘制 ---------------- #
+    def _fcol(self, fi):
+        """滤镜序号 → 荧光色（越界退回中性灰白，不抛异常）。"""
+        try:
+            nm = self._filters[int(fi)]
+        except (IndexError, TypeError, ValueError):
+            return QColor(_FILTER_COLORS[""])
+        return QColor(self._fcolor.get(nm) or _FILTER_COLORS[""])
+
+    def _fname(self, fi):
+        """滤镜序号 → 显示名（空名说「未标注」）。"""
+        try:
+            return str(self._filters[int(fi)] or "") or "未标注"
+        except (IndexError, TypeError, ValueError):
+            return "未标注"
+
     def paintEvent(self, _ev):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
@@ -259,15 +322,15 @@ class GroupMapView(QWidget):
                                      else "还没有帧组 —— 先扫描素材"))
             return
 
-        # 可视范围：至少要容得下一整幅视场 —— 悬停时点亮的分组画幅就是「视场 + 跨度」，
-        # 若只按组中心框取范围，那个蓝框会一路超出画布被裁掉。
+        # 可视范围：至少要容得下一整幅视场 —— 成品画幅框就是「视场 + 跨度」，
+        # 若只按组中心框取范围，那些框会一路超出画布被裁掉。
         max_x = max([abs(cx) + bw / 2.0
-                     for cx, _cy, bw, _bh, _g, _n in self._areas]
+                     for cx, _cy, bw, _bh, _g, _n, _f in self._areas]
                     + [self._hx / 2.0, self._fx / 2.0, 1e-6])
         max_y = max([abs(cy) + bh / 2.0
-                     for _cx, cy, _bw, bh, _g, _n in self._areas]
+                     for _cx, cy, _bw, bh, _g, _n, _f in self._areas]
                     + [self._hy / 2.0, self._fy / 2.0, 1e-6])
-        for gx, gy, bw, bh, _g, _n in self._gboxes:
+        for gx, gy, bw, bh, _g, _n, _f in self._gboxes:
             max_x = max(max_x, abs(gx) + bw / 2.0)
             max_y = max(max_y, abs(gy) + bh / 2.0)
         if self._below is not None:
@@ -286,18 +349,16 @@ class GroupMapView(QWidget):
             br = QPointF(cx0 + (x + bw / 2.0) * s, cy0 - (y - bh / 2.0) * s)
             return QRectF(tl, br)
 
-        # ① 原始帧分布：**每组一个覆盖框**（同色半透明填充 + 1px 同色描边）。
+        # ① 组框：每组一个（同色半透明填充 + 1px 同色描边），颜色＝**该组的滤镜色**。
         #    v3.1.40：原先是「每帧一个取景框」—— 5888 帧 × 4 条边 ≈ 2.3 万条线叠在
         #    同一小块区域，必然糊成彩色密网。改成并集外轮廓后线数＝组数×2。
-        #    强度按《分组预览优化》提示词：描边 66%、填充 11%、默认整体压到 40%；
-        #    鼠标所在组 / 点选锁定的组恢复满强度、其余降到 15% —— 视线自动聚焦。
         hot = self._sel_gi if self._sel_gi >= 0 else self._hover_gi
         hit = []
-        for cx, cy, bw, bh, gi, n in self._areas:
+        for cx, cy, bw, bh, gi, n, fi in self._areas:
             r = rect_of(cx, cy, bw, bh)
             hit.append((r, gi, n))
             dim = _DIM_IDLE if hot < 0 else (1.0 if gi == hot else _DIM_OTHER)
-            col = QColor(_GROUP_COLORS[gi % len(_GROUP_COLORS)])
+            col = self._fcol(fi)
             col.setAlpha(int((_FILL_ALPHA_HOT if (hot >= 0 and gi == hot)
                               else _FILL_ALPHA) * dim))
             p.setPen(Qt.NoPen)
@@ -305,43 +366,55 @@ class GroupMapView(QWidget):
             p.drawRect(r)
         # 描边单独走一遍：先把所有色块填完再描边，免得后画的块盖掉前一块的边
         p.setBrush(Qt.NoBrush)
-        for cx, cy, bw, bh, gi, _n in self._areas:
+        for cx, cy, bw, bh, gi, _n, fi in self._areas:
             dim = _DIM_IDLE if hot < 0 else (1.0 if gi == hot else _DIM_OTHER)
-            col = QColor(_GROUP_COLORS[gi % len(_GROUP_COLORS)])
+            col = self._fcol(fi)
             col.setAlpha(int(_STROKE_ALPHA * dim))
             p.setPen(QPen(col, _STROKE_W_HOT if (hot >= 0 and gi == hot)
                           else _STROKE_W))
             p.drawRect(rect_of(cx, cy, bw, bh))
         self._hit = hit
-        # ①b 组号：小框里直接写数字 —— 默认态唯一的「文字」，一眼能数出几组、
-        #     每组落在哪。框小于 12px 就不写（挤在一起反而糊）。
-        for cx, cy, bw, bh, gi, _n in self._areas:
+
+        # ② 成品画幅框：**每个分组都画**（v3.1.41，用户 2026-10-17 定）。
+        #    边长＝按处理卡「画幅」档折算的成品大小；颜色＝该组的滤镜色 ——
+        #    切一档画幅就能直接看到「这一片最终出片多大」。
+        #    只描边不填色：`max` 档下这些框本身就有好几个组那么大，填色会把底下全糊掉。
+        #    未锁定时全部按满强度画（不再「悬停才显示」）；悬停 / 锁定的那一组加粗。
+        p.setBrush(Qt.NoBrush)
+        for gx, gy, bw, bh, gi, _n, fi in self._gboxes:
+            dim = _DIM_IDLE if hot < 0 else (1.0 if gi == hot else _DIM_OTHER)
+            col = self._fcol(fi)
+            col.setAlpha(int(_CANVAS_ALPHA * dim))
+            p.setPen(QPen(col, _CANVAS_W_HOT if (hot >= 0 and gi == hot)
+                          else _CANVAS_W))
+            p.drawRect(rect_of(gx, gy, bw, bh))
+
+        # ②b 组号：小框**左上角**写数字（原先写正中 —— 几组几乎同一位置时数字会
+        #     叠成乱码）。框小于 12px 不写；两个号会互相压住时，后画的那个跳过
+        #     （写上去只会糊成一团，不如留白）。
+        fm = p.fontMetrics()
+        placed = []
+        for cx, cy, bw, bh, gi, _n, fi in self._areas:
             r = rect_of(cx, cy, bw, bh)
             if r.width() < 12.0 or r.height() < 12.0:
                 continue
+            num = str(gi + 1)
+            tr = QRectF(r.left() + 3.0, r.top() + 1.0,
+                        fm.horizontalAdvance(num) + 2.0, 13.0)
+            if any(tr.intersects(q) for q in placed):
+                continue
+            placed.append(tr)
             dim = _DIM_IDLE if hot < 0 else (1.0 if gi == hot else 0.35)
-            col = QColor(_GROUP_COLORS[gi % len(_GROUP_COLORS)]).lighter(155)
+            col = self._fcol(fi).lighter(155)
             col.setAlpha(int(255 * dim))
             p.setPen(QPen(col))
             p.setBrush(Qt.NoBrush)
-            p.drawText(r, Qt.AlignCenter, str(gi + 1))
-        # 未分组帧：灰色虚线的覆盖框（它们不会参与出片）
+            p.drawText(tr, Qt.AlignLeft | Qt.AlignVCenter, num)
+        # 未分组帧：灰色虚线的组框（它们不会参与出片）
         if self._below is not None:
             bx, by, bw, bh = self._below
             p.setPen(QPen(QColor(_NO_GROUP_COLOR), 1.0, Qt.DashLine))
             p.drawRect(rect_of(bx, by, bw, bh))
-
-        # ② 分组结果：**默认不画**（9 个视场大小的框互相重叠八成以上，同时画出来
-        #    只会交叉成网 —— 那正是「眼花」的主因）；悬停 / 锁定某一组时，才单独
-        #    点亮那一组的框并给出读数。图例里写着「悬停看单组」，用户找得到。
-        p.setBrush(Qt.NoBrush)
-        for gx, gy, bw, bh, gi, _n in self._gboxes:
-            if gi != hot:
-                continue
-            col = QColor(_GROUP_COLOR)
-            col.setAlpha(235)
-            p.setPen(QPen(col, 2.4))
-            p.drawRect(rect_of(gx, gy, bw, bh))
 
         # ③ 门槛框（尺子）：边长 ＝ 视场 × 门槛%，以质心为锚（质心在画布中心）
         if self._hx > 0 and self._hy > 0:
@@ -351,37 +424,47 @@ class GroupMapView(QWidget):
 
         # ④ 右下角：读数
         p.setPen(QPen(QColor("#cfcfcf")))
-        txt = "门槛 %g%% ｜ 视场 %.3f° × %.3f° ｜ %d 组（画幅%s）｜ %d 帧 / %d 夜" % (
-            self._tol_pct, self._fx, self._fy, len(self._gboxes),
-            pm.CANVAS_VALUES.get(self._canvas_mode, self._canvas_mode).split("：")[0],
-            len(self._pts), len(self._nights))
+        txt = ("门槛 %g%% ｜ 视场 %.3f° × %.3f° ｜ %d 组 / %d 滤镜（画幅%s）"
+               "｜ %d 帧 / %d 夜" % (
+                   self._tol_pct, self._fx, self._fy, len(self._gboxes),
+                   max(1, len(self._filters)),
+                   pm.CANVAS_VALUES.get(self._canvas_mode,
+                                        self._canvas_mode).split("：")[0],
+                   len(self._pts), len(self._nights)))
         p.drawText(QRectF(8, h - 22, w - 16, 16), Qt.AlignRight | Qt.AlignVCenter, txt)
 
-        # ⑤ 左下角：图例。色板压到 4 种后不再「一组一色一一对应」，
-        #    所以图例只说清楚两条图例线（组号 / 帧数在悬停标签里给）
+        # ⑤ 左下角：图例。**颜色＝滤镜**（v3.1.41），所以图例逐个列出本项目实际
+        #    出现的滤镜色；再补一条「门槛」。组号 / 画幅在悬停标签里给。
         lx, ly = 10.0, h - 12.0
-        for i, tag in enumerate(("组中心范围（4 色循环）", "分组画幅（悬停看单组）",
-                                 "门槛")):
-            if i < 2:
-                p.setPen(Qt.NoPen)
-                p.setBrush(QBrush(QColor(_GROUP_COLORS[i]
-                                         if i == 0 else _GROUP_COLOR)))
-                p.drawRect(QRectF(lx, ly - 8.0, 8.0, 8.0))
-                p.setPen(QPen(QColor("#9a9a9a")))
-            else:
-                p.setPen(QPen(QColor(_TOL_COLOR), 1.0, Qt.DashLine))
-                p.drawRect(QRectF(lx, ly - 8.0, 8.0, 8.0))
-                p.setPen(QPen(QColor("#9a9a9a")))
+        for nm in (self._filters or [""]):
+            col = QColor(self._fcolor.get(nm) or _FILTER_COLORS[""])
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(col))
+            p.drawRect(QRectF(lx, ly - 8.0, 8.0, 8.0))
+            p.setPen(QPen(QColor("#9a9a9a")))
+            tag = "滤镜 %s" % (str(nm or "") or "未标注")
             p.drawText(QPointF(lx + 12.0, ly), tag)
             lx += 12.0 + 11.0 * len(tag) + 14.0
+        p.setPen(QPen(QColor(_TOL_COLOR), 1.0, Qt.DashLine))
+        p.setBrush(Qt.NoBrush)
+        p.drawRect(QRectF(lx, ly - 8.0, 8.0, 8.0))
+        p.setPen(QPen(QColor("#9a9a9a")))
+        p.drawText(QPointF(lx + 12.0, ly), "门槛")
 
-        # ⑥ 悬停 / 点选：在框右上角标「组号 ｜ 宽×高 ｜ 帧数」（提示词第二档）
+        # ⑥ 悬停 / 点选：在框右上角标「组号 ｜ 滤镜 ｜ 画幅 ｜ 帧数」
         if hot >= 0:
-            for cx, cy, bw, bh, gi, n in self._areas:
+            gb = {b[4]: b for b in self._gboxes}      # 组号 → 画幅框
+            for cx, cy, bw, bh, gi, n, fi in self._areas:
                 if gi != hot:
                     continue
                 r = rect_of(cx, cy, bw, bh)
-                label = "组%d ｜ %.2f° × %.2f° ｜ %d 帧" % (gi + 1, bw, bh, n)
+                b = gb.get(gi)
+                if b is not None:
+                    label = "组%d ｜ %s ｜ 画幅 %.2f° × %.2f° ｜ %d 帧" % (
+                        gi + 1, self._fname(fi), b[2], b[3], n)
+                else:                       # 最小化档被压没了：报组内跨度
+                    label = "组%d ｜ %s ｜ 组内跨度 %.2f° × %.2f° ｜ %d 帧" % (
+                        gi + 1, self._fname(fi), bw, bh, n)
                 tw = p.fontMetrics().horizontalAdvance(label)
                 tx = min(max(8.0, r.right() - tw - 6.0), max(8.0, w - tw - 8.0))
                 ty = max(14.0, min(r.top() - 6.0, h - 26.0))
@@ -389,8 +472,7 @@ class GroupMapView(QWidget):
                 p.setBrush(QBrush(QColor(18, 18, 18, 215)))
                 p.drawRoundedRect(QRectF(tx - 5.0, ty - 13.0, tw + 10.0, 18.0),
                                   3.0, 3.0)
-                p.setPen(QPen(QColor(_GROUP_COLORS[gi % len(_GROUP_COLORS)])
-                              .lighter(135)))
+                p.setPen(QPen(self._fcol(fi).lighter(135)))
                 p.drawText(QPointF(tx, ty), label)
                 break
 
@@ -432,7 +514,7 @@ class GroupMapView(QWidget):
 class _MapReader(QObject):
     """后台读帧头的结果回传口（emit 在子线程，Qt 会自动排队到主线程）。"""
 
-    done = Signal(object)       # [(ra, dec, night, fx, fy, 组号), ...]
+    done = Signal(object)       # [(ra, dec, night, fx, fy, 组号, 滤镜), ...]
 
 
 class _GroupMapMixin:
@@ -440,32 +522,36 @@ class _GroupMapMixin:
 
     # ---------------- 帧清单 / 缓存 ---------------- #
     def _groupmap_rows(self):
-        """项目里所有可用帧 → [(path, 夜标签, 组号)]。
+        """项目里所有可用帧 → [(path, 夜标签, 组号, 滤镜)]。
 
-        夜标签取所属拍摄批次的日期；组号＝`sessions` 的下标（分组结果就是它）。
+        夜标签取所属拍摄批次的日期；组号＝`sessions` 的下标（分组结果就是它）；
+        滤镜＝该组的 `filter` 字段（三级分组保证同组内一致，v3.1.41 用它定框色）。
         """
         rows = []
         for gi, s in enumerate(((self.proj or {}).get("sessions") or [])):
             if not isinstance(s, dict):
                 continue
             night = str(s.get("date") or "")
+            filt = str(s.get("filter") or "")
             for f in (s.get("frames") or []):
                 p = f.get("path") if isinstance(f, dict) else None
                 if p:
-                    rows.append((p, night, gi))
+                    rows.append((p, night, gi, filt))
         return rows
 
     @staticmethod
     def _groupmap_fp(rows):
-        """帧清单指纹 —— 素材增删 / 换夜 / **重新分组**（组号或顺序变）即失效。"""
+        """帧清单指纹 —— 素材增删 / 换夜 / **重新分组** / **换滤镜** 即失效。"""
         h = hashlib.md5()
-        for p, n, gi in rows:
+        for p, n, gi, ft in rows:
             h.update(p.encode("utf-8", "ignore"))
             h.update(b"\0")
             h.update((n or "").encode("utf-8", "ignore"))
             h.update(b"\1")
             h.update(str(gi).encode("ascii", "ignore"))
             h.update(b"\2")
+            h.update((ft or "").encode("utf-8", "ignore"))
+            h.update(b"\3")
         return h.hexdigest()
 
     def _groupmap_cache_path(self):
@@ -488,16 +574,20 @@ class _GroupMapMixin:
             return None
         pts = d.get("pts")
         nights = d.get("nights")
-        if not isinstance(pts, list) or not isinstance(nights, list):
+        filters = d.get("filters")
+        if (not isinstance(pts, list) or not isinstance(nights, list)
+                or not isinstance(filters, list)):
             return None
         try:
-            pts = [(float(a), float(b), int(c), int(g)) for a, b, c, g in pts]
+            pts = [(float(a), float(b), int(c), int(g), int(f))
+                   for a, b, c, g, f in pts]
         except (TypeError, ValueError):
             return None
         return {"pts": pts, "nights": [str(x) for x in nights],
+                "filters": [str(x) for x in filters],
                 "fx": float(d.get("fx") or 0.0), "fy": float(d.get("fy") or 0.0)}
 
-    def _groupmap_write_cache(self, fp, pts, nights, fx, fy):
+    def _groupmap_write_cache(self, fp, pts, nights, filters, fx, fy):
         p = self._groupmap_cache_path()
         if not p:
             return
@@ -506,9 +596,9 @@ class _GroupMapMixin:
             tmp = p + ".tmp"
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump({"v": _CACHE_V, "fp": fp, "fx": fx, "fy": fy,
-                           "nights": nights,
-                           "pts": [[round(a, 5), round(b, 5), c, g]
-                                   for a, b, c, g in pts]},
+                           "nights": nights, "filters": filters,
+                           "pts": [[round(a, 5), round(b, 5), c, g, f]
+                                   for a, b, c, g, f in pts]},
                           fh)
             os.replace(tmp, p)          # 先 .tmp 再替换（与 pm.save_stack_result 同规矩）
         except Exception:
@@ -554,7 +644,7 @@ class _GroupMapMixin:
 
         def _work():
             out = []
-            for path, night, gi in rows:
+            for path, night, gi, ft in rows:
                 try:
                     ra, dec, fx, fy = pm.frame_pointing(path)
                 except Exception:
@@ -562,7 +652,7 @@ class _GroupMapMixin:
                 if ra is None or dec is None:
                     continue
                 out.append((float(ra), float(dec), night,
-                            float(fx or 0.0), float(fy or 0.0), gi))
+                            float(fx or 0.0), float(fy or 0.0), gi, ft))
             try:
                 reader.done.emit(out)
             except RuntimeError:
@@ -582,9 +672,10 @@ class _GroupMapMixin:
         if data is None:
             view.set_empty("帧头里没有可用的视场信息")
             return
-        pts, nights, fx, fy = data
-        self._groupmap_last = {"pts": pts, "nights": nights, "fx": fx, "fy": fy}
-        self._groupmap_write_cache(fp, pts, nights, fx, fy)
+        pts, nights, filters, fx, fy = data
+        self._groupmap_last = {"pts": pts, "nights": nights,
+                               "filters": filters, "fx": fx, "fy": fy}
+        self._groupmap_write_cache(fp, pts, nights, filters, fx, fy)
         self._groupmap_show(self._groupmap_last)
 
     def _groupmap_show(self, data):
@@ -601,7 +692,8 @@ class _GroupMapMixin:
         fx, fy = float(data.get("fx") or 0.0), float(data.get("fy") or 0.0)
         pct = self._groupmap_tol_pct()
         view.set_points(data["pts"], data["nights"], fx, fy, pct,
-                        self._groupmap_canvas_mode())
+                        self._groupmap_canvas_mode(),
+                        filters=data.get("filters") or [])
 
     def _groupmap_tol_pct(self):
         """门槛框里的当前值（读不到就用项目存的值，再不行用默认）。"""
@@ -650,36 +742,41 @@ class _GroupMapMixin:
 
 
 def _project_points(raw):
-    """[(ra,dec,night,fx,fy,组号)] → ([(x,y,夜序号,组号)], [夜名], fx, fy)，以质心为原点。
+    """[(ra,dec,night,fx,fy,组号,滤镜)] → (pts, 夜名, 滤镜名, fx, fy)，以质心为原点。
 
+    `pts` 的每项是 `(x, y, 夜序号, 组号, 滤镜序号)`。
     投影用 (dRA·cosδ, dDec)（度）—— 与 `pm._ang_offsets_deg` 同一口径，
-    但要**带符号**（那个函数返回 abs，画图会丢方向）。夜名按**日期先后**排，
-    与 `_GROUP_COLORS` 的顺序一一对应。
+    但要**带符号**（那个函数返回 abs，画图会丢方向）。夜名 / 滤镜名都排序，
+    序号才稳定（缓存与配色都依赖它）。
     """
     if not raw:
         return None
-    nights = []
-    for _ra, _dec, night, _fx, _fy, _g in raw:
+    nights, filters = [], []
+    for _ra, _dec, night, _fx, _fy, _g, ft in raw:
         if night not in nights:
             nights.append(night)
-    nights.sort()                      # 按日期先后，图上颜色顺序才稳定
-    idx = {n: i for i, n in enumerate(nights)}
+        if ft not in filters:
+            filters.append(ft)
+    nights.sort()                      # 按日期先后，图上夜序才稳定
+    filters.sort()                     # 滤镜按名字排，配色才稳定
+    ni = {n: i for i, n in enumerate(nights)}
+    fi = {n: i for i, n in enumerate(filters)}
 
     # 质心（简单平均；指向聚簇尺度远小于球面尺度，够用）
     ra0 = sum(r[0] for r in raw) / len(raw)
     dec0 = sum(r[1] for r in raw) / len(raw)
     cosd = math.cos(math.radians(dec0))
     pts = []
-    for ra, dec, night, _fx, _fy, gi in raw:
+    for ra, dec, night, _fx, _fy, gi, ft in raw:
         x = pm._ang_sep_signed(ra, ra0) * cosd
         y = dec - dec0
-        pts.append((x, y, idx[night], int(gi)))
+        pts.append((x, y, ni[night], int(gi), fi[ft]))
     # 视场取「非零值的众数」—— 同批帧通常同尺寸，个别缺字段的帧不该拉偏门槛
     fx = _mode_fov([r[3] for r in raw])
     fy = _mode_fov([r[4] for r in raw])
     if fx <= 0 or fy <= 0:
         return None
-    return pts, nights, fx, fy
+    return pts, nights, filters, fx, fy
 
 
 def _mode_fov(vals):
