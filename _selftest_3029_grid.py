@@ -145,6 +145,12 @@ def _y(w, root):
     return w.mapTo(root, w.rect().topLeft()).y()
 
 
+def _x(w, root):
+    """控件左缘在 root 坐标系里的 x（v3.1.47：两列各自包了一层容器，
+    geometry() 是**各容器内**的坐标，跨列比较必须换算到同一坐标系）。"""
+    return w.mapTo(root, w.rect().topLeft()).x()
+
+
 def test_detail_runtime(app):
     print("\n-- C1. 运行层：详情页实测几何 --")
     page = pl.ProjectDetailView(None)
@@ -229,14 +235,19 @@ def test_detail_runtime(app):
         chk("左列 输出→运行进度 纵间距 == SECTION_GAP(12)", g == M.SECTION_GAP,
             "实测 %d" % g)
     if frames and prev:
-        g = prev.geometry().x() - (frames.geometry().x() + frames.geometry().width())
+        g = _x(prev, page) - (_x(frames, page) + frames.width())
         chk("左列右缘→右列预览卡 横间距 == CARD_GAP(16)", g == M.CARD_GAP, "实测 %d" % g)
-        # 两列 5:2（v3.1.45 起；此前 1:1）。判据用「左宽 - 右宽×2.5」的偏差，
-        # 容差放到 SECTION_GAP：窄窗口下右列可能触到自己的最小宽（300），比例会被
-        # 压扁几十像素，属正常。
+        # 两列默认 2:1（v3.1.47 起可拖，默认值写死 SPLIT_DEFAULT=2/3；此前 5:2 → 1:1）。
+        # 判据用「左宽 - 右宽×2」的偏差，容差放到 SECTION_GAP。
         lw, rw = frames.geometry().width(), prev.geometry().width()
-        chk("左右两列 5:2（偏差 ≤%d）" % M.SECTION_GAP, abs(lw - rw * 2.5) <= M.SECTION_GAP,
+        chk("左右两列默认 2:1（偏差 ≤%d）" % M.SECTION_GAP, abs(lw - rw * 2) <= M.SECTION_GAP,
             "左 %d / 右 %d" % (lw, rw))
+        # v3.1.47：两列之间是可拖的分隔条，把手宽 = CARD_GAP（视觉缝隙与以前一样）
+        sp = page.findChild(QWidget, "detailColSplitter")
+        chk("两列之间是可拖的分隔条（handle == CARD_GAP）",
+            sp is not None and sp.handleWidth() == M.CARD_GAP,
+            "splitter=%r handle=%r" % (sp is not None,
+                                       sp.handleWidth() if sp is not None else None))
         # 两列各自竖直贴顶（y 相同）—— 一个列里卡再多也不该把另一列推下去
         chk("左右两列顶部对齐", frames.geometry().y() == prev.geometry().y(),
             "左 %d / 右 %d" % (frames.geometry().y(), prev.geometry().y()))

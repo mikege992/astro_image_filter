@@ -176,6 +176,11 @@ class _DetailBase(QWidget):
                 self._sync_run_state()
         except Exception:
             traceback.print_exc()
+        # v3.1.47：每次进页面按记住的比例铺一遍两列（之前设置过 / 拖过才不是默认）
+        try:
+            self._cols_init()
+        except Exception:
+            traceback.print_exc()
 
     # ---- 队列信号槽 ---- #
     def _on_run_snapshot(self, items):

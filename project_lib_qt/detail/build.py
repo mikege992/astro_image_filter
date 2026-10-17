@@ -9,10 +9,11 @@
 import os
 import traceback
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QEvent, Qt, QTimer
 from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLabel,
                                QPlainTextEdit, QProgressBar, QSizePolicy,
-                               QStackedWidget, QTreeWidget, QVBoxLayout, QWidget)
+                               QSplitter, QStackedWidget,
+                               QTreeWidget, QVBoxLayout, QWidget)
 from qfluentwidgets import BodyLabel, CaptionLabel, CardWidget, LineEdit
 from qt_ui_kit import Lbl, PBtn, TTBtn, install_fluent_scrollbars
 
@@ -43,6 +44,79 @@ PREVIEW_MIN_H = 288
 # （用户 2026-10-16 报「详情页变成只有帧组 + 成品预览」）。定宽 + 短名之后，
 # 9 个成品只占约 780px，卡片最小宽不再随成品数量失控。
 PV_BTN_W = 80
+
+# ---- 左右两列比例（v3.1.47：从写死改成可拖） ---------------------------------- #
+# 用户 2026-10-17：「我想看下左边 2 右边 1 比例，能不能这个比例不要写死，让用户
+# 可以自行调节」。做法＝两列之间一条可拖的分隔条（把手宽 = CARD_GAP，视觉缝隙
+# 与以前一样），拖完把**左列占比**记进 `settings.json` 的 ui 段（键 `detail_split`），
+# 下次进来还是这个比例；双击把手恢复默认。
+SPLIT_KEY = "detail_split"
+SPLIT_DEFAULT = 2.0 / 3.0      # 左列占比 → 左 2 : 右 1
+SPLIT_MIN = 0.30               # 再窄左列的帧组卡就该换行了，先挡住（0.30 时 1920 下左约 550）
+SPLIT_MAX = 0.80               # 右列留 20%：再窄预览就看不清
+
+
+class _ColSplitter(QSplitter):
+    """详情页左右两列的分隔器（v3.1.47）。
+
+    把手宽度取 `CARD_GAP` —— 两列之间看起来还是原来那条 16px 的缝，只是现在
+    能拖动。拖动结束由页面那边延时落盘（一次拖动会连发几十个 splitterMoved）。
+
+    ⚠️ **不要重写 `createHandle()` 返回 Python 子类**：PySide6 里 Qt 接管这个
+    新建把手的所有权，Python 包装对象随即被回收 → 下一次 `addWidget` 直接
+    段错误（实测 access violation）。双击复位改用事件过滤器挂在把手上。
+    """
+
+    def __init__(self, owner):
+        super().__init__(Qt.Horizontal, owner)
+        self._owner = owner
+        self._busy = False                     # setSizes 会同步再发 resizeEvent → 挡住重入
+        self.setChildrenCollapsible(False)     # 不许把一边拖没
+        self.setHandleWidth(M.CARD_GAP)
+        self.splitterMoved.connect(self._on_moved)
+
+    def attach_handles(self):
+        """给两根把手挂事件过滤器（双击复位）——必须在 addWidget 之后调。"""
+        for i in (1, 2):
+            h = self.handle(i)
+            if h is not None:
+                h.installEventFilter(self)
+                h.setToolTip("拖动调整左右两列宽度；双击恢复 2:1")
+
+    def eventFilter(self, obj, ev):
+        if ev.type() == QEvent.MouseButtonDblClick:
+            self.owner_reset()
+            return True
+        return super().eventFilter(obj, ev)
+
+    def resizeEvent(self, ev):
+        # 窗口宽度一变就按**记住的比例**重铺：QSplitter 默认把新增宽度按
+        # stretchFactor 分（左右 2:1），用户拖成 0.5 之后一放大窗口比例就跑偏。
+        # ⚠️ setSizes 在 resizeEvent 里会**同步**触发下一次 resizeEvent → 没有
+        # `_busy` 这道闸会无限递归（实测直接段错误）。
+        super().resizeEvent(ev)
+        if self._busy or self.width() <= 0:
+            return
+        self._busy = True
+        try:
+            self._owner._cols_follow()
+        except Exception:
+            traceback.print_exc()
+        finally:
+            self._busy = False
+
+    def _on_moved(self, _pos, _index):
+        try:
+            self._owner._cols_moved()
+        except Exception:
+            traceback.print_exc()
+
+    def owner_reset(self):
+        try:
+            self._owner._cols_reset()
+        except Exception:
+            traceback.print_exc()
+
 
 
 class _FlowRow(QWidget):
@@ -252,14 +326,23 @@ class _BuildMixin:
         c_prev.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         right.addWidget(c_prev, 1)
 
-        # 列宽比例 5:2（v3.1.45，用户 2026-10-17：「GUI 最大化之后右边的预览卡片
-        # 不需要这么宽」）。原来 1:1 —— 1920 下右列实测 916，而画面本身受高度限制
-        # 只有约 427 宽（S30 Pro 是 2160×3840 竖幅，装的是高度不是宽度），左右各白
-        # 扔 245 黑边，左列却被挤到 920（帧组卡目录行在 1143 窗口下还得折两行）。
-        # 5:2 之后右列约 526、黑边各剩 50 左右，左列涨到约 1310。比例不随窗口宽度
-        # 变（两列都还留着 300 的最小宽，窗口过窄时由最小宽兜底）。
-        bl.addLayout(left, 5)
-        bl.addLayout(right, 2)
+        # 列宽比例：默认左 2 : 右 1，**可拖**（v3.1.47）。此前 1:1 → 5:2 都写死在
+        # 这两行 addLayout 的 stretch 里；用户要求「不要写死，让用户可以自行调节」。
+        # 现在两列各包一层 QWidget 塞进 QSplitter，默认值/范围见文件头 SPLIT_*。
+        left_w = QWidget(body)
+        left_w.setLayout(left)
+        right_w = QWidget(body)
+        right_w.setLayout(right)
+        sp = _ColSplitter(self)
+        sp.setObjectName("detailColSplitter")     # 供自检定位
+        sp.addWidget(left_w)
+        sp.addWidget(right_w)
+        sp.attach_handles()                       # 双击复位：把手在 addWidget 之后才存在
+        sp.setStretchFactor(0, 2)                 # 窗口变宽时按 2:1 分余量
+        sp.setStretchFactor(1, 1)
+        self.split_cols = sp
+        self._cols_left_w, self._cols_right_w = left_w, right_w
+        bl.addWidget(sp)
         root.addWidget(self._scroll(body), 1)
 
         # 底部操作栏（v3.0.26）：保存 + 一键执行本项目（保存在左）
@@ -284,6 +367,97 @@ class _BuildMixin:
         self.b_save = b_save
         self.b_run = b_run
         root.addWidget(foot)
+
+    # ---- 左右两列比例（v3.1.47：可拖、记住、双击复位） -------------------- #
+    def _cols_ratio(self):
+        """当前左列占比（取不到按默认 2:1）。"""
+        sp = getattr(self, "split_cols", None)
+        try:
+            sizes = sp.sizes()
+        except Exception:
+            return SPLIT_DEFAULT
+        tot = sum(sizes)
+        return (sizes[0] / tot) if tot else SPLIT_DEFAULT
+
+    def _cols_apply(self, ratio):
+        """按比例铺一次两列（限幅到 SPLIT_MIN~SPLIT_MAX）。"""
+        sp = getattr(self, "split_cols", None)
+        if sp is None:
+            return
+        try:
+            r = max(SPLIT_MIN, min(SPLIT_MAX, float(ratio)))
+        except (TypeError, ValueError):
+            r = SPLIT_DEFAULT
+        tot = sum(sp.sizes()) or sp.width()
+        if tot <= 0:
+            return
+        w = int(round(tot * r))
+        sp.setSizes([w, max(0, tot - w)])
+
+    def _cols_saved_ratio(self):
+        """读记住的比例；没记过 / 读坏 → 默认 2:1。"""
+        try:
+            v = pm.get_ui_state(SPLIT_KEY, None)
+            if v is None:
+                return SPLIT_DEFAULT
+            return max(SPLIT_MIN, min(SPLIT_MAX, float(v)))
+        except (TypeError, ValueError):
+            return SPLIT_DEFAULT
+        except Exception:
+            return SPLIT_DEFAULT
+
+    def _cols_init(self):
+        """进页面时按记住的比例铺两列（宽度还没定就先等这一轮事件循环）。"""
+        sp = getattr(self, "split_cols", None)
+        if sp is None:
+            return
+        if getattr(self, "_cols_mem", None) is None:
+            self._cols_mem = self._cols_saved_ratio()
+        if sum(sp.sizes()) <= 0:
+            # 还没布局过 → 等这一轮事件循环；最多重试 20 次（页面没显示时别死循环）
+            if getattr(self, "_cols_tries", 0) < 20:
+                self._cols_tries = getattr(self, "_cols_tries", 0) + 1
+                QTimer.singleShot(0, self._cols_init)
+            return
+        self._cols_apply(self._cols_mem)
+
+    def _cols_follow(self):
+        """宽度变了：按记住的比例重铺（偏差 <2px 就不动，免得来回抖）。"""
+        sp = getattr(self, "split_cols", None)
+        if sp is None or sp.width() <= 0:
+            return
+        if getattr(self, "_cols_mem", None) is None:
+            self._cols_mem = self._cols_saved_ratio()
+        tot = sum(sp.sizes())
+        if tot <= 0:
+            return
+        if abs(self._cols_mem - self._cols_ratio()) * tot < 2:
+            return
+        self._cols_apply(self._cols_mem)
+
+    def _cols_moved(self):
+        """拖动中：先更新内存比例，再延后 400ms 落盘（拖动会连发几十个信号）。"""
+        self._cols_mem = self._cols_ratio()
+        t = getattr(self, "_cols_timer", None)
+        if t is None:
+            t = QTimer(self)
+            t.setSingleShot(True)
+            t.timeout.connect(self._cols_save)
+            self._cols_timer = t
+        t.start(400)
+
+    def _cols_save(self):
+        try:
+            pm.set_ui_state(SPLIT_KEY, round(self._cols_ratio(), 4))
+        except Exception:
+            traceback.print_exc()
+
+    def _cols_reset(self):
+        """双击分隔条 → 回默认 2:1，并把这个默认记下来。"""
+        self._cols_mem = SPLIT_DEFAULT
+        self._cols_apply(SPLIT_DEFAULT)
+        self._cols_save()
+
     # ---- 筛选参数三档（v3.0.34） ---- #
     @staticmethod
     def _screen_level_key(text):
