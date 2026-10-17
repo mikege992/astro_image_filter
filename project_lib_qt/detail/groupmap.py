@@ -6,18 +6,21 @@
 
 它回答的问题是「**门槛切在哪、切完各片成品的画幅有多大**」：
 
-  · **底层 = 原始帧分布**：每一帧画一个取景框（边长＝一整幅视场，中心＝该帧指向），
-    只描边不填色，颜色**按所属分组**区分 —— 叠出来的「边」就是素材实际覆盖的天区，
-    同色的一片就是最终会合成到一起的那一片。
-  · **上层 = 分组结果**：每个分组在外面套一个**统一亮蓝色**的框，边长按**处理卡里的
-    画幅档**折算（最小化＝交集 / 重心＝避开未覆盖角 / 最大化＝并集），所以框有多大
-    就等于那一片出片时的画幅有多大。
+  · **底层 = 分组范围**：每个分组画**一个带编号的小框**（＝该组所有帧指向的包围范围，
+    只算跨度、不加视场），按分组着色、半透明填充 + 1px 同色描边 —— 框越大说明这一组
+    内部漂得越开，框与框错开多少就是组间距离。
+  · **上层 = 成品画幅**：悬停（或点击锁定）某一组时，才单独点亮那一组的**亮蓝框**，
+    边长按**处理卡里的画幅档**折算（最小化＝交集 / 重心＝避开未覆盖角 / 最大化＝并集）。
+    ⚠️ 默认**不画**这 9 个视场大小的蓝框 —— 它们互相重叠八成以上，同时画出来必然
+    交叉成网（用户 2026-10-17 反馈「眼花缭乱」的主因）。
   · **尺子 = 门槛框**：灰白虚线，边长＝视场 × 门槛%，以质心为锚；门槛数字一动它就变
     （纯内存重画，不等「重新分组」；真分组仍要点按钮）。
 
 ⚠️ 口径沿革：v3.1.37 首版画的是「每帧一个小散点」，6109 个点挤成一团、看不出取景
 范围；用户 2026-10-17 指出「按夜画的框不对，要按原始帧分布画，分组结果统一亮蓝」，
-v3.1.39 改成现在这样。
+v3.1.39 改成「每帧一个取景框」；随即用户反馈**眼花缭乱**（5888 帧 × 4 条边 ≈ 2.3 万
+条线）。v3.1.40 按《分组预览优化》提示词的思路整层重做：线数压到「组数」量级、
+低饱和 4 色循环、只填色不画满边、默认安静 + 悬停聚焦。
 
 数据来源与成本：每帧的中心坐标只能**读帧头**得到（`pm.frame_pointing`）。NGC 1499
 马赛克 6109 帧实测约 2.9s（J 盘）→ 必须**后台线程**读，读完**落盘缓存**
@@ -46,19 +49,28 @@ GROUPMAP_H = 200
 _CACHE_NAME = "group_map.json"
 # v3.1.39：点从 (x, y, 夜) 变 (x, y, 夜, 组号) —— 旧缓存结构对不上，版本 +1 作废
 _CACHE_V = 2
-# 同一分组一种颜色，按组号循环；深色底上取中高明度。
-# ★ 刻意**不含蓝青系** —— 蓝青留给「分组画幅」的亮蓝框，否则两种蓝叠在一起就分不清
-#   哪条线是帧框、哪条是分组框（v3.1.39 首版就是被 #60cdff 撞花了）。
-_GROUP_COLORS = ("#ffd60a", "#ff9f0a", "#30d158", "#bf5af2",
-                 "#ff6b81", "#e5c07b", "#ff453a", "#c8c8c8")
+# 组色：按《分组预览优化》提示词压到 **4 种低饱和**（饱和度 ≤50%、亮度 55~65%），
+# 按组号循环 —— 深色底上高饱和多色最跳眼，是「眼花」的第二个成因（第一个是线太多）。
+# ★ 刻意**不含蓝青系** —— 蓝青留给「分组画幅」的亮蓝框，否则两种蓝叠在一起分不清。
+_GROUP_COLORS = ("#7aa7c7", "#c7a86b", "#7fc78a", "#c78ab0")
 # 没分到组的帧（组号 < 0）用这个灰
 _NO_GROUP_COLOR = "#7a7a7a"
 # 分组结果**统一**一个亮蓝（用户 2026-10-17 定：不按夜拆色）
 _GROUP_COLOR = "#00c8ff"
+# —— 绘制强度（《分组预览优化》提示词第一档）——
+# ★ 这张图**只用填充表达「组在哪」、用蓝框表达「成品多大」**：`max` 画幅档下两者
+#   面积恰好相等（并集），若覆盖框也画实描边就会跟蓝框完全重合、只剩一片蓝。
+_STROKE_ALPHA = 190        # 覆盖框描边：色块边界要看得清
+_FILL_ALPHA = 72           # 填充 ~28%（框已经小了、不再互相叠，可以给足）
+# 默认态不再压暗（提示词给 25%，那是给「几十个组、多层嵌套」的场景用的）；
+# 这里框数量已经降到十个上下，强度靠角标 + 细线控制，不靠压低透明度。
+_DIM_IDLE = 1.0
+_DIM_OTHER = 0.22          # 悬停 / 选中时，其余组再压到 22%
+_FILL_ALPHA_HOT = 96       # 悬停 / 选中：填充提到 ~38%
+_STROKE_W = 1.0            # 统一 1px（Qt 逻辑坐标已含设备像素比，高 DPI 自动适配）
+_STROKE_W_HOT = 2.6        # 悬停：+1.6px
 # 门槛框：灰白虚线（用户 2026-10-17 定：原方案的「白／灰门槛框」，不用黄）
 _TOL_COLOR = "#d8d8d8"
-# 图例最多列几组（再多折叠成「+N 组」）
-_LEGEND_MAX = 6
 
 
 def _canvas_extent(mode, span_x, span_y, fx, fy):
@@ -80,7 +92,7 @@ def _canvas_extent(mode, span_x, span_y, fx, fy):
 
 
 class GroupMapView(QWidget):
-    """天区门槛漂移图：逐帧取景框（按分组着色）+ 分组亮蓝框 + 门槛框（尺子）。"""
+    """天区门槛漂移图：每组一个覆盖框（按分组着色）+ 分组亮蓝框 + 门槛框（尺子）。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -92,7 +104,15 @@ class GroupMapView(QWidget):
         self.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Expanding)
         self._pts = []          # [(x_deg, y_deg, 夜序号, 组号)]，相对质心
         self._nights = []       # ["2026-09-12", ...]
+        self._areas = []        # [(cx, cy, 宽, 高, 组号)] —— 每组一个「覆盖框」（并集外轮廓）
         self._gboxes = []       # [(cx, cy, 宽, 高, 组号)] —— 每个分组一个亮蓝框
+        self._below = None      # 未分组帧的覆盖框 (cx, cy, 宽, 高)，没有就是 None
+        # 交互（提示词第二档）：默认整体压暗，鼠标所在组提亮，点击锁定。
+        # 没有这两步的话，十几个框仍是「一样重」的，眼睛不知道先看哪儿。
+        self.setMouseTracking(True)
+        self._hover_gi = -1     # 鼠标所在的组号（-1 = 不在任何组里）
+        self._sel_gi = -1       # 点击锁定的组号（-1 = 没锁定）
+        self._hit = []          # [(QRectF, 组号, 帧数)] —— paint 时刷新，供命中判定用
         self._fx = self._fy = 0.0      # 一整幅视场（逐帧框的边长）
         self._hx = self._hy = 0.0      # 门槛框边长 ＝ 视场 × 门槛%
         self._tol_pct = 0.0
@@ -105,14 +125,22 @@ class GroupMapView(QWidget):
         self._state = "loading"
         self._msg = msg
         self._pts = []
+        self._areas = []
         self._gboxes = []
+        self._below = None
+        self._hover_gi = self._sel_gi = -1
+        self._hit = []
         self.update()
 
     def set_empty(self, msg):
         self._state = "empty"
         self._msg = msg
         self._pts = []
+        self._areas = []
         self._gboxes = []
+        self._below = None
+        self._hover_gi = self._sel_gi = -1
+        self._hit = []
         self.update()
 
     def set_points(self, pts, nights, fx, fy, tol_pct=0.0, canvas_mode="max"):
@@ -129,6 +157,7 @@ class GroupMapView(QWidget):
         self._hy = self._fy * self._tol_pct / 100.0
         self._canvas_mode = canvas_mode or "max"
         self._rebuild_boxes()
+        self._hover_gi = self._sel_gi = -1
         self._state = "ready"
         self._msg = ""
         self.update()
@@ -157,15 +186,21 @@ class GroupMapView(QWidget):
 
     # ---------------- 内部：分组框 ---------------- #
     def _rebuild_boxes(self):
-        """按组号聚合帧点 → 每组一个框；框大小由画幅档折算。"""
+        """按组号聚合帧点 → 每组两个框。
+
+        · **覆盖框**（`_areas`）＝ 该组所有帧取景框的并集外轮廓，边长
+          `视场 + 组内跨度`，与画幅档无关（它表达「实际拍到了哪块天区」）；
+        · **画幅框**（`_gboxes`）＝ 按画幅档折算的成品大小（`min` 交集 / `cog` 重心 /
+          `max` 并集）；`max` 档与覆盖框同大，那时视觉上就是「蓝边包着色块」。
+        · 未分组帧（组号 < 0）只出一个灰色虚线的覆盖框（`_below`）。
+        """
         acc = {}
         for x, y, _ni, gi in self._pts:
-            if gi < 0:
-                continue
             a = acc.get(gi)
             if a is None:
-                acc[gi] = [x, x, y, y]
+                acc[gi] = [x, x, y, y, 1]
             else:
+                a[4] += 1               # 该组帧数（点击标签要显示）
                 if x < a[0]:
                     a[0] = x
                 elif x > a[1]:
@@ -174,15 +209,34 @@ class GroupMapView(QWidget):
                     a[2] = y
                 elif y > a[3]:
                     a[3] = y
-        out = []
+        boxes, areas, below = [], [], None
         for gi in sorted(acc):
-            x0, x1, y0, y1 = acc[gi]
-            bw, bh = _canvas_extent(self._canvas_mode, x1 - x0, y1 - y0,
+            x0, x1, y0, y1, n = acc[gi]
+            cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+            span_x, span_y = x1 - x0, y1 - y0
+            # 覆盖框：**组内帧中心的包围框**（只含跨度，不再加一整幅视场）。
+            # ★ 为什么不加视场：门槛判据就是「组内坐标跨度 < 半视场」，画中心跨度才
+            #   能直接跟门槛框比大小；加了视场后 9 个框几乎完全重合（实测重叠 87%+），
+            #   无论怎么配色都只会叠成一团（v3.1.40 首版就是这么糊的）。
+            # 极小尺寸兜底：跨度可能只有视场的百分之一二，给个 5% 视场的下限才看得见。
+            aw = max(span_x, self._fx * 0.05)
+            ah = max(span_y, self._fy * 0.05)
+            if gi < 0:
+                below = (cx, cy, aw, ah)
+                continue
+            areas.append((cx, cy, aw, ah, gi, n))
+            bw, bh = _canvas_extent(self._canvas_mode, span_x, span_y,
                                     self._fx, self._fy)
             if bw <= 0 or bh <= 0:          # 最小化档被压没了：这一组画不出画幅
                 continue
-            out.append(((x0 + x1) / 2.0, (y0 + y1) / 2.0, bw, bh, gi))
-        self._gboxes = out
+            boxes.append((cx, cy, bw, bh, gi, n))
+        # 提示词第一档：**大框先画、小框后画**（面积降序）—— 小框压在大框上，
+        # 否则小框的边会被大框的半透明填充盖住，看着发灰。
+        areas.sort(key=lambda b: b[2] * b[3], reverse=True)
+        boxes.sort(key=lambda b: b[2] * b[3], reverse=True)
+        self._areas = areas
+        self._gboxes = boxes
+        self._below = below
 
     # ---------------- 绘制 ---------------- #
     def paintEvent(self, _ev):
@@ -205,14 +259,21 @@ class GroupMapView(QWidget):
                                      else "还没有帧组 —— 先扫描素材"))
             return
 
-        # 可视范围：逐帧框 / 分组框 / 门槛框，三者取并（框的**半边**也要算进去，
-        # 否则靠边的框会被裁掉一半）
-        hfx, hfy = self._fx / 2.0, self._fy / 2.0
-        max_x = max([abs(x) + hfx for x, _y, _n, _g in self._pts] + [self._hx / 2.0, 1e-6])
-        max_y = max([abs(y) + hfy for _x, y, _n, _g in self._pts] + [self._hy / 2.0, 1e-6])
-        for gx, gy, bw, bh, _g in self._gboxes:
+        # 可视范围：至少要容得下一整幅视场 —— 悬停时点亮的分组画幅就是「视场 + 跨度」，
+        # 若只按组中心框取范围，那个蓝框会一路超出画布被裁掉。
+        max_x = max([abs(cx) + bw / 2.0
+                     for cx, _cy, bw, _bh, _g, _n in self._areas]
+                    + [self._hx / 2.0, self._fx / 2.0, 1e-6])
+        max_y = max([abs(cy) + bh / 2.0
+                     for _cx, cy, _bw, bh, _g, _n in self._areas]
+                    + [self._hy / 2.0, self._fy / 2.0, 1e-6])
+        for gx, gy, bw, bh, _g, _n in self._gboxes:
             max_x = max(max_x, abs(gx) + bw / 2.0)
             max_y = max(max_y, abs(gy) + bh / 2.0)
+        if self._below is not None:
+            bx, by, bw, bh = self._below
+            max_x = max(max_x, abs(bx) + bw / 2.0)
+            max_y = max(max_y, abs(by) + bh / 2.0)
         pad = 18.0
         # 每方向留 12% 余量，框不至于贴着边框
         s = min((w - 2 * pad) / (2.0 * max_x * 1.12),
@@ -225,34 +286,61 @@ class GroupMapView(QWidget):
             br = QPointF(cx0 + (x + bw / 2.0) * s, cy0 - (y - bh / 2.0) * s)
             return QRectF(tl, br)
 
-        # ① 原始帧分布：**每帧一个取景框**，只描边不填色，颜色按**所属分组**区分。
-        #    框内是空的，所以中间区域留白、边线在「实际覆盖到的边缘」叠成一道亮边；
-        #    同一片天区的帧是同色的，不同片一眼就能分开。
-        n = len(self._pts)
-        alpha = 22 if n <= 2000 else (14 if n <= 5000 else 10)
-        if (not hasattr(self, "_frame_pens")
-                or getattr(self, "_frame_alpha", None) != alpha):
-            pens = []
-            for c in _GROUP_COLORS:
-                col = QColor(c)
-                col.setAlpha(alpha)
-                pens.append(QPen(col, 0.8))
-            col = QColor(_NO_GROUP_COLOR)
-            col.setAlpha(alpha)
-            self._frame_pens = pens
-            self._frame_pen_none = QPen(col, 0.8)
-            self._frame_alpha = alpha
-        pens = self._frame_pens
-        pen_none = self._frame_pen_none
+        # ① 原始帧分布：**每组一个覆盖框**（同色半透明填充 + 1px 同色描边）。
+        #    v3.1.40：原先是「每帧一个取景框」—— 5888 帧 × 4 条边 ≈ 2.3 万条线叠在
+        #    同一小块区域，必然糊成彩色密网。改成并集外轮廓后线数＝组数×2。
+        #    强度按《分组预览优化》提示词：描边 66%、填充 11%、默认整体压到 40%；
+        #    鼠标所在组 / 点选锁定的组恢复满强度、其余降到 15% —— 视线自动聚焦。
+        hot = self._sel_gi if self._sel_gi >= 0 else self._hover_gi
+        hit = []
+        for cx, cy, bw, bh, gi, n in self._areas:
+            r = rect_of(cx, cy, bw, bh)
+            hit.append((r, gi, n))
+            dim = _DIM_IDLE if hot < 0 else (1.0 if gi == hot else _DIM_OTHER)
+            col = QColor(_GROUP_COLORS[gi % len(_GROUP_COLORS)])
+            col.setAlpha(int((_FILL_ALPHA_HOT if (hot >= 0 and gi == hot)
+                              else _FILL_ALPHA) * dim))
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(col))
+            p.drawRect(r)
+        # 描边单独走一遍：先把所有色块填完再描边，免得后画的块盖掉前一块的边
         p.setBrush(Qt.NoBrush)
-        for x, y, _ni, gi in self._pts:
-            p.setPen(pen_none if gi < 0 else pens[gi % len(pens)])
-            p.drawRect(rect_of(x, y, self._fx, self._fy))
+        for cx, cy, bw, bh, gi, _n in self._areas:
+            dim = _DIM_IDLE if hot < 0 else (1.0 if gi == hot else _DIM_OTHER)
+            col = QColor(_GROUP_COLORS[gi % len(_GROUP_COLORS)])
+            col.setAlpha(int(_STROKE_ALPHA * dim))
+            p.setPen(QPen(col, _STROKE_W_HOT if (hot >= 0 and gi == hot)
+                          else _STROKE_W))
+            p.drawRect(rect_of(cx, cy, bw, bh))
+        self._hit = hit
+        # ①b 组号：小框里直接写数字 —— 默认态唯一的「文字」，一眼能数出几组、
+        #     每组落在哪。框小于 12px 就不写（挤在一起反而糊）。
+        for cx, cy, bw, bh, gi, _n in self._areas:
+            r = rect_of(cx, cy, bw, bh)
+            if r.width() < 12.0 or r.height() < 12.0:
+                continue
+            dim = _DIM_IDLE if hot < 0 else (1.0 if gi == hot else 0.35)
+            col = QColor(_GROUP_COLORS[gi % len(_GROUP_COLORS)]).lighter(155)
+            col.setAlpha(int(255 * dim))
+            p.setPen(QPen(col))
+            p.setBrush(Qt.NoBrush)
+            p.drawText(r, Qt.AlignCenter, str(gi + 1))
+        # 未分组帧：灰色虚线的覆盖框（它们不会参与出片）
+        if self._below is not None:
+            bx, by, bw, bh = self._below
+            p.setPen(QPen(QColor(_NO_GROUP_COLOR), 1.0, Qt.DashLine))
+            p.drawRect(rect_of(bx, by, bw, bh))
 
-        # ② 分组结果：每组一个**统一亮蓝**框，边长＝该片成品画幅（按画幅档折算）
+        # ② 分组结果：**默认不画**（9 个视场大小的框互相重叠八成以上，同时画出来
+        #    只会交叉成网 —— 那正是「眼花」的主因）；悬停 / 锁定某一组时，才单独
+        #    点亮那一组的框并给出读数。图例里写着「悬停看单组」，用户找得到。
         p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor(_GROUP_COLOR), 2.6))
-        for gx, gy, bw, bh, _g in self._gboxes:
+        for gx, gy, bw, bh, gi, _n in self._gboxes:
+            if gi != hot:
+                continue
+            col = QColor(_GROUP_COLOR)
+            col.setAlpha(235)
+            p.setPen(QPen(col, 2.4))
             p.drawRect(rect_of(gx, gy, bw, bh))
 
         # ③ 门槛框（尺子）：边长 ＝ 视场 × 门槛%，以质心为锚（质心在画布中心）
@@ -269,26 +357,76 @@ class GroupMapView(QWidget):
             len(self._pts), len(self._nights))
         p.drawText(QRectF(8, h - 22, w - 16, 16), Qt.AlignRight | Qt.AlignVCenter, txt)
 
-        # ⑤ 左下角：分组图例（每组一色）+ 亮蓝说明
+        # ⑤ 左下角：图例。色板压到 4 种后不再「一组一色一一对应」，
+        #    所以图例只说清楚两条图例线（组号 / 帧数在悬停标签里给）
         lx, ly = 10.0, h - 12.0
-        total_g = max([g for _x, _y, _n, g in self._pts] + [-1]) + 1
-        for gi in range(min(total_g, _LEGEND_MAX)):
-            col = QColor(_GROUP_COLORS[gi % len(_GROUP_COLORS)])
-            p.setPen(Qt.NoPen)
-            p.setBrush(QBrush(col))
-            p.drawRect(QRectF(lx, ly - 8.0, 8.0, 8.0))
-            p.setPen(QPen(QColor("#9a9a9a")))
-            p.drawText(QPointF(lx + 12.0, ly), "组%d" % (gi + 1))
-            lx += 42.0
-        if total_g > _LEGEND_MAX:
-            p.setPen(QPen(QColor("#9a9a9a")))
-            p.drawText(QPointF(lx, ly), "+%d 组" % (total_g - _LEGEND_MAX))
-            lx += 46.0
-        p.setPen(Qt.NoPen)
-        p.setBrush(QBrush(QColor(_GROUP_COLOR)))
-        p.drawRect(QRectF(lx, ly - 8.0, 8.0, 8.0))
-        p.setPen(QPen(QColor("#9a9a9a")))
-        p.drawText(QPointF(lx + 12.0, ly), "分组画幅")
+        for i, tag in enumerate(("组中心范围（4 色循环）", "分组画幅（悬停看单组）",
+                                 "门槛")):
+            if i < 2:
+                p.setPen(Qt.NoPen)
+                p.setBrush(QBrush(QColor(_GROUP_COLORS[i]
+                                         if i == 0 else _GROUP_COLOR)))
+                p.drawRect(QRectF(lx, ly - 8.0, 8.0, 8.0))
+                p.setPen(QPen(QColor("#9a9a9a")))
+            else:
+                p.setPen(QPen(QColor(_TOL_COLOR), 1.0, Qt.DashLine))
+                p.drawRect(QRectF(lx, ly - 8.0, 8.0, 8.0))
+                p.setPen(QPen(QColor("#9a9a9a")))
+            p.drawText(QPointF(lx + 12.0, ly), tag)
+            lx += 12.0 + 11.0 * len(tag) + 14.0
+
+        # ⑥ 悬停 / 点选：在框右上角标「组号 ｜ 宽×高 ｜ 帧数」（提示词第二档）
+        if hot >= 0:
+            for cx, cy, bw, bh, gi, n in self._areas:
+                if gi != hot:
+                    continue
+                r = rect_of(cx, cy, bw, bh)
+                label = "组%d ｜ %.2f° × %.2f° ｜ %d 帧" % (gi + 1, bw, bh, n)
+                tw = p.fontMetrics().horizontalAdvance(label)
+                tx = min(max(8.0, r.right() - tw - 6.0), max(8.0, w - tw - 8.0))
+                ty = max(14.0, min(r.top() - 6.0, h - 26.0))
+                p.setPen(Qt.NoPen)
+                p.setBrush(QBrush(QColor(18, 18, 18, 215)))
+                p.drawRoundedRect(QRectF(tx - 5.0, ty - 13.0, tw + 10.0, 18.0),
+                                  3.0, 3.0)
+                p.setPen(QPen(QColor(_GROUP_COLORS[gi % len(_GROUP_COLORS)])
+                              .lighter(135)))
+                p.drawText(QPointF(tx, ty), label)
+                break
+
+    # ---------------- 交互（提示词第二档） ---------------- #
+    def _group_at(self, pos):
+        """屏幕坐标命中的组号：取**面积最小**的那个框（小框压在大框上）。"""
+        best, best_a = -1, None
+        for r, gi, _n in self._hit:
+            if not r.contains(QPointF(pos)):
+                continue
+            a = r.width() * r.height()
+            if best_a is None or a < best_a:
+                best, best_a = gi, a
+        return best
+
+    def mouseMoveEvent(self, ev):
+        gi = self._group_at(ev.position())
+        if gi != self._hover_gi:
+            self._hover_gi = gi
+            self.update()
+        super().mouseMoveEvent(ev)
+
+    def leaveEvent(self, ev):
+        if self._hover_gi != -1:
+            self._hover_gi = -1
+            self.update()
+        super().leaveEvent(ev)
+
+    def mousePressEvent(self, ev):
+        if ev.button() == Qt.LeftButton:
+            gi = self._group_at(ev.position())
+            # 再点同一组＝取消锁定（回到「跟着鼠标走」）
+            self._sel_gi = -1 if gi == self._sel_gi else gi
+            self._hover_gi = gi
+            self.update()
+        super().mousePressEvent(ev)
 
 
 class _MapReader(QObject):
