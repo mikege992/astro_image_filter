@@ -12,7 +12,7 @@
      **手填的其它目录一律不碰**。
 
 因此要守住的不只是「填对了」，还有「别越界」：
-  · 新建 → output.dir == raw_dir、output.process_dir == raw_dir\process_files；
+  · 新建 → output.dir == raw_dir、output.process_dir == raw_dir\\process_files；
   · 存 / 取不丢（normalize_project 之后仍在同一位置）；
   · 旧项目（两个框留空）载入详情页**不会**被自动填上——旧语义「留空＝引擎按
     帧组首个亮帧目录兜底」必须保留；
