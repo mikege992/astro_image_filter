@@ -44,6 +44,7 @@ AIGC:
 | G17 | 打包体积 | astropy tests / opencv ffmpeg dll / 多余 qm 可剔，运行库不能剔 |
 | G18 | 版本号 | 三条版本线互相独立，不要为了"统一"乱同步 |
 | G23 | spawn、模块顶层、重复弹窗 | worker 重新导入主入口，顶层副作用会被放大 N 倍 |
+| G24 | 「重新分组」卡死 | 不是算法慢，是**逐帧重读 FITS 头**跑在界面线程上（7898 帧 72 s） |
 
 ---
 
@@ -506,6 +507,36 @@ PySide6 / qfluentwidgets 那 1.5 秒之前先把窗口摆出来）。而堆栈�
 **推广**：凡是写在**模块顶层**的副作用（弹窗、写文件、开线程、申请大内存、改环境变量），
 都要问一句「worker 重新导入这个模块时也会执行一次吗」。这和 G05（打包后窗口反复打开）
 是同一类问题的两个面孔。
+
+---
+
+## G24 — 「重新分组」卡死：不是算法慢，是逐帧重读帧头
+
+**现象**：帧多的项目点「重新分组」，界面整段无响应（用户 2026-10-18 报「程序会卡住」）。
+
+**实测**（NGC 1499 马赛克，7898 帧，J: 盘）：
+
+| 环节 | 耗时 |
+|---|---|
+| 逐帧 `read_fits_cards()`（冷读，单帧 ~10 ms） | **72.5 s** |
+| 坐标已在手时 `group_frames()` 聚簇 7898 帧 | **0.04 s** |
+
+**原因**：`split_sessions_by_pointing()` 对每一帧调 `frame_pointing()`（开文件读头）拿坐标，
+而帧记录里当时**只存了路径**；同一批帧还要再读一次头拿画幅（`_size_filter_key`），
+于是每帧开两遍文件，而且整个过程同步跑在界面线程上。
+
+**解法**（v3.1.61，三条一起上，缺一条都还会慢）：
+
+1. `scan_frames()` 扫描时把 `ra/dec/fov_x/fov_y` + `naxis1/naxis2` 写进帧记录 —— 头本来就已读完，
+   零额外开销，且随项目存档；
+2. `frame_pointing()` / `_size_filter_key()` 各加进程内记忆，且**共用同一次读盘**
+   （`frames.remember_size()` / `cached_size()`）。记忆只按路径做键、不查 mtime；
+   换素材时由 `_on_scan_done()` 调 `clear_pointing_cache()` + `clear_size_cache()`；
+3. 「重新分组」挪进 `_ResplitWorker(QThread)`，按钮立刻返回 + 进度条报「已处理 N 帧」。
+
+**判据**：循环里拿坐标只许用 `pm.pointing_of_frame(f)`，拿前两级键只许用
+`pm.group_key_of_frame(f)` —— 直接调 `frame_pointing(path)` / `_size_filter_key(path)`
+就是重新把卡死引回来。护栏：`_selftest_3058_groupedit.py` E 段。
 
 ---
 
