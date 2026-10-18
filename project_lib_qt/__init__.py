@@ -17,6 +17,18 @@
 
 修订记录
 --------
+v3.1.58 2026-10-18  详情页「帧组表 ↔ 漂移图」**双向联动 + 手动合并/拆分**（用户：
+                    「漂移预览图里相应的预览框联动高亮……右上角增加两个小按钮，合并、
+                    拆分」）。改动集中在 `detail/groupmap.py`：
+                    · `GroupMapView` 点选从单个 `_sel_gi` 改为**集合 `_sel_gis`**
+                      （Ctrl 加选 / Shift 范围选 / 点空白清空，与表的 ExtendedSelection
+                      同一套习惯）；`_DIM_OTHER` 0.22 → **0.5**（用户要的「其余降低
+                      50%」）；右上角两个图内按钮「合并」「拆分」，拆分弹「拆成 N 组」；
+                    · 新增 `_GroupMapMixin._groupmap_wire_selection()` 一整套联动：
+                      表→图走 `set_selected()`（不发信号）、图→表 `blockSignals`，共用
+                      `_gsync_busy` 防打环；`_gsync_merge/_gsync_split/_gsync_apply`
+                      调 `pm.merge_sessions` / `pm.split_session_into` 后重建表 + 重算图。
+                    · 数据层两个新函数在 `project_model/grouping.py`（见那边修订记录）。
 v3.1.55 2026-10-18  同步版本标识（**本包无逻辑改动**）：启动提示窗与启动信息卡都落在
                     `astro_gui`（新增 `app_splash.py` / `astro_gui/info_panel.py` /
                     `astro_gui/whatsnew.py`），见 `astro_gui/__init__.py` 修订记录。
@@ -1192,7 +1204,7 @@ v3.0.12 2026-09-30  修详情页「配置分组」左栏配色（用户反馈：
   Fluent 深色导航面板一致；右侧表单翻页逻辑不变。
 v3.0.11 2026-09-30  首次加入：项目库 Cover Flow 浏览 + 项目详情配置。
 """
-__version__ = "3.1.57"
+__version__ = "3.1.58"
 
 # ---------------------------------------------------------------------------
 # 对外接口：把各子模块的全部名字再导出到包命名空间。

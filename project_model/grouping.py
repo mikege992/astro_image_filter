@@ -1327,6 +1327,288 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):
     return out + stray
 
 
+# --------------------------------------------------------------------------- #
+# 手动合并 / 拆分（v3.1.58，用户 2026-10-18 定）
+#
+# 背景：分组是程序按「尺寸 → 滤镜 → 位移」自动算的，但真实拍摄里同一片天区
+# 可能「上半夜拍 A 构图、下半夜挪了半个画幅」，或者反过来 —— 自动分组给出的
+# 片数不一定合用户心意。用户口径：「这个功能是给用户更自由的对原始帧组进行
+# 划分」。于是给两把刀：**合并**（多组 → 一组）、**拆分**（一组 → N 组）。
+#
+# 三条口径都是用户当场定的：
+#   ① 拆分依据 = **按坐标聚簇**（不是按日期、不是平均分帧数）；
+#   ② 重扫即覆盖 —— 手动结果只落在 `proj["sessions"]`，点「扫描 / 重新分组」
+#      会按坐标重算全部，界面在操作后必须提示这一句；
+#   ③ 合并时**画幅或滤镜不一致就直接拒绝**（界面据此把「合并」按钮置灰）。
+#      理由与三级分组同源：混画幅叠出来画布取并集、成品边缘出黑边。
+# --------------------------------------------------------------------------- #
+def _session_from_frames(base, frames, suffix=""):
+    """按帧清单重算一个分组的派生字段（拆分 / 合并共用）。
+
+    只重算「跟着帧走」的四项：`count`、`date`（首尾区间）、`dir` / `open_dir`
+    （单目录写真路径，跨目录写成「A 等 N 个文件夹」概览串）、`note`（清空，由
+    调用方按语义重新写）。画幅 / 滤镜 / 曝光 / 增益 / 温度**沿用 base** —— 合并
+    时 base 已是帧数最多的那组，拆分时 base 就是原组，两者都天然一致。
+
+    `id` 加后缀避免与原来那一组撞号；`ra` / `dec`（质心）**丢掉**：既然成员变了，
+    留着旧质心只会误导下游，宁可不给。
+    """
+    t = dict(base)
+    t["id"] = "%s%s" % (base.get("id") or "s", suffix)
+    t["frames"] = frames
+    t["count"] = len(frames)
+    t.pop("ra", None)
+    t.pop("dec", None)
+    dates = sorted({str(f.get("date") or "") for f in frames if f.get("date")})
+    if dates:
+        t["date"] = (dates[0] if len(dates) == 1
+                     else "%s~%s" % (dates[0], dates[-1]))
+    dirs = []
+    for f in frames:
+        d = os.path.dirname(str(f.get("path") or ""))
+        if d and d not in dirs:
+            dirs.append(d)
+    if len(dirs) == 1:
+        t["dir"] = dirs[0]
+    elif len(dirs) > 1:
+        t["dir"] = "%s 等 %d 个文件夹" % (dirs[0], len(dirs))
+    else:
+        t["dir"] = ""
+    t["open_dir"] = dirs[0] if dirs else ""
+    t["note"] = ""
+    return t
+
+
+def _size_text_of_session(s):
+    """分组画幅短串（`size_text`；老数据没有就用 `size_key` 现拼）—— 合并校验用。"""
+    v = str(s.get("size_text") or "").strip()
+    if v:
+        return v
+    sk = s.get("size_key")
+    if isinstance(sk, (tuple, list)) and len(sk) >= 2 and sk[0] and sk[1]:
+        try:
+            return "%d×%d" % (int(sk[0]), int(sk[1]))
+        except (TypeError, ValueError):
+            return ""
+    return ""
+
+
+def merge_sessions(sessions, indices):
+    """把选中的几个分组**并成一组**（v3.1.58）→ `(新 sessions, 错误串)`。
+
+    错误串非空 = 不能合并，**文案直接给用户看**（界面把它挂到按钮的悬停提示）。
+    位置＝被选组里最靠前的那个（不改变其余组的先后）；属性取帧数最多的那组；
+    同一帧若被算进两个组，只保留一份。硬盘上的原始文件一个都不动。
+    """
+    sess = [s for s in (sessions or []) if isinstance(s, dict)]
+    try:
+        idx = sorted({int(i) for i in (indices or [])})
+    except (TypeError, ValueError):
+        idx = []
+    idx = [i for i in idx if 0 <= i < len(sess)]
+    if len(idx) < 2:
+        return list(sess), "至少要选 2 个分组才能合并"
+
+    picked = [sess[i] for i in idx]
+    # 画幅 / 滤镜一致性：优先零 IO 取（session 里存的），老项目没存就**读每组第一帧**
+    # 的 FITS 头（`group_key_of_frame` 本来就是这个兜底口径，见其文档）。
+    keys = []
+    for s in picked:
+        fr = s.get("frames") or []
+        try:
+            keys.append(group_key_of_frame(fr[0]) if fr else (0, 0, ""))
+        except Exception:
+            keys.append((0, 0, ""))
+    sizes = sorted({"%d×%d" % (k[0], k[1]) for k in keys if k[0] and k[1]})
+    filts = sorted({(str(k[2] or "") or str(s.get("filter") or "")).strip()
+                    for k, s in zip(keys, picked)})
+    if len(sizes) > 1:
+        return list(sess), ("画幅不同（%s）—— 混在一起叠，画布会取并集、"
+                            "成品边缘出现黑边，请分别叠。" % " / ".join(sizes))
+    if len(filts) > 1:
+        return list(sess), ("滤镜不同（%s）—— 混在一起叠会把两种滤镜的帧"
+                            "混着平均，请分别叠。"
+                            % " / ".join(f or "未标注" for f in filts))
+
+    base = max(picked, key=lambda s: len(s.get("frames") or []))
+    frames, seen = [], set()
+    for s in picked:
+        for f in (s.get("frames") or []):
+            fr = dict(f) if isinstance(f, dict) else {"path": str(f)}
+            k = _frame_key(fr.get("path") or "")
+            if k and k in seen:
+                continue              # 同一帧被算进两组时只留一份
+            if k:
+                seen.add(k)
+            frames.append(fr)
+    frames.sort(key=lambda x: str(x.get("path") or ""))
+    merged = _session_from_frames(base, frames, suffix="_mg")
+    merged["note"] = "手动合并 %d 组，共 %d 帧" % (len(picked), len(frames))
+
+    out = []
+    for i, s in enumerate(sess):
+        if i == idx[0]:
+            out.append(merged)
+        elif i in idx:
+            continue
+        else:
+            out.append(s)
+    return out, ""
+
+
+def split_session_into(session, n_groups, tol_pct=None):
+    """把一个分组**按坐标切成 n_groups 组**（v3.1.58）→ `(新分组列表, 错误串)`。
+
+    口径（用户选定「按坐标聚簇」）：先用当前门槛聚出**自然簇**（与「重新分组」
+    同一条 `cluster_by_pointing`、同样的完整链接判据），再按数量调整 ——
+    · 自然簇比 N 多 → 反复把**质心最近**的两簇并掉；
+    · 自然簇比 N 少 → 反复把**跨度最大**的簇沿主轴按中位数二分。
+    这样尽量尊重天区之间的自然间隙，只在数量对不上时才人为切；与「按帧数平均
+    分」的区别是：同片天区的帧不会被硬切到两组去。
+
+    读不到坐标的帧**不丢**：全部并进第 1 组。返回的顺序按各簇质心 RA 升序。
+    """
+    if not isinstance(session, dict):
+        return [], "没有选中分组"
+    try:
+        n = int(n_groups)
+    except (TypeError, ValueError):
+        return [], "组数不对"
+    frames = [dict(f) if isinstance(f, dict) else {"path": str(f)}
+              for f in (session.get("frames") or [])]
+    if n < 2:
+        return [], "至少要拆成 2 组"
+    if len(frames) < n:
+        return [], "这个分组只有 %d 帧，拆不出 %d 组" % (len(frames), n)
+
+    pts, no_coord, fov = [], [], (0.0, 0.0)
+    for f in frames:
+        p = f.get("path")
+        try:
+            ra, dec, fx, fy = frame_pointing(p) if p else (None, None, 0, 0)
+        except Exception:
+            ra, dec, fx, fy = None, None, 0, 0
+        if ra is None or dec is None:
+            no_coord.append(f)
+            continue
+        pts.append((ra, dec, p))
+        if fx and fy and fov[0] <= 0:
+            fov = (float(fx), float(fy))
+    if len(pts) < n:
+        return [], "能读到坐标的只有 %d 帧，拆不出 %d 组" % (len(pts), n)
+
+    pts.sort(key=lambda t: (t[0], t[1], t[2]))
+    ratio = normalize_pointing_tol(tol_pct) / 100.0
+    hx, hy = ((fov[0] * ratio, fov[1] * ratio) if fov[0] > 0
+              else (DEFAULT_HALF_FOV_DEG * ratio, DEFAULT_HALF_FOV_DEG * ratio))
+    try:
+        clusters = [list(c) for c in cluster_by_pointing(pts, hx, hy) if c]
+    except Exception:
+        clusters = []
+    if not clusters:
+        clusters = [[p for _ra, _de, p in pts]]
+
+    xy = dict((p, (ra, dec)) for ra, dec, p in pts)
+    fx0 = fov[0] if fov[0] > 0 else DEFAULT_HALF_FOV_DEG * 2.0
+    fy0 = fov[1] if fov[1] > 0 else DEFAULT_HALF_FOV_DEG * 2.0
+
+    def _stats(cl):
+        ras = [xy[p][0] for p in cl if p in xy]
+        decs = [xy[p][1] for p in cl if p in xy]
+        return (sum(ras) / len(ras) if ras else 0.0,
+                sum(decs) / len(decs) if decs else 0.0,
+                (max(ras) - min(ras)) if ras else 0.0,
+                (max(decs) - min(decs)) if decs else 0.0)
+
+    # 碎片保护：自然簇里偶尔会有「1~2 帧」的离群小簇（一帧坐标偏了 / 一张试拍）。
+    # 若留着它去凑数量，用户会看到「1 帧 + 106 帧」这种没用的拆分 —— **实测
+    # NGC 7000 的 107 帧拆 2 组就是这样**。先把远小于平均值的小簇并进最近的簇，
+    # 再谈「多了合并 / 少了二分」。
+    if len(clusters) > 1:
+        min_keep = max(2, int(len(pts) / float(n * 4)))
+        changed = True
+        while changed and len(clusters) > 1:
+            changed = False
+            small = [i for i, c in enumerate(clusters) if len(c) < min_keep]
+            if not small:
+                break
+            i = min(small, key=lambda k: len(clusters[k]))
+            ci = _stats(clusters[i])
+            best, j = None, None
+            for k, c in enumerate(clusters):
+                if k == i:
+                    continue
+                ck = _stats(c)
+                d = (((ci[0] - ck[0]) / fx0) ** 2
+                     + ((ci[1] - ck[1]) / fy0) ** 2)
+                if best is None or d < best:
+                    best, j = d, k
+            if j is None:
+                break
+            clusters[j] = clusters[j] + clusters.pop(i)
+            changed = True
+
+    # 多了 → 合并质心最近的两簇（距离按视场归一，免得高纬 RA 被放大）
+    while len(clusters) > n:
+        best, pair = None, None
+        for i in range(len(clusters)):
+            ci = _stats(clusters[i])
+            for j in range(i + 1, len(clusters)):
+                cj = _stats(clusters[j])
+                d = (((ci[0] - cj[0]) / fx0) ** 2
+                     + ((ci[1] - cj[1]) / fy0) ** 2)
+                if best is None or d < best:
+                    best, pair = d, (i, j)
+        if pair is None:
+            break
+        i, j = pair
+        clusters[i] = clusters[i] + clusters.pop(j)
+
+    # 少了 → 二分跨度最大的那一簇（成员至少 2 个）
+    while len(clusters) < n:
+        k, best_span = None, -1.0
+        for i, cl in enumerate(clusters):
+            if len(cl) < 2:
+                continue
+            _cx, _cy, sx, sy = _stats(cl)
+            span = max(sx / fx0, sy / fy0)
+            if span > best_span:
+                k, best_span = i, span
+        if k is None:
+            break
+        cl = clusters[k]
+        _cx, _cy, sx, sy = _stats(cl)
+        axis = 0 if (sx / fx0) >= (sy / fy0) else 1
+        cl = sorted(cl, key=lambda p: xy.get(p, (0.0, 0.0))[axis])
+        mid = len(cl) // 2
+        clusters[k] = cl[:mid]
+        clusters.insert(k + 1, cl[mid:])
+
+    clusters = [c for c in clusters if c]
+    if len(clusters) < 2:
+        return [], ("这个分组的帧都挤在同一片天区，按坐标拆不开"
+                    "（门槛内没有自然间隙）——可以调大「天区门槛」后重试。")
+
+    clusters.sort(key=lambda cl: _stats(cl)[0])
+    frame_of = {}
+    for f in frames:
+        frame_of.setdefault(f.get("path"), f)
+
+    out = []
+    for k, cl in enumerate(clusters):
+        fr = [frame_of[p] for p in cl if p in frame_of]
+        if k == 0:
+            fr.extend(no_coord)       # 读不到坐标的帧不丢，并进第 1 组
+        if not fr:
+            continue
+        t = _session_from_frames(session, fr, suffix="_sp%d" % (k + 1))
+        t["note"] = "手动拆分：第%d组 / 共%d组，%d 帧" % (k + 1, len(clusters), len(fr))
+        out.append(t)
+    if len(out) < 2:
+        return [], "拆分失败：分出来的帧不足以组成两组"
+    return out, ""
+
+
 _PT_ID_RE = re.compile(r"_pt\d+$")
 
 # --------------------------------------------------------------------------- #

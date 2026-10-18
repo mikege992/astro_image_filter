@@ -37,12 +37,16 @@ import json
 import math
 import os
 import threading
+import traceback
 
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
+from qfluentwidgets import RoundMenu, Action
+
 import project_model as pm
+from qt_ui_kit import PBtn, warn
 
 # 图高下限（8pt 栅格，25 格）。v3.1.38 起漂移图**不再定死 200**：它和原始帧 /
 # 成品图并列为预览卡的一个视图，切过去就吃满整张卡（`QSizePolicy.Expanding`），
@@ -86,7 +90,9 @@ _CANVAS_W = 1.0
 _CANVAS_W_HOT = 1.6
 # 悬停 / 点选：其余组降透明度（默认态不压暗 —— 框数量已是「组数」量级）
 _DIM_IDLE = 1.0
-_DIM_OTHER = 0.22
+# v3.1.58：0.22 → **0.5**（用户 2026-10-18 定：「选中的组亮度不变，其他亮度降低 50%」）。
+# 同时把「点选」从「只认一个组」升级为**集合**（可多选，见 `_sel_gis`）。
+_DIM_OTHER = 0.5
 _FILL_ALPHA_HOT = 96       # 悬停 / 选中：填充提到 ~38%
 _STROKE_W = 1.0            # 统一 1px（Qt 逻辑坐标已含设备像素比，高 DPI 自动适配）
 _STROKE_W_HOT = 2.6        # 悬停：+1.6px
@@ -135,7 +141,22 @@ def _canvas_extent(mode, span_x, span_y, fx, fy):
 
 
 class GroupMapView(QWidget):
-    """天区门槛漂移图：每组一个组色块（淡）+ 每个分组的成品画幅框（按**滤镜**上色）。"""
+    """天区门槛漂移图：每组一个组色块（淡）+ 每个分组的成品画幅框（按**滤镜**上色）。
+
+    v3.1.58 起它还是一个**可交互的选择器**（用户 2026-10-18 定）：
+      · 点组框 → 选中该组（Ctrl 点加选 / Shift 点范围选 / 点空白清空）；
+      · 选中集合与帧组表**双向同步**（本控件发 `selectionChanged`，外部调
+        `set_selected()` 回灌，回灌时**不再发信号**，避免来回打环）；
+      · 右上角两个小按钮「合并」「拆分」，发 `mergeRequested` / `splitRequested`；
+      · 选中组保持原亮度，**其余组整体降到 50%**（`_DIM_OTHER`）。
+    """
+
+    #: 选中集合变了 → 组号列表（升序）
+    selectionChanged = Signal(list)
+    #: 点了「合并」（选中的组由外部去拿，本控件只报事件）
+    mergeRequested = Signal()
+    #: 点了「拆分」并选了组数 → int
+    splitRequested = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -156,14 +177,106 @@ class GroupMapView(QWidget):
         # 没有这两步的话，十几个框仍是「一样重」的，眼睛不知道先看哪儿。
         self.setMouseTracking(True)
         self._hover_gi = -1     # 鼠标所在的组号（-1 = 不在任何组里）
-        self._sel_gi = -1       # 点击锁定的组号（-1 = 没锁定）
+        # v3.1.58：点选从「单个 `_sel_gi`」改为**集合** —— 帧组表能多选，图上也得能。
+        self._sel_gis = set()
+        self._anchor_gi = None  # Shift 范围选的锚点（上一次点的是哪个组）
         self._hit = []          # [(QRectF, 组号, 帧数)] —— paint 时刷新，供命中判定用
+        self._merge_block_tip = ""   # 非空 = 合并按钮置灰并显示这个原因
         self._fx = self._fy = 0.0      # 一整幅视场（逐帧框的边长）
         self._hx = self._hy = 0.0      # 门槛框边长 ＝ 视场 × 门槛%
         self._tol_pct = 0.0
         self._canvas_mode = "max"      # 画幅档：min / cog / max
         self._state = "empty"   # empty / loading / ready
         self._msg = ""
+        self._mk_buttons()
+
+    # ---------------- 右上角两个小按钮（v3.1.58） ---------------- #
+    def _mk_buttons(self):
+        """「合并」「拆分」—— 贴在图的右上角，选中态由 `_sync_btns()` 管。
+
+        为什么做成图内的子控件而不是卡片上的工具栏：这两个动作的**作用对象就是
+        图里框住的那些组**，跟着图走，眼睛不用在图上和卡头之间来回找。
+        """
+        self.btn_merge = PBtn("合并", parent=self)
+        self.btn_merge.setToolTip("把选中的几个分组并成一组")
+        self.btn_split = PBtn("拆分", parent=self)
+        self.btn_split.setToolTip("把选中的那一组按坐标拆成几组")
+        self.btn_merge.clicked.connect(lambda: self.mergeRequested.emit())
+        self.btn_split.clicked.connect(self._pop_split_menu)
+        self._sync_btns()
+
+    def _sync_btns(self):
+        n = len(self._sel_gis)
+        if n >= 2:
+            self.btn_merge.setEnabled(not self._merge_block_tip)
+            self.btn_merge.setToolTip(self._merge_block_tip
+                                      or "把选中的 %d 个分组并成一组" % n)
+        else:
+            self.btn_merge.setEnabled(False)
+            self.btn_merge.setToolTip("选中 2 个以上分组后可合并")
+        self.btn_split.setEnabled(n == 1)
+        self.btn_split.setToolTip("把选中的那一组按坐标拆成几组"
+                                  if n == 1 else "选中 1 个分组后可拆分")
+
+    def set_merge_blocked(self, tip=""):
+        """外部校验（画幅 / 滤镜不同）→ 置灰「合并」并给出原因。"""
+        if (tip or "") != self._merge_block_tip:
+            self._merge_block_tip = tip or ""
+            self._sync_btns()
+
+    def _pop_split_menu(self):
+        """点「拆分」→ 就地弹出「拆成 N 组」，N 受该组帧数限制。"""
+        n_frames = 0
+        for _cx, _cy, _w, _h, gi, n, _fi in self._areas:
+            if gi in self._sel_gis:
+                n_frames = max(n_frames, int(n))
+        # 最多列到 8 组（再多列表就顶出图外，而且人工划分也不会细到这个程度）
+        top = min(8, max(2, n_frames))
+        if top < 2:
+            return
+        menu = RoundMenu(parent=self)
+        for k in range(2, top + 1):
+            act = Action("拆成 %d 组" % k, parent=menu)
+            act.triggered.connect(lambda _c=False, kk=k: self.splitRequested.emit(kk))
+            menu.addAction(act)
+        menu.exec(self.btn_split.mapToGlobal(self.btn_split.rect().bottomLeft()))
+
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        # 右上角两个按钮：距右 / 上各 10px，并排（合并在左、拆分在右）
+        try:
+            gap = 8
+            h = self.btn_split.sizeHint().height()
+            w1 = self.btn_merge.sizeHint().width()
+            w2 = self.btn_split.sizeHint().width()
+            x = max(8, self.width() - 10 - w1 - gap - w2)
+            self.btn_merge.setGeometry(x, 10, w1, h)
+            self.btn_split.setGeometry(x + w1 + gap, 10, w2, h)
+        except Exception:
+            pass
+
+    # ---------------- 选中态（双向同步的唯一进出口） ---------------- #
+    def selected_groups(self):
+        return sorted(self._sel_gis)
+
+    def set_selected(self, gis, notify=False):
+        """外部（帧组表）灌入选中的组号。
+
+        `notify=False` 是默认 —— **外部灌入时绝不能再发 `selectionChanged`**，
+        否则「表 → 图 → 表」会来回打环（Qt 里表现为选中项抖动 / 递归）。
+        """
+        try:
+            new = {int(g) for g in (gis or [])}
+        except (TypeError, ValueError):
+            new = set()
+        new = {g for g in new if g >= 0}
+        if new == self._sel_gis:
+            return
+        self._sel_gis = new
+        self._sync_btns()
+        self.update()
+        if notify:
+            self.selectionChanged.emit(sorted(new))
 
     # ---------------- 数据入口 ---------------- #
     def set_loading(self, msg="正在读取帧头…"):
@@ -174,7 +287,10 @@ class GroupMapView(QWidget):
         self._areas = []
         self._gboxes = []
         self._below = None
-        self._hover_gi = self._sel_gi = -1
+        self._hover_gi = -1
+        self._sel_gis = set()
+        self._anchor_gi = None
+        self._sync_btns()
         self._hit = []
         self.update()
 
@@ -186,7 +302,10 @@ class GroupMapView(QWidget):
         self._areas = []
         self._gboxes = []
         self._below = None
-        self._hover_gi = self._sel_gi = -1
+        self._hover_gi = -1
+        self._sel_gis = set()
+        self._anchor_gi = None
+        self._sync_btns()
         self._hit = []
         self.update()
 
@@ -208,7 +327,10 @@ class GroupMapView(QWidget):
         self._hy = self._fy * self._tol_pct / 100.0
         self._canvas_mode = canvas_mode or "max"
         self._rebuild_boxes()
-        self._hover_gi = self._sel_gi = -1
+        self._hover_gi = -1
+        self._sel_gis = set()
+        self._anchor_gi = None
+        self._sync_btns()
         self._state = "ready"
         self._msg = ""
         self.update()
@@ -357,14 +479,17 @@ class GroupMapView(QWidget):
         # ① 组框：每组一个（同色半透明填充 + 1px 同色描边），颜色＝**该组的滤镜色**。
         #    v3.1.40：原先是「每帧一个取景框」—— 5888 帧 × 4 条边 ≈ 2.3 万条线叠在
         #    同一小块区域，必然糊成彩色密网。改成并集外轮廓后线数＝组数×2。
-        hot = self._sel_gi if self._sel_gi >= 0 else self._hover_gi
+        # v3.1.58：选中是**集合**；没选中时退化成「鼠标所在的那一组」（悬停仍作临时提示）
+        hots = set(self._sel_gis)
+        if not hots and self._hover_gi >= 0:
+            hots = {self._hover_gi}
         hit = []
         for cx, cy, bw, bh, gi, n, fi in self._areas:
             r = rect_of(cx, cy, bw, bh)
             hit.append((r, gi, n))
-            dim = _DIM_IDLE if hot < 0 else (1.0 if gi == hot else _DIM_OTHER)
+            dim = _DIM_IDLE if not hots else (1.0 if gi in hots else _DIM_OTHER)
             col = self._fcol(fi)
-            col.setAlpha(int((_FILL_ALPHA_HOT if (hot >= 0 and gi == hot)
+            col.setAlpha(int((_FILL_ALPHA_HOT if gi in hots
                               else _FILL_ALPHA) * dim))
             p.setPen(Qt.NoPen)
             p.setBrush(QBrush(col))
@@ -372,10 +497,10 @@ class GroupMapView(QWidget):
         # 描边单独走一遍：先把所有色块填完再描边，免得后画的块盖掉前一块的边
         p.setBrush(Qt.NoBrush)
         for cx, cy, bw, bh, gi, _n, fi in self._areas:
-            dim = _DIM_IDLE if hot < 0 else (1.0 if gi == hot else _DIM_OTHER)
+            dim = _DIM_IDLE if not hots else (1.0 if gi in hots else _DIM_OTHER)
             col = self._fcol(fi)
             col.setAlpha(int(_STROKE_ALPHA * dim))
-            p.setPen(QPen(col, _STROKE_W_HOT if (hot >= 0 and gi == hot)
+            p.setPen(QPen(col, _STROKE_W_HOT if gi in hots
                           else _STROKE_W))
             p.drawRect(rect_of(cx, cy, bw, bh))
         self._hit = hit
@@ -387,10 +512,10 @@ class GroupMapView(QWidget):
         #    未锁定时全部按满强度画（不再「悬停才显示」）；悬停 / 锁定的那一组加粗。
         p.setBrush(Qt.NoBrush)
         for gx, gy, bw, bh, gi, _n, fi in self._gboxes:
-            dim = _DIM_IDLE if hot < 0 else (1.0 if gi == hot else _DIM_OTHER)
+            dim = _DIM_IDLE if not hots else (1.0 if gi in hots else _DIM_OTHER)
             col = self._fcol(fi)
             col.setAlpha(int(_CANVAS_ALPHA * dim))
-            p.setPen(QPen(col, _CANVAS_W_HOT if (hot >= 0 and gi == hot)
+            p.setPen(QPen(col, _CANVAS_W_HOT if gi in hots
                           else _CANVAS_W))
             p.drawRect(rect_of(gx, gy, bw, bh))
 
@@ -409,7 +534,7 @@ class GroupMapView(QWidget):
             if any(tr.intersects(q) for q in placed):
                 continue
             placed.append(tr)
-            dim = _DIM_IDLE if hot < 0 else (1.0 if gi == hot else 0.35)
+            dim = _DIM_IDLE if not hots else (1.0 if gi in hots else _DIM_OTHER)
             col = self._fcol(fi).lighter(155)
             col.setAlpha(int(255 * dim))
             p.setPen(QPen(col))
@@ -457,10 +582,14 @@ class GroupMapView(QWidget):
         p.drawText(QPointF(lx + 12.0, ly), "门槛")
 
         # ⑥ 悬停 / 点选：在框右上角标「组号 ｜ 滤镜 ｜ 画幅 ｜ 帧数」
-        if hot >= 0:
+        # 标签跟着**鼠标**走：多选时给每个选中组都挂标签会叠成一团，只在悬停时报一个；
+        # 没有悬停时，单选就报那一组，多选就不报（组号数字本身已经在框上了）。
+        label_gi = self._hover_gi if self._hover_gi >= 0 else (
+            next(iter(hots)) if len(hots) == 1 else -1)
+        if label_gi >= 0:
             gb = {b[4]: b for b in self._gboxes}      # 组号 → 画幅框
             for cx, cy, bw, bh, gi, n, fi in self._areas:
-                if gi != hot:
+                if gi != label_gi:
                     continue
                 r = rect_of(cx, cy, bw, bh)
                 b = gb.get(gi)
@@ -507,12 +636,37 @@ class GroupMapView(QWidget):
         super().leaveEvent(ev)
 
     def mousePressEvent(self, ev):
+        """点组框选中；Ctrl 加选 / Shift 范围选 / 点空白清空（v3.1.58）。
+
+        操作习惯与帧组表（ExtendedSelection）保持一致 —— 用户在表上怎么选，在图上
+        就怎么选。选中变化后发 `selectionChanged` 让表跟上；反方向是外部调
+        `set_selected()`，**那边不发信号**，所以不会来回打环。
+        """
         if ev.button() == Qt.LeftButton:
             gi = self._group_at(ev.position())
-            # 再点同一组＝取消锁定（回到「跟着鼠标走」）
-            self._sel_gi = -1 if gi == self._sel_gi else gi
+            mods = ev.modifiers()
+            if gi < 0:
+                # 点空白：不带修饰键才清空（Ctrl / Shift 点空白保留当前选择）
+                if not (mods & (Qt.ControlModifier | Qt.ShiftModifier)):
+                    self._sel_gis = set()
+                    self._anchor_gi = None
+            elif mods & Qt.ControlModifier:
+                if gi in self._sel_gis:
+                    self._sel_gis.discard(gi)
+                else:
+                    self._sel_gis.add(gi)
+                self._anchor_gi = gi
+            elif mods & Qt.ShiftModifier and self._anchor_gi is not None:
+                lo, hi = sorted((self._anchor_gi, gi))
+                exist = {b[4] for b in self._areas}
+                self._sel_gis = {g for g in range(lo, hi + 1) if g in exist}
+            else:
+                self._sel_gis = {gi}
+                self._anchor_gi = gi
             self._hover_gi = gi
+            self._sync_btns()
             self.update()
+            self.selectionChanged.emit(sorted(self._sel_gis))
         super().mousePressEvent(ev)
 
 
@@ -679,6 +833,7 @@ class _GroupMapMixin:
         if view is None:
             return
         self._groupmap_wire_canvas()
+        self._groupmap_wire_selection()      # v3.1.58：表 ↔ 图选中 + 合并/拆分按钮
         rows = self._groupmap_rows()
         if not rows:
             view.set_empty("还没有帧组 —— 先扫描素材")
@@ -698,6 +853,198 @@ class _GroupMapMixin:
             return
         view.set_loading("正在读取帧头…（约 %d 帧）" % len(rows))
         self._groupmap_read_async(rows, fp)
+
+    # ---------------- 帧组表 ↔ 漂移图：双向选中 + 合并/拆分（v3.1.58） ---------------- #
+    #
+    # 用户 2026-10-18 定的口径（三条追问逐条确认）：
+    #   ① 点组 → 图上对应框亮、**其余降到 50%**；表里多选 → 图上多个亮；
+    #   ② 图上点框 → 表里同步选中；
+    #   ③ 图上右上角两个小按钮：合并（多选 ≥2）、拆分（单选 1 个、选拆成几组）；
+    #      拆分按**坐标聚簇**；画幅或滤镜不同时**合并按钮置灰**；
+    #      改完立即同步表，但「重新扫描 / 重新分组」会按坐标重算（操作后提示一句）。
+    #
+    # ⚠️ 防打环：两个方向共用 `_gsync_busy`。表 → 图用 `set_selected()`（不发信号）；
+    #    图 → 表用 `tree.blockSignals(True)`。缺任何一边都会反复互相触发（选中抖动）。
+    def _groupmap_wire_selection(self):
+        """把表的选中、图的选中、两个按钮接起来（幂等，可重复调）。"""
+        if getattr(self, "_gsync_wired", False):
+            return
+        view = getattr(self, "gmap", None)
+        tree = getattr(self, "tree", None)
+        if view is None or tree is None:
+            return
+        try:
+            tree.itemSelectionChanged.connect(self._gsync_from_tree)
+            view.selectionChanged.connect(self._gsync_from_map)
+            view.mergeRequested.connect(self._gsync_merge)
+            view.splitRequested.connect(self._gsync_split)
+            self._gsync_wired = True
+        except Exception:
+            traceback.print_exc()
+
+    def _gsync_tree_gis(self):
+        """帧组表当前选中的**顶层行**组号（选中子行时上溯到父行），升序。"""
+        out, seen = [], set()
+        tree = getattr(self, "tree", None)
+        if tree is None:
+            return out
+        for it in tree.selectedItems():
+            top = it
+            while top.parent() is not None:
+                top = top.parent()
+            gi = tree.indexOfTopLevelItem(top)
+            if gi >= 0 and gi not in seen:
+                seen.add(gi)
+                out.append(gi)
+        return sorted(out)
+
+    def _gsync_from_tree(self):
+        """表里改了选中 → 灌给图（**不发信号**，避免打环）。"""
+        if getattr(self, "_gsync_busy", False):
+            return
+        view = getattr(self, "gmap", None)
+        if view is None:
+            return
+        gis = self._gsync_tree_gis()
+        self._gsync_busy = True
+        try:
+            view.set_selected(gis)
+            self._gsync_block_merge(gis)
+        finally:
+            self._gsync_busy = False
+
+    def _gsync_from_map(self, gis):
+        """图上改了选中 → 选中表里对应的顶层行（挡掉信号，避免打环）。"""
+        if getattr(self, "_gsync_busy", False):
+            return
+        tree = getattr(self, "tree", None)
+        if tree is None:
+            return
+        want = set()
+        for g in (gis or []):
+            try:
+                want.add(int(g))
+            except (TypeError, ValueError):
+                pass
+        self._gsync_busy = True
+        try:
+            tree.blockSignals(True)
+            try:
+                tree.clearSelection()
+                for i in range(tree.topLevelItemCount()):
+                    if i in want:
+                        tree.topLevelItem(i).setSelected(True)
+                if want:
+                    tree.scrollToItem(tree.topLevelItem(min(want)))
+            finally:
+                tree.blockSignals(False)
+            self._gsync_block_merge(sorted(want))
+        finally:
+            self._gsync_busy = False
+
+    def _gsync_gkey(self, gi):
+        """分组的画幅 / 滤镜键（`(宽, 高, 滤镜)`）—— 合并校验用，带缓存。
+
+        老项目里 session 没存 `size_text` / `size_key`，只能读每组第一帧的头；
+        缓存键含帧数与首帧路径，分组一变（合并 / 拆分 / 重扫）自动失效。
+        """
+        sess = (self.proj or {}).get("sessions") or []
+        if not (0 <= gi < len(sess)) or not isinstance(sess[gi], dict):
+            return (0, 0, "")
+        fr = sess[gi].get("frames") or []
+        ck = (gi, len(fr), (fr[0] or {}).get("path") if fr else "")
+        cache = getattr(self, "_gsync_gkey_cache", None)
+        if cache is None:
+            cache = self._gsync_gkey_cache = {}
+        if ck in cache:
+            return cache[ck]
+        try:
+            key = pm.group_key_of_frame(fr[0]) if fr else (0, 0, "")
+        except Exception:
+            key = (0, 0, "")
+        cache[ck] = key
+        return key
+
+    def _gsync_block_merge(self, gis):
+        """选中 ≥2 组时先校验画幅 / 滤镜，不合格就把「合并」置灰并写清原因。"""
+        view = getattr(self, "gmap", None)
+        if view is None:
+            return
+        if len(gis) < 2:
+            view.set_merge_blocked("")
+            return
+        keys = [self._gsync_gkey(int(g)) for g in gis]
+        sizes = sorted({"%d×%d" % (k[0], k[1]) for k in keys if k[0] and k[1]})
+        filts = sorted({str(k[2] or "").strip() for k in keys})
+        if len(sizes) > 1:
+            view.set_merge_blocked("画幅不同（%s）—— 合到一起叠，画布会取并集、"
+                                   "成品边缘会有黑边" % " / ".join(sizes))
+        elif len(filts) > 1:
+            view.set_merge_blocked("滤镜不同（%s）—— 合到一起会把两种滤镜的帧"
+                                   "混着叠" % " / ".join(f or "未标注" for f in filts))
+        else:
+            view.set_merge_blocked("")
+
+    def _gsync_merge(self):
+        """图上点了「合并」→ 把选中的几组并成一组。"""
+        view = getattr(self, "gmap", None)
+        if view is None or not self.proj:
+            return
+        gis = view.selected_groups()
+        if len(gis) < 2:
+            return
+        new, err = pm.merge_sessions(self.proj.get("sessions") or [], gis)
+        if err:
+            warn("不能合并", err, self)
+            return
+        self._gsync_apply(new, "已合并 %d 组" % len(gis))
+
+    def _gsync_split(self, n):
+        """图上点了「拆分」并选了组数 → 把选中的那一组按坐标拆成 n 组。"""
+        view = getattr(self, "gmap", None)
+        if view is None or not self.proj:
+            return
+        gis = view.selected_groups()
+        if len(gis) != 1:
+            return
+        gi = gis[0]
+        sess = self.proj.get("sessions") or []
+        if not (0 <= gi < len(sess)):
+            return
+        pct = self.proj.get("pointing_tol_pct") or self.proj.get("group_tol_pct")
+        out, err = pm.split_session_into(sess[gi], n, tol_pct=pct)
+        if err:
+            warn("拆不开", err, self)
+            return
+        new = list(sess[:gi]) + list(out) + list(sess[gi + 1:])
+        self._gsync_apply(new, "已拆成 %d 组" % len(out))
+
+    def _gsync_apply(self, new_sessions, title):
+        """合并 / 拆分统一收尾：写回项目、清旧选中、重建表、重算漂移图、提示一句。"""
+        if self.proj is None:
+            return
+        self.proj["sessions"] = new_sessions
+        # 组号整体变了 → 旧选中指向的是别的组，必须先清掉再重建（否则会亮错）
+        self._gsync_busy = True
+        try:
+            tree = getattr(self, "tree", None)
+            if tree is not None:
+                tree.clearSelection()
+            view = getattr(self, "gmap", None)
+            if view is not None:
+                view.set_selected([])
+                view.set_merge_blocked("")
+        finally:
+            self._gsync_busy = False
+        self._gsync_gkey_cache = {}
+        self._fill_sessions(new_sessions)     # 内部 refresh_stat + 漂移图重算（坐标复用，秒出）
+        self._refresh_stat()
+        self._refresh_inherit_hint()
+        n_frames = sum(len(s.get("frames") or []) for s in new_sessions
+                       if isinstance(s, dict))
+        self._success(title,
+                      "现在共 %d 组、%d 帧。⚠️ 点「扫描」或「重新分组」会按坐标重算，"
+                      "这次手动划分会被覆盖。" % (len(new_sessions), n_frames), 6000)
 
     def _groupmap_wire_canvas(self):
         """把「画幅」下拉接到图上 —— 切一档，分组框大小立刻跟着变（幂等）。"""

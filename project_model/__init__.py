@@ -20,6 +20,22 @@ Windows `%APPDATA%\\AstroImageFilter\\projects.json`，
 
 修订记录
 --------
+v3.1.58 2026-10-18  新增**手动合并 / 拆分**（用户：「这个功能是给用户更自由的对原始帧组
+  进行划分」）。`grouping.py` 两个新函数，都是**纯内存、不碰硬盘**：
+    · `merge_sessions(sessions, indices)` → `(新 sessions, 错误串)`。多组并一组；
+      画幅或滤镜不一致**返回错误串**（界面据此把「合并」按钮置灰）——理由与三级分组
+      同源：混画幅叠出来画布取并集、成品边缘出黑边；属性取帧数最多的那组，位置＝
+      最靠前的那个，同一帧只留一份。
+    · `split_session_into(session, n_groups, tol_pct)` → `(新分组列表, 错误串)`。
+      按**坐标聚簇**拆（用户选定，不是按日期、不是平均分）：先用当前门槛聚自然簇，
+      多了合并质心最近的、少了把跨度最大的沿主轴二分；碎片簇（< 平均 1/4）先并进
+      最近的簇（否则 107 帧拆 2 组会得到「1 帧 + 106 帧」）；读不到坐标的帧并进第
+      1 组，不丢。
+    · 两者共用 `_session_from_frames()` 重算 count / 日期区间 / 目录概览 / note，
+      并**丢掉旧的 ra/dec**（成员变了，留旧质心只会误导）。
+  ⚠️ 口径：手动结果只落在 `proj["sessions"]`，点「扫描 / 重新分组」会按坐标重算
+  （用户定的「重扫即覆盖」，界面操作后提示一句）。
+  护栏：`_selftest_3058_groupedit.py`（23 项，坐标伪造、不读真 FITS）。
 v3.1.49 2026-10-17  分组结果补「每组漂移 / 覆盖率」（扫描结果弹窗改用表格，见
   `project_lib_qt/detail/scan.py`）。`detect_pointing_split()` 的每个 cluster 新增：
     · span_x / span_y：组内 X / Y 方向**跨度**（度），口径与 `cluster_by_pointing`
