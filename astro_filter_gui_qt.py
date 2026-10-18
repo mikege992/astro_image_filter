@@ -4,10 +4,10 @@
 
 界面实现已按职责拆分到包 `astro_gui/`（见包内各子模块 docstring）。本文件只做三件事：
 
-1. **先把启动小窗摆出来**（v3.1.55）——`app_splash` 只用标准库 ctypes 画一个
-   Win32 小窗，导入成本接近 0；下面 `from astro_gui import *` 那一步要吃掉
-   1.5 秒左右（PySide6 + qfluentwidgets），这段时间里屏幕上有东西可看，
-   用户不会以为「双击没反应」又去双击第二遍。所以这三行必须留在**最上面**，
+1. **先把启动小窗摆出来**（v3.1.55，v3.1.59 起只在主进程里摆）——`app_splash`
+   只用标准库 ctypes 画一个 Win32 小窗，导入成本接近 0；下面 `from astro_gui import *`
+   那一步要吃掉 1.5 秒左右（PySide6 + qfluentwidgets），这段时间里屏幕上有东西可看，
+   用户不会以为「双击没反应」又去双击第二遍。所以这几行必须留在**最上面**，
    任何重库都不许插到它前面；
 2. 保留原来的命令行入口——
        python astro_filter_gui_qt.py [--selftest shots|filter|stack ...]
@@ -21,15 +21,25 @@ import sys
 
 # ★ 启动小窗：必须在下面所有重库导入之前。`app_splash` 任何异常都自己吞，
 #   连 import 失败（比如打包时漏了文件）也不许影响启动。
-try:
-    import app_splash
-except Exception:                       # pragma: no cover
-    app_splash = None
-if app_splash is not None:
+#
+# ⚠️⚠️ 必须判 `__name__ == "__main__"`（v3.1.59 的「小提示框自动弹出来还卡死」
+# 就是这个坑）：堆栈时的多进程 worker 由 `spawn` 启动，子进程会把**主入口模块
+# 重新导入一遍**（那时 `__name__` 是 `"__mp_main__"`）。模块顶层这几行不设防的话，
+# 每个 worker 都会在屏幕正中再开一个启动小窗，而且永远走不到下面的 `__main__`
+# 分支、也就永远没人 `stop()` —— 桌面上一下冒出十来个盖在最前面、又不响应任何
+# 操作的小黑框。实测一台机器上挂了 11 个。
+_IS_MAIN = __name__ == "__main__"
+app_splash = None
+if _IS_MAIN:
     try:
-        app_splash.start("AstroImageFilter", "正在准备界面，请稍候…")
-    except Exception:
-        pass
+        import app_splash
+    except Exception:                   # pragma: no cover
+        app_splash = None
+    if app_splash is not None:
+        try:
+            app_splash.start("AstroImageFilter", "正在准备界面，请稍候…")
+        except Exception:
+            pass
 
 from astro_gui import *                 # noqa: E402,F401,F403
 from astro_gui import __version__       # noqa: E402,F401

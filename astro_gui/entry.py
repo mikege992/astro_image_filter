@@ -51,7 +51,7 @@ def _parse_argv(argv):
 
 def main():
     # v3.1.55：命令行参数提前解出来——后面要靠 `--selftest` 决定「弹不弹启动
-    # 信息卡」（自检要截图，不能被一张模态卡挡在前面）。解析只读 sys.argv，
+    # 提示窗」（自检要截图，不能被一个总在最前面的窗口挡住）。解析只读 sys.argv，
     # 不依赖任何控件，提前没有副作用。
     args = _parse_argv(sys.argv[1:])
     if sys.platform == "win32":
@@ -82,20 +82,27 @@ def main():
         win.showMaximized()
     else:
         win.show()
-    # v3.1.55：主窗口已经摆上桌面 → 收掉启动小窗（此刻之前一直是它在顶着
-    # 那 1 秒多的界面库导入），换成信息卡。自检不弹卡，免得挡住截图。
+    # v3.1.59：主窗口已经摆上桌面 → 把启动小窗**原地**换成「版本 + 本版更新 +
+    # 署名」，点一下就走。此前这里是「关掉小窗 + 弹一张 Qt 信息卡」，那张卡是
+    # ApplicationModal 的 QDialog：代码不等它，但它挡死主窗口的一切点击，只要
+    # 没被关掉（按钮没响应、或被那张 WS_EX_TOPMOST 的小窗压在下面），用户看到
+    # 的就是「界面卡死」。现在只有一个小窗，没有模态，也就没有能被卡住的东西。
+    # 自检要截图，直接把小窗收掉、不弹更新。
     try:
         import app_splash
-        app_splash.stop()
+        if args["selftest"]:
+            app_splash.stop()
+        else:
+            from . import whatsnew
+            app_splash.show_release(
+                version=__version__,
+                items=whatsnew.LATEST,
+                author=whatsnew.AUTHOR,
+                product=whatsnew.PRODUCT,
+                subtitle=whatsnew.SUBTITLE,
+                section=whatsnew.LATEST_TITLE)
     except Exception:
         pass
-    if not args["selftest"]:
-        try:
-            from .info_panel import show_info_panel
-            win._info_panel = show_info_panel(win, version=__version__) \
-                or getattr(win, "_info_panel", None)
-        except Exception:
-            pass
     if not args["selftest"]:
         print("AstroImageFilter v%s（Qt/Fluent GUI）—— 识别引擎 astro_image_filter 未改动；"
               "堆栈引擎 astro_stack v1.19.0（新增天光背景归一化，默认关闭，"

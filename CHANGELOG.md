@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.58**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.3；无限画布模块 `canvas_module/` 至 v0.9.28；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.59**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.3；无限画布模块 `canvas_module/` 至 v0.9.28；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -37,6 +37,47 @@ AIGC:
 ## 1. v3.x —— Qt（WinUI-Fluent）界面期
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
+
+### GUI v3.1.59 — 2026-10-18 启动提示合并成一个小窗 + 修掉「小提示框自动弹出来还卡死」
+
+**用户口径**（贴启动截图，图上是那个「正在准备界面，请稍候…」小窗压在一个点不动的界面上）：
+「小提示框 为什么会自动弹出来？还卡死了，版本更新的那个悬浮框不要了，合并到那个小提示框里」。
+
+**★ 真凶：多进程 worker 也在弹小窗。** 堆栈时 worker 由 `spawn` 启动，子进程会把
+**主入口模块重新导入一遍**（那时 `__name__` 是 `"__mp_main__"`）。`astro_filter_gui_qt.py`
+模块顶层那句 `app_splash.start(...)` 于是**在每个 worker 里又开一个窗**，而子进程
+永远走不到 `if __name__ == "__main__"` 分支、也就永远没人调 `stop()` —— 桌面上会攒出
+一排盖在最前面、又没有消息循环（点了没反应、看着像「无响应」）的黑框。实测一台机器上
+同时挂了 **11 个**。用户看到的就是这个。
+
+**再加上第二层原因**：`astro_gui/info_panel.py` 那张 Qt 信息卡是 `ApplicationModal` 的
+`QDialog`——代码不等它，但它**挡死主窗口的一切点击**。卡被那排小窗压住看不见时，
+用户点哪儿都没反应，只能当卡死。
+
+**改法**：
+
+| 文件 | 改动 |
+|---|---|
+| `astro_gui/info_panel.py` | **删除**（Qt 信息卡整套下线） |
+| `app_splash.py` | 重写成「自绘 + 自己收消息」的一个窗：阶段一「正在准备界面…」，阶段二原地撑成 460 宽，画 产品名 / 版本号 / 本版更新 / 署名 / 「开始使用」。四条关闭路径：点窗口任意处、ESC、焦点被主界面抢走（`WM_ACTIVATE` INACTIVE，带 350ms 宽限）、120 秒兜底 `SetTimer` |
+| `astro_gui/entry.py` | 主窗口 `showMaximized()` 之后不再 `stop()`+弹卡，改成 `app_splash.show_release(...)`（内容来自 `astro_gui/whatsnew.py`）；`--selftest` 仍直接 `stop()`，免得挡截图 |
+| `astro_filter_gui_qt.py` | 顶层 `start()` 加 `__name__ == "__main__"` 闸门 —— 子进程不再弹窗 |
+| `app_splash.start()` | 第二道保险：`multiprocessing.parent_process() is not None` 直接返回 `False` |
+| `astro_gui/whatsnew.py` | `LATEST` 换 v3.1.59 口径，`LATEST_TITLE` 改「本版更新」 |
+
+**踩坑（都写进 `app_splash.py` 头注释）**：
+① 首帧画不出来 —— 窗口创建后「真正可见」是系统**异步**完成的，`BeginPaint` 那会儿
+`rcPaint` 还是 `(0,0,0,0)`，`FillRect`/`DrawText` 全被剪掉，屏幕上就是一个纯黑框，
+要等外面有消息循环才补上；而我们要顶的正是「还没有消息循环」的那 1.5 秒。改为
+`_pump_until_painted()` 自己抽一小段 `PeekMessage`/`DispatchMessage`（此刻全进程只有
+这一个窗，抢不到别人的），把窗口顶出来同时把首帧画完。
+② `RoundRect` 在 **gdi32** 不是 user32，写错会 `AttributeError: function 'RoundRect' not found`。
+③ 自己接管重绘就别让 `WM_ERASEBKGND` 走默认（会闪），返回 1 并在 `WM_PAINT` 里自己填底；
+`BeginPaint`/`EndPaint` 必须配对，否则重绘死循环。
+
+**验证**（真机、真入口、真项目）：`show_release` 后只有一个 460×426 小窗；点一下 → 窗口数
+归零；`spawn` 子进程里 `start()` 返回 `False`；`import astro_filter_gui_qt`（等价子进程
+重新导入）不产生任何窗口。
 
 ### GUI v3.1.58 — 2026-10-18 帧组表 ↔ 漂移图双向联动 + 手动合并/拆分
 
