@@ -555,7 +555,7 @@ class GroupMapView(QWidget):
 
         # ④ 右下角：读数
         p.setPen(QPen(QColor("#cfcfcf")))
-        txt = ("门槛 %g%% ｜ 视场 %.3f° × %.3f° ｜ %d 组 / %d 滤镜（画幅%s）"
+        txt = ("门槛 %g%% ｜ 视场 %.3f° × %.3f° ｜ %d 片 / %d 滤镜（画幅%s）"
                "｜ %d 帧 / %d 夜" % (
                    self._tol_pct, self._fx, self._fy, len(self._gboxes),
                    max(1, len(self._filters)),
@@ -582,9 +582,11 @@ class GroupMapView(QWidget):
         p.setPen(QPen(QColor("#9a9a9a")))
         p.drawText(QPointF(lx + 12.0, ly), "门槛")
 
-        # ⑥ 悬停 / 点选：在框右上角标「组号 ｜ 滤镜 ｜ 画幅 ｜ 帧数」
+        # ⑥ 悬停 / 点选：在框右上角标「第几片 ｜ 滤镜 ｜ 画幅 ｜ 帧数」
         # 标签跟着**鼠标**走：多选时给每个选中组都挂标签会叠成一团，只在悬停时报一个；
         # 没有悬停时，单选就报那一组，多选就不报（组号数字本身已经在框上了）。
+        # v3.1.63：叫法统一成「第N片」—— 帧组表备注里的编号也是这个序（同一个
+        # `sessions` 下标），此前图上写「组4」、备注写「第7片」，用户看着像两回事。
         label_gi = self._hover_gi if self._hover_gi >= 0 else (
             next(iter(hots)) if len(hots) == 1 else -1)
         if label_gi >= 0:
@@ -595,10 +597,10 @@ class GroupMapView(QWidget):
                 r = rect_of(cx, cy, bw, bh)
                 b = gb.get(gi)
                 if b is not None:
-                    label = "组%d ｜ %s ｜ 画幅 %.2f° × %.2f° ｜ %d 帧" % (
+                    label = "第%d片 ｜ %s ｜ 画幅 %.2f° × %.2f° ｜ %d 帧" % (
                         gi + 1, self._fname(fi), b[2], b[3], n)
                 else:                       # 最小化档被压没了：报组内跨度
-                    label = "组%d ｜ %s ｜ 组内跨度 %.2f° × %.2f° ｜ %d 帧" % (
+                    label = "第%d片 ｜ %s ｜ 组内跨度 %.2f° × %.2f° ｜ %d 帧" % (
                         gi + 1, self._fname(fi), bw, bh, n)
                 tw = p.fontMetrics().horizontalAdvance(label)
                 tx = min(max(8.0, r.right() - tw - 6.0), max(8.0, w - tw - 8.0))

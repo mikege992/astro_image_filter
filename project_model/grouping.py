@@ -1452,6 +1452,73 @@ def _session_from_frames(base, frames, suffix=""):
     return t
 
 
+_EDIT_RE = re.compile(r"^(手动合并 \d+ 组|手动拆分[^，]*)")
+
+
+def _is_stray_row(s):
+    """这一行是不是「没参与分组」的杂项（无坐标 / 孤立尺寸）—— 编号时跳过。"""
+    if not isinstance(s, dict):
+        return True
+    if s.get("stray"):
+        return True
+    n = str(s.get("note") or "")
+    return n.startswith("无坐标") or ("未参与分组" in n)
+
+
+def renumber_sessions(sess):
+    """按**当前行序**重写每组的备注（v3.1.63）→ 同一个列表（原地改）。
+
+    为什么需要：备注以前是「分组那一刻」写死的一句话 —— 自动分组写
+    「第7片 / 共11片」，手动合并写「手动合并 2 组，共 709 帧」，手动拆分写
+    「手动拆分：第3组 / 共3组」。而漂移图的组号是**按当前行序现算**的，于是合并 /
+    拆分之后两边必然对不上（用户 2026-10-18 实测：备注还写着「共 11 片」，图上
+    是「组4」）。现在统一走这一个出口：
+
+      · 编号 = 帧组表从上到下的顺序，与漂移图组号**同一个序、同一个叫法**；
+      · 只剩一组 → 仍写「单天区」，不硬凑「第1片 / 共1片」（v3.1.14 的口径）；
+      · 合并 / 拆分留下的来历（`edit` 字段）附在括号末，用户仍看得到是怎么来的；
+      · 「未参与分组」的杂项行不参与编号，保留它自己的说明。
+
+    Args:
+        sess: `proj["sessions"]`（list[dict]），允许混入非 dict。
+
+    Returns:
+        同一个 list（成员对象被原地改写；非 dict 原样留在原位）。
+    """
+    if not sess:
+        return sess
+    rows = [s for s in sess if isinstance(s, dict)]
+    groups = [s for s in rows if not _is_stray_row(s)]
+    total = len(groups)
+    for k, s in enumerate(groups, 1):
+        cnt = int(s.get("count") or len(s.get("frames") or []) or 0)
+        # v3.1.63：老项目没有 `edit` 字段，但旧备注开头就写着来历（「手动合并 2 组」
+        # /「手动拆分：…」）—— 先把这段搬到 `edit`，再重写备注，否则用户升级后
+        # 第一次打开项目，来历就凭空消失了。
+        if not s.get("edit"):
+            _old = str(s.get("note") or "")
+            _m = _EDIT_RE.match(_old)
+            if _m:
+                s["edit"] = _m.group(1)
+        tag = " / ".join([x for x in (str(s.get("size_text") or "").strip(),
+                                      str(s.get("filter") or "").strip()) if x])
+        pos = ""
+        try:
+            ra, dec = s.get("ra"), s.get("dec")
+            if ra is not None and dec is not None:
+                pos = "RA %.3f DEC %.3f" % (float(ra), float(dec))
+        except (TypeError, ValueError):
+            pos = ""
+        inner = "；".join([x for x in (tag, pos, str(s.get("edit") or "").strip()) if x])
+        if total < 2:
+            s["note"] = ("单天区，%d 帧（%s）" % (cnt, inner)) if inner \
+                else ("单天区，%d 帧" % cnt)
+        else:
+            head = "第%d片 / 共%d片，%d 帧" % (k, total, cnt)
+            s["note"] = ("%s（%s）" % (head, inner)) if inner else head
+    return sess
+
+
 def _size_text_of_session(s):
     """分组画幅短串（`size_text`；老数据没有就用 `size_key` 现拼）—— 合并校验用。"""
     v = str(s.get("size_text") or "").strip()
@@ -1516,7 +1583,9 @@ def merge_sessions(sessions, indices):
             frames.append(fr)
     frames.sort(key=lambda x: str(x.get("path") or ""))
     merged = _session_from_frames(base, frames, suffix="_mg")
-    merged["note"] = "手动合并 %d 组，共 %d 帧" % (len(picked), len(frames))
+    # v3.1.63：来历写进 `edit`，备注统一由 `renumber_sessions()` 生成 ——
+    # 编号必须跟在帧组表里的位置走，否则合并后「第几片」和漂移图对不上。
+    merged["edit"] = "手动合并 %d 组" % len(picked)
 
     out = []
     for i, s in enumerate(sess):
@@ -1526,7 +1595,7 @@ def merge_sessions(sessions, indices):
             continue
         else:
             out.append(s)
-    return out, ""
+    return renumber_sessions(out), ""
 
 
 def split_session_into(session, n_groups, tol_pct=None):
@@ -1675,11 +1744,13 @@ def split_session_into(session, n_groups, tol_pct=None):
         if not fr:
             continue
         t = _session_from_frames(session, fr, suffix="_sp%d" % (k + 1))
-        t["note"] = "手动拆分：第%d组 / 共%d组，%d 帧" % (k + 1, len(clusters), len(fr))
+        # v3.1.63：拆完由 `renumber_sessions()` 统一编号（备注里的「第几片」
+        # 必须等于它在帧组表里的位置，漂移图也是按这个位置报「第N片」）。
+        t["edit"] = "手动拆分（拆成 %d 组）" % len(clusters)
         out.append(t)
     if len(out) < 2:
         return [], "拆分失败：分出来的帧不足以组成两组"
-    return out, ""
+    return renumber_sessions(out), ""
 
 
 _PT_ID_RE = re.compile(r"_pt\d+$")

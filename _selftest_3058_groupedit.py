@@ -280,6 +280,47 @@ def main():
     chk("「重新分组」按钮不再同步算", "_resplit_by_tol(" not in body,
         "同步路径会让界面卡死")
 
+    # ---------------- F. 备注编号 = 帧组表里的位置（v3.1.63） ----------------
+    # 真实 bug（用户 2026-10-18）：手动合并 / 拆分之后，没被碰过的组还挂着旧的
+    # 「第7片 / 共11片」，而漂移图是按当前行序报「组4」/「第4片」—— 两边对不上。
+    print("\n-- F. 备注编号跟着帧组表走 --")
+    f1 = _sess([_fr("X:/g/G1", 0.0, 0.0)], id="sF1")
+    f2 = _sess([_fr("X:/g/G2", 0.2, 0.0)], id="sF2")
+    f3 = _sess([_fr("X:/g/G3", 0.4, 0.0)], id="sF3")
+    f3["note"] = "第7片 / 共11片，1 帧（旧编号，模拟没被碰过的组）"
+    mg, em = pm.merge_sessions([f1, f2, f3], [0, 1])
+    chk("合并后共 2 组 → 备注是「第1片/共2片」「第2片/共2片」",
+        em == "" and len(mg) == 2
+        and mg[0]["note"].startswith("第1片 / 共2片")
+        and mg[1]["note"].startswith("第2片 / 共2片"),
+        "实测 %r" % ([x.get("note") for x in mg] if not em else em))
+    chk("合并出来的那组保留来历（手动合并 2 组）",
+        em == "" and "手动合并 2 组" in str(mg[0].get("note") or ""),
+        "实测 %r" % (mg[0].get("note") if mg else None))
+    chk("没被碰过的组：旧编号（共11片）被纠正",
+        em == "" and "共11片" not in str(mg[1].get("note") or ""),
+        "实测 %r" % (mg[1].get("note") if mg else None))
+
+    sp, es = pm.split_session_into(two, 2, tol_pct=50)
+    chk("拆出来的两组编号也是 1/2 且带来历",
+        es == "" and [x["note"].startswith("第%d片 / 共2片" % (i + 1))
+                      for i, x in enumerate(sp)] == [True, True]
+        and all("手动拆分" in x["note"] for x in sp),
+        "实测 %r" % ([x.get("note") for x in sp] if not es else es))
+
+    # 未参与分组的行不参与编号（否则「共 N 片」会被它们撑大）
+    stray = {"id": "sNC", "frames": [], "count": 0,
+             "note": "无坐标，未能参与按天区分组", "stray": True}
+    rows = [f1, stray]
+    pm.renumber_sessions(rows)
+    chk("未分组行不编号：只剩 1 组 → 写「单天区」",
+        rows[0]["note"].startswith("单天区")
+        and "未能参与" in str(rows[1].get("note") or ""),
+        "实测 %r" % ([x.get("note") for x in rows],))
+    chk("每组编号 = 它在列表里的位置",
+        all(str(s.get("note") or "").startswith("第%d片 / 共3片" % (i + 1))
+            for i, s in enumerate(pm.renumber_sessions([f1, f2, f3]))))
+
     print("\n" + "=" * 72)
     print("结果：%d / %d" % (_ok, _all))
     print("=" * 72)

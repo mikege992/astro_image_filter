@@ -84,6 +84,16 @@ class _TreeMixin:
         """
         if sessions is None:
             sessions = (self.proj or {}).get("sessions", [])
+            # v3.1.63：**每次建表都按当前行序重写备注**。合并 / 拆分 / 移除分组之后
+            # 备注里的「第几片 / 共几片」若不跟着走，就会和漂移图报的组号对不上
+            #（用户 2026-10-18 实测：备注写着「共 11 片」，图上已经是「第4片」）。
+            # 幂等、纯字符串，改完不额外落盘（下次保存自然带上）。
+            try:
+                sessions = pm.renumber_sessions(sessions)   # 原地改备注，列表对象不变
+                if self.proj is not None:
+                    self.proj["sessions"] = sessions
+            except Exception:
+                traceback.print_exc()
         # v3.1.42：核对结果是按**分组下标**对位的 —— 分组换了对象（扫描 / 重新
         # 分组 / 移除）就整份作废，否则「组2 缺 160」会挂到别的组头上。
         key = getattr(self, "_verify_key", None)
@@ -357,7 +367,7 @@ class _TreeMixin:
         self._sync_tree_height()
         if self.proj is not None:
             # 保留被移除分组的 frames 数据，供「按分组删除」后再扫回来
-            self.proj["sessions"] = self._collect_sessions()
+            self.proj["sessions"] = pm.renumber_sessions(self._collect_sessions())
             # v3.1.60：移除分组也是手动划分 → 一键执行要照剩下的组出图，
             # 不能再按坐标重算（否则被移除的那几组又会被算进来）。
             self.proj["sessions_manual"] = True

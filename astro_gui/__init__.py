@@ -20,6 +20,10 @@ AstroImageFilter GUI（Qt / WinUI-Fluent 版）—— 天文摄影照片识别�
 
 界面修订记录
 ------------
+v3.1.64 2026-10-18  同步版本标识（**本包无逻辑改动**）：帧组备注按当前位置重编「第N片 / 共M片」，
+                    与漂移图组号（改为「第N片」）统一。改动落在 `project_model/grouping.py`
+                    （新增 `renumber_sessions()` 唯一出口）与 `project_lib_qt/detail/`
+                    （`tree.py` 建表 / 移除分组时重编，`groupmap.py` 标签改叫法）。
 v3.1.63 2026-10-18  **全局设置新增「堆栈对齐参数」卡片**（用户：「为什么 AIF 的星点会胖，
                     堆栈引擎如何优化？」——LBN 576 实测 AIF 星点比 Siril 胖 18%，
                     根因是全局变换校不掉位置相关残差）。本版 GUI 侧改动：
