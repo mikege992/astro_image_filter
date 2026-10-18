@@ -830,6 +830,197 @@ class IsolatedSizeCard(CardWidget):
         self._say("已保存，所有项目共用（重新分组时生效）", ok=True)
 
 
+class AlignCard(CardWidget):
+    """「处理默认值」分类的内容：**堆栈对齐参数**（v3.1.59）。
+
+    五项全局共用（所有项目）：旋转上限 / 星点数上限 / 残差场局部修正 /
+    对齐质量筛选 / 迭代精修。读取 / 写入都走 `project_model.screen` 的唯一出口
+    （`pm.align_settings()` / `pm.set_align_settings()`），本页不自己解析配置。
+
+    背景（LBN 576 实测）：旧默认「旋转上限 8°」对跨夜长焦距场旋不够（超限帧回退
+    纯平移＝没校旋转）；「星点数 150」偏少、亮星分布不均时拟合有偏；全局相似
+    变换校不掉「场旋在天区不同位置偏移不同」的位置相关残差（星点被抹开）。
+    """
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setMaximumWidth(ScreenPresetCard.CARD_MAX_W)
+        self._w_label = 132
+        v = QVBoxLayout(self)
+        v.setContentsMargins(*M.PAD_CARD)
+        v.setSpacing(M.ROW_GAP)
+        v.addWidget(Lbl(StrongBodyLabel, "堆栈对齐参数", self))
+
+        note = Lbl(CaptionLabel,
+                   "对齐阶段怎么把每一帧对准参考帧。与具体项目无关，所有项目共用；"
+                   "一键执行与堆栈页都按这里的设置运行。", self)
+        note.setWordWrap(True)
+        note.setStyleSheet("color:%s;" % _HINT)
+        v.addWidget(note)
+
+        # 段间分级（v3.1.57）：说明 → 首个输入行 8（= 行距 4 + 额外 4）
+        v.addSpacing(M.GAP_XS)
+
+        # ---- 旋转上限（小数，LineEdit + QDoubleValidator，同 IsolatedSizeCard 模式）----
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(M.GAP_SM)
+        lb = Lbl(BodyLabel, "旋转上限", self)
+        lb.setFixedWidth(self._w_label)
+        row.addWidget(lb)
+        self.rot_edit = LineEdit(self)
+        self.rot_edit.setFixedWidth(90)
+        self.rot_edit.setFixedHeight(M.CTRL_H)
+        _dv = QDoubleValidator(pm.ALIGN_MAX_ROT_MIN, pm.ALIGN_MAX_ROT_MAX, 1, self)
+        _dv.setNotation(QDoubleValidator.StandardNotation)
+        self.rot_edit.setValidator(_dv)
+        self.rot_edit.setToolTip("单帧旋转超过这个角度就判「旋转异常」、回退纯平移。"
+                                 "跨夜长焦距场旋大，默认 %g°；给到 %g° 以内容许更大的场旋。"
+                                 % (pm.ALIGN_DEFAULTS["max_rot_deg"],
+                                    pm.ALIGN_MAX_ROT_MAX))
+        row.addWidget(self.rot_edit)
+        hint = Lbl(CaptionLabel,
+                   "默认 %g°；可选 %g~%g°（越大越能校住大场旋，过大会把误匹配也当旋转接受）"
+                   % (pm.ALIGN_DEFAULTS["max_rot_deg"],
+                      pm.ALIGN_MAX_ROT_MIN, pm.ALIGN_MAX_ROT_MAX), self)
+        hint.setStyleSheet("color:%s;" % _HINT)
+        row.addWidget(hint)
+        row.addStretch(1)
+        v.addLayout(row)
+
+        # ---- 星点数上限（整数 SpinBox）----
+        self.lb_stars, self.stars_spin = self._spin_row(
+            v, "星点数上限",
+            "每帧最多取多少颗最亮的星参与对齐。默认 %d；给得越多、星点在图上分布越均匀，"
+            "拟合出的变换在边缘也越准（亮星集中在一侧时小值会有偏）。"
+            % pm.ALIGN_DEFAULTS["max_stars"])
+        self.stars_spin.setRange(int(pm.ALIGN_MAX_STARS_MIN),
+                                 int(pm.ALIGN_MAX_STARS_MAX))
+        hint2 = Lbl(CaptionLabel,
+                    "默认 %d；可选 %d~%d（越多越准也越慢）"
+                    % (pm.ALIGN_DEFAULTS["max_stars"],
+                       pm.ALIGN_MAX_STARS_MIN, pm.ALIGN_MAX_STARS_MAX), self)
+        hint2.setStyleSheet("color:%s;" % _HINT)
+        hint2.setContentsMargins(self._w_label + M.GAP_SM, 0, 0, 0)
+        v.addWidget(hint2)
+
+        # ---- 三个开关 ----
+        self.sw_local = self._switch_row(
+            v, "残差场局部修正",
+            "全局变换拟合后，用内点星的残差建一张位移图，对每一帧做局部微调。"
+            "治「场旋在天区不同位置偏移不同」——星点不再被抹开（LBN 576 实测星点"
+            "胖 18%% 的主因）。默认开。")
+        self.sw_quality = self._switch_row(
+            v, "对齐质量筛选",
+            "堆栈前按对齐残差挑帧：残差明显大于中位水平的帧不进堆栈，"
+            "避免个别脏帧把星点拖花。默认开。")
+        self.sw_refine = self._switch_row(
+            v, "迭代精修",
+            "第一次拟合后再用内点星迭代一轮。引擎内部本就有精修，这一轮增益很小、"
+            "每帧多花几毫秒；默认关，需要时再开。")
+
+        # 段间分级（v3.1.57）：配置区 → 操作区（按钮行）12（= 行距 4 + 额外 8）
+        v.addSpacing(M.GAP_SM)
+
+        bar = QHBoxLayout()
+        bar.setContentsMargins(0, 0, 0, 0)
+        bar.setSpacing(M.GAP_SM)
+        self.lb_err = Lbl(CaptionLabel, "", self)
+        self.b_reset = PBtn("恢复默认", parent=self)
+        self.b_reset.setFixedHeight(M.CTRL_H)
+        self.b_reset.clicked.connect(self._restore)
+        self.b_save = PBtn("保存", primary=True, parent=self)
+        self.b_save.setFixedHeight(M.CTRL_H)
+        self.b_save.clicked.connect(self._save)
+        bar.addWidget(self.lb_err)
+        bar.addStretch(1)
+        bar.addWidget(self.b_reset)
+        bar.addWidget(self.b_save)
+        v.addLayout(bar)
+
+        self.reload()
+
+    def _spin_row(self, parent_layout, label, tip):
+        """整数输入行。返回 `(label, SpinBox)`。"""
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(M.GAP_SM)
+        lb = Lbl(BodyLabel, label, self)
+        lb.setFixedWidth(self._w_label)
+        row.addWidget(lb)
+        sp = SpinBox(self)
+        sp.setFixedWidth(110)
+        sp.setFixedHeight(M.CTRL_H)
+        sp.setToolTip(tip)
+        row.addWidget(sp)
+        row.addStretch(1)
+        parent_layout.addLayout(row)
+        return lb, sp
+
+    def _switch_row(self, parent_layout, label, tip):
+        """开关行：标签 + SwitchButton（三处文本清空，同 ScreenPresetCard 老规矩）。"""
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(M.GAP_SM)
+        lb = Lbl(BodyLabel, label, self)
+        lb.setFixedWidth(self._w_label)
+        row.addWidget(lb)
+        sw = SwitchButton(self)
+        sw.setText("")
+        sw.setOnText("")
+        sw.setOffText("")
+        sw.setFixedSize(M.SW_W, M.GAP_XL)
+        sw.setToolTip(tip)
+        row.addWidget(sw)
+        row.addStretch(1)
+        parent_layout.addLayout(row)
+        return sw
+
+    def reload(self):
+        a = pm.align_settings()
+        self.rot_edit.setText(("%g" % a["max_rot_deg"]))
+        self.stars_spin.setValue(int(a["max_stars"]))
+        self.sw_local.setChecked(bool(a["local_warp"]))
+        self.sw_quality.setChecked(bool(a["quality_filter"]))
+        self.sw_refine.setChecked(bool(a["refine"]))
+
+    def _restore(self):
+        self.rot_edit.setText("%g" % pm.ALIGN_DEFAULTS["max_rot_deg"])
+        self.stars_spin.setValue(int(pm.ALIGN_DEFAULTS["max_stars"]))
+        self.sw_local.setChecked(bool(pm.ALIGN_DEFAULTS["local_warp"]))
+        self.sw_quality.setChecked(bool(pm.ALIGN_DEFAULTS["quality_filter"]))
+        self.sw_refine.setChecked(bool(pm.ALIGN_DEFAULTS["refine"]))
+        self._say("已填回默认值，点「保存」后生效", ok=True)
+
+    def _say(self, text, ok=False):
+        self.lb_err.setStyleSheet("color:%s;background:transparent;"
+                                  % (_HINT if ok else _ERR))
+        self.lb_err.setText(text)
+
+    def _save(self):
+        txt = self.rot_edit.text().strip()
+        try:
+            rot = float(txt)
+        except ValueError:
+            self._say("旋转上限请填数字（%g~%g）"
+                      % (pm.ALIGN_MAX_ROT_MIN, pm.ALIGN_MAX_ROT_MAX))
+            return
+        if not (pm.ALIGN_MAX_ROT_MIN <= rot <= pm.ALIGN_MAX_ROT_MAX):
+            self._say("旋转上限超出范围：应在 %g ~ %g 之间"
+                      % (pm.ALIGN_MAX_ROT_MIN, pm.ALIGN_MAX_ROT_MAX))
+            return
+        if not pm.set_align_settings(
+                max_rot_deg=rot,
+                max_stars=int(self.stars_spin.value()),
+                local_warp=bool(self.sw_local.isChecked()),
+                quality_filter=bool(self.sw_quality.isChecked()),
+                refine=bool(self.sw_refine.isChecked())):
+            self._say("写入配置失败——配置目录不可写？")
+            return
+        self.reload()
+        self._say("已保存，所有项目共用（下次堆栈生效）", ok=True)
+
+
 class PerfCard(CardWidget):
     """「性能」分类的内容：**并行档位 / 内存预算 / GPU 加速**（v3.1.11，v3.1.24 扩）。
 
@@ -1108,11 +1299,8 @@ SETTINGS_SECTIONS = (
                    "GraXpert 可执行文件路径",
                    "本地星图 / 星表数据路径",
                    "默认素材目录 / 输出目录 / 过程文件目录"))),
-    ("process", "处理默认值", "新建项目与一键执行的默认取值",
-     _placeholder("处理默认值", "新建项目、一键执行时如果没有特别指定，就用这里的值。",
-                  ("默认筛选档位（严格 / 适中 / 粗略）",
-                   "默认画幅策略、默认分段策略",
-                   "默认堆栈参数（对齐方式、叠加算法等）"))),
+    ("process", "处理默认值", "堆栈对齐参数（所有项目共用）",
+     lambda parent: AlignCard(parent)),
     ("perf", "性能", "并行进程数、内存预算；GPU 加速待开发（所有项目共用）",
      lambda parent: PerfCard(parent)),
     ("canvas", "无限画布", "画布用到的外部程序与资源路径",

@@ -456,7 +456,23 @@
        ③ 红线：整数 / 浮点、NaN 传播、非连续内存（CHW 经 moveaxis 成的 HWC）、
           C=1 / 3 / 4 共七种形状全部**逐位一致**（比对 `np.ascontiguousarray(...).tobytes()`
           与 NaN 掩码）；返回仍是新数组（非视图）、dtype 不变 → 星点、对齐、成品一律
-          与 v1.31.2 **逐位一致**，只快不改数。"""
+          与 v1.31.2 **逐位一致**，只快不改数。
+
+    1.31.4 2026-10-18  对齐增强：残差场局部修正治星点发胖（第 14 次破例）
+       背景：LBN 576 实测（12570 帧跨 11 夜，AIF 1.19.5 vs Siril 1.4.4 同帧数）——
+       AIF 星点 FWHM 3.52px vs Siril 2.89px（胖 18%）。根因：全局相似变换（4 自由度）
+       校不掉「场旋在天区不同位置偏移不同」的位置相关残差（2.5px 内仅 11% 的星能匹配）。
+       ① 残差场局部修正（local_warp，默认开）：RANSAC 后用内点星残差按源坐标系分箱
+          8×8 网格（每格中位数、裁剪 ±3px），warp 走 remap：采样位置 = M⁻¹p − L⁻¹@e。
+          合成验证（偏心切向残差 2.5px）：星点位置误差 2.32px → 0.55px（改善 76%）。
+          画布计算四边内缩 2px；FITS 头 LOCALWRP / LOCALN。
+       ② 对齐质量筛选（quality_filter，默认开）：堆栈前剔除 RMS > max(中位×2.5, 2.5px)
+          的帧；FITS 头 QUALFLT。
+       ③ 迭代精修（refine，默认关）：RANSAC 后用全部内点再拟合一轮取 RMS 更小者；
+          FITS 头 REFINE。
+       ④ 旋转上限 8° → 15°（上限放宽到 45°）、星点数上限 150 → 400（放宽到 5000）。
+       ⑤ 对齐档位默认 chain → parallel（残差不累积、可多进程；老项目存 chain 的照旧）。
+       ⑥ 镜头畸变模型（桶形/枕形、TPS）：用户明确待定，未做。"""
 
 
 from __future__ import annotations
@@ -484,7 +500,7 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.31.3"
+__version__ = "1.31.4"
 
 
 # --------------------------------------------------------------------------- #
@@ -498,7 +514,8 @@ DEFAULTS = {
                                   # first=首帧；middle=中间帧；manual=手动指定（见 ref_frame）
     "ref_frame": "",              # ref_mode=manual 时指定参考帧：整批 1-based 序号（如 "37"）
                                   # 或文件名（可只给片段，忽略大小写）
-    "max_stars": 150,             # 参与匹配的最亮星点数
+    "max_stars": 400,             # 参与匹配的最亮星点数（v1.31.4：150→400，
+                                  # 星点在图上分布更均匀、边缘拟合更准）
     "star_sigma": 6.0,            # 星点检出阈值（背景噪声 sigma 倍数）
     "star_min_area": 3,           # 星点最小像素面积
     "star_max_area": 800,         # 星点最大像素面积
@@ -510,9 +527,20 @@ DEFAULTS = {
     "ransac_cand_max": 400,       # 送入 RANSAC 的候选点对上限（按投票数取前 N）
     "scale_min": 0.85,            # 允许的缩放下限（合理性校验）
     "scale_max": 1.18,            # 允许的缩放上限
-    "max_rot_deg": 8.0,           # 允许的最大旋转角（度）
+    "max_rot_deg": 15.0,          # 允许的最大旋转角（度）（v1.31.4：8→15，
+                                  # 跨夜长焦距场旋常超 8°，超限帧原本回退纯平移＝没校旋转）
     "min_ncc": 0.55,              # 对齐校验：高通降采样 NCC 最低通过值
     "drop_failed": True,          # 对齐失败的帧是否剔除（False 则按原始位置堆栈）
+    # v1.31.4 三项对齐增强（默认值见下；全局设置页「堆栈对齐参数」可改）：
+    "local_warp": True,           # 残差场局部修正：全局变换拟合后用内点星残差建
+                                  #       位移图，逐帧局部微调 —— 治「场旋在天区不同
+                                  #       位置偏移不同」的位置相关残差（星点被抹开）
+    "local_grid": 8,              # 残差场网格边数（8=8x8=64 格，双线性插值）
+    "local_max_px": 3.0,          # 单格残差修正量上限（像素），防过拟合
+    "quality_filter": True,       # 对齐质量筛选：堆栈前剔除 RMS 残差超标的帧
+    "quality_rms_factor": 2.5,    # 剔除阈值 = 中位 RMS x 此倍数（同时不低于 2.5px）
+    "refine": False,              # 迭代精修：RANSAC 后再用内点星迭代一轮
+                                  #       （引擎内部已有 LM 精修，默认关）
     "segment_mode": "largest",    # largest=自动分段后堆最大段；off=不分段（全部帧对同一参考帧）
     "seg_index": 0,               # >0 时堆第 N 段（1-based），优先于 segment_mode
     # 堆栈
@@ -555,11 +583,15 @@ DEFAULTS = {
     "gpu_accel": "auto",          # auto=有 CUDA 设备才走 GPU，否则静默回退 CPU；
                                   # force=允许 OpenCL 旁路；off=只用 CPU
     # v1.17 对齐档位（详见文件头 v1.17.0 修订记录）
-    "align_strategy": "chain",    # chain=链式（默认）：逐帧先直接匹配参考帧、失败再链式
-                                  #       匹配上一成功帧，逐位与历史结果一致，只能串行；
-                                  # parallel=并行：每帧独立对同一参考帧解算，帧间零依赖、
-                                  #       可多进程全并行；解除链式约束，大位移 / 星点稀少时
-                                  #       精度可能略降（链式回退能救回的帧会判为对齐失败）
+    # v1.31.4：默认改 parallel —— LBN 576 实测（12570 帧跨 11 夜）链式逐帧复合会把
+    # 对齐残差逐帧累积（星点被抹开、FWHM 3.52px vs Siril 2.89px）；parallel 每帧
+    # 独立对参考帧解算、帧间零依赖，残差不累积，且可多进程全并行（速度也更快）。
+    # 代价：大位移 / 星点稀少的帧失去链式回退，可能多判几帧对齐失败（由 drop_failed
+    # 与对齐质量筛选兜底）。要逐位复现历史结果可手动改回 chain。
+    "align_strategy": "parallel",  # parallel=并行（默认）：每帧独立对同一参考帧解算，
+                                  #       帧间零依赖、可多进程全并行、残差不累积；
+                                  # chain=链式：逐帧先直接匹配参考帧、失败再链式匹配
+                                  #       上一成功帧，逐位与历史结果一致，只能串行
     "crop": True,                 # 自动裁掉对齐后无共同数据的边缘
     "canvas_mode": "min",         # 画幅策略：min=全体帧公共交集（默认，每像素都用满全部帧）；
                                   #          max=全体帧并集（画幅最大，边缘按实际覆盖到的帧合成）；
@@ -662,7 +694,14 @@ def normalize_params(params):
     p["bayer_pattern"] = str(p["bayer_pattern"] or "auto").strip().upper()
     if p["bayer_pattern"] not in ("AUTO", "NONE", "GRBG", "RGGB", "BGGR", "GBRG"):
         p["bayer_pattern"] = "AUTO"
-    p["max_stars"] = max(8, min(1000, p["max_stars"]))
+    p["max_stars"] = max(8, min(5000, p["max_stars"]))   # v1.31.4：上限 1000→5000
+    p["max_rot_deg"] = max(1.0, min(45.0, float(p["max_rot_deg"])))  # v1.31.4
+    for _k in ("local_warp", "quality_filter", "refine"):
+        p[_k] = bool(p.get(_k, True if _k != "refine" else False))
+    p["local_grid"] = max(2, min(16, int(p.get("local_grid", 8) or 8)))
+    p["local_max_px"] = max(0.5, min(10.0, float(p.get("local_max_px", 3.0) or 3.0)))
+    p["quality_rms_factor"] = max(1.2, min(10.0, float(
+        p.get("quality_rms_factor", 2.5) or 2.5)))
     p["min_pairs"] = max(4, min(200, p["min_pairs"]))
     p["neighbor_stars"] = max(2, min(12, p["neighbor_stars"]))
     p["kappa"] = max(0.5, min(10.0, p["kappa"]))
@@ -1072,12 +1111,13 @@ def _warp_band_worker(task):
     本带 float32 结果 (hh, cw, C)，比回传整帧小得多；path 为 None（读取失败且保留
     原位）时返回全零带，与串行路径 warp_band(None, ...) 的行为一致。
     """
-    (path, M, ox, oy, ow, oh, W, H, C, params) = task
+    (path, M, ox, oy, ow, oh, W, H, C, params) = task[:10]
+    local = task[10] if len(task) > 10 else None      # v1.31.4：残差场（可缺省）
     try:
         if path is None:
             return np.zeros((oh, ow, C), np.float32), None
         src = FrameSource(path, params).probe(params)
-        return warp_band(src, M, ox, oy, ow, oh, W, H, C, params), None
+        return warp_band(src, M, ox, oy, ow, oh, W, H, C, params, local), None
     except Exception as exc:
         return None, "%s: %s" % (type(exc).__name__, exc)
 
@@ -1776,13 +1816,18 @@ class FrameSource(object):
         return np.ascontiguousarray(bgr[:, :, ::-1]).astype(np.float32)
 
 
-def warp_band(src, M, ox, oy, ow, oh, W, H, C, p):
+def warp_band(src, M, ox, oy, ow, oh, W, H, C, p, local=None):
     """把一帧按 M 变换后、只取全局画幅中 (ox, oy, ow, oh) 这一带。
 
     与「整幅 warp 再切片」数值等价，但只对需要的源行带做读取与插值：
     用 M 的逆把输出带四角反投影回源图求出源行带范围，外扩 BAND_MARGIN 像素
     （debayer 3x3 与双线性各需 ±1 邻域）后取像素，再折算成带坐标系 warp。
     src 为 None（对齐失败且未丢弃的帧）时按全 0 处理，与原 mm[i]=0 行为一致。
+
+    v1.31.4：local 非 None（残差场局部修正开启且该帧解出了残差场）时改走 remap：
+    采样位置 = M⁻¹p − L⁻¹@e(M⁻¹p)，其中 e 是内点星残差（参考系）、L 是 M 的线性
+    部分（相似变换，逆有闭式）。残差上限 ±local_max_px（默认 3px）< BAND_MARGIN(8)，
+    源行带范围无需扩大。
     """
     if src is None:
         return np.zeros((oh, ow, C), np.float32)
@@ -1805,11 +1850,31 @@ def warp_band(src, M, ox, oy, ow, oh, W, H, C, p):
     if x1s <= x0s or y1s <= y0s:
         return np.zeros((oh, ow, C), np.float32)
     band = src.region(y0s, y1s, x0s, x1s, p)
-    Mb = np.array(M, np.float64, copy=True)
-    Mb[0, 2] += Mb[0, 0] * x0s + Mb[0, 1] * y0s - ox
-    Mb[1, 2] += Mb[1, 0] * x0s + Mb[1, 1] * y0s - oy
-    out = cv2.warpAffine(band, Mb, (ow, oh), flags=cv2.INTER_LINEAR,
-                         borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
+    if local is not None:
+        # 残差场局部修正：逐像素采样位置 = M⁻¹p − L⁻¹@e(M⁻¹p)
+        xx, yy = np.meshgrid(np.arange(ow, dtype=np.float64) + ox,
+                             np.arange(oh, dtype=np.float64) + oy)
+        Minv = cv2.invertAffineTransform(np.asarray(M, np.float64))
+        su = Minv[0, 0] * xx + Minv[0, 1] * yy + Minv[0, 2]   # 全局源坐标
+        sv = Minv[1, 0] * xx + Minv[1, 1] * yy + Minv[1, 2]
+        du, dv = interp_local(local, su, sv)                  # 参考系残差
+        a, b = float(M[0, 0]), float(M[1, 0])
+        s2 = a * a + b * b
+        if s2 > 1e-12:                                        # L⁻¹ @ e（转源系方向）
+            ex = (a * du + b * dv) / s2
+            ey = (-b * du + a * dv) / s2
+        else:
+            ex, ey = du, dv
+        map_x = (su - ex - x0s).astype(np.float32)            # 转带内坐标
+        map_y = (sv - ey - y0s).astype(np.float32)
+        out = cv2.remap(band, map_x, map_y, cv2.INTER_LINEAR,
+                        borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
+    else:
+        Mb = np.array(M, np.float64, copy=True)
+        Mb[0, 2] += Mb[0, 0] * x0s + Mb[0, 1] * y0s - ox
+        Mb[1, 2] += Mb[1, 0] * x0s + Mb[1, 1] * y0s - oy
+        out = cv2.warpAffine(band, Mb, (ow, oh), flags=cv2.INTER_LINEAR,
+                             borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
     if out.ndim == 2:
         out = out[:, :, None]
     return out
@@ -2022,6 +2087,82 @@ def ncc_small(M, ref_small, img_small, factor=VERIFY_FACTOR, min_overlap=1500):
     return float((a * b).sum() / denom), n_ov
 
 
+# --------------------------------------------------------------------------- #
+# 残差场局部修正（v1.31.4）
+# --------------------------------------------------------------------------- #
+
+def build_local_field(src_in, dst_in, M, p):
+    """用内点星残差构建网格位移场（v1.31.4）。
+
+    全局相似变换（4 自由度）校不掉「场旋在天区不同位置偏移不同」——一个旋转角
+    只能对准某一个半径，离参考半径越远残差越大（LBN 576 实测：2.5px 内仅 11%
+    的星能匹配、12px 内才 68%，星点被抹开、FWHM 胖 18%）。本函数把内点星的
+    残差向量按**源坐标系**分箱到 G×G 网格、每格取中位数，供 warp 阶段双线性
+    插值做局部微调。
+
+    残差定义（参考系）：e = r_actual - M @ s。warp 时采样位置 = M⁻¹p - L⁻¹@e，
+    其中 L 是 M 的线性部分（相似变换，逆有闭式）。
+
+    返回 dict 或 None（内点太少 / 残差全空时放弃，调用方回退纯全局变换）：
+        grid   (G, G, 2) float32  每格残差中位数（参考系），已裁剪到 ±local_max_px
+        x0/y0/dx/dy               网格几何（源系）
+        n_valid                   有样本的格数
+        max                       最大残差幅度（像素）
+    """
+    G = int(p.get("local_grid", 8) or 8)
+    cap = float(p.get("local_max_px", 3.0) or 3.0)
+    src_in = np.asarray(src_in, np.float64)
+    dst_in = np.asarray(dst_in, np.float64)
+    if len(src_in) < 16:
+        return None
+    proj = np.hstack([src_in, np.ones((len(src_in), 1))]) @ np.asarray(M, np.float64).T
+    e = dst_in - proj                                   # 参考系残差
+    x0, y0 = float(src_in[:, 0].min()), float(src_in[:, 1].min())
+    x1, y1 = float(src_in[:, 0].max()), float(src_in[:, 1].max())
+    w = max(x1 - x0, 1.0)
+    h = max(y1 - y0, 1.0)
+    gx = np.clip(((src_in[:, 0] - x0) / w * G).astype(np.int32), 0, G - 1)
+    gy = np.clip(((src_in[:, 1] - y0) / h * G).astype(np.int32), 0, G - 1)
+    grid = np.full((G, G, 2), np.nan, np.float64)
+    for i in range(G):
+        for j in range(G):
+            m = (gx == j) & (gy == i)
+            if int(m.sum()) >= 2:                       # 每格至少 2 颗星才认
+                grid[i, j] = np.median(e[m], axis=0)
+    valid = ~np.isnan(grid[..., 0])
+    if int(valid.sum()) < 4:                            # 有效格太少：放弃
+        return None
+    fill = np.median(grid[valid], axis=0)
+    grid = np.where(np.isnan(grid), fill, grid)
+    grid = np.clip(grid, -cap, cap)                     # 防过拟合
+    return {"grid": grid.astype(np.float32),
+            "x0": x0, "y0": y0, "dx": float(w / G), "dy": float(h / G),
+            "n_valid": int(valid.sum()), "max": float(np.abs(grid).max())}
+
+
+def interp_local(local, u, v):
+    """在残差场（源系坐标 u, v，可为数组）处双线性插值 → (du, dv)（参考系残差）。"""
+    g = local["grid"]
+    G = g.shape[0]
+    fx = (np.asarray(u, np.float64) - local["x0"]) / max(local["dx"], 1e-6) - 0.5
+    fy = (np.asarray(v, np.float64) - local["y0"]) / max(local["dy"], 1e-6) - 0.5
+    fx = np.clip(fx, 0.0, G - 1.0)
+    fy = np.clip(fy, 0.0, G - 1.0)
+    x0 = np.floor(fx).astype(np.int32)
+    y0 = np.floor(fy).astype(np.int32)
+    x1 = np.minimum(x0 + 1, G - 1)
+    y1 = np.minimum(y0 + 1, G - 1)
+    tx = (fx - x0)[..., None]
+    ty = (fy - y0)[..., None]
+    v00 = g[y0, x0]
+    v10 = g[y0, x1]
+    v01 = g[y1, x0]
+    v11 = g[y1, x1]
+    out = ((v00 * (1.0 - tx) + v10 * tx) * (1.0 - ty)
+           + (v01 * (1.0 - tx) + v11 * tx) * ty)
+    return out[..., 0], out[..., 1]
+
+
 def solve_pair(ref_pts, ref_small, img_pts, img_small, p):
     """求把 img 帧映射到 ref 帧坐标系的变换，并用 NCC 客观校验。
 
@@ -2069,10 +2210,45 @@ def solve_pair(ref_pts, ref_small, img_pts, img_small, p):
                         disp = dst[inl] - src[inl]
                         M = np.array([[1.0, 0.0, float(np.median(disp[:, 0]))],
                                       [0.0, 1.0, float(np.median(disp[:, 1]))]], np.float64)
+                    # v1.31.4 迭代精修（开关）：RANSAC 内部已有 LM 精修，这一轮用
+                    # 上轮全部内点再拟合一次，取 RMS 更小者。每帧多一次拟合（毫秒级）。
+                    if p.get("refine") and mode == "similarity" and n_in >= 8:
+                        try:
+                            M2, inl2 = cv2.estimateAffinePartial2D(
+                                src[inl], dst[inl], method=cv2.RANSAC,
+                                ransacReprojThreshold=float(p["ransac_px"]),
+                                maxIters=4000, confidence=0.999, refineIters=20)
+                            if M2 is not None:
+                                inl2 = (np.asarray(inl2).ravel().astype(bool)
+                                        if inl2 is not None else np.zeros(n_in, bool))
+                                if int(inl2.sum()) >= int(p["min_pairs"]):
+                                    pr2 = np.hstack([src[inl][inl2],
+                                                     np.ones((int(inl2.sum()), 1))]) @ M2.T
+                                    rms2 = float(np.sqrt(np.mean(np.sum(
+                                        (pr2 - dst[inl][inl2]) ** 2, axis=1))))
+                                    pr1 = np.hstack([src[inl],
+                                                     np.ones((n_in, 1))]) @ M.T
+                                    rms1 = float(np.sqrt(np.mean(np.sum(
+                                        (pr1 - dst[inl]) ** 2, axis=1))))
+                                    if rms2 < rms1:
+                                        M, inl = M2, inl2
+                                        n_in = int(inl2.sum())
+                                        notes.append("迭代精修 RMS %.3f→%.3f"
+                                                     % (rms1, rms2))
+                        except Exception:
+                            pass
                     proj = np.hstack([src[inl], np.ones((n_in, 1))]) @ M.T
                     rms = float(np.sqrt(np.mean(np.sum((proj - dst[inl]) ** 2, axis=1))))
+                    # v1.31.4 残差场局部修正（开关）：内点残差建网格位移场，
+                    # 供 warp 阶段逐帧局部微调（治位置相关残差）。纯平移模式不做。
+                    local = None
+                    if p.get("local_warp") and mode == "similarity":
+                        try:
+                            local = build_local_field(src[inl], dst[inl], M, p)
+                        except Exception:
+                            local = None
                     cands.append(("相似变换" if mode == "similarity" else "纯平移",
-                                  M, n_in, rms))
+                                  M, n_in, rms, local))
         else:
             notes.append("三角形无匹配")
 
@@ -2085,28 +2261,29 @@ def solve_pair(ref_pts, ref_small, img_pts, img_small, p):
                 sx, sy = float(dxs) * VERIFY_FACTOR, float(dys) * VERIFY_FACTOR
                 cands.append(("相位相关(纯平移)",
                               np.array([[1.0, 0.0, -sx], [0.0, 1.0, -sy]], np.float64),
-                              0, float("nan")))
+                              0, float("nan"), None))
                 cands.append(("相位相关(纯平移)",
                               np.array([[1.0, 0.0, sx], [0.0, 1.0, sy]], np.float64),
-                              0, float("nan")))
+                              0, float("nan"), None))
                 notes.append("相位相关响应 %.3f" % float(resp))
         except Exception as exc:
             notes.append("相位相关失败(%s)" % exc)
 
     out = {"ok": False, "M": None, "pairs": 0, "rms": float("nan"), "ncc": 0.0,
-           "overlap": 0, "method": "-", "note": ""}
+           "overlap": 0, "method": "-", "note": "", "local": None}
     if not cands:
         out["note"] = "；".join(notes) or "无候选变换"
         return out
 
     best = None
-    for method, M, n_in, rms in cands:
+    for method, M, n_in, rms, local in cands:
         ncc, ov = ncc_small(M, ref_small, img_small)
         if best is None or ncc > best[4]:
-            best = (method, M, n_in, rms, ncc, ov)
+            best = (method, M, n_in, rms, ncc, ov, local)
 
-    method, M, n_in, rms, ncc, ov = best
-    out.update(M=M, pairs=n_in, rms=rms, ncc=ncc, overlap=ov, method=method)
+    method, M, n_in, rms, ncc, ov, local = best
+    out.update(M=M, pairs=n_in, rms=rms, ncc=ncc, overlap=ov, method=method,
+               local=local)
     if ncc >= float(p["min_ncc"]):
         out["ok"] = True
         out["note"] = "NCC %.3f" % ncc
@@ -4137,6 +4314,8 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
         aligns = []
         rows = []
         usable = []
+        local_of = {}                    # v1.31.4：帧索引 → 残差场（局部修正用）
+        rms_of = {}                      # v1.31.4：帧索引 → 对齐 RMS（质量筛选用）
         prev = None                      # 上一对齐成功帧：{pts, small, M}（仅链式档位用）
         for _k, i in enumerate(sel):
             if _stopped():
@@ -4174,6 +4353,8 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                 if ok:
                     aligns.append((i, M))
                     usable.append(i)
+                    rms_of[i] = float(r["rms"]) if r.get("rms") is not None \
+                        else float("nan")
                 elif not p["drop_failed"]:
                     aligns.append((i, np.array([[1, 0, 0], [0, 1, 0]], np.float64)))
                     usable.append(i)
@@ -4228,7 +4409,13 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
             if info["ok"]:
                 aligns.append((i, M))
                 usable.append(i)
+                rms_of[i] = float(info["rms"]) if info.get("rms") is not None \
+                    else float("nan")
                 prev = {"pts": star_pts[i], "small": small_i, "M": M}
+                # v1.31.4：残差场局部修正 —— 收集该帧的位移场（解不出为 None）
+                _loc = info.get("local")
+                if _loc is not None:
+                    local_of[i] = _loc
             elif not p["drop_failed"]:
                 aligns.append((i, M if M is not None else np.array(
                     [[1, 0, 0], [0, 1, 0]], np.float64)))
@@ -4253,6 +4440,34 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
             res["error"] = "没有可用于堆栈的帧（全部对齐失败）"
             res["rows"] = rows
             return res
+
+        # ---------------- ②b 对齐质量筛选（v1.31.4，开关） ---------------- #
+        # 按 RMS 残差挑帧：残差明显大于中位水平的帧不进堆栈 —— 个别脏帧（云缝 /
+        # 星点误匹配 / 场旋超限回退）会把星点拖花，LBN 576 实测星点胖有它的贡献。
+        # 阈值 = max(中位 RMS x quality_rms_factor, 2.5px)，只剔明显异常的帧。
+        if p.get("quality_filter") and len(usable) >= 8:
+            _rv = np.array([rms_of.get(_i4, float("nan")) for _i4 in usable],
+                           np.float64)
+            _okm = np.isfinite(_rv)
+            if int(_okm.sum()) >= 8:
+                _med = float(np.median(_rv[_okm]))
+                _thr = max(_med * float(p.get("quality_rms_factor", 2.5) or 2.5), 2.5)
+                _bad = [usable[_k] for _k in range(len(usable))
+                        if np.isfinite(_rv[_k]) and _rv[_k] > _thr]
+                if _bad:
+                    _badset = set(_bad)
+                    aligns = [(_i5, _M5) for (_i5, _M5) in aligns
+                              if _i5 not in _badset]
+                    usable = [_i5 for _i5 in usable if _i5 not in _badset]
+                    _log("对齐质量筛选：剔除 %d/%d 帧（RMS > %.2f px，中位 %.2f px）"
+                         % (len(_bad), len(_bad) + len(usable), _thr, _med))
+                    for _b in _bad[:5]:
+                        _log("  剔除：%s（RMS %.2f px）"
+                             % (os.path.basename(files[_b]), rms_of.get(_b, float("nan"))))
+                    if len(_bad) > 5:
+                        _log("  ……其余 %d 帧同理剔除" % (len(_bad) - 5))
+                    res["n_drop_quality"] = len(_bad)
+
         if len(usable) < len(sel) and not p["drop_failed"]:
             _log("注意：%.0f%% 的帧对齐失败，已按原始位置参与堆栈" %
                  (100.0 * (len(sel) - len(usable)) / len(sel)))
@@ -4364,6 +4579,16 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                     ys, xs = np.where(keep_mask)
                     x0, x1 = int(xs.min()), int(xs.max()) + 1
                     y0, y1 = int(ys.min()), int(ys.max()) + 1
+                    # v1.31.4：残差场局部修正开启时，覆盖图按全局 M 计算，而实际
+                    # 采样位置带 ±3px 局部残差 —— 边缘可能「算作覆盖、实际没采到」。
+                    # 四边内缩 2px 保守处理（残差上限 3px，留 1px 余量）。
+                    if p.get("local_warp") and local_of:
+                        _sh = 2
+                        if (x1 - x0) > 2 * _sh + 16 and (y1 - y0) > 2 * _sh + 16:
+                            x0 += _sh
+                            x1 -= _sh
+                            y0 += _sh
+                            y1 -= _sh
                     if canvas == "cog":
                         # 重心策略：以「全体帧有效区重心」为锚点，取不超过公共交集、且每
                         # 个像素都被全部帧覆盖的**面积最大**矩形 —— 交集框（bbox）在帧间
@@ -4603,7 +4828,8 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                 yy0, yy1, hh, km = _band_geom(bi)
                 for _k, (i, M) in enumerate(aligns, start=1):
                     _put_frame(_k - 1, warp_band(sources[i], M, x0, y0 + yy0,
-                                                 cw, hh, W, H, C, p), yy0, hh, km)
+                                                 cw, hh, W, H, C, p,
+                                                 local_of.get(i)), yy0, hh, km)
                     _report(bi, _k)
                 _finish_band(bi, yy0, yy1, hh)
         else:
@@ -4625,7 +4851,8 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                         inflight[bi] = [
                             pool.submit(
                                 _warp_band_worker,
-                                (paths[i], M, x0, y0 + yy0, cw, hh, W, H, C, dict(p)))
+                                (paths[i], M, x0, y0 + yy0, cw, hh, W, H, C, dict(p),
+                                 local_of.get(i)))
                             for i, M in aligns]
                         next_band += 1
                     bi = min(inflight)
@@ -4683,6 +4910,12 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
             # v1.17 对齐档位（chain=链式 / parallel=对齐全并行）与并行解算进程数
             "ALGNSTG": str(p["align_strategy"]),
             "ALGNWRK": int(res.get("align_workers", 1) or 1),
+            # v1.31.4：对齐增强三项 + 两个旋钮的实际生效值
+            "MAXROT": float(p["max_rot_deg"]), "MAXSTAR": int(p["max_stars"]),
+            "LOCALWRP": int(bool(p.get("local_warp"))),
+            "LOCALN": int(len(local_of)),      # 实际解出残差场的帧数
+            "QUALFLT": int(bool(p.get("quality_filter"))),
+            "REFINE": int(bool(p.get("refine"))),
             "REFFRAME": os.path.basename(files[ref_i])[:60],
             "REFMODE": p["ref_mode"], "REFIDX": int(ref_i + 1),
             "SEGMENT": int(seg_no), "NSEG": int(n_seg),

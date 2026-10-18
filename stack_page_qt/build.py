@@ -475,7 +475,7 @@ class _BuildMixin:
         self.astrgy_box = ComboBox()
         self.astrgy_box.addItems([ALIGN_STRGY_ITEM_R["chain"],
                                   ALIGN_STRGY_ITEM_R["parallel"]])
-        self.astrgy_box.setCurrentText(ALIGN_STRGY_ITEM_R["chain"])
+        self.astrgy_box.setCurrentText(ALIGN_STRGY_ITEM_R["parallel"])
         self.astrgy_box.currentTextChanged.connect(lambda _t: self._on_astrgy_changed())
         self.astrgy_box.setToolTip(TIP_ALIGN_STRGY)
         self.astrgy_tip = ToolTipFilter(self.astrgy_box, 350, ToolTipPosition.TOP)
@@ -831,6 +831,15 @@ class _BuildMixin:
         p["parallel_level"] = PAR_ITEM.get(self.par_box.currentText(), "balanced")
         p["parallel_workers"] = self._par_workers_value()
         p["gpu_accel"] = GPU_ITEM.get(self.gpu_box.currentText(), "auto")
+        # v3.1.59：堆栈对齐参数属全局设置（settings.json 的 stack 段，所有项目共用）
+        # —— 旋转上限 / 星点数上限 / 残差场局部修正 / 对齐质量筛选 / 迭代精修。
+        # 唯一读取口见 project_model.screen.align_settings()；本页不自己解析配置。
+        _align = pm.align_settings()
+        p["max_rot_deg"] = _align["max_rot_deg"]
+        p["max_stars"] = _align["max_stars"]
+        p["local_warp"] = _align["local_warp"]
+        p["quality_filter"] = _align["quality_filter"]
+        p["refine"] = _align["refine"]
         # v3.1.26：天光档位（5 档）→ 引擎的两个开关。本页可以脱离项目直接收帧堆栈、
         # 拿不到筛选结论，故 auto 一律按回退档「只做组归一化 · 加性平移」执行
         # （= v3.1.25 前项目详情页的默认行为）。

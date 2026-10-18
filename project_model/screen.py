@@ -7,8 +7,10 @@ import copy
 import json
 import os
 
-from .paths import (LIB_SCHEMA, SCREEN_FILENAME, config_dir,
-                    load_settings, save_settings)
+from .paths import (LIB_SCHEMA, SCREEN_FILENAME, SETTINGS_ALIGN_LOCAL_WARP,
+                    SETTINGS_ALIGN_MAX_ROT_DEG, SETTINGS_ALIGN_MAX_STARS,
+                    SETTINGS_ALIGN_QUALITY_FILTER, SETTINGS_ALIGN_REFINE,
+                    config_dir, load_settings, save_settings)
 
 def norm_kappa(v):
     """把任意来源的 kappa 值规范化为干净的字符串（v3.0.23，数据层统一定义）。
@@ -716,4 +718,101 @@ def set_perf_settings(parallel=None, workers=None, mem_pct=None, gpu=None):
         data[SETTINGS_PERF_SECTION] = d
     else:
         data.pop(SETTINGS_PERF_SECTION, None)
+    return save_settings(data)
+
+
+# --------------------------------------------------------------------------- #
+# 全局堆栈对齐参数（v3.1.59）：settings.json 的 `stack` 段，所有项目共用。
+# 默认值与引擎 astro_stack.DEFAULTS 一致；界面未设置 / 读坏一律回默认。
+# --------------------------------------------------------------------------- #
+
+# 默认值（与引擎 DEFAULTS 对齐；改这里必须同步 astro_stack.py）
+ALIGN_DEFAULTS = {
+    "max_rot_deg": 15.0,     # 允许的最大旋转角（度）—— 跨夜长焦距场旋常超 8°
+    "max_stars": 400,        # 每帧参与匹配的星点数上限 —— 空间覆盖更均匀
+    "local_warp": True,      # 残差场局部修正（治星点被抹开的根本项）
+    "quality_filter": True,  # 对齐质量筛选（剔除残差超标的脏帧）
+    "refine": False,         # 迭代精修（RANSAC 内部已有 LM 精修，默认关）
+}
+ALIGN_MAX_ROT_MIN, ALIGN_MAX_ROT_MAX = 1.0, 45.0
+ALIGN_MAX_STARS_MIN, ALIGN_MAX_STARS_MAX = 50, 5000
+
+
+def _norm_align_rot(v):
+    """旋转上限清洗：float，夹到 [1, 45]；非法 → 默认。"""
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        return ALIGN_DEFAULTS["max_rot_deg"]
+    if x != x or x in (float("inf"), float("-inf")):
+        return ALIGN_DEFAULTS["max_rot_deg"]
+    return max(ALIGN_MAX_ROT_MIN, min(ALIGN_MAX_ROT_MAX, x))
+
+
+def _norm_align_stars(v):
+    """星点数上限清洗：int，夹到 [50, 5000]；非法 → 默认。"""
+    try:
+        n = int(float(str(v).strip()))
+    except (TypeError, ValueError):
+        return ALIGN_DEFAULTS["max_stars"]
+    return max(ALIGN_MAX_STARS_MIN, min(ALIGN_MAX_STARS_MAX, n))
+
+
+def _norm_align_bool(v, key):
+    """开关清洗：bool；None（未设置）→ 默认，其余按真值。"""
+    if v is None:
+        return ALIGN_DEFAULTS[key]
+    return bool(v)
+
+
+def align_settings():
+    """取全局堆栈对齐参数 → dict（键见 ALIGN_DEFAULTS）。
+
+    这是这几项**唯一**的读取入口：没写过 / 读坏 / 值不合法一律回默认。
+    """
+    st = load_settings().get("stack")
+    st = st if isinstance(st, dict) else {}
+    return {
+        "max_rot_deg": _norm_align_rot(st.get(SETTINGS_ALIGN_MAX_ROT_DEG)),
+        "max_stars": _norm_align_stars(st.get(SETTINGS_ALIGN_MAX_STARS)),
+        "local_warp": _norm_align_bool(st.get(SETTINGS_ALIGN_LOCAL_WARP), "local_warp"),
+        "quality_filter": _norm_align_bool(
+            st.get(SETTINGS_ALIGN_QUALITY_FILTER), "quality_filter"),
+        "refine": _norm_align_bool(st.get(SETTINGS_ALIGN_REFINE), "refine"),
+    }
+
+
+def set_align_settings(max_rot_deg=None, max_stars=None, local_warp=None,
+                       quality_filter=None, refine=None):
+    """写全局堆栈对齐参数。某一项传 None = 删掉该项、回默认。
+
+    返回是否写入成功（False = 配置目录不可写）。
+    """
+    data = load_settings()
+    st = data.get("stack")
+    st = dict(st) if isinstance(st, dict) else {}
+    if max_rot_deg is None:
+        st.pop(SETTINGS_ALIGN_MAX_ROT_DEG, None)
+    else:
+        st[SETTINGS_ALIGN_MAX_ROT_DEG] = _norm_align_rot(max_rot_deg)
+    if max_stars is None:
+        st.pop(SETTINGS_ALIGN_MAX_STARS, None)
+    else:
+        st[SETTINGS_ALIGN_MAX_STARS] = _norm_align_stars(max_stars)
+    if local_warp is None:
+        st.pop(SETTINGS_ALIGN_LOCAL_WARP, None)
+    else:
+        st[SETTINGS_ALIGN_LOCAL_WARP] = bool(local_warp)
+    if quality_filter is None:
+        st.pop(SETTINGS_ALIGN_QUALITY_FILTER, None)
+    else:
+        st[SETTINGS_ALIGN_QUALITY_FILTER] = bool(quality_filter)
+    if refine is None:
+        st.pop(SETTINGS_ALIGN_REFINE, None)
+    else:
+        st[SETTINGS_ALIGN_REFINE] = bool(refine)
+    if st:
+        data["stack"] = st
+    else:
+        data.pop("stack", None)
     return save_settings(data)

@@ -137,7 +137,7 @@ def stack_params_for_project(proj):
     out = proj.get("output") or {}
     p = ast.default_params()
     p["align_mode"] = pr.get("align") or "similarity"
-    p["align_strategy"] = pr.get("align_strategy") or "chain"
+    p["align_strategy"] = pr.get("align_strategy") or "parallel"
     p["stack_mode"] = pr.get("stack") or "kappa"
     p["kappa"] = float(pm.norm_kappa(pr.get("kappa")))
     p["kappa_iters"] = int(float(pm.norm_kappa(pr.get("kappa_iters"))))
@@ -193,6 +193,15 @@ def stack_params_for_project(proj):
     p["parallel_level"] = _perf_parallel
     p["parallel_workers"] = _perf_workers
     p["gpu_accel"] = _perf_gpu
+    # v3.1.59：堆栈对齐参数同为**全局设置**（settings.json 的 stack 段，所有项目共用）
+    # —— 旋转上限 / 星点数上限 / 残差场局部修正 / 对齐质量筛选 / 迭代精修。
+    # 唯一读取口见 project_model.screen.align_settings()；项目 process 段不存这几项。
+    _align = pm.align_settings()
+    p["max_rot_deg"] = _align["max_rot_deg"]
+    p["max_stars"] = _align["max_stars"]
+    p["local_warp"] = _align["local_warp"]
+    p["quality_filter"] = _align["quality_filter"]
+    p["refine"] = _align["refine"]
     # v3.1.26：天光处理档位（唯一出处 pm.SKY_NORM_LEVELS）→ 引擎的两个开关。
     # 界面侧是一个 5 档下拉，这里拆成 (sky_norm, sky_flat) 两个独立开关喂引擎：
     #   off / group / flat / both 四档直接映射；auto 档先给**回退档**（只做组 · 加性

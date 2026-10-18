@@ -177,6 +177,15 @@ SETTINGS_FILENAME = "settings.json"
 # 唯一修改入口 `pm.set_isolated_size_max_n()` / 读取口 `pm.isolated_size_max_n()`。
 SETTINGS_ISOLATED_SIZE_MAX_N = "isolated_size_max_n"
 
+# 全局配置项键名（`settings.json` 的 `stack` 段）—— 堆栈对齐参数（v3.1.59 新增）。
+# 用途：全局设置页「堆栈对齐」卡片，所有项目共用；未设置时回引擎默认。
+# 唯一修改入口 `pm.set_align_settings()` / 读取口 `pm.align_settings()`。
+SETTINGS_ALIGN_MAX_ROT_DEG = "align_max_rot_deg"      # 允许的最大旋转角（度）
+SETTINGS_ALIGN_MAX_STARS = "align_max_stars"          # 每帧参与匹配的星点数上限
+SETTINGS_ALIGN_LOCAL_WARP = "align_local_warp"        # 残差场局部修正开关
+SETTINGS_ALIGN_QUALITY_FILTER = "align_quality_filter"  # 对齐质量筛选开关
+SETTINGS_ALIGN_REFINE = "align_refine"                # 迭代精修开关
+
 
 def settings_path():
     """全局设置文件路径（`config_dir()/settings.json`）。"""
