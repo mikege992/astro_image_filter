@@ -338,28 +338,44 @@ def stackable_groups(proj):
     sess = _sessions_of(proj)
     if not sess:
         return []
+    # ★ v3.1.60：用户手动合并 / 拆分过帧组（详情页漂移图上的两个按钮）→ 照
+    # `sessions` 现在的划分出图，**绝不再按坐标重算**。此前这里无条件重算，
+    # 于是「表格里刚改完，一键执行又按旧坐标聚了一圈」，手动划分被静默丢掉。
+    if proj.get("sessions_manual"):
+        return _groups_of_sessions(proj, sess, manual=True)
     return _groups_from_sessions(proj, sess)
 
 
 def _groups_from_sessions(proj, sess):
-    """★ 唯一分组链路：调帧组表格用的 `pm.split_sessions_by_pointing()`，
-    把结果转成一键执行要的 `groups` 结构。
-
-    只收 `light` / `color` 的组（校准帧不单独出图），跳过被剔出来的「未分组」
-    组（id 以 `_nc` 结尾，见 `pm.split_sessions_by_pointing` 步骤 5）；成品
-    文件（`stack_` 开头）一律不收。
-
-    返回字段与改造前完全一致（frames / label / note / dir / date / seq /
-    n_groups / n_sessions），调用方 `_ProjectWorker.run()` 一字未改。
+    """★ 唯一分组链路（自动）：调帧组表格用的 `pm.split_sessions_by_pointing()`，
+    把结果转成一键执行要的 `groups` 结构。手动划分过的项目不走这里。
     """
     try:
         new = pm.split_sessions_by_pointing(
             sess, tol_pct=pm.group_tol_pct_of(proj))
     except Exception:
         return []
+    return _groups_of_sessions(proj, new)
 
+
+def _groups_of_sessions(proj, sess, manual=False):
+    """把「已经定下来的帧组列表」转成一键执行要的 `groups` 结构。
+
+    只收 `light` / `color` 的组（校准帧不单独出图），跳过被剔出来的「未分组」
+    组（id 以 `_nc` 结尾，见 `pm.split_sessions_by_pointing` 步骤 5）；成品
+    文件（`stack_` 开头）一律不收。
+
+    manual=True（v3.1.60，用户手动合并 / 拆分过）：
+      · **不按帧数重排**，保持帧组表里的先后 —— 成品编号 `_g1/_g2` 与表顺序
+        一一对应，用户数得清；
+      · 不再有「只有 1 片就退回整目录单次」的早退：用户把 5 组并成 1 组，
+        要的就是「只叠这一组」，退回整目录会把别的帧也卷进来。
+
+    返回字段与改造前完全一致（frames / label / note / dir / date / seq /
+    n_groups / n_sessions），调用方 `_ProjectWorker.run()` 一字未改。
+    """
     picked = []
-    for s in (new or []):
+    for s in (sess or []):
         if not isinstance(s, dict):
             continue
         if str(s.get("kind") or "light") not in STACK_KINDS:
@@ -375,25 +391,31 @@ def _groups_from_sessions(proj, sess):
             continue
         picked.append((s, sorted(frames)))
 
-    # 只有 1 片 → 整目录单次堆栈即可（老项目 / 单天区行为不变）
-    if len(picked) < 2:
+    if not picked:
         return []
-
-    picked.sort(key=lambda t: -len(t[1]))
+    # 只有 1 片（且不是手动划分）→ 整目录单次堆栈即可（老项目 / 单天区行为不变）
+    if not manual and len(picked) < 2:
+        return []
+    if not manual:
+        picked.sort(key=lambda t: -len(t[1]))
     n = len(picked)
     groups = []
     for i, (s, frames) in enumerate(picked, 1):
         tag = pm.group_size_text(s.get("size_key"))
+        # 手动重组出来的组没有 ra/dec（`_session_from_frames` 会丢掉旧质心，
+        # 免得拿旧位置误导下游）→ 有才写，没有就只报画幅。
         try:
-            ra_c = float(s.get("ra") or 0.0)
-            dec_c = float(s.get("dec") or 0.0)
+            ra_c, dec_c = float(s.get("ra")), float(s.get("dec"))
         except (TypeError, ValueError):
-            ra_c = dec_c = 0.0
-        note = ("第%d片 / 共%d片，%d 帧（%s；RA %.3f DEC %.3f）"
-                % (i, n, len(frames), tag, ra_c, dec_c)
-                if tag else
-                "第%d片 / 共%d片，%d 帧（RA %.3f DEC %.3f）"
-                % (i, n, len(frames), ra_c, dec_c))
+            ra_c = dec_c = None
+        bits = []
+        if tag:
+            bits.append(tag)
+        if ra_c is not None and dec_c is not None:
+            bits.append("RA %.3f DEC %.3f" % (ra_c, dec_c))
+        note = ("第%d片 / 共%d片，%d 帧（%s）"
+                % (i, n, len(frames), "；".join(bits)) if bits else
+                "第%d片 / 共%d片，%d 帧" % (i, n, len(frames)))
         groups.append({
             "frames": frames,
             "label": "第%d片" % i,

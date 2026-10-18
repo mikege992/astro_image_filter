@@ -76,6 +76,11 @@ def default_project(name="新建项目"):
         # 时更新一次（那时本来就要读全部帧头，增量成本可忽略）。
         # ⚠️ 别在**显示路径**上现算 —— 它要逐帧读头卡，千帧项目是秒级。
         "pointing_tol_suggest": None,
+        # v3.1.60：**这几组是用户手动划分过的**（详情页漂移图上用过「合并 / 拆分」）。
+        # True → 一键执行**不再按坐标重算分组**，直接照 `sessions` 现在的划分出图
+        # （用户口径：手动改完就该按新的划分处理）。扫描 / 重新分组会清回 False，
+        # 因为那两个动作的语义本来就是「按坐标重算」。
+        "sessions_manual": False,
         "cover": "",              # 封面图路径（空=用默认星空占位）
         # v3.0.49：封面缩略图**落盘**。`cover` 是**源图**（用户选的那张大图），
         # `cover_file` 才是界面显示用的小缩略图——二者不要混用。
@@ -236,6 +241,10 @@ def normalize_project(proj):
     # 一律清成 None —— 界面按「没有建议」处理（不显示小字），而不是读的时候崩。
     p["pointing_tol_suggest"] = normalize_pointing_suggest(
         p.get("pointing_tol_suggest"))
+    # v3.1.60：手动划分标记归一成 bool —— 库里可能是 "0"/"false"/None（手改坏），
+    # 而 `pipeline_runner.stackable_groups()` 要靠它决定「要不要重算分组」，
+    # 非空字符串一律会被当 True，所以这里必须收口。
+    p["sessions_manual"] = bool(p.get("sessions_manual"))
     g = p["gear"]
     if g.get("camera_type") not in CAMERA_TYPES:
         g["camera_type"] = "osc"

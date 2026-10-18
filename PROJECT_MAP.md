@@ -341,4 +341,25 @@ handle == CARD_GAP」——**改默认比例要同时改这条断言**。
 
 ---
 
+### 8.8 手动划分的帧组要「跨过」一键执行（v3.1.60）
+
+用户在漂移图上合并 / 拆分帧组后，**一键执行必须照新划分出图**。此前 `stackable_groups()`
+无条件调 `pm.split_sessions_by_pointing()`，等于把 `proj["sessions"]` 又按坐标聚了一遍，
+手动划分被静默覆盖（用户实测：「一键自动还是按旧分组的处理的」）。
+
+判据＝项目顶层键 **`proj["sessions_manual"]`**（bool）：
+
+| 谁 | 干什么 |
+|---|---|
+| `detail/groupmap.py::_gsync_apply()` | 合并 / 拆分后置 **True**，并调 `save_quiet()` 立刻写库 |
+| `detail/tree.py::_delete_selected()` | 移除分组后置 **True**（移掉的组不许被算回来） |
+| `detail/scan.py` 四处（扫描完成 / `_resplit_by_tol` / `_split_in_project` / 按坐标拆到文件夹） | 置 **False**（这几个动作的语义本来就是「按坐标重算」） |
+| `pipeline_runner.stackable_groups()` | 见到 True → `_groups_of_sessions(manual=True)`，**不调聚簇** |
+
+手动模式与自动模式的三个不同：顺序照帧组表（不按帧数降序）、只剩 1 组也照样出（不退整目录）、
+note 不写不存在的 RA/DEC。护栏在 `_selftest_3058_groupedit.py` D 段（造数据刻意让两组坐标贴
+在一起、第 2 组帧数更多 → 误走自动分支时组数与顺序双双对不上）。
+
+---
+
 *（本文件由架构整改引入，随代码同步维护；发现与现状不符请直接改这里。）*

@@ -401,6 +401,33 @@ class _LoadSaveMixin:
         pm.project_stats(p)
         return p
 
+    def save_quiet(self):
+        """**不弹任何框**地把当前配置写进项目库 → True/False（v3.1.60）。
+
+        用途：详情页漂移图上手动「合并 / 拆分」帧组之后立刻落盘。这类操作本身
+        已有 InfoBar 反馈，再弹一句「已保存」/ 一个「保存失败」模态框只会变吵；
+        失败时由调用方在自己的提示里带一句「没写进库」，用户照样知道。
+
+        `collect_to_project()` 照用不误 —— 它会把界面上的值一起收进项目，
+        保证「库里存的 = 界面上看到的」（帧组表刚被重建过，回读出来的正是
+        手动划分后的那几组）。
+
+        ⚠️ 与 `save()` 的差别只有：失败不弹框、不发 `onSaved`（不触发库页
+        重建封面 / 弹「已保存」）。返回库页时会照常刷新列表，摘要不会失真。
+        """
+        try:
+            p = self.collect_to_project()
+            if p is None:
+                return False
+            ok = (self.lib._save() if self.lib is not None
+                  else pm.save_library([p]))
+            if ok:
+                self._baseline = self._snapshot()
+            return bool(ok)
+        except Exception:
+            traceback.print_exc()
+            return False
+
     def save(self):
         try:
             p = self.collect_to_project()

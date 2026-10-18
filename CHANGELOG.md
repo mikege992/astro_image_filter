@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.59**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.3；无限画布模块 `canvas_module/` 至 v0.9.28；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.60**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.3；无限画布模块 `canvas_module/` 至 v0.9.28；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -37,6 +37,30 @@ AIGC:
 ## 1. v3.x —— Qt（WinUI-Fluent）界面期
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
+
+### GUI v3.1.60 — 2026-10-18 手动合并 / 拆分组后，一键执行按新划分出图
+
+**用户口径**（实测踩到）：「手动合并分组或者拆开分组之后，更新分组数据，刚才实际测试，一键自动还是按旧分组的处理的」。
+
+**根因**：`pipeline_runner.stackable_groups()` 无条件调 `pm.split_sessions_by_pointing()` —— 一键执行前又把 `proj["sessions"]` 按坐标重新聚了一遍。用户在漂移图上刚合并 / 拆好的划分只活在 `sessions` 里，聚簇一跑就被覆盖，等于白改。**另一处漏的**：合并 / 拆分只改内存，没写项目库，关掉程序这次划分就没了（原本只有点「保存」才落盘）。
+
+**改动**（`proj["sessions_manual"]` 一个新键，四处配合）：
+
+| # | 文件 | 改法 |
+|---|---|---|
+| 1 | `project_model/model.py` | `default_project` 加 `sessions_manual: False`；`normalize_project` 归一成 bool（手改坏的 `"0"` / 空串不许被当 True） |
+| 2 | `project_lib_qt/detail/groupmap.py` | `_gsync_apply()`（合并 / 拆分统一收尾）置 `sessions_manual=True`、刷 `modified`、调 `save_quiet()` **立刻写库**；提示改成「一键执行会照这个划分出图」 |
+| 3 | `project_lib_qt/detail/loadsave.py` | 新增 `save_quiet()`：走 `collect_to_project()` + `lib._save()`，失败不弹框、不发 `onSaved`（这类操作本身已有 InfoBar，再叠「已保存」只会吵） |
+| 4 | `pipeline_runner.py` | `stackable_groups()` 见到标记 → 走新的 `_groups_of_sessions(manual=True)`，**不调聚簇**；原「过滤 + 组装」抽成 `_groups_of_sessions()`，自动 / 手动共用一份 |
+| 5 | `project_lib_qt/detail/scan.py` / `tree.py` | 扫描完成、重新分组（`_resplit_by_tol` / `_split_in_project`）、按坐标拆到文件夹、移除分组 → 分别清 / 置标记 |
+
+**手动模式与自动模式的三处刻意的不同**：
+
+1. **顺序照帧组表**（自动模式按帧数降序排）—— 成品编号 `_g1/_g2` 与表里的先后一致，用户数得清；
+2. **不再有「只有 1 片就退回整目录单次」的早退** —— 把 5 组并成 1 组，要的就是「只叠这一组」，退回整目录会把别的帧卷进来；
+3. **note 不再瞎写 `RA 0.000 DEC 0.000`** —— 手动重组出来的组没有 `ra/dec`（`_session_from_frames` 会丢掉旧质心），有才写。
+
+**验证**：`_selftest_3058_groupedit.py` 加 D 段 5 条（28/28）。造数据时刻意让两组**坐标贴在一起**（自动算法必然并成 1 片）、且第 2 组帧数更多（自动分支重排会把顺序颠倒）→ 误走自动分支时组数与顺序**双双**对不上。负向验证：把 `stackable_groups()` 的手动分支短路成 `False`，D 段立刻 4 条 FAIL（24/28），不是假绿。另跑 `_selftest_version`（PASS）、`_selftest_3022_pipeline`（45/45）。
 
 ### GUI v3.1.59 — 2026-10-18 启动提示合并成一个小窗 + 修掉「小提示框自动弹出来还卡死」
 

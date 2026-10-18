@@ -358,6 +358,9 @@ class _TreeMixin:
         if self.proj is not None:
             # 保留被移除分组的 frames 数据，供「按分组删除」后再扫回来
             self.proj["sessions"] = self._collect_sessions()
+            # v3.1.60：移除分组也是手动划分 → 一键执行要照剩下的组出图，
+            # 不能再按坐标重算（否则被移除的那几组又会被算进来）。
+            self.proj["sessions_manual"] = True
             self._refresh_stat()
             self._refresh_inherit_hint()
             # v3.1.44：移除分组 = 分组变了 → 漂移图跟着重算（这条路径不重建树，

@@ -20,6 +20,11 @@ Windows `%APPDATA%\\AstroImageFilter\\projects.json`，
 
 修订记录
 --------
+v3.1.60 2026-10-18  `model.py` 加一个顶层键 **`sessions_manual`**（bool，默认 False）：
+  用户手动合并 / 拆分过帧组就置真，一键执行据此**不再按坐标重算分组**。
+  同时 `normalize_project()` 把它归一成 bool —— 库里手改成 `"0"` / 空串时
+  不能被 `if proj.get(...)` 当成真（`""` 会静默失效、`"0"` 会静默生效，两头都错）。
+  置位 / 清除的调用点全在界面层（`project_lib_qt/detail/`），数据层不认识界面。
 v3.1.58 2026-10-18  新增**手动合并 / 拆分**（用户：「这个功能是给用户更自由的对原始帧组
   进行划分」）。`grouping.py` 两个新函数，都是**纯内存、不碰硬盘**：
     · `merge_sessions(sessions, indices)` → `(新 sessions, 错误串)`。多组并一组；

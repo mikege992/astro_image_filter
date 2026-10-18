@@ -282,6 +282,9 @@ class _ScanMixin:
 
         self._fill_sessions(sessions)
         self.proj["sessions"] = sessions
+        # v3.1.60：扫描 = 按素材重来 → 之前的手动合并 / 拆分作废（否则下一步
+        # 一键执行还会照已经过时的划分出图）。提示文案里会说明这一点。
+        self.proj["sessions_manual"] = False
         self.proj["scan_manifest"] = new_manifest
         self.proj["pointing_tol_pct"] = use_pct
         self.proj["group_tol_pct"] = use_pct
@@ -342,6 +345,8 @@ class _ScanMixin:
         # ★ v3.1.14：也把「算分组用的算法版本」记下来 —— 变了才不重复补算。
         # 结果没变也要写：写了才代表「这一版算法已经核对过，结果一致」。
         self.proj["group_algo"] = pm.GROUP_ALGO
+        # v3.1.60：重新分组 = 回到「按坐标算」→ 手动划分标记作废（结果没变也清）
+        self.proj["sessions_manual"] = False
         if not changed:
             self._info("分组不变",
                        "%s：按视场 %g%% 重算，分组结果没有变化" % (why or "门槛", pct),
@@ -651,6 +656,8 @@ class _ScanMixin:
         self.proj["pointing_tol_pct"] = pct
         # v3.1.14：连同算法版本一起记（结果没变也要记，表示这版算法已核对过）
         self.proj["group_algo"] = pm.GROUP_ALGO
+        # v3.1.60：重新分组 = 回到「按坐标算」→ 手动划分标记作废（结果没变也清）
+        self.proj["sessions_manual"] = False
         if not self._groups_differ(sessions, new):
             self._info("无需重组",
                        "按「尺寸 → 滤镜 → 位移」三级规则，分组结果没有变化", 2500)
@@ -704,6 +711,8 @@ class _ScanMixin:
             except Exception:
                 pass
         self.proj["sessions"] = new
+        # v3.1.60：按坐标拆到子文件夹 = 重新按坐标分过了 → 手动划分标记作废
+        self.proj["sessions_manual"] = False
         self._fill_sessions(new)
         self._refresh_stat()
         self._refresh_inherit_hint()

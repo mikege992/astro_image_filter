@@ -37,6 +37,7 @@ import json
 import math
 import os
 import threading
+import time
 import traceback
 
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
@@ -1020,10 +1021,15 @@ class _GroupMapMixin:
         self._gsync_apply(new, "已拆成 %d 组" % len(out))
 
     def _gsync_apply(self, new_sessions, title):
-        """合并 / 拆分统一收尾：写回项目、清旧选中、重建表、重算漂移图、提示一句。"""
+        """合并 / 拆分统一收尾：写回项目、打手动标记、落盘、重建表、重算图、提示一句。"""
         if self.proj is None:
             return
         self.proj["sessions"] = new_sessions
+        # ★ v3.1.60：打上「手动划分过」的标记 —— 一键执行据此**不再按坐标重算**
+        # 分组（见 `pipeline_runner.stackable_groups`），直接照这一份出图。
+        # 没有它，用户在图上刚合并 / 拆完，一键执行又按旧坐标聚一遍，等于白改。
+        self.proj["sessions_manual"] = True
+        self.proj["modified"] = time.strftime("%Y-%m-%d %H:%M")
         # 组号整体变了 → 旧选中指向的是别的组，必须先清掉再重建（否则会亮错）
         self._gsync_busy = True
         try:
@@ -1040,11 +1046,19 @@ class _GroupMapMixin:
         self._fill_sessions(new_sessions)     # 内部 refresh_stat + 漂移图重算（坐标复用，秒出）
         self._refresh_stat()
         self._refresh_inherit_hint()
+        # 立刻写进项目库 —— 不然关掉程序这次划分就没了（只有点「保存」才落盘）。
+        # 静默保存：本操作已有提示，不再叠一个「已保存」/「保存失败」的弹框。
+        saved = True
+        fn = getattr(self, "save_quiet", None)
+        if callable(fn):
+            saved = bool(fn())
         n_frames = sum(len(s.get("frames") or []) for s in new_sessions
                        if isinstance(s, dict))
         self._success(title,
-                      "现在共 %d 组、%d 帧。⚠️ 点「扫描」或「重新分组」会按坐标重算，"
-                      "这次手动划分会被覆盖。" % (len(new_sessions), n_frames), 6000)
+                      "现在共 %d 组、%d 帧；一键执行会照这个划分出图。"
+                      "点「扫描」或「重新分组」才会按坐标重算并覆盖它。%s"
+                      % (len(new_sessions), n_frames,
+                         "" if saved else "（⚠️ 写库失败，本次只存在于内存）"), 6000)
 
     def _groupmap_wire_canvas(self):
         """把「画幅」下拉接到图上 —— 切一档，分组框大小立刻跟着变（幂等）。"""

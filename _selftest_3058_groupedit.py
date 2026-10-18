@@ -7,7 +7,10 @@
 
   ① **帧不丢不重**：合并前后、拆分前后，总帧数守恒；同一帧不会出现在两个组里；
   ② **合并的画幅/滤镜闸门**：画幅或滤镜不一致必须返回错误（界面据此置灰按钮）；
-  ③ **拆分按坐标**：两片天区的帧拆 2 组要拆成「各自一片」，不能按帧数硬切。
+  ③ **拆分按坐标**：两片天区的帧拆 2 组要拆成「各自一片」，不能按帧数硬切；
+  ④ **一键执行不许重算**（v3.1.60）：`proj["sessions_manual"]` 为真时
+     `stackable_groups()` 必须照 `sessions` 现有划分出图 —— 组数、顺序都不许被
+     坐标聚簇改掉（真实 bug：图上刚合并完，一键执行又按旧坐标聚了一圈）。
 
 不依赖真 FITS：坐标用 `_FAKE` 伪造（monkeypatch `grouping.frame_pointing`），
 尺寸写进帧 dict 的 `naxis1/naxis2`（`group_key_of_frame` 会零 IO 直接用）。
@@ -153,6 +156,38 @@ def main():
     chk("合并 5 帧再拆 2 组 → 帧数守恒",
         e2 == "" and sum(x["count"] for x in back) == 5,
         "err=%r n=%r" % (e2, [x["count"] for x in back] if not e2 else None))
+
+    # ---------------- D. 一键执行不得重算手动划分（v3.1.60） ----------------
+    # 真实踩到的 bug：图上合并 / 拆完，一键执行又按坐标聚一遍，手动划分白改。
+    # 判据＝`proj["sessions_manual"]` 为真时，`stackable_groups()` **不许**再调
+    # `split_sessions_by_pointing()`，也不许按帧数重排。
+    print("\n-- D. 一键执行尊重手动划分 --")
+    import pipeline_runner as pr
+    # 关键造数据：两组坐标**贴在一起**（自动算法必然把它们并成 1 片）、且第 2 组
+    # 帧数更多（自动分支按帧数降序重排会把顺序颠倒）。于是「误走自动分支」时
+    # 组数和顺序**双双**对不上，护栏不会假绿。
+    d1 = _sess([_fr("X:/d/D1", 0.0, 0.0)], id="sD1",
+               size_key=(2160, 3840))
+    d2 = _sess([_fr("X:/d/D2", 0.001, 0.0), _fr("X:/d/D3", 0.002, 0.0),
+                _fr("X:/d/D4", 0.003, 0.0)], id="sD2", size_key=(2160, 3840))
+    dark = _sess([_fr("X:/d/K1", 0.0, 0.0)], id="sK", kind="dark",
+                 size_key=(2160, 3840))
+    g_manual = pr.stackable_groups({"sessions": [d1, d2, dark],
+                                    "sessions_manual": True})
+    chk("手动划分：按 2 组出图（暗场不参与）", len(g_manual) == 2,
+        "实测 %d" % len(g_manual))
+    chk("手动划分：顺序照帧组表（D1 那组在前）",
+        bool(g_manual) and os.path.basename(g_manual[0]["frames"][0]) == "D1",
+        "实测 %r" % ([os.path.basename(g["frames"][0]) for g in g_manual]
+                     if g_manual else None))
+    chk("手动划分：只剩 1 组也照样出（不退整目录）",
+        len(pr.stackable_groups({"sessions": [d1],
+                                 "sessions_manual": True})) == 1)
+    chk("没手动过：单组仍退回整目录（老行为不变）",
+        pr.stackable_groups({"sessions": [d1]}) == [])
+    chk("手动划分：note 不瞎报 RA 0.000",
+        bool(g_manual) and "RA 0.000" not in g_manual[0]["note"],
+        "实测 %r" % (g_manual[0]["note"] if g_manual else None))
 
     print("\n" + "=" * 72)
     print("结果：%d / %d" % (_ok, _all))

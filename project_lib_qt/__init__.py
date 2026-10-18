@@ -17,6 +17,20 @@
 
 修订记录
 --------
+v3.1.60 2026-10-18  手动合并 / 拆分帧组后，**一键执行按新划分出图**（用户实测：
+                    「手动合并分组或者拆开分组之后……一键自动还是按旧分组的处理的」）。
+                    根因＝`pipeline_runner.stackable_groups()` 无条件重算坐标聚簇，
+                    手动划分被静默覆盖；另有一处漏 = 合并 / 拆分只改内存、没落盘。
+                    本包改动：
+                    · `detail/groupmap.py::_gsync_apply()` 置 `proj["sessions_manual"]`、
+                      刷 `modified`、调新加的 `save_quiet()` 立刻写库；提示改为
+                      「一键执行会照这个划分出图」；
+                    · `detail/loadsave.py` 新增 `save_quiet()`（走 `collect_to_project()`
+                      + `lib._save()`，失败不弹框、不发 `onSaved`）；
+                    · `detail/scan.py`（扫描 / `_resplit_by_tol` / `_split_in_project` /
+                      按坐标拆到文件夹）与 `detail/tree.py`（移除分组）负责清 / 置标记。
+                    ⚠️ 手动模式下 `stackable_groups()` **不调**
+                    `pm.split_sessions_by_pointing()`，且不按帧数重排、允许只剩 1 组。
 v3.1.59 2026-10-18  同步版本标识（**本包无逻辑改动**）：启动提示合并成一个原生小窗
                     （删掉 `astro_gui/info_panel.py`；`app_splash.show_release()`
                     原地显示版本 / 本版更新 / 署名），并修掉多进程 worker 也弹小窗
@@ -1210,7 +1224,7 @@ v3.0.12 2026-09-30  修详情页「配置分组」左栏配色（用户反馈：
   Fluent 深色导航面板一致；右侧表单翻页逻辑不变。
 v3.0.11 2026-09-30  首次加入：项目库 Cover Flow 浏览 + 项目详情配置。
 """
-__version__ = "3.1.59"
+__version__ = "3.1.60"
 
 # ---------------------------------------------------------------------------
 # 对外接口：把各子模块的全部名字再导出到包命名空间。
