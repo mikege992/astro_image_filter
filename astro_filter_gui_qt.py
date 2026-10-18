@@ -37,7 +37,10 @@ if _IS_MAIN:
         app_splash = None
     if app_splash is not None:
         try:
-            app_splash.start("AstroImageFilter", "正在准备界面，请稍候…")
+            # v3.1.62：卡面内容（版本号 / 本版更新 / 署名）由 app_splash 自己按文件
+            # 读 astro_gui/version.py 与 astro_gui/whatsnew.py —— 那一步不能 import
+            # astro_gui 包，否则就把下面要等的 1.5 秒提前吃掉了。
+            app_splash.start()
         except Exception:
             pass
 

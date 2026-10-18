@@ -1,22 +1,24 @@
 # -*- coding: utf-8 -*-
-"""app_splash —— 启动提示小窗（原生 Win32，只用标准库 ctypes；v3.1.59 改）。
+"""app_splash —— 启动提示小窗（原生 Win32，只用标准库 ctypes；v3.1.62 改）。
 
-它一个窗干两件事
-----------------
-  · **阶段一（加载中）**：入口脚本一进来就摆出来，360×116，两行居中文字。
-    那 1.5 秒正卡在 `import PySide6` + `import qfluentwidgets` 上（实测：
+一张卡，从头到尾不变
+--------------------
+  · 入口脚本一进来就摆出来，**第一帧就是完整内容**：产品名 + 版本号 + 本版更新
+    + 署名，尺寸一次到位；之后不再变大、不再换位置，也不会再冒出第二张卡。
+  · 那 1.5 秒正卡在 `import PySide6` + `import qfluentwidgets` 上（实测：
     pass 0.41s → +PySide6 0.61s → +qfluentwidgets 1.35s），这时 Qt 窗口根本
     还不存在，所以这里用 **纯 ctypes 画 Win32 窗**，导入成本接近 0。
-  · **阶段二（本版更新）**：主窗口摆上桌面后，同一个窗口原地撑大、换成
-    「产品名 + 版本号 + 最近更新 + 署名 + 开始使用」——点一下就走。
+  · 底部那行在加载期是「正在准备界面，请稍候…」；`set_ready()` 把它**原地**
+    换成「开始使用」按钮（行高相同，所以窗口尺寸不变）。点一下或按 ESC 就走。
 
-v3.1.59 为什么把 Qt 那张信息卡并进来（用户：「小提示框为什么会自动弹出来？
-还卡死了，版本更新的那个悬浮框不要了，合并到那个小提示框里」）
-------------------------------------------------------------
-旧的 `astro_gui/info_panel.py` 是个 `ApplicationModal` 的 `QDialog`：代码不等它，
-但它**挡死主窗口的一切点击**。只要它没被关掉（点偏了、按钮没响应、或者它自己
-被那张 `WS_EX_TOPMOST` 的小窗压在下面），用户看到的就是「界面卡死」。
-现在只有这一个小窗，没有模态、没有第二张卡，也就没有能被卡住的东西。
+为什么只有一张卡
+----------------
+  v3.1.59 之前是两张：一张原生小窗 + 一张 `ApplicationModal` 的 `QDialog`
+  （`astro_gui/info_panel.py`）。后者代码不等它，却**挡死主窗口的一切点击**，
+  只要没被关掉，用户看到的就是「界面卡死」——所以那张卡直接删了。
+  v3.1.59 把它们并成「一个小窗、两个阶段」，但阶段二仍会**撑大换内容**，看着
+  还是「又弹出一张版本卡」；v3.1.62 起取消阶段二：内容从一开始就在卡里，
+  变化的只有底部那一行。没有模态、没有第二张卡，也就没有能被卡住的东西。
 
 设计约束（改的时候别破坏）
 --------------------------
@@ -40,18 +42,19 @@ v3.1.59 为什么把 Qt 那张信息卡并进来（用户：「小提示框为�
   · 自己接管重绘就别再让 `WM_ERASEBKGND` 走默认（会闪），返回 1 并在
     `WM_PAINT` 里自己填底；`BeginPaint`/`EndPaint` 成对，否则重绘死循环。
 """
+import importlib.util
 import os
 import sys
 import time
 
 _HWND = None
-_PHASE = 0                 # 0 未启动 / 1 加载中 / 2 本版更新
-_OPS = []                  # 阶段二的绘制指令（show_release 时量一次，重绘只管照着画）
+_PHASE = 0                 # 0 未启动 / 1 已显示（加载中，还不收点击）/ 2 已就绪（点一下就走）
+_OPS = []                  # 绘制指令（显示前量一次，重绘只管照着画）
 _SIZE = (0, 0)             # 当前窗口尺寸
 _BTN = (0, 0, 0, 0)        # 「开始使用」按钮矩形
 _ARMED = 0                 # 允许响应点击的最早时刻（GetTickCount）
 _PAINTED = 0               # 「真的画到屏幕上」的帧计数（首帧会因窗口未映射被丢掉）
-_REL = {}                  # 阶段二文字内容
+_REL = {}                  # 卡面文字内容（产品名/版本/更新条目/署名/底部状态）
 _CLASS = "AstroImageFilterSplashWnd"
 _proc_ref = None           # ⚠️ 必须留住 WNDPROC 引用，否则回收后回调是野指针 → 崩
 _fonts = {}
@@ -67,7 +70,6 @@ _C_ACCENT = (76, 194, 255)
 _C_BTN = (0, 120, 212)
 _C_BTN_TXT = (255, 255, 255)
 
-_W_LOAD, _H_LOAD = 360, 116
 _W_REL = 460
 _PAD = 24
 _BTN_W, _BTN_H = 92, 30
@@ -94,9 +96,17 @@ def _rgb(t):
 
 # ============================ 对外接口 ============================ #
 
-def start(title="AstroImageFilter", text="正在准备界面，请稍候…"):
-    """阶段一：弹出加载小窗。返回 True = 已显示（之后由 `show_release`/`stop` 收）。"""
-    global _HWND, _proc_ref, _PHASE, _SIZE, _REL, _PAINTED
+def start(status="正在准备界面，请稍候…"):
+    """摆出唯一的提示卡：第一帧就是完整内容（版本 / 本版更新 / 署名）。
+
+    Args:
+        status: 底部左栏在加载期显示的文字；`set_ready()` 之后换成「开始使用」。
+
+    Returns:
+        True = 已显示（之后由 `set_ready` / `stop` 收）；已经显示过、非 Windows、
+        离屏冒烟、多进程 worker 一律 False。
+    """
+    global _HWND, _proc_ref, _PHASE, _SIZE, _REL, _OPS, _PAINTED
     if _HWND is not None or not sys.platform.startswith("win"):
         return False
     # 离屏冒烟（dev.py smoke）也走这条 import 路径，但它是纯 Win32 窗口、不受
@@ -215,21 +225,32 @@ def start(title="AstroImageFilter", text="正在准备界面，请稍候…"):
         if not u.RegisterClassExW(ctypes.byref(wc)):
             return False
 
-        W, H = _W_LOAD, _H_LOAD
+        # ---- 量版式：窗口一出生就是最终尺寸，之后不再变大 ----
+        rel = _read_text(status=status)
+        hdc = u.GetDC(None)                           # 还没有窗口，借屏幕 DC 量字宽
+        try:
+            ops, total_h = _build(hdc, ctypes, w, u, g, rel, ready=False)
+        finally:
+            u.ReleaseDC(None, hdc)
+
+        W, H = _W_REL, total_h
         cx = (u.GetSystemMetrics(0) - W) // 2
         cy = (u.GetSystemMetrics(1) - H) // 2
         WS_POPUP, WS_VISIBLE = 0x80000000, 0x10000000
         WS_EX_TOPMOST, WS_EX_TOOLWINDOW = 0x00000008, 0x00000080
-        hwnd = u.CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, _CLASS, title,
+        hwnd = u.CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, _CLASS,
+                                 rel["product"],
                                  WS_POPUP | WS_VISIBLE, cx, cy, W, H,
                                  None, None, hinst, None)
         if not hwnd:
             return False
+        # ⚠️ 这几个全局必须在 ShowWindow **之前**就位：WM_PAINT 一到就要照着画
         _HWND = hwnd
+        _OPS = ops
+        _REL = rel
         _PHASE = 1
         _PAINTED = 0
         _SIZE = (W, H)
-        _REL = {"title": title, "text": text}
         _round(hwnd, W, H)
 
         u.ShowWindow(hwnd, 5)                         # SW_SHOW
@@ -252,12 +273,11 @@ def start(title="AstroImageFilter", text="正在准备界面，请稍候…"):
         return False
 
 
-def show_release(version="", items=None, author="", product="",
-                 subtitle="", section="", title=None):
-    """阶段二：把同一个窗口换成「版本 + 本版更新 + 署名」。
+def set_ready():
+    """主界面已就绪：把底部那行**原地**换成「开始使用」（窗口尺寸不变）。
 
     在 `app.exec()` **之前**调用；之后 Qt 的事件循环会把点击/按键派发进来。
-    任何异常都吞掉 —— 一个提示窗弹不出来，绝不能把启动带崩。
+    任何异常都吞掉 —— 一个提示窗收不了尾，绝不能把启动带崩。
     """
     global _PHASE, _OPS, _SIZE, _ARMED
     if _HWND is None:
@@ -269,28 +289,23 @@ def show_release(version="", items=None, author="", product="",
         u = ctypes.windll.user32
         g = ctypes.windll.gdi32
 
-        rel = {"product": product or _REL.get("title") or "AstroImageFilter",
-               "version": ("v" + str(version)) if version else "",
-               "subtitle": subtitle or "",
-               "section": section or "本版更新",
-               "items": [str(t) for t in (items or [])],
-               "author": author or ""}
-
         hdc = u.GetDC(_HWND)
         try:
-            ops, total_h = _build(hdc, ctypes, w, u, g, rel)
+            ops, total_h = _build(hdc, ctypes, w, u, g, _REL, ready=True)
         finally:
             u.ReleaseDC(_HWND, hdc)
 
-        W = _W_REL
-        cx = (u.GetSystemMetrics(0) - W) // 2
-        cy = (u.GetSystemMetrics(1) - total_h) // 2
-        u.SetWindowPos(_HWND, -1, cx, cy, W, total_h, 0x0040)   # HWND_TOPMOST|SWP_SHOWWINDOW
-        _round(_HWND, W, total_h)
         _OPS = ops
-        _SIZE = (W, total_h)
+        # 两版底栏行高相同（都按按钮高算），正常情况下这里的尺寸不会变；万一将来
+        # 文案换行把它撑高了，就顺手长高，别让「开始使用」被裁掉。
+        if total_h != _SIZE[1]:
+            W = _W_REL
+            cx = (u.GetSystemMetrics(0) - W) // 2
+            cy = (u.GetSystemMetrics(1) - total_h) // 2
+            u.SetWindowPos(_HWND, -1, cx, cy, W, total_h, 0x0040)  # TOPMOST|SHOWWINDOW
+            _round(_HWND, W, total_h)
+            _SIZE = (W, total_h)
         _PHASE = 2
-        _REL = rel
         # 给 350ms 的宽限：加载期排队的点击别一进事件循环就把窗关了
         try:
             _ARMED = ctypes.windll.kernel32.GetTickCount() + 350
@@ -312,22 +327,37 @@ def show_release(version="", items=None, author="", product="",
         return False
 
 
-def set_text(text):
-    """阶段一换第二行文字（失败/已进阶段二都返回 False）。"""
-    if _HWND is None or _PHASE != 1:
-        return False
-    try:
-        import ctypes
-        _REL["text"] = str(text)
-        u = ctypes.windll.user32
-        u.InvalidateRect(_HWND, None, False)
-        u.UpdateWindow(_HWND)
-        return True
-    except Exception:
-        if os.environ.get("APP_SPLASH_DEBUG"):
-            import traceback
-            traceback.print_exc()
-        return False
+def _read_text(status=""):
+    """从 `astro_gui/version.py` 与 `astro_gui/whatsnew.py` 取卡面文字。
+
+    这两个模块只有纯文字、不 import 任何东西，所以**按文件路径直接执行**，不经过
+    包 `astro_gui`——它的 `__init__` 会拖进 PySide6，而本文件存在的意义就是抢在
+    那 1.5 秒之前把画布摆上屏幕。任何一步失败都退回兜底文案，绝不抛。
+
+    Returns:
+        dict: product / version / subtitle / section / items / author / status。
+    """
+    rel = {"product": "AstroImageFilter", "version": "", "subtitle": "",
+           "section": "本版更新", "items": [], "author": "", "status": status}
+    here = os.path.dirname(os.path.abspath(__file__))
+    for name in ("version", "whatsnew"):
+        try:
+            path = os.path.join(here, "astro_gui", name + ".py")
+            spec = importlib.util.spec_from_file_location("_splash_" + name, path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+        except Exception:
+            continue
+        if name == "version":
+            v = str(getattr(mod, "__version__", "") or "")
+            rel["version"] = ("v" + v) if v else ""
+        else:
+            rel["product"] = str(getattr(mod, "PRODUCT", "") or rel["product"])
+            rel["subtitle"] = str(getattr(mod, "SUBTITLE", "") or "")
+            rel["section"] = str(getattr(mod, "LATEST_TITLE", "") or rel["section"])
+            rel["author"] = str(getattr(mod, "AUTHOR", "") or "")
+            rel["items"] = [str(t) for t in (getattr(mod, "LATEST", []) or [])]
+    return rel
 
 
 def stop():
@@ -449,23 +479,8 @@ def _paint(hdc):
     rc = w.RECT(0, 0, W, H)
     u.FillRect(hdc, ctypes.byref(rc), _brushes["bg"])
     g.SetBkMode(hdc, 1)                       # TRANSPARENT
-    if _PHASE == 1:
-        _paint_loading(hdc, ctypes, w, u, g, W, H)
-    elif _PHASE == 2:
+    if _PHASE in (1, 2):                      # 只有一种版式，就绪只换底栏那一行
         _paint_ops(hdc, ctypes, w, u, g)
-
-
-def _paint_loading(hdc, ctypes, w, u, g, W, H):
-    g.SelectObject(hdc, _fonts["big"])
-    g.SetTextColor(hdc, _rgb(_C_MAIN))
-    rc = w.RECT(16, 26, W - 16, 60)
-    u.DrawTextW(hdc, str(_REL.get("title") or "AstroImageFilter"), -1,
-                ctypes.byref(rc), DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX)
-    g.SelectObject(hdc, _fonts["body"])
-    g.SetTextColor(hdc, _rgb(_C_SUB))
-    rc = w.RECT(16, 64, W - 16, 90)
-    u.DrawTextW(hdc, str(_REL.get("text") or ""), -1,
-                ctypes.byref(rc), DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX)
 
 
 def _paint_ops(hdc, ctypes, w, u, g):
@@ -496,8 +511,14 @@ def _measure(hdc, ctypes, w, u, g, fkey, txt, width):
     return max(12, int(rc.bottom - rc.top))
 
 
-def _build(hdc, ctypes, w, u, g, rel):
-    """量一次、生成绘制指令 + 总高。之后每次重绘照着画，保证前后一致。"""
+def _build(hdc, ctypes, w, u, g, rel, ready=False):
+    """生成绘制指令 + 总高（显示前量一次，之后重绘照着画，保证前后一致）。
+
+    Args:
+        ready: False = 加载期，底栏左栏显示「正在准备界面…」、不放按钮；
+               True  = 主界面已就绪，底栏左栏换成署名、右侧出现「开始使用」。
+               两种情况底栏同高（都按 `_BTN_H` 算），所以窗口尺寸不会变。
+    """
     global _BTN
     ops = []
     W = _W_REL
@@ -537,15 +558,23 @@ def _build(hdc, ctypes, w, u, g, rel):
     ops.append(("fill", "line", _PAD, y, W - _PAD, y + 1))
     y += 1 + 14
 
-    # ---- 底栏：署名（左）+ 开始使用（右）---- #
-    sign = ("作者：" + rel["author"]) if rel["author"] else rel["product"]
-    ops.append(("text", "sml", _C_SUB, _PAD, y + 6, W - _PAD - _BTN_W - 12, y + 24,
-                DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX, sign))
-    bl, bt = W - _PAD - _BTN_W, y
-    ops.append(("round", "btn", bl, bt, bl + _BTN_W, bt + _BTN_H, 6))
-    ops.append(("text", "btn", _C_BTN_TXT, bl, bt, bl + _BTN_W, bt + _BTN_H,
-                DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX, "开始使用"))
-    _BTN = (bl, bt, bl + _BTN_W, bt + _BTN_H)
+    # ---- 底栏：加载期＝状态文字；就绪后＝署名（左）+ 开始使用（右）---- #
+    left_r = W - _PAD - _BTN_W - 12
+    if ready:
+        sign = ("作者：" + rel["author"]) if rel["author"] else rel["product"]
+        ops.append(("text", "sml", _C_SUB, _PAD, y + 6, left_r, y + 24,
+                    DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX, sign))
+        bl, bt = W - _PAD - _BTN_W, y
+        ops.append(("round", "btn", bl, bt, bl + _BTN_W, bt + _BTN_H, 6))
+        ops.append(("text", "btn", _C_BTN_TXT, bl, bt, bl + _BTN_W, bt + _BTN_H,
+                    DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX, "开始使用"))
+        _BTN = (bl, bt, bl + _BTN_W, bt + _BTN_H)
+    else:
+        # 加载期没有按钮，状态文字占满整行；署名等就绪后再出现（不提前挤成两截）
+        ops.append(("text", "sml", _C_SUB, _PAD, y + 6, W - _PAD, y + 24,
+                    DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+                    str(rel.get("status") or "")))
+        _BTN = (0, 0, 0, 0)
     y += _BTN_H + _PAD
 
     return ops, int(y)

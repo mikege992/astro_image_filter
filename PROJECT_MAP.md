@@ -39,7 +39,7 @@ astro_image_filter/
 │    └─ detail/            　└ 项目详情页子包（page 骨架 + build/scan/tree/loadsave/groupmap/preview 六个 mixin）
 ├─ project_model/          主程序·数据层（包，无 Qt 依赖）
 ├─ astro_filter_gui_qt.py  入口薄壳 → 最顶部（且**只在主进程**）`app_splash.start()`，再 `from astro_gui import *`（bat 的启动目标）
-├─ app_splash.py           ★ 启动提示小窗（纯 ctypes/Win32，**不许引重库**）：加载中 + 本版更新两阶段；v3.1.59 起兼任版本/更新/署名卡
+├─ app_splash.py           ★ 启动提示卡（纯 ctypes/Win32，**不许引重库**）：**一张卡**，第一帧就带版本/更新/署名；`set_ready()` 只把底栏换成「开始使用」（v3.1.62，尺寸不变）
 ├─ astro_gui/              主程序·主窗口 + 筛选识别页（包）
 │    ├─ whatsnew.py        　└ 更新清单**唯一出处**（发版只改这个文件）
 │    └─ filterpage/        　└ 筛选识别页子包（page 骨架 + build/level/run/table/viewer/cfg 六个 mixin）

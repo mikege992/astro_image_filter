@@ -82,25 +82,16 @@ def main():
         win.showMaximized()
     else:
         win.show()
-    # v3.1.59：主窗口已经摆上桌面 → 把启动小窗**原地**换成「版本 + 本版更新 +
-    # 署名」，点一下就走。此前这里是「关掉小窗 + 弹一张 Qt 信息卡」，那张卡是
-    # ApplicationModal 的 QDialog：代码不等它，但它挡死主窗口的一切点击，只要
-    # 没被关掉（按钮没响应、或被那张 WS_EX_TOPMOST 的小窗压在下面），用户看到
-    # 的就是「界面卡死」。现在只有一个小窗，没有模态，也就没有能被卡住的东西。
-    # 自检要截图，直接把小窗收掉、不弹更新。
+    # v3.1.62：主窗口已经摆上桌面 → 告诉启动卡「可以走了」：底部那行原地换成
+    # 「开始使用」，点一下（或按 ESC）就进主界面。卡本身**从第一帧起**就带着
+    # 版本号与本版更新，不再撑大、不再换位置、也不会再弹第二张。
+    # 自检要截图，直接把卡收掉。
     try:
         import app_splash
         if args["selftest"]:
             app_splash.stop()
         else:
-            from . import whatsnew
-            app_splash.show_release(
-                version=__version__,
-                items=whatsnew.LATEST,
-                author=whatsnew.AUTHOR,
-                product=whatsnew.PRODUCT,
-                subtitle=whatsnew.SUBTITLE,
-                section=whatsnew.LATEST_TITLE)
+            app_splash.set_ready()
     except Exception:
         pass
     if not args["selftest"]:
