@@ -20,6 +20,9 @@ AstroImageFilter GUI（Qt / WinUI-Fluent 版）—— 天文摄影照片识别�
 
 界面修订记录
 ------------
+v3.1.61 2026-10-18  同步版本标识（**本包无逻辑改动**）：帧多的项目点「重新分组」不再
+                    卡死 —— 改动落在 `project_model/`（扫描存坐标/画幅 + 两层记忆）
+                    与 `project_lib_qt/detail/scan.py`（重算挪到后台线程 + 进度条）。
 v3.1.60 2026-10-18  同步版本标识（**本包无逻辑改动**）：一键执行改为**尊重手动划分的
                     帧组**（`sessions_manual` 标记）。改动落在 `pipeline_runner.py`
                     与 `project_lib_qt/detail/`，主窗口 / 筛选页 / 堆栈页一字未改。

@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.60**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.3；无限画布模块 `canvas_module/` 至 v0.9.28；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.61**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.3；无限画布模块 `canvas_module/` 至 v0.9.28；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -37,6 +37,34 @@ AIGC:
 ## 1. v3.x —— Qt（WinUI-Fluent）界面期
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
+
+### GUI v3.1.61 — 2026-10-18 帧多的项目点「重新分组」不再卡死
+
+**用户口径**：「如果原帧数量很多，按下重新分组按钮之后，程序会卡住」。
+
+**实测定位**（NGC 1499 马赛克，7898 帧，J: 盘）：
+
+| 环节 | 耗时 | 说明 |
+|---|---|---|
+| 逐帧重读 FITS 头 | **≈78 s**（冷读，单帧约 10 ms） | 全部同步跑在**界面线程**上 → 整段无响应 |
+| 坐标已经在手时聚簇 | **0.04 s** | 算法本身完全不慢 |
+
+也就是说，慢的跟分组算法无关，纯粹是「把每一帧的头又读了一遍」。
+
+**改动**（三处配合，都不用改分组口径）：
+
+| # | 文件 | 改法 |
+|---|---|---|
+| 1 | `project_model/frames.py` | 新增 `pointing_from_cards()`（从已在手的头卡算 RA/DEC + 视场）；`scan_frames()` **扫描时顺手把 `ra/dec/fov_x/fov_y` 存进帧记录** —— 头本来就已读完，零额外开销 |
+| 2 | `project_model/grouping.py` | 新增 `pointing_of_frame(f)`：帧 dict **优先用存档坐标**，缺了才读盘；`frame_pointing()` 加进程内坐标记忆 + `cache_pointing()` / `clear_pointing_cache()`；`split_sessions_by_pointing()` 加 `on_progress(done,total)`；`detect_pointing_split` / `_pointing_buckets` / `split_session_into` 全部改走新入口 |
+| 3 | `project_lib_qt/detail/scan.py` | 「重新分组」改**后台线程**（`_ResplitWorker`）：按钮立刻变「重算中…」并置灰，进度条 + 「已处理 N 帧」，算完自动落表；`_resplit_by_tol()` 保留同步版给「扫描刚结束」两条路（那时坐标已在记忆里，毫秒级） |
+| 4 | `project_lib_qt/detail/groupmap.py` | 漂移图读到的坐标顺手 `pm.cache_pointing()`，于是打开过详情页的项目点「重新分组」直接命中记忆 |
+
+**效果**：老项目第一次点（没存过坐标）仍在后台读一遍，但界面不卡、进度可见；读完进记忆，之后点一次约 0.05 s。新扫的项目坐标已随项目存下，**一次都不用读盘**。
+
+**注意**：项目里每帧多了 4 个坐标字段（JSON 约 +10%），老项目不会被自动改写，重扫一次即可用上。
+
+---
 
 ### GUI v3.1.60 — 2026-10-18 手动合并 / 拆分组后，一键执行按新划分出图
 

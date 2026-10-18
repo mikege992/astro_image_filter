@@ -7,7 +7,8 @@ import math
 import os
 import re
 
-from .frames import read_fits_cards
+from .frames import (cached_size, pointing_from_cards, read_fits_cards,
+                     remember_size, size_from_cards)
 from .paths import SETTINGS_ISOLATED_SIZE_MAX_N, load_settings, save_settings
 from .stackresult import _frame_key, _size_filter_key
 
@@ -231,21 +232,49 @@ def tol_changed(proj, cur_pct):
         return False
 
 
-def _fov_from_cards(cards, w=0, h=0):
-    """由帧头光学参数算视场 → (fx_deg, fy_deg)；算不出返回 (0.0, 0.0)。
+# --------------------------------------------------------------------------- #
+# 坐标记忆（v3.1.61）
+#
+# 用户 2026-10-18：「如果原帧数量很多，按下重新分组按钮之后，程序会卡住」。
+# 实测（NGC 1499 马赛克，7898 帧，J: 盘）：
+#   · 逐帧重读帧头 ≈ 78 秒 —— 全部发生在界面线程上，整段卡死；
+#   · 坐标已经在手时聚簇只要 0.04 秒。
+# 所以「慢」跟算法无关，纯粹是把每一帧的头**又读了一遍**。两道闸：
+#   ① 扫描时顺手把坐标存进帧记录（`frames.scan_frames`），之后不再读盘；
+#   ② 这里再挂一层进程内记忆 —— 老项目 / 漂移图读过的帧都不会重复读。
+# 记忆只按路径做键、**不查 mtime**：素材是只读原始帧，同一路径内容不会变；
+# 真要重读（换素材、重扫）时由 `clear_pointing_cache()` 一把清掉。
+# --------------------------------------------------------------------------- #
+_PT_CACHE = {}                 # 规范化路径 → (ra, dec, fov_x, fov_y)
+_PT_CACHE_MAX = 60000
 
-    需要 FOCALLEN（mm）+ XPIXSZ（μm）+ 画幅像素数。缺任一项就算不出来。
-    """
+
+def _pt_key(path):
     try:
-        foc = float((cards.get("FOCALLEN") or "0").split("/")[0])
-        px = float((cards.get("XPIXSZ") or cards.get("PIXSIZE") or "0")
-                   .split("/")[0])
-    except (TypeError, ValueError, AttributeError):
-        return 0.0, 0.0
-    if foc <= 0 or px <= 0 or w <= 0 or h <= 0:
-        return 0.0, 0.0
-    scale = 206.264806 * px / foc           # arcsec / px
-    return w * scale / 3600.0, h * scale / 3600.0
+        return os.path.normcase(os.path.abspath(str(path)))
+    except Exception:
+        return str(path)
+
+
+def cache_pointing(path, ra, dec, fx=0.0, fy=0.0):
+    """把**已经读到手的**坐标登记进记忆（漂移图 / 扫描读完顺手登记）。
+
+    只登记读成功的；坐标为空一律忽略（读不到的不占位，下次该重读还重读）。
+    """
+    if not path or ra is None or dec is None:
+        return
+    try:
+        v = (float(ra), float(dec), float(fx or 0.0), float(fy or 0.0))
+    except (TypeError, ValueError):
+        return
+    if len(_PT_CACHE) >= _PT_CACHE_MAX:
+        _PT_CACHE.clear()
+    _PT_CACHE[_pt_key(path)] = v
+
+
+def clear_pointing_cache():
+    """清空坐标记忆（重扫素材 / 换了素材目录时调）。"""
+    _PT_CACHE.clear()
 
 
 def frame_pointing(path):
@@ -253,35 +282,54 @@ def frame_pointing(path):
 
     RA/DEC 是帧头的**图像中心坐标**（实测 ZWO Seestar 会给）。部分设备的
     RA/DEC 只有赤经赤纬、没有画幅信息，此时视场返回 0（交给调用方兜底）。
+
+    v3.1.61：命中进程内记忆就直接返回，不碰硬盘（见上面那段说明）。
     """
+    k = _pt_key(path)
+    hit = _PT_CACHE.get(k)
+    if hit is not None:
+        return hit
     try:
         cards = read_fits_cards(path)
     except Exception:
         return None, None, 0.0, 0.0
-    if not cards:
-        return None, None, 0.0, 0.0
+    out = pointing_from_cards(cards)
+    # v3.1.61：顺手把画幅也登记下来 —— 同一次读盘喂饱「坐标」与「分组前两级」，
+    # 别再各自开一遍文件（老项目第一次重算时这两件事是连着发生的）。
+    try:
+        remember_size(path, *size_from_cards(cards))
+    except Exception:
+        pass
+    if out[0] is not None:
+        cache_pointing(path, out[0], out[1], out[2], out[3])
+    return out
 
-    def _v(*keys):
-        for k in keys:
-            s = (cards.get(k) or "").split("/")[0].strip().strip("'\"")
-            if s:
-                try:
-                    return float(s)
-                except ValueError:
-                    continue
-        return None
 
-    ra = _v("RA", "OBJCTRA", "CRVAL1")
-    dec = _v("DEC", "OBJCTDEC", "CRVAL2")
-    if ra is None or dec is None:
+def pointing_of_frame(f):
+    """帧 dict → (ra, dec, fov_x, fov_y)：**优先用扫描时存下的坐标**，缺了才读盘。
+
+    v3.1.61：所有「按坐标分组」的入口都改走这里，于是「重新分组」不再
+    逐帧开文件（用户实测卡死的那 78 秒就花在这上面）。
+    也接受「只是一个路径字符串」的老调用形式。
+    """
+    if isinstance(f, dict):
+        ra, dec = f.get("ra"), f.get("dec")
+        if ra is not None and dec is not None:
+            try:
+                return (float(ra), float(dec),
+                        float(f.get("fov_x") or 0.0),
+                        float(f.get("fov_y") or 0.0))
+            except (TypeError, ValueError):
+                pass
+        p = f.get("path")
+    else:
+        p = f
+    if not p:
         return None, None, 0.0, 0.0
     try:
-        w = int(float((cards.get("NAXIS1") or "0").split("/")[0]))
-        h = int(float((cards.get("NAXIS2") or "0").split("/")[0]))
-    except (TypeError, ValueError):
-        w = h = 0
-    fx, fy = _fov_from_cards(cards, w, h)
-    return ra, dec, fx, fy
+        return frame_pointing(p)
+    except Exception:
+        return None, None, 0.0, 0.0
 
 
 def _ang_sep_deg(ra1, dec1, ra2, dec2):
@@ -459,13 +507,13 @@ def detect_pointing_split(frames, tol_pct=None):
         p = f.get("path")
         if not p:
             continue
-        ra, dec, cfx, cfy = frame_pointing(p)
+        ra, dec, cfx, cfy = pointing_of_frame(f)
         if ra is None:
             no_coord.append(f)
             continue
         if cfx > 0 and fx <= 0:         # 拿第一帧能算出视场的作基准（仅供显示）
             fx, fy = cfx, cfy
-        bk = _size_filter_key(p, f.get("filter"))
+        bk = group_key_of_frame(f)
         rows.append((bk[0], bk[1], (bk[2], ra, dec, p, cfx, cfy)))
 
     src = "header" if fx > 0 else "default"
@@ -763,6 +811,16 @@ def _payload_pointing(payload):
         p = payload.get("path")
         if not p:
             return None, None, 0.0, 0.0
+        # v3.1.61：扫描时已经把坐标存进帧记录了 → 直接用，**不读盘**。
+        # 老项目（没存过坐标）落到下面那行，读一次后进进程内记忆。
+        ra, dec = payload.get("ra"), payload.get("dec")
+        if ra is not None and dec is not None:
+            try:
+                return (float(ra), float(dec),
+                        float(payload.get("fov_x") or 0.0),
+                        float(payload.get("fov_y") or 0.0))
+            except (TypeError, ValueError):
+                pass
         try:
             return frame_pointing(p)
         except Exception:
@@ -835,10 +893,10 @@ def _pointing_buckets(frames):
         p = f.get("path")
         if not p:
             continue
-        ra, dec, fx, fy = frame_pointing(p)
+        ra, dec, fx, fy = pointing_of_frame(f)
         if ra is None or dec is None or fx <= 0:
             continue
-        bk = _size_filter_key(p, f.get("filter"))
+        bk = group_key_of_frame(f)
         rows.append((bk[0], bk[1], (bk[2], ra, dec, p, fx, fy)))
 
     if len(rows) < 4:
@@ -1099,7 +1157,8 @@ def format_pointing_tol_range(sug):
     return "%g~%g%%" % (d["lo"], d["hi"])
 
 
-def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):
+def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None,
+                               on_progress=None):
     """按天区把整批帧重组成 N 大组（**不动硬盘**，只在项目内存里重组）→ 新 sessions。
 
     v3.0.61 初版：只在**每个原始帧组内部**按坐标一分为二 —— 于是 15 个「按文件夹
@@ -1125,6 +1184,8 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):
     子组的 `dir` 字段只用于显示（给出该片涉及的文件夹概览），硬盘路径不动。
 
     tol_pct（v3.0.65）：天区分组门槛（视场的百分比，默认 50 = 半视场）。
+    on_progress（v3.1.61）：可选回调 `(已处理帧数, 总帧数)`，每 100 帧一次 ——
+        界面据此显示进度（老项目第一次仍要逐帧读头，得让用户看见还在动）。
     """
     keep = set(keep_together or [])
     sess_list = [s for s in (sessions or []) if isinstance(s, dict)]
@@ -1138,6 +1199,9 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):
     fov_of = {}               # path → (fx, fy)；v3.1.8 起在这里顺手留下
     n_no_coord = 0
     n_skip = 0
+    n_done = 0
+    n_total = sum(len((s.get("frames") or [])) for s in sess_list
+                  if s.get("id") not in keep)
     for s in sess_list:
         if s.get("id") in keep or len(s.get("frames") or []) < 1:
             n_skip += 1
@@ -1147,14 +1211,23 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):
                 continue
             p = f["path"]
             k = _frame_key(p)
-            ra, dec, cfx, cfy = frame_pointing(p)
+            # v3.1.61：优先用扫描时存下的坐标（不读盘）；老项目才现读一次
+            ra, dec, cfx, cfy = pointing_of_frame(f)
+            # v3.1.61：给界面报进度 —— 老项目第一次仍要读盘，这时必须让用户
+            # 看得见「还在动」（读完就进记忆，第二次点就秒出）。
+            n_done += 1
+            if on_progress is not None and (n_done % 100 == 0):
+                try:
+                    on_progress(n_done, n_total)
+                except Exception:
+                    pass
             if ra is None or dec is None:
                 n_no_coord += 1
                 continue
             pts.append((ra, dec, p))
             frame_by_key[k] = dict(f)
             owner[k] = s
-            bucket_of[k] = _size_filter_key(p, f.get("filter"))
+            bucket_of[k] = group_key_of_frame(f)
             fov_of[k] = (cfx, cfy)      # v3.1.8：省掉后面那次整批重读盘
 
     if not pts:
@@ -1305,7 +1378,7 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):
             # v3.1.0：也让表格的「画幅」列有值（这组里可能有多种尺寸）
             szs = []
             for f in st:
-                bk = _size_filter_key(f.get("path") or "", f.get("filter"))
+                bk = group_key_of_frame(f)
                 if bk[0] and bk[1]:
                     k = "%d×%d" % (bk[0], bk[1])
                     if k not in szs:
@@ -1314,7 +1387,7 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None):
                               else ("%d 种尺寸" % len(szs) if szs else ""))
             # 分别说清楚「为什么没进分组」：读不到坐标，还是被判为加工产物
             n_nc = sum(1 for f in st
-                       if frame_pointing(f.get("path"))[0] is None)
+                       if pointing_of_frame(f)[0] is None)
             if n_nc == len(st):
                 t["note"] = "无坐标，未能参与按天区分组"
             elif n_nc:
@@ -1485,7 +1558,7 @@ def split_session_into(session, n_groups, tol_pct=None):
     for f in frames:
         p = f.get("path")
         try:
-            ra, dec, fx, fy = frame_pointing(p) if p else (None, None, 0, 0)
+            ra, dec, fx, fy = pointing_of_frame(f) if p else (None, None, 0, 0)
         except Exception:
             ra, dec, fx, fy = None, None, 0, 0
         if ra is None or dec is None:

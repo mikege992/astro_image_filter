@@ -53,6 +53,103 @@ def _num(cards, *keys):
     return 0.0
 
 
+def _fov_from_cards(cards, w=0, h=0):
+    """由帧头光学参数算视场 → (fx_deg, fy_deg)；算不出返回 (0.0, 0.0)。
+
+    需要 FOCALLEN（mm）+ XPIXSZ（μm）+ 画幅像素数，缺任一项就算不出来。
+    """
+    try:
+        foc = float((cards.get("FOCALLEN") or "0").split("/")[0])
+        px = float((cards.get("XPIXSZ") or cards.get("PIXSIZE") or "0")
+                   .split("/")[0])
+    except (TypeError, ValueError, AttributeError):
+        return 0.0, 0.0
+    if foc <= 0 or px <= 0 or w <= 0 or h <= 0:
+        return 0.0, 0.0
+    scale = 206.264806 * px / foc           # arcsec / px
+    return w * scale / 3600.0, h * scale / 3600.0
+
+
+def size_from_cards(cards):
+    """从帧头卡片取画幅像素数 → (宽, 高)；读不到返回 (0, 0)。
+
+    v3.1.61：扫描时和坐标一起存进帧记录（`naxis1` / `naxis2`），于是
+    `group_key_of_frame()` 可以完全零 IO —— 分组前两级不用再开文件。
+    """
+    def _i(key):
+        try:
+            return int(float((cards.get(key) or "0").split("/")[0]))
+        except (TypeError, ValueError):
+            return 0
+    w, h = _i("NAXIS1"), _i("NAXIS2")
+    return (max(0, w), max(0, h))
+
+
+# v3.1.61：**画幅记忆**。读头这件事有两个地方要（坐标要 RA/DEC，分组前两级要
+# NAXIS1/2 + FILTER），老项目没有存档时两边各读一次 = 同一帧开两遍文件。
+# 这里共享一份「这一次已经读到过的画幅」，谁是第一个读的谁登记，另一个直接用。
+_SIZE_CACHE = {}
+_SIZE_CACHE_MAX = 60000
+
+
+def cached_size(path):
+    """这一帧的画幅**已经读到过** → (宽, 高)；没读过 → None（调用方自己读）。"""
+    try:
+        return _SIZE_CACHE[os.path.normcase(os.path.abspath(str(path)))]
+    except Exception:
+        return None
+
+
+def remember_size(path, w, h):
+    """登记「这一帧的画幅已经读到了」，供 `cached_size()` 复用。"""
+    try:
+        key = os.path.normcase(os.path.abspath(str(path)))
+    except Exception:
+        return
+    if len(_SIZE_CACHE) >= _SIZE_CACHE_MAX:
+        _SIZE_CACHE.clear()
+    _SIZE_CACHE[key] = (int(w or 0), int(h or 0))
+
+
+def clear_size_cache():
+    """清空画幅记忆（重扫素材 / 换了素材目录时调）。"""
+    _SIZE_CACHE.clear()
+
+
+def pointing_from_cards(cards):
+    """从**已读到的帧头卡片**里算指向 → (ra_deg, dec_deg, fov_x, fov_y)。
+
+    v3.1.61：与 `grouping.frame_pointing()` 是同一套判据，区别只在「卡片已经在手」。
+    扫描本来就要读每一帧的头（`scan_frames`），顺手把坐标算出来存进帧记录，
+    之后按坐标重新分组就不必再开一次文件——实测 7898 帧重读帧头要 78 秒，
+    用存档坐标聚簇只要 0.04 秒。
+
+    RA/DEC 是帧头的**图像中心坐标**（实测 ZWO Seestar 会给）。部分设备只给
+    赤经赤纬、没有光学参数，此时视场返回 0（交给调用方按默认视场兜底）。
+    读不到 → (None, None, 0.0, 0.0)。
+    """
+    if not cards:
+        return None, None, 0.0, 0.0
+
+    def _v(*keys):
+        for k in keys:
+            s = (cards.get(k) or "").split("/")[0].strip().strip("'\"")
+            if s:
+                try:
+                    return float(s)
+                except ValueError:
+                    continue
+        return None
+
+    ra = _v("RA", "OBJCTRA", "CRVAL1")
+    dec = _v("DEC", "OBJCTDEC", "CRVAL2")
+    if ra is None or dec is None:
+        return None, None, 0.0, 0.0
+    w, h = size_from_cards(cards)
+    fx, fy = _fov_from_cards(cards, w, h)
+    return ra, dec, fx, fy
+
+
 def is_stacked(cards, name):
     """判断该帧是否「已经堆栈/合成好的成品」，扫描时应忽略。
 
@@ -293,6 +390,8 @@ def scan_frames(root, exts=None, on_progress=None):
             base = os.path.splitext(fn)[0]
             if is_stacked(cards, base):
                 continue
+            _pt = pointing_from_cards(cards)   # v3.1.61：坐标随扫描一起存
+            _wh = size_from_cards(cards)       # v3.1.61：画幅也一起存（分组前两级零 IO）
             try:
                 mtime = os.path.getmtime(fp)
             except OSError:
@@ -306,6 +405,13 @@ def scan_frames(root, exts=None, on_progress=None):
                 "gain": _num(cards, "GAIN", "GAIN SET"),
                 "temp": _num(cards, "CCD-TEMP", "CCDTEMP", "SET-TEMP",
                              "TEMPERAT", "DET-TEMP"),
+                # v3.1.61：**顺手把坐标存下来**（卡片已经在手，零额外读盘）。
+                # 以前只存路径，于是每次「重新分组」都要把每一帧的头再读一遍：
+                # 7898 帧冷启动 78 秒，界面整段卡死。存了坐标之后，按坐标重新
+                # 分组直接算，不再碰硬盘（实测 0.04 秒）。
+                "ra": _pt[0], "dec": _pt[1],
+                "fov_x": _pt[2], "fov_y": _pt[3],
+                "naxis1": _wh[0], "naxis2": _wh[1],
             })
     # v3.0.59：分组键加上「所在文件夹」。
     # 旧版是 (日期, 类型, 滤镜, 曝光)，**不看目录**——于是根目录下不同子文件夹
@@ -328,7 +434,10 @@ def scan_frames(root, exts=None, on_progress=None):
             "date": date, "dir": folder, "note": "",
             "frames": [{"path": x["path"], "name": x["name"], "kind": x["kind"],
                         "filter": x["filter"], "exposure": x["exposure"],
-                        "date": x["date"], "gain": x["gain"], "temp": x["temp"]}
+                        "date": x["date"], "gain": x["gain"], "temp": x["temp"],
+                        "ra": x["ra"], "dec": x["dec"],
+                        "fov_x": x["fov_x"], "fov_y": x["fov_y"],
+                        "naxis1": x["naxis1"], "naxis2": x["naxis2"]}
                        for x in fr_sorted],
         })
     sessions.sort(key=lambda s: (s["date"], s["dir"], s["kind"],

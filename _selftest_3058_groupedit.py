@@ -48,8 +48,11 @@ def _fake_pointing(path):
 
 def _fr(path, ra, dec, w=2160, h=3840, filt="LP", date="2026-10-01"):
     _FAKE[path] = (ra, dec)
+    # v3.1.61 起扫描会把坐标 / 视场 / 画幅一起存进帧记录 —— 造数据也照这个形状，
+    # 否则测的就不是「真实帧记录」了。
     return {"path": path, "date": date, "filter": filt, "kind": "light",
-            "naxis1": w, "naxis2": h, "name": os.path.basename(path)}
+            "naxis1": w, "naxis2": h, "ra": ra, "dec": dec,
+            "fov_x": 1.6, "fov_y": 1.6, "name": os.path.basename(path)}
 
 
 def _sess(frames, **kw):
@@ -188,6 +191,94 @@ def main():
     chk("手动划分：note 不瞎报 RA 0.000",
         bool(g_manual) and "RA 0.000" not in g_manual[0]["note"],
         "实测 %r" % (g_manual[0]["note"] if g_manual else None))
+
+    # ---------------- E. 重新分组不许再逐帧读盘（v3.1.61） ----------------
+    # 真实 bug：7898 帧的项目点「重新分组」，程序卡死 72 秒 —— 原因是把每一帧的
+    # FITS 头又读了一遍，而且同步跑在界面线程上。这里锁两条：
+    #   ① 帧记录里存了坐标 / 画幅 → 分组**一次盘都不用读**；
+    #   ② 按钮必须走后台线程（源码判据：不许再退回同步路径）。
+    print("\n-- E. 重新分组不再读盘 --")
+    import tempfile
+    import shutil
+    import project_model.stackresult as S
+
+    e1 = _sess([_fr("X:/e/E1", 0.0, 0.0), _fr("X:/e/E2", 0.01, 0.0),
+                _fr("X:/f/F1", 3.0, 0.0), _fr("X:/f/F2", 3.01, 0.0)],
+               id="sE1", date="2026-10-01")
+
+    def _nofile(path):
+        raise AssertionError("不许读盘：%s" % path)
+
+    G.frame_pointing = _nofile
+    try:
+        got = pm.split_sessions_by_pointing([e1], tol_pct=40)
+        chk("坐标已在帧记录里 → 分组零读盘", len(got) == 2,
+            "实测 %d 组" % len(got))
+    except AssertionError as exc:
+        chk("坐标已在帧记录里 → 分组零读盘", False, str(exc))
+    G.frame_pointing = _fake_pointing
+
+    # ② 扫描要把坐标 / 画幅一起存进帧记录（假的 FITS 头就够，不碰像素）
+    tmp = tempfile.mkdtemp(prefix="aif_scan_")
+    try:
+        def _mk(path, ra, dec, w=2160, h=3840):
+            cards = [("SIMPLE", "T"), ("BITPIX", "16"), ("NAXIS", "2"),
+                     ("NAXIS1", str(w)), ("NAXIS2", str(h)),
+                     ("RA", "%.5f" % ra), ("DEC", "%.5f" % dec),
+                     ("FOCALLEN", "150.0"), ("XPIXSZ", "2.9"),
+                     ("FILTER", "'LP'"), ("EXPTIME", "60.0"),
+                     ("IMAGETYP", "'Light'")]
+            blk = "".join(("%-8s= %20s" % (k, v)).ljust(80)[:80]
+                          for k, v in cards)
+            blk = (blk + "END".ljust(80)).ljust(2880)[:2880]
+            with open(path, "wb") as fh:
+                fh.write(blk.encode("ascii"))
+
+        for i in range(3):
+            _mk(os.path.join(tmp, "L%d.fit" % i), 20.0 + i * 0.01, 40.0)
+        scanned = pm.scan_frames(tmp)
+        fr0 = (scanned[0]["frames"][0] if scanned else {})
+        chk("扫描把坐标存进帧记录", fr0.get("ra") == 20.0 and fr0.get("dec") == 40.0,
+            "实测 %r" % ({k: fr0.get(k) for k in ("ra", "dec")},))
+        chk("扫描把画幅存进帧记录", fr0.get("naxis1") == 2160
+            and fr0.get("naxis2") == 3840,
+            "实测 %r" % ({k: fr0.get(k) for k in ("naxis1", "naxis2")},))
+
+        # ③ 坐标记忆：同一路径只读一次头
+        cnt = {"n": 0}
+        _real_read = G.read_fits_cards
+
+        def _counting(path, *a, **kw):
+            cnt["n"] += 1
+            return _real_read(path, *a, **kw)
+
+        G.read_fits_cards = _counting
+        S.read_fits_cards = _counting        # stackresult 自己 import 了一份，得单独换
+        pm.clear_pointing_cache()
+        pm.clear_size_cache()
+        p0 = fr0["path"]
+        pm.frame_pointing(p0)
+        pm.frame_pointing(p0)
+        pm.frame_pointing(p0)
+        chk("同一帧连问 3 次坐标 → 只读 1 次头", cnt["n"] == 1, "实测 %d 次" % cnt["n"])
+
+        # ④ 画幅与坐标共用同一次读盘（分组前两级不用再开一遍文件）
+        cnt["n"] = 0
+        S._size_filter_key(p0, "LP")
+        chk("画幅键复用同一次读盘 → 零额外读盘", cnt["n"] == 0, "实测 %d 次" % cnt["n"])
+        G.read_fits_cards = _real_read
+        S.read_fits_cards = _real_read
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    # ⑤ 源码判据：按钮必须走后台（退回 `_resplit_by_tol` 就是又卡死了）
+    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                            "project_lib_qt", "detail", "scan.py"),
+               encoding="utf-8").read()
+    body = src.split("def _resplit_pointing(self):", 1)[-1].split("\n    def ", 1)[0]
+    chk("「重新分组」按钮走后台线程", "_resplit_async(" in body)
+    chk("「重新分组」按钮不再同步算", "_resplit_by_tol(" not in body,
+        "同步路径会让界面卡死")
 
     print("\n" + "=" * 72)
     print("结果：%d / %d" % (_ok, _all))

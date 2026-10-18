@@ -7,7 +7,8 @@ import json
 import os
 import time
 
-from .frames import _detect_filter, _num, read_fits_cards
+from .frames import (_detect_filter, _num, cached_size, read_fits_cards,
+                     remember_size, size_from_cards)
 from .paths import process_dir_of
 
 STACK_RESULT_NAME = "stack_result.json"
@@ -157,6 +158,13 @@ def merge_stack_result(proj, frames, outputs=None, extra=None):
     return save_stack_result(proj, merged_frames, merged_outs, extra or None)
 
 
+# v3.1.61：这个函数每调一次就要开一次文件（读 NAXIS1/2）。它是「按坐标重新
+# 分组」前两级的必经之路，7898 帧的项目因此多花几十秒（用户实测：点「重新分组」
+# 后程序卡住）。加一层进程内记忆后，同一路径只读一次头。
+_SIZE_KEY_CACHE = {}
+_SIZE_KEY_CACHE_MAX = 60000
+
+
 def _size_filter_key(path, filter_hint=""):
     """取一帧的「尺寸 + 滤镜」分组键 → `(宽, 高, 滤镜)`。
 
@@ -167,26 +175,44 @@ def _size_filter_key(path, filter_hint=""):
     `filter` 字段，来自扫描），没给才现读头卡。读不到尺寸返回 0 —— 那种帧
     会自己落进一个 `(0,0,滤镜)` 桶，不影响其它帧的分组。
 
-    别处不必直接调用它，用 `group_key_of()` / `group_frames()`。
+    别处不必直接调用它，用 `group_key_of()` / `group_key_of_frame()` /
+    `group_frames()` —— 后两个会优先用帧记录里存下的画幅，压根不读盘。
     """
+    ck = (os.path.normcase(os.path.abspath(str(path or ""))),
+          str(filter_hint or "").strip())
+    hit = _SIZE_KEY_CACHE.get(ck)
+    if hit is not None:
+        return hit
     w = h = 0
-    try:
-        cards = read_fits_cards(path)
-        w = int(float((cards.get("NAXIS1") or "0").split("/")[0]))
-        h = int(float((cards.get("NAXIS2") or "0").split("/")[0]))
-    except (TypeError, ValueError):
-        w = h = 0
-    if w < 0:
-        w = 0
-    if h < 0:
-        h = 0
+    cards = None
+    wh = cached_size(path)               # v3.1.61：别人已经读过就直接用
+    if wh is not None:
+        w, h = wh
+    else:
+        try:
+            cards = read_fits_cards(path)
+            w, h = size_from_cards(cards)
+        except Exception:
+            w, h = 0, 0
+        remember_size(path, w, h)
     filt = str(filter_hint or "").strip()
     if not filt:
         try:
-            filt = _detect_filter(read_fits_cards(path), os.path.basename(path))
+            if cards is None:
+                cards = read_fits_cards(path)
+            filt = _detect_filter(cards, os.path.basename(path))
         except Exception:
             filt = ""
-    return (w, h, filt)
+    out = (w, h, filt)
+    if len(_SIZE_KEY_CACHE) >= _SIZE_KEY_CACHE_MAX:
+        _SIZE_KEY_CACHE.clear()
+    _SIZE_KEY_CACHE[ck] = out
+    return out
+
+
+def clear_size_key_cache():
+    """清空画幅记忆（重扫素材 / 换了素材目录时调）。"""
+    _SIZE_KEY_CACHE.clear()
 def load_stack_result(proj):
     """读堆栈结果（带 mtime 缓存，翻页时不重复读盘）；无 / 损坏返回 {}。"""
     path = stack_result_path(proj)

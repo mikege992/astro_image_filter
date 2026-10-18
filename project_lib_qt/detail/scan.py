@@ -9,7 +9,7 @@
 """
 import os
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor
 from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHeaderView,
                                QTableWidgetItem)
@@ -139,6 +139,43 @@ class _SplitReportDialog(MessageBoxBase):
         t.setItem(i, 5, it)
 
 
+class _ResplitWorker(QThread):
+    """「重新分组」后台线程（v3.1.61）。
+
+    用户 2026-10-18：「如果原帧数量很多，按下重新分组按钮之后，程序会卡住」。
+    卡的原因不是聚簇算法慢，而是**把每一帧的 FITS 头又读了一遍**（NGC 1499
+    马赛克 7898 帧、J: 盘，冷读 78 秒；坐标已经在手时聚簇只要 0.04 秒），
+    而且是同步跑在界面线程上 —— 这段时间界面完全无响应，看起来就是卡死。
+
+    挪到这里之后界面一直能动，`progress` 还能实时报「已处理 N 帧」。
+    """
+
+    done = Signal(object)          # (新 sessions 或 None, 门槛百分比, 出错串)
+    progress = Signal(int, int)    # (已处理帧数, 总帧数)
+
+    def __init__(self, sessions, pct):
+        super().__init__()
+        self.sessions = list(sessions or [])
+        self.pct = pct
+
+    def run(self):
+        def _on_prog(n, total):
+            try:
+                self.progress.emit(int(n), int(total))
+            except Exception:
+                pass
+        try:
+            new = pm.split_sessions_by_pointing(
+                self.sessions, tol_pct=self.pct, on_progress=_on_prog)
+            err = ""
+        except Exception as exc:              # 坏帧 / 盘掉线不该把页面搞崩
+            new, err = None, str(exc)
+        try:
+            self.done.emit((new, self.pct, err))
+        except RuntimeError:
+            pass                              # 页面已销毁：静默丢弃
+
+
 class _ScanMixin:
     """扫描 / 重新分组 / 指向分裂检测与拆分。"""
 
@@ -213,6 +250,13 @@ class _ScanMixin:
             并告诉用户增减了多少帧。
         """
         self._scan_end()
+        # v3.1.61：素材刚重读过一遍，之前记下的坐标 / 画幅可能已经过期（换过滤镜、
+        # 换过素材目录）→ 一把清掉，后面谁要谁再读。
+        try:
+            pm.clear_pointing_cache()
+            pm.clear_size_cache()
+        except Exception:
+            pass
         if self.proj is None:
             self._fill_sessions(sessions)
             return
@@ -323,13 +367,14 @@ class _ScanMixin:
         QTimer.singleShot(300, self._check_pointing_split)
 
     def _resplit_by_tol(self, pct, why=""):
-        """★ 只按新门槛**重算第三层（位移）** → 分组变了才落盘（v3.1.3）。
+        """同步重算第三层（**扫描结束那两条路用**）→ 返回 True = 变了并已落表。
 
-        为什么只重算第三层：尺寸 / 滤镜这两层跟门槛值无关，重算结果必然一样；
-        门槛只影响「同一 (尺寸, 滤镜) 桶内怎么按坐标聚簇」。效果上等价于重算
-        三级分组，但省掉大量重复读数。
+        v3.1.61 起按钮不再走这里 —— 帧数多的项目重算要几十秒，同步跑会把界面
+        顶死，按钮改走 `_resplit_async()`（后台线程 + 进度条）。这里保留同步版
+        给「扫描刚结束」用：那时素材头刚读完，走坐标记忆是毫秒级。
 
-        返回 True 表示分组**真的变了**并已落盘。
+        只重算第三层为什么够：尺寸 / 滤镜这两层跟门槛值无关，重算结果必然一样；
+        门槛只影响「同一 (尺寸, 滤镜) 桶内怎么按坐标聚簇」。
         """
         sessions = (self.proj or {}).get("sessions") or []
         if not sessions:
@@ -338,6 +383,13 @@ class _ScanMixin:
             new = pm.split_sessions_by_pointing(sessions, tol_pct=pct)
         except Exception:
             return False
+        return self._resplit_apply(new, pct, why)
+
+    def _resplit_apply(self, new, pct, why=""):
+        """把重算结果落进项目（**必须在主线程**）：门槛记录 → 分组表 → 统计 → 提示。"""
+        if self.proj is None or not new:
+            return False
+        sessions = self.proj.get("sessions") or []
         changed = self._groups_differ(sessions, new)
         # 无论变没变，都把「本次用的门槛」记下来（下次判断「改没改」以它为准）
         self.proj["group_tol_pct"] = pct
@@ -360,6 +412,88 @@ class _ScanMixin:
                       "%d 个帧组 → %d 组（位移门槛：视场 %g%%)"
                       % (len(sessions), len(new), pct), 4000)
         return True
+
+    # ------------------------------------------------------------------ #
+    # 后台重算（v3.1.61）—— 帧数多的项目不再顶死界面
+    # ------------------------------------------------------------------ #
+    def _resplit_async(self, pct, why=""):
+        """发起后台重算 → 返回 True 表示已发起（False = 没帧 / 上一次还在跑）。"""
+        sessions = (self.proj or {}).get("sessions") or []
+        if not sessions:
+            return False
+        if getattr(self, "_resplit_busy", False):
+            self._info("正在重算", "上一次「重新分组」还没算完，请稍候…", 2500)
+            return False
+        self._resplit_busy = True
+        self._resplit_why = why
+        self._resplit_btn_busy(True)
+        self._resplit_ui_begin()
+        w = _ResplitWorker(sessions, pct)
+        w.progress.connect(self._on_resplit_progress)
+        w.done.connect(self._on_resplit_done)
+        self._resplit_worker = w          # 持引用，别让 GC 收掉
+        w.start()
+        return True
+
+    def _resplit_btn_busy(self, on):
+        """「重新分组」按钮置灰 + 改字，防止重复点（控件可能还没建好，都兜住）。"""
+        btn = getattr(self, "_dir_b_tol", None)
+        if btn is None:
+            return
+        try:
+            btn.setEnabled(not on)
+            btn.setText("重算中…" if on else "重新分组")
+        except Exception:
+            pass
+
+    def _resplit_ui_begin(self):
+        """进度条 + 提示就位（复用扫描那一条，位置本来就挨着这个按钮）。"""
+        try:
+            self.scan_bar.setRange(0, 0)          # 循环态（总数已知前先转圈）
+            self.scan_bar.show()
+            self.scan_hint.setText("正在重算分组…")
+            self.scan_hint.show()
+        except Exception:
+            pass
+
+    def _on_resplit_progress(self, n, total):
+        try:
+            if total > 0:
+                self.scan_hint.setText("正在重算分组… %d / %d 帧" % (n, total))
+            else:
+                self.scan_hint.setText("正在重算分组… 已处理 %d 帧" % n)
+        except Exception:
+            pass
+
+    def _resplit_ui_end(self):
+        """收进度条。**不走 `_scan_end()`** —— 那会顺带再核一遍「帧还在不在盘上」，
+        重算分组跟盘面无关，没必要多跑一趟。"""
+        try:
+            self.scan_bar.hide()
+            self.scan_hint.hide()
+        except Exception:
+            pass
+
+    def _on_resplit_done(self, pack):
+        """子线程算完 → 回主线程落表（信号跨线程默认队列连接，这里必在主线程）。"""
+        self._resplit_busy = False
+        self._resplit_btn_busy(False)
+        self._resplit_ui_end()
+        try:
+            new, pct, err = pack
+        except (TypeError, ValueError):
+            return
+        if err:
+            try:
+                InfoBar.warning("重算失败", "按坐标重新分组时出错：%s" % err,
+                                 duration=5000, position=InfoBarPosition.TOP,
+                                 parent=self)
+            except Exception:
+                pass
+            return
+        if not new:
+            return
+        self._resplit_apply(new, pct, getattr(self, "_resplit_why", "") or "")
 
     @staticmethod
     def _groups_differ(a, b):
@@ -551,6 +685,11 @@ class _ScanMixin:
           · **没改** → 什么都不做，提示「门槛未改动，分组不变」。
 
         不重新读盘（素材增减该走「扫描」这条路）。
+
+        v3.1.61：真算的动作挪到后台线程（`_resplit_async`）。用户 2026-10-18
+        「原帧数量很多，按下重新分组之后程序会卡住」—— 老项目每帧都要重读一次
+        头，7898 帧 78 秒全卡在界面线程上。现在按钮立刻变「重算中…」并显示进度，
+        算完自动落表。
         """
         if self.proj is None:
             return
@@ -570,15 +709,15 @@ class _ScanMixin:
             # 补算校正。只对**算法版本不一致**的项目跑这一次（要读盘），已核对过
             # 的照旧直接收工，不白读一遍素材。
             if pm.needs_regroup(self.proj):
-                if self._resplit_by_tol(
+                if self._resplit_async(
                         cur_pct, why="门槛未改动，按当前分组算法补算一次"):
                     return
             self._info("门槛未改动",
                        "门槛框还是上次算分组用的视场 %g%%，分组保持不变" % cur_pct,
                        3000)
             return
-        self._resplit_by_tol(cur_pct, why="门槛已从视场 %g%% 改为 %g%%"
-                             % (pm.group_tol_pct_of(self.proj), cur_pct))
+        self._resplit_async(cur_pct, why="门槛已从视场 %g%% 改为 %g%%"
+                            % (pm.group_tol_pct_of(self.proj), cur_pct))
 
     def _check_pointing_split(self):
         """扫描结束后检查「按三级规则会分成几组」—— 不止 1 组就弹窗提醒（v3.1.2）。

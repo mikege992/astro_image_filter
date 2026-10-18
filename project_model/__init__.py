@@ -20,6 +20,20 @@ Windows `%APPDATA%\\AstroImageFilter\\projects.json`，
 
 修订记录
 --------
+v3.1.61 2026-10-18  **让「重新分组」不用再逐帧读盘**（用户：「如果原帧数量很多，按下重新
+  分组按钮之后，程序会卡住」）。实测：7898 帧冷读 72.5 s、坐标在手聚簇 0.04 s。
+  · `frames.py`：新增 `size_from_cards()` / `pointing_from_cards()`；
+    `scan_frames()` **扫描时顺手把 `ra/dec/fov_x/fov_y` + `naxis1/naxis2` 存进帧记录**
+    （头本来就已读完，零额外开销）。另加共享的**画幅记忆** `cached_size()/remember_size()`
+    —— 坐标与分组前两级从此共读一次盘。
+  · `grouping.py`：新增 `pointing_of_frame(f)`（**优先用存档坐标**，缺了才读盘）与
+    坐标记忆 `cache_pointing()/clear_pointing_cache()`；`frame_pointing()` 命中记忆直接返回；
+    `split_sessions_by_pointing()` 加 `on_progress(done,total)`；`detect_pointing_split` /
+    `_pointing_buckets` / `split_session_into` / 未分组分支全部改走新入口，
+    前两级键统一用 `group_key_of_frame()`（有 `naxis1/2` 就零 IO）。
+  · `stackresult.py`：`_size_filter_key()` 先问 `cached_size()`，再加一层进程内记忆。
+  ⚠️ 记忆只按路径做键、不查 mtime（原始帧只读，内容不会变）；换素材 / 重扫时由
+    界面调 `clear_pointing_cache()` + `clear_size_cache()` 一把清掉。
 v3.1.60 2026-10-18  `model.py` 加一个顶层键 **`sessions_manual`**（bool，默认 False）：
   用户手动合并 / 拆分过帧组就置真，一键执行据此**不再按坐标重算分组**。
   同时 `normalize_project()` 把它归一成 bool —— 库里手改成 `"0"` / 空串时

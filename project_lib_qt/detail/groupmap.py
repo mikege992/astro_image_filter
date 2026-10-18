@@ -1088,6 +1088,12 @@ class _GroupMapMixin:
                     continue
                 if ra is None or dec is None:
                     continue
+                # v3.1.61：读到的坐标顺手登记进 pm 的坐标记忆 —— 之后点「重新分组」
+                # 直接复用，不必再逐帧开文件（用户实测：7898 帧重读帧头 78 秒）。
+                try:
+                    pm.cache_pointing(path, ra, dec, fx, fy)
+                except Exception:
+                    pass
                 out.append((float(ra), float(dec), night,
                             float(fx or 0.0), float(fy or 0.0), gi, ft))
                 keys.append(self._gmap_key(path))     # v3.1.44：坐标↔帧的对应表

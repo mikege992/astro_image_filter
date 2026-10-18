@@ -362,4 +362,38 @@ note 不写不存在的 RA/DEC。护栏在 `_selftest_3058_groupedit.py` D 段�
 
 ---
 
+### 8.9 「重新分组」为什么以前会卡死，现在怎么保证不卡（v3.1.61）
+
+用户 2026-10-18：「如果原帧数量很多，按下重新分组按钮之后，程序会卡住」。
+
+**实测账**（NGC 1499 马赛克，7898 帧，J: 盘）：
+
+| 环节 | 耗时 |
+|---|---|
+| 逐帧重读 FITS 头（冷读，单帧 ~10 ms） | **72.5 s** ← 全部在界面线程上 |
+| 坐标已经在手时聚簇 7898 帧 | **0.04 s** |
+
+结论：慢的跟分组算法**毫无关系**，纯粹是「把每一帧的头又读了一遍」。三道闸：
+
+| 闸 | 位置 | 做法 |
+|---|---|---|
+| ① 扫描存档 | `project_model/frames.py::scan_frames()` | 头本来就已读完 → 顺手把 `ra/dec/fov_x/fov_y` + `naxis1/naxis2` 写进帧记录 |
+| ② 进程内记忆 | `grouping.py` `_PT_CACHE` / `frames.py` `_SIZE_CACHE` | `frame_pointing()`、`_size_filter_key()` 命中直接返回；坐标与画幅**共用同一次读盘** |
+| ③ 后台线程 | `detail/scan.py::_ResplitWorker(QThread)` | 「重新分组」立刻返回，按钮变「重算中…」+ 进度条「已处理 N 帧」，算完回主线程落表 |
+
+**判据 / 接口**（改这块之前先看这几条）：
+
+- 「按坐标分组」的唯一入口是 `pm.pointing_of_frame(f)` —— **帧 dict 里有 `ra/dec` 就不读盘**，
+  缺了才 `frame_pointing()`。`split_sessions_by_pointing` / `detect_pointing_split` /
+  `_pointing_buckets` / `split_session_into` / 未分组分支全部走它。
+- 分组前两极键统一 `pm.group_key_of_frame(f)`（有 `naxis1/naxis2` 就零 IO），
+  **别**在循环里直接调 `_size_filter_key(path)`（那必然开文件）。
+- 落表必须在主线程：`_resplit_apply()` 会动 Qt 控件，**不许**挪进 worker。
+- 记忆只按路径做键、**不查 mtime**（原始帧只读，内容不会变）。换素材 / 重扫时由
+  `_on_scan_done()` 调 `pm.clear_pointing_cache()` + `pm.clear_size_cache()` 一把清掉。
+- 老项目（没存过坐标）第一次重算仍要读一遍盘，但那是后台 + 有进度；读完进记忆。
+- 护栏：`_selftest_3058_groupedit.py` E 段（零读盘 / 扫描存档 / 记忆命中 / 源码判据）。
+
+---
+
 *（本文件由架构整改引入，随代码同步维护；发现与现状不符请直接改这里。）*
