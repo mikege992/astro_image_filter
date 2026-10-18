@@ -50,6 +50,10 @@ def _parse_argv(argv):
 
 
 def main():
+    # v3.1.55：命令行参数提前解出来——后面要靠 `--selftest` 决定「弹不弹启动
+    # 信息卡」（自检要截图，不能被一张模态卡挡在前面）。解析只读 sys.argv，
+    # 不依赖任何控件，提前没有副作用。
+    args = _parse_argv(sys.argv[1:])
     if sys.platform == "win32":
         try:                       # 任务栏图标按进程聚合显示
             import ctypes
@@ -78,7 +82,20 @@ def main():
         win.showMaximized()
     else:
         win.show()
-    args = _parse_argv(sys.argv[1:])
+    # v3.1.55：主窗口已经摆上桌面 → 收掉启动小窗（此刻之前一直是它在顶着
+    # 那 1 秒多的界面库导入），换成信息卡。自检不弹卡，免得挡住截图。
+    try:
+        import app_splash
+        app_splash.stop()
+    except Exception:
+        pass
+    if not args["selftest"]:
+        try:
+            from .info_panel import show_info_panel
+            win._info_panel = show_info_panel(win, version=__version__) \
+                or getattr(win, "_info_panel", None)
+        except Exception:
+            pass
     if not args["selftest"]:
         print("AstroImageFilter v%s（Qt/Fluent GUI）—— 识别引擎 astro_image_filter 未改动；"
               "堆栈引擎 astro_stack v1.19.0（新增天光背景归一化，默认关闭，"

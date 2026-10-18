@@ -20,6 +20,19 @@ AstroImageFilter GUI（Qt / WinUI-Fluent 版）—— 天文摄影照片识别�
 
 界面修订记录
 ------------
+v3.1.55 2026-10-18  启动加了两段提示（用户：「在程序启动时增加一个悬浮提示框……界面在后台
+                    会准备一段时间的」→ 手动关闭 / 每次启动都弹 / 清单程序内维护 / 不放二维码）：
+                    ① **`app_splash.py`（新文件，只用标准库 ctypes）** —— 双击后立刻在屏幕正中
+                    摆一个 360×116 的圆角深色小窗（「正在准备界面，请稍候…」），纯 Win32
+                    STATIC + CreateFontW，导入成本≈0；`from astro_gui import *` 之前那 1.5 秒
+                    （PySide6 0.6s + qfluentwidgets 1.35s）由它顶着，用户不会以为「双击没反应」
+                    又点第二遍。主窗口 `showMaximized()` 之后 `app_splash.stop()` 收起。
+                    ② **`info_panel.py` + `whatsnew.py`（新文件）** —— 主窗口摆上桌面后弹一张
+                    定宽 460 的圆角深色卡：版本号 / 最近更新 4 条 / 署名，底部「开始使用」
+                    **手动关闭**；「最近更新」的文字只写在 `whatsnew.py`，发版改那一个文件。
+                    **非模态 + ApplicationModal**：不挡 `app.exec()`，但挡住主窗口输入。
+                    ⚠️ 自检（`--selftest`）不弹卡，免得挡住截图；⚠️ `_parse_argv` 提到
+                    `main()` 最前面，就是为了这条判断。
 v3.1.37 2026-10-16  同步版本标识（**主框架无逻辑改动**）：**天区门槛漂移图**落地 ——
                     并入详情页「成品预览」卡（同屏上下两块），新模块
                     `project_lib_qt/detail/groupmap.py`（自绘控件 + 后台读帧头 +

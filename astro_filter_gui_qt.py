@@ -2,21 +2,48 @@
 # -*- coding: utf-8 -*-
 """AstroImageFilter 主程序入口（薄壳）。
 
-界面实现已按职责拆分到包 `astro_gui/`（见包内各子模块 docstring）。本文件只做两件事：
+界面实现已按职责拆分到包 `astro_gui/`（见包内各子模块 docstring）。本文件只做三件事：
 
-1. 保留原来的命令行入口——
+1. **先把启动小窗摆出来**（v3.1.55）——`app_splash` 只用标准库 ctypes 画一个
+   Win32 小窗，导入成本接近 0；下面 `from astro_gui import *` 那一步要吃掉
+   1.5 秒左右（PySide6 + qfluentwidgets），这段时间里屏幕上有东西可看，
+   用户不会以为「双击没反应」又去双击第二遍。所以这三行必须留在**最上面**，
+   任何重库都不许插到它前面；
+2. 保留原来的命令行入口——
        python astro_filter_gui_qt.py [--selftest shots|filter|stack ...]
    `启动_GUI.bat` 与 `dev.py smoke` 都按这个用法调用，**未变**；
-2. 把包内全部名字再导出，`import astro_filter_gui_qt as gui; gui.__version__`
+3. 把包内全部名字再导出，`import astro_filter_gui_qt as gui; gui.__version__`
    之类的旧写法照旧可用。
 
 真正的主窗口 / 各页 / 工具函数都在 `astro_gui` 包里。
 """
 import sys
 
-from astro_gui import *                 # noqa: F401,F403
-from astro_gui import __version__       # noqa: F401
-from astro_gui.entry import main
+# ★ 启动小窗：必须在下面所有重库导入之前。`app_splash` 任何异常都自己吞，
+#   连 import 失败（比如打包时漏了文件）也不许影响启动。
+try:
+    import app_splash
+except Exception:                       # pragma: no cover
+    app_splash = None
+if app_splash is not None:
+    try:
+        app_splash.start("AstroImageFilter", "正在准备界面，请稍候…")
+    except Exception:
+        pass
+
+from astro_gui import *                 # noqa: E402,F401,F403
+from astro_gui import __version__       # noqa: E402,F401
+from astro_gui.entry import main        # noqa: E402
 
 if __name__ == "__main__":
-    sys.exit(main())
+    _code = 0
+    try:
+        _code = main()
+    finally:
+        # main() 里已经关过一次；这里兜底（比如启动中途抛异常，小窗还在）
+        if app_splash is not None:
+            try:
+                app_splash.stop()
+            except Exception:
+                pass
+    sys.exit(_code)

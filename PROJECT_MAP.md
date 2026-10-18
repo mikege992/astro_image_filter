@@ -8,7 +8,7 @@
 |---|---|
 | 项目 | AstroImageFilter —— 天文摄影「筛选 + 对齐堆栈」工具 |
 | 项目根 | `H:\astro_image_filter`（git，分支 `master`） |
-| 主程序版本 | **v3.1.51**（`astro_gui/version.py` / `stack_page_qt/version.py` / `project_lib_qt/__init__.py` 三处 `__version__` + `启动_GUI.bat` 标题）；另有打包版 **v3.0.8_beta_0.1**（`_old_version/_v308beta01_fix_src`，引擎 v1.19.5） |
+| 主程序版本 | **v3.1.55**（`astro_gui/version.py` / `stack_page_qt/version.py` / `project_lib_qt/__init__.py` 三处 `__version__` + `启动_GUI.bat` 标题）；另有打包版 **v3.0.8_beta_0.1**（`_old_version/_v308beta01_fix_src`，引擎 v1.19.5） |
 | 画布模块版本 | **v0.9.28**（独立版本线，唯一出处 `canvas_module/main.py` 的 `__version__`） |
 | 引擎版本 | 识别引擎 **v2.11.0**、堆栈引擎 **v1.31.3**（⚠️ **两者冻结**，见 §5；识别引擎 v2.11.0 为**首次破例**，新增背景光害三判据；堆栈引擎 v1.31.3 为**第 13 次破例**（亮度图改两次 `np.maximum`，185.9→19.1ms/帧、逐位一致），v1.31.2 为第 12 次破例（对齐小图改「内存 / 落盘 / 现算」三档，内存与帧数脱钩），v1.31.1 为第 11 次破例（带高保命线纳入整带回传结果、并行时按 2 份复核），v1.31.0 为第 10 次破例（内存上限不再写死、按本机物理内存动态推导 + 默认比例 60%→90%），v1.30.0 为第 9 次破例（分带合成内存账重算），v1.29.0 为第 8 次破例（帧内背景压平），见 §5） |
 | 更新日期 | 2026-10-16 |
@@ -38,9 +38,12 @@ astro_image_filter/
 ├─ project_lib_qt/         主程序·项目库界面层（包）
 │    └─ detail/            　└ 项目详情页子包（page 骨架 + build/scan/tree/loadsave/groupmap/preview 六个 mixin）
 ├─ project_model/          主程序·数据层（包，无 Qt 依赖）
+├─ astro_filter_gui_qt.py  入口薄壳 → 最顶部先 `app_splash.start()`，再 `from astro_gui import *`（bat 的启动目标）
+├─ app_splash.py           ★ 启动原生小窗（纯 ctypes/Win32，**不许引重库**，v3.1.55）
 ├─ astro_gui/              主程序·主窗口 + 筛选识别页（包）
+│    ├─ info_panel.py      　└ 启动信息卡（版本/更新/署名，非模态+ApplicationModal）
+│    ├─ whatsnew.py        　└ 更新清单**唯一出处**（发版只改这个文件）
 │    └─ filterpage/        　└ 筛选识别页子包（page 骨架 + build/level/run/table/viewer/cfg 六个 mixin）
-├─ astro_filter_gui_qt.py  入口薄壳 → `from astro_gui import *`（bat 的启动目标）
 ├─ stack_page_qt/          主程序·对齐堆栈页（包）
 ├─ settings_page_qt.py     主程序·全局设置页
 ├─ pipeline_runner.py      主程序·后台执行器（FIFO 队列）

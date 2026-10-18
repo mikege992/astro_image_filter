@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.54**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.3；无限画布模块 `canvas_module/` 至 v0.9.28；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.55**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.3；无限画布模块 `canvas_module/` 至 v0.9.28；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -37,6 +37,40 @@ AIGC:
 ## 1. v3.x —— Qt（WinUI-Fluent）界面期
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
+
+### GUI v3.1.55 — 2026-10-18 启动提示窗 + 启动信息卡
+
+**用户口径**：「我要在这个程序启动时增加一个悬浮提示框，就是那种软件在后台准备界面的时候，
+一般弹出来一个提示框的，在用户双击 bat 就会出现，界面在后台会准备一段时间的」→ 追问后定：
+① 内容＝**版本号 + 最新功能更新 + 作者署名**，**手动关闭**；② **每次启动都弹**；
+③ 更新要点用**程序内维护清单**；④ **不放二维码**。
+
+**为什么必须是两段提示**：实测导入耗时 `pass` 0.41s → `+PySide6.QtWidgets` 0.61s →
+`+qfluentwidgets` 1.35s → `+astro_gui.mainwindow` 1.59s。Qt 窗口只能在导入**之后**才存在，
+所以双击后那 1.5 秒必须由一个**不用 Qt** 的窗口顶着。
+
+| 新增 | 作用 |
+|---|---|
+| `app_splash.py` | 纯 `ctypes` 的 Win32 小窗（360×116、圆角 12px、深底 `#202020`、`CS_DROPSHADOW` 投影、两行居中文字）。`start()` / `set_text()` / `stop()`，全部异常自己吞 |
+| `astro_gui/info_panel.py` | 启动信息卡：定宽 460 圆角深底卡，版本号 / 最近更新 / 署名 + 「开始使用」按钮。`show_info_panel()` 非模态 + `ApplicationModal`（不挡 `app.exec()`，但挡主窗口输入），ESC 也关 |
+| `astro_gui/whatsnew.py` | 更新清单**唯一出处**（`LATEST` 4 条 + `AUTHOR` + `PRODUCT`/`SUBTITLE`），发版只改这一个文件 |
+
+**接线**：`astro_filter_gui_qt.py` 顶部（**所有重库导入之前**）`app_splash.start(...)`；
+`astro_gui/entry.py::main()` 在 `win.showMaximized()` 之后 `app_splash.stop()` 并
+`show_info_panel(win, version=__version__)`。`_parse_argv` 一并提到 `main()` 最前面，
+因为**自检不弹卡**（`--selftest` 要截图，不能被模态卡挡住）。
+
+⚠️ 踩坑（都写进 `app_splash.py` 头注释）：`DefWindowProcW` / `SendMessageW` 不声明
+argtypes 就会 `OverflowError: int too long to convert`（句柄被当 `c_int` 转），异常在
+ctypes 回调里只刷一行红字、窗口看着正常但消息处理已废；STATIC 控件的白底来自
+`WM_CTLCOLORSTATIC`，得接这条消息改透明 + 指定文字色；`QT_QPA_PLATFORM=offscreen`
+（`dev.py smoke`）时主动不弹原生窗。
+
+实测：小窗圆角/深底/文字正常（截图逐像素核对角像素）；信息卡 492×339 居中偏差 0px，
+按钮与 ESC 都能关；真实入口冷启动 → 小窗 → 主窗口 → 信息卡 全链路正常。
+版本护栏 PASS、`dev.py smoke` 两项 OK。
+
+---
 
 ### GUI v3.1.54 — 2026-10-17 「运行进度卡片的高度是不是可以放一点了」
 
