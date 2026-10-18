@@ -207,9 +207,21 @@ class _FramePreviewMixin:
 
     # ---------------- 原始帧：后台读 ---------------- #
     def _raw_load(self, path):
-        """后台读一帧 → 回来灌画布。请求号递增，后点的行生效（防竞态）。"""
+        """后台读一帧 → 回来灌画布。请求号递增，后点的行生效（防竞态）。
+
+        v3.1.65：一次只让**一个**读盘在跑。原始帧单个 16MB 起，按着方向键连翻
+        二三十行时原来会同时起二三十个线程，各自读一遍盘——用户想看的只是最后
+        那一帧。现在在跑的期间只记下「最新想要的那一帧」，等前一个读完再补读。
+        """
         self._raw_req = getattr(self, "_raw_req", 0) + 1
         req = self._raw_req
+        if getattr(self, "_raw_inflight", None):
+            # 已有读盘在跑：记下最新目标，由它的收尾去补读（同路径不重复排）
+            if path != getattr(self, "_raw_want", None):
+                self._raw_want = path
+            return
+        self._raw_want = None
+        self._raw_inflight = path
         reader = getattr(self, "_raw_reader", None)
         if reader is None:
             reader = _RawReader()
@@ -237,12 +249,21 @@ class _FramePreviewMixin:
             req, path, pil, err = pack
         except (TypeError, ValueError):
             return
+        if self._raw_inflight == path:
+            self._raw_inflight = None                 # 让下一个请求能进
+        nxt = getattr(self, "_raw_want", None)
+        self._raw_want = None
         if req != getattr(self, "_raw_req", 0):
-            return                                # 又点了别的行 → 这次作废
+            # 又点了别的行 → 这次作废，但要把最新那一帧补上（v3.1.65）
+            if nxt:
+                self._raw_load(nxt)
+            return
         pv = getattr(self, "pv_raw", None)
         if pil is None:
             if pv is not None:
                 pv.clear("原始帧读取失败：%s" % (err or "未知原因"))
+            if nxt:
+                self._raw_load(nxt)
             return
         cache = self._raw_cache_ref()
         cache[path] = pil
@@ -251,11 +272,17 @@ class _FramePreviewMixin:
             cache.popitem(last=False)             # 丢最久没用的那张
         if pv is not None:
             pv.set_pil(pil, reset_view=True)
+        if nxt and nxt != path:
+            self._raw_load(nxt)
 
     # ---------------- 换项目 ---------------- #
     def _raw_reset(self):
         """载入新项目时清场：作废在途请求、清缓存与说明行。"""
         self._raw_req = getattr(self, "_raw_req", 0) + 1
+        # v3.1.65：换项目时把「在跑 / 想读」也清掉 —— 否则上一项目那一帧的读盘
+        # 还在跑，新项目点第一行会被当成「排队中」而一直不读（. 只在收尾时补）。
+        self._raw_inflight = None
+        self._raw_want = None
         try:
             self._raw_cache_ref().clear()
         except Exception:

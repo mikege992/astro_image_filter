@@ -18,6 +18,7 @@ from PySide6.QtWidgets import QTreeWidgetItem
 from qfluentwidgets import Action, InfoBar, InfoBarPosition, RoundMenu
 
 import project_model as pm
+from qt_ui_kit import ask
 
 from ..style import FORM_BTN_W_SCAN
 
@@ -84,16 +85,18 @@ class _TreeMixin:
         """
         if sessions is None:
             sessions = (self.proj or {}).get("sessions", [])
-            # v3.1.63：**每次建表都按当前行序重写备注**。合并 / 拆分 / 移除分组之后
-            # 备注里的「第几片 / 共几片」若不跟着走，就会和漂移图报的组号对不上
-            #（用户 2026-10-18 实测：备注写着「共 11 片」，图上已经是「第4片」）。
-            # 幂等、纯字符串，改完不额外落盘（下次保存自然带上）。
-            try:
-                sessions = pm.renumber_sessions(sessions)   # 原地改备注，列表对象不变
-                if self.proj is not None:
-                    self.proj["sessions"] = sessions
-            except Exception:
-                traceback.print_exc()
+        # v3.1.63：**每次建表都按当前行序重写备注**。合并 / 拆分 / 移除分组之后
+        # 备注里的「第几片 / 共几片」若不跟着走，就会和漂移图报的组号对不上
+        #（用户 2026-10-18 实测：备注写着「共 11 片」，图上已经是「第4片」）。
+        # 幂等、纯字符串，改完不额外落盘（下次保存自然带上）。
+        # v3.1.65：扫描完传进来的是**显式** sessions（还没写回 proj），这条也要编号，
+        # 所以不再放在 `if sessions is None` 里。
+        try:
+            sessions = pm.renumber_sessions(sessions)
+            if self.proj is not None:
+                self.proj["sessions"] = sessions
+        except Exception:
+            traceback.print_exc()
         # v3.1.42：核对结果是按**分组下标**对位的 —— 分组换了对象（扫描 / 重新
         # 分组 / 移除）就整份作废，否则「组2 缺 160」会挂到别的组头上。
         key = getattr(self, "_verify_key", None)
@@ -194,7 +197,17 @@ class _TreeMixin:
         try:
             n = sum(self._visible_rows(self.tree.topLevelItem(i))
                     for i in range(self.tree.topLevelItemCount()))
-            self.tree.setFixedHeight(self._tree_height_for(n))
+            h = self._tree_height_for(n)
+            # v3.1.65：横向滚动条会吃掉最下面一行的一半。素材文件夹名长的时候
+            # 树是出横条的（列宽被内容撑开），原来高度只按行数算，结果第 5 行
+            # 被压在横条底下露不出来。横条在的时候把它的高度补进框高。
+            try:
+                sb = self.tree.horizontalScrollBar()
+                if sb is not None and not sb.isHidden():
+                    h += max(0, int(sb.sizeHint().height()))
+            except Exception:
+                pass
+            self.tree.setFixedHeight(h)
         except Exception:
             traceback.print_exc()
 
@@ -359,6 +372,21 @@ class _TreeMixin:
                 continue
             seen.add(id(top))
             tops.append(top)
+        # v3.1.65：先问一句再移除。这是**不可撤销**的操作 —— 接口说明里写的
+        # 「重扫即可恢复」只对按坐标分出来的组成立，手动合并 / 拆分的组重扫后
+        # 回来的是原样分组，用户白做一遍。
+        if not tops:
+            return
+        _names = []
+        for t in tops[:4]:
+            _names.append(t.text(0))
+        _more = "\n… 等共 %d 个分组" % len(tops) if len(tops) > 4 else ""
+        if not ask("移除分组",
+                   "要从本项目的帧组清单里移除这 %d 个分组吗？\n\n%s%s\n\n"
+                   "硬盘上的原始帧不会被删；但手动合并 / 拆分出来的分组，"
+                   "重新扫描也不会按现在这样回来，需要重新做一遍。"
+                   % (len(tops), "\n".join(_names), _more), self):
+            return
         for top in tops:
             idx = self.tree.indexOfTopLevelItem(top)
             if idx >= 0:

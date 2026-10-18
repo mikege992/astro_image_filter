@@ -10,8 +10,10 @@ from qt_ui_kit import apply_splitter_style, make_scroll_theme_aware
 import project_model as pm
 
 from .const import (
-    ALIGN_ITEM, ALIGN_ITEM_R, ALIGN_STRGY_ITEM_R, CANVAS_ITEM, GPU_ITEM_R,
-    PAR_ITEM_R, REF_ITEM, REF_ITEM_R, SEG_VALUES, SKY_LEVEL_ITEM, SKY_LEVEL_ITEM_R,
+    ALIGN_ITEM, ALIGN_ITEM_R, ALIGN_STRGY_ITEM_R, CANVAS_ITEM, GPU_ITEM,
+    GPU_ITEM_R,
+    PAR_ITEM, PAR_ITEM_R, REF_ITEM, REF_ITEM_R, SEG_VALUES, SKY_LEVEL_ITEM,
+    SKY_LEVEL_ITEM_R,
     SKY_MODE_ITEM, SKY_MODE_ITEM_R, SKY_ORDER_ITEM, SKY_ORDER_ITEM_R,
     SRC_VALUES, STACK_ITEM, STACK_ITEM_R,
 )
@@ -59,10 +61,10 @@ class _CfgMixin:
             "seg_min_frac": self.segminf_box.currentText().strip(),
             "canvas": self.canvas_box.currentText(),
             "min_cover": self.mincover_edit.text().strip(),
-            "parallel": self.par_box.currentText(),
+            "parallel": PAR_ITEM.get(self.par_box.currentText(), "balanced"),
             # v3.1.24：自定义档的进程数（只在档位=自定义时进引擎参数）
             "workers": self.par_workers_edit.text().strip(),
-            "gpu": self.gpu_box.currentText(),
+            "gpu": GPU_ITEM.get(self.gpu_box.currentText(), "auto"),
             # v3.1.26：天光档位（5 档）+ 两个细节。旧的 sky_norm 布尔仍写回（R4 只增
             # 不改），由档位派生 —— 带「组」（含 auto 的回退档）即 True。
             "sky_norm_level": SKY_LEVEL_ITEM.get(self.sky_level_box.currentText(), "auto"),
@@ -157,6 +159,10 @@ class _CfgMixin:
                 except ValueError:
                     pass
             v = d.get("parallel")
+            # v3.1.65：老配置存的是**中文显示文本**（collect_config 以前直接存
+            # currentText()），这里一并认，别让老用户的档位在选择后失效。
+            if v not in PAR_ITEM_R and v in PAR_ITEM:
+                v = PAR_ITEM[v]
             if v in PAR_ITEM_R:
                 self.par_box.setCurrentText(PAR_ITEM_R[v])
             v = d.get("workers")          # v3.1.24：旧配置无此键 → 保持默认填值
@@ -168,6 +174,8 @@ class _CfgMixin:
                     pass
             self._sync_par_workers()
             v = d.get("gpu")
+            if v not in GPU_ITEM_R and v in GPU_ITEM:
+                v = GPU_ITEM[v]               # v3.1.65：兼容老配置里的中文文本
             if v in GPU_ITEM_R:
                 self.gpu_box.setCurrentText(GPU_ITEM_R[v])
             # v3.1.26：天光档位。旧配置没有 sky_norm_level 键 → 由老 sky_norm 反推

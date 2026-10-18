@@ -82,6 +82,16 @@ class PreviewWorker(QThread):
         self._row = row
         self._params = params
         self._marks = marks
+        # v3.1.65：连点表格行时会连着建好几个线程，先建的那个读盘最慢、最后才回
+        # —— 结果就是「点了 B 行，画面却先显示 A 帧」。取消标志让被顶掉的那个
+        # 在下一个断点直接退出，既省一次读盘/星点检测，也不再回一份过期结果。
+        self._cancelled = False
+
+    def cancel(self):
+        self._cancelled = True
+
+    def _given_up(self):
+        return self._cancelled or self.isInterruptionRequested()
 
     def _is_elong(self, star):
         """复用引擎的拉线判据（小/大星点分开判定 + 双星粘连排除）"""
@@ -148,13 +158,19 @@ class PreviewWorker(QThread):
     def run(self):
         row = self._row
         path = row.get("path") or ""
+        if self._given_up():        # v3.1.65：还没开读就被顶掉了
+            return
         try:
             gray = af.load_image(path)
         except Exception as e:
-            self.sig_fail.emit("预览失败: %s" % e, path)
+            if not self._given_up():
+                self.sig_fail.emit("预览失败: %s" % e, path)
             return
         if gray is None:
-            self.sig_fail.emit("无法读取图像", path)
+            if not self._given_up():
+                self.sig_fail.emit("无法读取图像", path)
+            return
+        if self._given_up():        # 读盘这一段最慢，读完先看一眼再去算星点
             return
         try:
             h, w = gray.shape
@@ -182,6 +198,8 @@ class PreviewWorker(QThread):
             mono_bgr = cv2.cvtColor((disp * 255).astype(np.uint8),
                                     cv2.COLOR_GRAY2BGR)
             color_bgr, color_note = self._color_bgr(path)
+            if self._given_up():    # 彩色彩样又读一次盘，回来再确认一次
+                return
 
             def _mark(bgr):
                 out = bgr.copy()
@@ -208,4 +226,5 @@ class PreviewWorker(QThread):
             self.sig_ok.emit(plain_mono, marked_mono, plain_color, marked_color,
                              info, path, "")
         except Exception as e:
-            self.sig_fail.emit("预览渲染失败: %s" % e, path)
+            if not self._given_up():
+                self.sig_fail.emit("预览渲染失败: %s" % e, path)

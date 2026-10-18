@@ -9,6 +9,7 @@
 """
 import astro_image_filter as af
 from PySide6.QtCore import QTimer, Qt
+from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView,
                                QMenu, QSplitter, QVBoxLayout, QWidget)
 from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, ComboBox,
@@ -144,6 +145,13 @@ class _BuildMixin:
         self._menu = QMenu(self)
         act_del = self._menu.addAction("删除选中的图片（移入%s）" % TRASH_NAME)
         act_del.triggered.connect(self.delete_selected_images)
+        # v3.1.65：图例里一直写着「右键 / Delete 删除选中图片」，但键盘那条从来没
+        # 接上（全仓没有 Key_Delete 处理）。这里补上：只在**表格有焦点**时生效
+        # （WidgetWithChildrenShortcut），不会把参数输入框里的回删抢走。
+        for _ks in (QKeySequence(Qt.Key_Delete), QKeySequence(Qt.Key_Backspace)):
+            _sc = QShortcut(_ks, self.table)
+            _sc.setContext(Qt.WidgetWithChildrenShortcut)
+            _sc.activated.connect(self.delete_selected_images)
         tv.addWidget(self.table, 1)
         split.addWidget(table_card)
 
@@ -289,7 +297,15 @@ class _BuildMixin:
                 else:
                     fl.addSpacing(M.GAP_3X + M.GAP_LG if judge else M.GAP_SM)
                 lbl = Lbl(BodyLabel, spec["label"])
-                lbl.setMinimumWidth(150)
+                # v3.1.65：150 → 116。左侧参数栏最小宽 300、减去卡片内边距和竖向
+                # 滚动条后净可用只有约 268px；判据行要占 40（开关 / 等效空格）+ 4 +
+                # 标签 + 4 + 输入框 96 + 边距 8 = 148 + 标签宽 —— 标签 150 就超了 30px，
+                # 窗口一窄（1143）输入框被压成半截。116 是「148 + 116 = 264 ≤ 268」算
+                # 出来的，同时保证判据行 / 普通行的标签列仍然对齐（两者左边都预留 40）。
+                lbl.setMinimumWidth(116)
+                # v3.1.65：`tip` 可选 —— 标签为了不挤输入框收短后，被砍掉的解释挂悬停
+                if spec.get("tip"):
+                    lbl.setToolTip(spec["tip"])
                 fl.addWidget(lbl, 0)
                 ent = None
                 if spec.get("pkey"):
@@ -314,7 +330,13 @@ class _BuildMixin:
                 v.addWidget(fr)
                 self._group_rows[grp_name].append(fr)
                 if judge:                       # 参数表键名（elong/trail 不带前缀）
-                    self._row_by_key[_preset_key_of(judge)] = (fr, lbl)
+                    # v3.1.65：一个判据往往占好几行（trail 有 8 行），原来每行都
+                    # 覆盖同一个键 → 最后「轨迹最大断裂」那行拿到了键，而微调标记
+                    # 画的是「判据是否偏离档位」，于是 • 永远落在最后一行上。
+                    # 现在只让该判据的**开关行**占这个键（没有开关行时才退回首个）。
+                    _jk = _preset_key_of(judge)
+                    if is_switch_row or _jk not in self._row_by_key:
+                        self._row_by_key[_jk] = (fr, lbl)
                 if spec.get("pkey"):
                     self._row_by_key[spec["pkey"]] = (fr, lbl)
             if grp_name == "曝光与拉线":

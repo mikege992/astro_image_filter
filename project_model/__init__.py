@@ -20,6 +20,15 @@ Windows `%APPDATA%\\AstroImageFilter\\projects.json`，
 
 修订记录
 --------
+v3.1.65 2026-10-19  全面体检，本包侧 4 处：
+  · `grouping.split_session_into()`：碎片簇合并写错（`clusters[j] = clusters[j] +
+    clusters.pop(i)` 先取后按旧下标赋值）→ 特定输入直接 IndexError，改为先加再 pop；
+  · `grouping._payload_pointing()` / `_payload_path()`：payload 末位不一定是路径
+    （老数据 / 外部调用），加 `_looks_like_path()` 判据，先看第 4 位路径再看第 1 位；
+  · `grouping.detect_pointing_split()`：删掉没人读的 O(n²) `max_offset_px` 计算
+    （7898 帧实测约 18 秒），字段保留为 0；
+  · `frames._fits_card_value()`：FITS 卡片值只在**引号外**遇 `/` 才截注释，
+    修 `FILTER = 'UV/IR Cut'` 被截成 `'UV`。
 v3.1.64 2026-10-18  帧组备注按**当前位置**重编「第N片 / 共M片」（用户：「手动分组之后，帧组
   里的备注和漂移预览图里不一致，备注不应该按天区 1片、2片、3片 备注吗？」）。根因＝备注是
   「分组那一刻」写死的一句话（自动写「第7片 / 共11片」、手动写「手动合并 2 组，共 709 帧」），

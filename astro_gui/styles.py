@@ -53,7 +53,11 @@ PARAM_GROUPS = [
         dict(judge="trail", switch=True, label="轨迹检出（卫星/流星/飞机线）"),
         dict(judge="trail", pkey="trail_pix_sigma", label="轨迹选点阈值 (σ)", default=2.5),
         dict(judge="trail", pkey="trail_min_line_frac",
-             label="轨迹最短长度(对角比)", default=0.35),
+             label="轨迹最短长度", default=0.35,
+             # v3.1.65：原标签「轨迹最短长度(对角比)」宽 130px，是参数栏里最长的
+             # 带输入框标签；左侧栏目测净可用约 268px，148 + 130 就超了 → 括号里的
+             # 解释改挂悬停，标签本身收短，输入框不再被压。
+             tip="相对画面对角线的长度比：0.35 ＝ 轨迹至少要跨过对角线的 35%"),
         dict(judge="trail", pkey="trail_sig_frac", label="轨迹显著占比下限", default=0.50),
         dict(judge="trail", pkey="trail_sig_mean", label="轨迹沿线均值(σ)", default=1.2),
         dict(judge="trail", pkey="trail_downsample", label="轨迹降采样倍数", default=2),

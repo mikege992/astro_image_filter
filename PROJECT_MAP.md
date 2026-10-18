@@ -383,6 +383,28 @@ note 不写不存在的 RA/DEC。护栏在 `_selftest_3058_groupedit.py` D 段�
 
 ---
 
+### 8.11 全面体检定下的几条硬规矩（v3.1.65）
+
+用户 2026-10-18：「全部检查一遍所有代码，仔细找找有没有 bug，或者布局上不符合设计的、
+人性化设计的、使用习惯的，列出任务清单逐一修复」。这一轮确认的**新不变量**，以后照着办：
+
+| 位置 | 规矩 |
+|---|---|
+| `MainWindow.closeEvent` | **关窗必须先问后台**：`_busy_tasks()` 列出「一键执行 / 批量识别 / 叠加 / 还有哪个 QThread 在跑」，确认后 `_stop_busy_tasks()` 请各任务收尾再 `wait()`（**4 秒是总数**，不是每个线程 4 秒）。QThread 在父对象析构时还在跑会 qFatal 崩进程，别删这段 |
+| `ProjectPipelineQueue.cancel_all()` | 关窗用的「全部停」出口（`cancel(pid)` 认项目 id，这里不认）；清 `_pending` / `_t_enqueue` / `_t_start` 是安全的——消费方全用 `pop(k, None)` |
+| `MainWindow._switch_page` | 点 ①②③ 之前**只要在详情页就问保存**（原先 `key != "library"` 把点 ① 漏掉了，等于「点 ① 丢改动」）；`_just_left` 为真时跳过随后那次 `library.refresh()`（连刷两遍会卡） |
+| `GlobalSettingsPage.is_dirty()` | 设置卡片的「未保存」标记**只挂用户操作才发的信号**（`textEdited` / `activated` / `toggled`），程序回填不置脏；点过「保存」转干净；`showEvent` 里 reload 之后强制清一次。关卡片（× / 遮罩 / Esc / 点 ①②③）都走 `_close_settings_card()`，问句在那里 |
+| `_SettingsOverlay.MIN_W` | **950**。设置页右侧三档参数表最小要 742px（标签列 + 3×`VALUE_COL_MIN_W`），对应卡片 ≥950；窗口最小宽 1143 × 76% ≈ 868 不够，所以兜底值必须按**内容下限**给，不能按「别太小」给 |
+| `filterpage/build.py` 参数行 | 左边距 4 + 预留 40（开关 / 等效空格）+ 标签 + 4 + 输入框 96 + 4 ≈ **148 + 标签**，左侧栏目测净可用 **268** → 标签下限取 **116**。带输入框的标签宽度上限就是 116，再长要收短、解释挂 `spec["tip"]` |
+| `_row_by_key` | 一个判据占多行时**只让开关行占键**（否则「已微调」的 • 永远落在最后一行） |
+| `PreviewWorker` | 被顶掉的线程要 `cancel()` + 断信号 + 挂 `_pv_dead` 等 `finished` 再摘；回调里再校一次 `_pv_expect` 路径。**运行中的 QThread 不能回收** |
+| `detail/preview._raw_load` | 原始帧读盘**一次只跑一个**：在跑时只记 `_raw_want`（最新优先），读完在 `_raw_on_read` 里补读；`_raw_reset()` 要连 `_raw_inflight` / `_raw_want` 一起清，否则换项目后第一行永远不读 |
+| `library._build_tiles` | 平铺视图**只查缓存**（`cover_pixmap_cached`），未命中先占位 + `cover_request()`，`_tiles_poll()` 每 280ms 补图标。绝不在这里调 `cover_pixmap()`（同步读盘 + 解码，几十个项目一起切会冻界面） |
+| `detail/tree._delete_selected` | 移除分组**必须先确认**（不可撤销：手动合并 / 拆分的组重扫也回不来） |
+| `detail/tree._sync_tree_height` | 有横向滚动条时把它的高度补进框高，否则最后一行被压掉半行 |
+
+---
+
 ### 8.9 「重新分组」为什么以前会卡死，现在怎么保证不卡（v3.1.61）
 
 用户 2026-10-18：「如果原帧数量很多，按下重新分组按钮之后，程序会卡住」。

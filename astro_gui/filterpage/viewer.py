@@ -44,14 +44,65 @@ class _PreviewMixin:
             params = self.get_params()
         except Exception:
             params = None
-        self.pv_info.setText("正在渲染 %s …" % os.path.basename(row.get("path", "")))
-        self._pv_worker = PreviewWorker(row, params, self.marks_sw.isChecked(), self)
-        self._pv_worker.sig_ok.connect(self._on_preview_ok)
-        self._pv_worker.sig_fail.connect(self._on_preview_fail)
-        self._pv_worker.start()
+        path = row.get("path")
+        self.pv_info.setText("正在渲染 %s …" % os.path.basename(path or ""))
+        # v3.1.65：连点几行时上一次的线程可能还在读盘。先让它退役（置取消 +
+        # 断开信号），再起新的；否则先点的慢帧最后回报，画面会「串帧」。
+        self._retire_pv_worker()
+        self._pv_expect = path
+        w = PreviewWorker(row, params, self.marks_sw.isChecked(), self)
+        self._pv_worker = w
+        w.sig_ok.connect(self._on_preview_ok)
+        w.sig_fail.connect(self._on_preview_fail)
+        w.start()
+
+    def _retire_pv_worker(self):
+        """把上一次的预览线程下线（v3.1.65）。
+
+        没跑完的 QThread 不能被 Python 回收（run() 还在跑、C++ 对象先没了 =
+        整进程崩），所以先挂到 `_pv_dead` 里，等它自己的 finished 到了再摘掉。
+        """
+        w = getattr(self, "_pv_worker", None)
+        self._pv_worker = None
+        if w is None:
+            return
+        try:
+            w.cancel()
+            for sig in (w.sig_ok, w.sig_fail):
+                try:
+                    sig.disconnect()
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        dead = getattr(self, "_pv_dead", None)
+        if dead is None:
+            dead = self._pv_dead = []
+        dead.append(w)
+        try:
+            w.finished.connect(lambda _w=w: self._pv_reap(_w))
+        except Exception:
+            pass
+
+    def _pv_reap(self, w):
+        """线程收尾后从退役列表摘掉（v3.1.65）。"""
+        dead = getattr(self, "_pv_dead", None)
+        try:
+            if dead and w in dead:
+                dead.remove(w)
+        except Exception:
+            pass
+        try:
+            w.deleteLater()
+        except Exception:
+            pass
 
     def _on_preview_ok(self, plain_mono, marked_mono, plain_color, marked_color,
                        info, path, _note):
+        # v3.1.65：只认「当前选中那一帧」的结果。线程已经退役时信号也断过，
+        # 这里再校一次路径，防断连失败（信号早排进队列）时把旧帧画上去。
+        if path != getattr(self, "_pv_expect", path):
+            return
         self._preview_plain = plain_mono
         self._preview_marked = marked_mono
         # v3.0.8：彩色份（本帧无彩色信息时为 None，届时按钮自动退回黑白）
@@ -67,6 +118,9 @@ class _PreviewMixin:
         self._render_preview_now(reset=True)
 
     def _on_preview_fail(self, msg, path):
+        # v3.1.65：同样只认当前选中那一帧的失败，别用旧帧的错误盖掉新帧
+        if path != getattr(self, "_pv_expect", path):
+            return
         self.pv_info.setText(msg)
         self.view.clear("%s\n%s" % (os.path.basename(path or ""), msg))
 

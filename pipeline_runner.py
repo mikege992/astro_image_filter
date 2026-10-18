@@ -978,6 +978,20 @@ class ProjectPipelineQueue(QObject):
     def busy(self):
         return self._worker is not None
 
+    def cancel_all(self):
+        """清空排队项 + 让运行中那个收尾（v3.1.65，关窗用）。
+
+        与 `cancel(pid)` 的区别：这里不认项目 id，一次全停。引擎在每个断点查
+        停止标志，所以它在当前帧处理完后退出；调用方（主窗口 closeEvent）
+        随后 `wait()` 等它落地，避免线程还在跑而父对象先析构（qFatal）。
+        """
+        self._pending = []
+        self._t_enqueue.clear()
+        self._t_start.clear()
+        if self._worker is not None:
+            self._worker.stop()
+        self._emit_snapshot()
+
     # ------------------------------------------------------------------ #
     def _kick(self):
         if self._worker is not None or not self._pending:

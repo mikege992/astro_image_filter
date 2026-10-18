@@ -383,6 +383,14 @@ class PipelineCard(QWidget):
             self._group = {}
             self._stage_idx = -1
             self._refresh_group()
+            # v3.1.65：换到**另一个**项目时，上一项目的圆点 / 进度条 / 消息会留着
+            # —— 新项目一进来就顶着「对齐 ✓ 叠加 ✓」和满格进度条，看着像已经跑完了。
+            # 只在真有新项目（pid 非空）时清；队列跑空（pid=None）不能清，结果得留给
+            # 摘要行（`_done_name` / `msg_lb`）继续显示。
+            if pid:
+                self.nodes.reset()
+                self.prog.setValue(0)
+                self.msg_lb.setText("")
         self._snap = items
         running = next((x for x in self._snap if x.get("state") == "running"), None)
         pend = [x for x in self._snap if x.get("state") == "pending"]
@@ -481,11 +489,12 @@ class PipelineCard(QWidget):
             for k, _t in self.NODES:
                 self.nodes.set_state(k, "done")
         else:
-            # 失败/中止：把当前 running 节点标 error（中止语义也走这里，
-            # 详细区分留待后续「详细进度展示」设计）
-            for k, _t in self.NODES:
-                pass
-            cur = next((k for k, _t in self.NODES), None)
+            # 失败/中止：把失败时正在跑的那个节点标 error。
+            # v3.1.65：原来这里是 `for k, _t in self.NODES: pass` 的残留，`cur` 恒等于
+            # 第一个节点 —— 不管在哪一步失败，红点永远挂在「筛选识别」上，看着像是
+            # 筛选出的问题。改成按 `_stage_idx`（由 on_stage 维护）定位。
+            k = self._stage_idx
+            cur = self.NODES[k][0] if 0 <= k < len(self.NODES) else self.NODES[0][0]
             self.nodes.set_state(cur, "error")
         self.prog.setValue(self.prog.maximum())
         self.msg_lb.setText(str(msg or ""))

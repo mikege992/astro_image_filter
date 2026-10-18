@@ -116,7 +116,8 @@ v3.0.84 改版（用户：「全局设置界面展开后，不要将全部内容
 from PySide6.QtCore import Qt, QSize
 from PySide6.QtGui import QIntValidator, QDoubleValidator
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
-                               QLabel, QStackedWidget, QListWidgetItem)
+                               QLabel, QStackedWidget, QListWidgetItem,
+                               QAbstractButton, QComboBox, QLineEdit)
 
 from qfluentwidgets import (CardWidget, StrongBodyLabel, BodyLabel, CaptionLabel,
                             LineEdit, SwitchButton, ListWidget, FluentIcon,
@@ -1403,10 +1404,68 @@ class GlobalSettingsPage(QWidget):
         if 0 <= row < self.stack.count():
             self.stack.setCurrentIndex(row)
 
+    # ---------------- 未保存改动（v3.1.65） ---------------- #
+    # 用户 2026-10 反馈：在设置里改了几格，顺手点卡片外面（遮罩）就关掉了，
+    # 改动一声不响地没了。这里记一个「用户动过」的标记，由主窗口在关卡片时问一句。
+    #
+    # ★ 只挂**用户操作才会发**的信号：`textEdited`（setText 不发）、
+    #   `activated`（程序改 index 不发）。这样 `reload()` / 档位联动回填之类的
+    #   程序改动不会被误判成「有改动」，也就不会瞎弹框。
+    def _hook_dirty_watch(self):
+        if getattr(self, "_dirty_hooked", False):
+            return
+        self._dirty_hooked = True
+        self._dirty = False
+        save_ids = set()
+        for b in self.findChildren(QAbstractButton):
+            try:
+                if str(b.text() or "").strip() == "保存":
+                    save_ids.add(id(b))
+                    b.clicked.connect(self._mark_clean)
+            except Exception:
+                pass
+        for w in self.findChildren(QLineEdit):
+            try:
+                w.textEdited.connect(self._mark_dirty)
+            except Exception:
+                pass
+        for w in self.findChildren(QComboBox):
+            try:
+                w.activated.connect(lambda *_a: self._mark_dirty())
+            except Exception:
+                pass
+        for b in self.findChildren(QAbstractButton):
+            if id(b) in save_ids:
+                continue
+            try:
+                if b.isCheckable():
+                    b.toggled.connect(lambda *_a: self._mark_dirty())
+                else:
+                    b.clicked.connect(lambda *_a: self._mark_dirty())
+            except Exception:
+                pass
+
+    def _mark_dirty(self, *_a):
+        self._dirty = True
+
+    def _mark_clean(self, *_a):
+        self._dirty = False
+
+    def is_dirty(self):
+        """是否还有改过但没点「保存」的设置（主窗口关卡片时问一句用）。"""
+        self._hook_dirty_watch()
+        return bool(getattr(self, "_dirty", False))
+
+    def mark_clean(self):
+        self._dirty = False
+
     def showEvent(self, event):
         """每次显示时按磁盘上的生效值重填一遍（别处可能刚改过）。"""
         super().showEvent(event)
+        self._hook_dirty_watch()
         self.reload()
+        # reload() 是回填、不算用户改动（它发的是 setText / setChecked）
+        self._dirty = False
 
     def reload(self):
         """把各分类内容按磁盘上的生效值重填一遍。"""

@@ -532,23 +532,11 @@ def detect_pointing_split(frames, tol_pct=None):
     n_dropped = len(gres.get("dropped") or [])
     no_coord_n = len(no_coord) + len(gres.get("no_coord") or [])
 
-    # 最大方向偏移（以「视场宽度」为 100% 的百分比，给人看的粗量）
+    # 最大方向偏移（以「视场宽度」为 100% 的百分比）—— v3.1.65 起**不再现算**：
+    # 原来这里是「所有帧两两算一遍球面距离」求最大值，8000 帧＝约 3200 万次
+    # `_ang_sep_signed`，实测白烧 18 秒，而这个字段**没有任何读取方**（只有归档的
+    # 验证脚本看过它）。字段保留 0，需要时再按组内包围盒算，别回到两两比较。
     max_pct = 0
-    all_pts = []
-    for g in groups:
-        for payload in g["points"]:
-            # payload = (滤镜, ra, dec, path, fx, fy)
-            if isinstance(payload, (tuple, list)) and len(payload) >= 3:
-                all_pts.append((payload[1], payload[2]))
-    if fx > 0 and len(all_pts) > 1:
-        span = 0.0
-        for i in range(len(all_pts)):
-            for j in range(i + 1, len(all_pts)):
-                dx, dy = _ang_offsets_deg(all_pts[i][0], all_pts[i][1],
-                                          all_pts[j][0], all_pts[j][1])
-                span = max(span, dx, dy)
-        if span > 0:
-            max_pct = int(round(span / fx * 100))
 
     clusters = []
     for g in groups:
@@ -826,16 +814,17 @@ def _payload_pointing(payload):
         except Exception:
             return None, None, 0.0, 0.0
     if isinstance(payload, (tuple, list)):
-        # 两种形状都从「第一个字符串」开始区分：
-        #   表格侧：(path, ra, dec, fx, fy) —— 首项是**路径**（带分隔符/后缀）
-        #   一键执行侧：(滤镜, ra, dec, path, fx, fy) —— 首项是**滤镜名**（短、无路径符）
+        # 两种形状要分清（判错了会把滤镜名当路径 / 把路径当滤镜）：
+        #   表格侧：(path, ra, dec, fx, fy) —— 首项是**路径**
+        #   一键执行侧：(滤镜, ra, dec, path, fx, fy) —— 第 4 项才是路径
+        # v3.1.65：**先看第 4 项**。原来只看首项有没有「/」，而滤镜名本身就可能
+        # 带斜杠（实测 `UV/IR Cut`）→ 被误判成路径，后续坐标全错位。
+        if len(payload) >= 6 and isinstance(payload[3], str) \
+                and _looks_like_path(payload[3]):
+            return (payload[1], payload[2],
+                    payload[4] or 0.0, payload[5] or 0.0)
         if len(payload) >= 2 and isinstance(payload[0], str):
-            head = payload[0]
-            is_path = (os.path.sep in head or "/" in head
-                       or head.lower().endswith((".fit", ".fits", ".fts",
-                                                 ".tif", ".tiff", ".png",
-                                                 ".jpg", ".raw")))
-            if is_path:
+            if _looks_like_path(payload[0]):
                 return (payload[1], payload[2],
                         payload[3] if len(payload) >= 4 else 0.0,
                         payload[4] if len(payload) >= 5 else 0.0)
@@ -850,6 +839,23 @@ def _payload_pointing(payload):
                     float(nums[2]) if len(nums) >= 3 else 0.0,
                     float(nums[3]) if len(nums) >= 4 else 0.0)
     return None, None, 0.0, 0.0
+
+
+_IMG_EXTS = (".fit", ".fits", ".fts", ".tif", ".tiff", ".png",
+             ".jpg", ".jpeg", ".raw")
+
+
+def _looks_like_path(s):
+    """像不像一个帧文件路径（**别拿「有没有 /」当判据**）。
+
+    v3.1.65：滤镜名本身就可能带斜杠（实测 `UV/IR Cut`），用「含 /」判路径会把它
+    当路径，坐标随之错位。判据改成「绝对路径 / 含 Windows 分隔符 / 是图片后缀」。
+    """
+    s = str(s or "")
+    if not s:
+        return False
+    return (os.path.isabs(s) or (os.path.sep in s)
+            or s.lower().endswith(_IMG_EXTS))
 
 
 def _payload_path(payload):
@@ -869,12 +875,8 @@ def _payload_path(payload):
         return str(payload.get("path") or "")
     if isinstance(payload, (tuple, list)) and payload \
             and isinstance(payload[0], str):
-        head = payload[0]
-        if (os.path.sep in head or "/" in head
-                or head.lower().endswith((".fit", ".fits", ".fts", ".tif",
-                                          ".tiff", ".png", ".jpg", ".jpeg",
-                                          ".raw"))):
-            return head
+        if _looks_like_path(payload[0]):
+            return payload[0]
         if len(payload) >= 4 and isinstance(payload[3], str):
             return payload[3]
     return ""
@@ -1687,7 +1689,12 @@ def split_session_into(session, n_groups, tol_pct=None):
                     best, j = d, k
             if j is None:
                 break
-            clusters[j] = clusters[j] + clusters.pop(i)
+            # v3.1.65：**先合并再 pop**。原来写的是 `clusters[j] = clusters[j]
+            # + clusters.pop(i)` —— Python 先算右边：pop(i) 之后列表长度 -1，
+            # 若 j > i，下标 j 已经越界 → IndexError，被外面的 `except` 吞掉，
+            # 表现为「点了拆分没反应」。按「先加后删」写，两种相对顺序都对。
+            clusters[j] = clusters[j] + clusters[i]
+            clusters.pop(i)
             changed = True
 
     # 多了 → 合并质心最近的两簇（距离按视场归一，免得高纬 RA 被放大）

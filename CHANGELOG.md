@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.64**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.4；无限画布模块 `canvas_module/` 至 v0.9.28；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.65**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.4；无限画布模块 `canvas_module/` 至 v0.9.28；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -37,6 +37,42 @@ AIGC:
 ## 1. v3.x —— Qt（WinUI-Fluent）界面期
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
+
+### GUI v3.1.65 — 2026-10-19 全面体检：把关窗 / 换页 / 连点这几处会丢东西的地方补上
+
+**用户口径**：「全部检查一遍所有代码，仔细找找有没有 bug，或者布局上不符合设计的、
+人性化设计的、使用习惯的，列出任务清单逐一修复」。
+
+**查法**：三路并行读代码 + 离屏渲染实测（`QT_QPA_PLATFORM=offscreen`，遍历
+`findChildren(QWidget)` 比 `width()` 与 `minimumSizeHint().width()` 找被压控件），
+确认约 20 条问题，本轮修掉 12 条（其余属「设计取舍」未动）。
+
+**改动**：
+
+| # | 位置 | 症状 → 改法 |
+|---|---|---|
+| 1 | `astro_gui/mainwindow.py` | **关窗不拦后台任务**：一键执行 / 批量识别 / 叠加 / 扫描还在跑时点 ×，QThread 被父对象析构会直接崩进程。新增 `_busy_tasks()` / `_stop_busy_tasks()`：先列清单问一句，确认后请各任务收尾并最多等 4 秒 |
+| 2 | `pipeline_runner.py` | 新增 `ProjectPipelineQueue.cancel_all()`（清排队 + 让运行中那个在断点退出），供关窗用 |
+| 3 | `astro_gui/mainwindow.py` | **停在项目详情页点「① 项目库」不问保存直接丢改动**（原来条件写成 `key != "library"`，点 ① 等于什么都没发生）。改成先问保存再退回列表，并跳过随后那次重复刷新 |
+| 4 | `settings_page_qt.py` + `mainwindow.py` | **设置改完没点「保存」就关卡片，改动一声不响消失**：页内只挂「用户操作才会发」的信号（`textEdited` / `activated` / `toggled`）记脏，关卡片时问一句；点过「保存」自动转干净 |
+| 5 | `astro_gui/pipeline.py` | 队列**换项目时圆点 / 进度条不归零**，新项目一进来就顶着满格进度；失败时红点永远挂在「筛选识别」（`for k,_t in NODES: pass` 残留，`cur` 恒为第一项）。改为换项目即清、红点标在 `_stage_idx` 那一步 |
+| 6 | `astro_gui/preview.py` + `filterpage/viewer.py` | **连点表格行预览串帧**：先点的慢帧最后回报、把后点的帧盖掉。加取消标志 + `_pv_expect` 路径校验；退役线程挂 `_pv_dead` 等 `finished` 再摘（运行中的 QThread 不能回收） |
+| 7 | `filterpage/build.py` | 图例一直写着「右键 / Delete 删除」，键盘那条**从来没接上**：给表格加 Delete / Backspace 快捷键（只在表格有焦点时生效） |
+| 8 | `filterpage/build.py` + `styles.py` | 窄窗口（1143）下**判据行的输入框被压掉一截**：行内固定开销 148 + 标签 150 > 可用 268。标签下限改 116，并把最长的「轨迹最短长度(对角比)」收短、解释挪到悬停 |
+| 9 | `filterpage/build.py` | 「已微调」的 • 标记**落错行**：一个判据占多行，每行都覆盖同一个键 → 最后一行拿到键。改成只让该判据的开关行占键 |
+| 10 | `project_lib_qt/library.py` | **平铺视图同步解码封面**，几十个项目一起切过去界面冻住：改用缓存 + 后台生成 + 280ms 轮询补图标 |
+| 11 | `project_model/grouping.py` | `split_session_into()` 碎片合并写错（`clusters[j] = clusters[j] + clusters.pop(i)` 先取后删、按旧下标赋值）→ 特定输入直接 IndexError；顺带 `_payload_pointing` / `_payload_path` 兼容「payload 末位不是路径」的老数据，删掉 `detect_pointing_split()` 里没人读的 O(n²) `max_offset_px`（7898 帧约 18 秒） |
+| 12 | `project_lib_qt/detail/tree.py` / `preview.py` | 移除分组**没有确认**（不可撤销，手动分组重扫也回不来）→ 加确认框；帧组树定高**没算横向滚动条**→ 有横条时补高度；原始帧预览**每换一行新开一个读盘线程**→ 一次只跑一个、后来的排队（最新优先）；`scan.py` 扫描/重算加防重入与归属校验、先写 `proj` 再建表 |
+
+**另有 4 条同批修完的隐蔽问题**（见各文件头注释）：`frames.py` FITS 卡片 `FILTER = 'UV/IR Cut'`
+被引号内的 `/` 截断；`stack_page_qt/cfg.py` 并行档位 / GPU 存的是中文显示名、重启即丢（改存
+`balanced` / `auto` 代码键，读老配置自动换算）；`scan.py` 扫描先建表后写 `proj` → 漂移图拿到
+旧分组；`_scan_end()` 用了 `traceback` 却没导入。
+
+**验证**：`dev.py compile` 通过；`verify --all --only 3058 --only 3022 --only layout` → 41/41、
+45/45、29/29；`dev.py smoke`（主程序 + 画布离屏）均 OK。版本护栏 `_selftest_version` PASS。
+
+---
 
 ### GUI v3.1.64 — 2026-10-18 帧组备注按当前顺序重编，和漂移图对上号
 

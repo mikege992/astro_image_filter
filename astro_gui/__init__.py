@@ -20,6 +20,19 @@ AstroImageFilter GUI（Qt / WinUI-Fluent 版）—— 天文摄影照片识别�
 
 界面修订记录
 ------------
+v3.1.65 2026-10-19  **全面体检（用户：「全部检查一遍所有代码…列出任务清单逐一修复」）**，
+                    本包侧 8 处：
+                    ① `mainwindow.py`：关窗先拦后台任务（`_busy_tasks()` /
+                       `_stop_busy_tasks()`，最多等 4 秒）——线程在父对象析构时还在跑会崩进程；
+                    ② `mainwindow.py`：详情页点「① 项目库」也要问保存（原条件 `key != "library"`）；
+                    ③ `mainwindow.py`：设置卡片有未保存改动时先问（配合 `settings_page_qt.is_dirty()`）；
+                    ④ `mainwindow.py`：设置浮层 `MIN_W` 720 → 950（窄窗口不再切掉「粗略」列）；
+                    ⑤ `pipeline.py`：换项目清圆点 / 进度条，失败红点标在真正出错那一步；
+                    ⑥ `preview.py` + `filterpage/viewer.py`：连点表格行不再串帧（取消标志 +
+                       路径校验 + 退役线程挂起等 finished）；
+                    ⑦ `filterpage/build.py`：Delete 键删除、参数标签下限 150 → 116、
+                       「已微调」标记只落在判据开关行；
+                    ⑧ `filterpage/../styles.py`：「轨迹最短长度(对角比)」收短，解释改悬停。
 v3.1.64 2026-10-18  同步版本标识（**本包无逻辑改动**）：帧组备注按当前位置重编「第N片 / 共M片」，
                     与漂移图组号（改为「第N片」）统一。改动落在 `project_model/grouping.py`
                     （新增 `renumber_sessions()` 唯一出口）与 `project_lib_qt/detail/`

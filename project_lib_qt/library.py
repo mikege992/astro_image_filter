@@ -7,7 +7,7 @@ import os
 import time
 import traceback
 
-from PySide6.QtCore import QSize, Qt
+from PySide6.QtCore import QSize, Qt, QTimer
 from PySide6.QtGui import QColor, QCursor, QIcon, QPixmap
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QListWidget, QListWidgetItem,
                                QStackedWidget, QVBoxLayout, QWidget)
@@ -19,8 +19,10 @@ import catalog as cat
 import project_model as pm
 import ui_metrics as M
 
-from .cover import (_COVER_CACHE, _COVER_FILE_SINKS, _COVER_VIEWS, _cover_note,
-                    cover_file_forget, cover_file_request, cover_pixmap)
+from .cover import (_COVER_CACHE, _COVER_FILE_SINKS, _COVER_VIEWS, COVER_SRC_H,
+                    COVER_SRC_W, _cover_note, cover_file_forget, cover_file_request,
+                    cover_pixmap, cover_pixmap_cached, cover_placeholder,
+                    cover_request)
 from .coverflow import CoverFlowView
 from .detail import ProjectDetailView
 from .newproject import NewProjectDialog
@@ -392,13 +394,21 @@ class ProjectLibraryPage(QWidget):
         _was_sync = getattr(self, "_tiles_syncing", False)
         self.tiles.clear()
         items = self._visible_projects()
+        # v3.1.65：平铺视图改成**只用缓存 + 后台补**。原来每格都调 cover_pixmap()，
+        # 那是同步读盘 + 解码，几十个项目一起切到平铺会把界面冻住；现在改成
+        # 缓存命中就用、没命中先画占位并请后台线程去生成，生成好再逐个补图标。
+        self._tiles_wait = []
         for idx, p in enumerate(items):
             # 与封面流用同一份固定比例（COVER_W×COVER_H = 3:4）源图，
             # 平铺仅按同比例缩放显示，保证两面封面比例/清晰度一致
-            pix = cover_pixmap(p, COVER_W, COVER_H)
-            if pix.isNull():
-                pix = QPixmap(COVER_W, COVER_H)
-                pix.fill(QColor(40, 40, 40))
+            pix = cover_pixmap_cached(p, COVER_SRC_W, COVER_SRC_H)
+            if pix is not None and not pix.isNull():
+                pix = pix.scaled(COVER_W, COVER_H, Qt.IgnoreAspectRatio,
+                                 Qt.SmoothTransformation)
+            else:
+                cover_request(p)                     # 只是入队，立即返回
+                self._tiles_wait.append((idx, p))
+                pix = cover_placeholder(COVER_W, COVER_H)
             tg = p.get("target", {}) or {}
             name = p.get("name") or "未命名"
             sub = tg.get("name") or ""
@@ -409,6 +419,8 @@ class ProjectLibraryPage(QWidget):
             it = QListWidgetItem(QIcon(pix), "%s\n%s\n%s" % (name, sub, meta))
             it.setData(Qt.UserRole, idx)
             self.tiles.addItem(it)
+        if self._tiles_wait:
+            self._tiles_poll_start()
         # v3.0.52：clear() 会把选中清空，这里按 focus_index 补回去
         if self.tiles.count():
             self._tiles_syncing = True
@@ -416,6 +428,47 @@ class ProjectLibraryPage(QWidget):
                 self.tiles.setCurrentRow(min(max(0, focus_index), self.tiles.count() - 1))
             finally:
                 self._tiles_syncing = _was_sync
+
+    def _tiles_poll_start(self):
+        """起一个定时器，等后台把封面生成完再逐个补图标（v3.1.65）。
+
+        不直接用 `_on_cover_ready` 的回调，是因为那个出口是**共用**的（封面流也
+        在听），在这里塞回调会牵连另一个视图；轮询几十毫秒一次、只看缓存，代价
+        比同步读盘小两个数量级。
+        """
+        t = getattr(self, "_tiles_timer", None)
+        if t is None:
+            t = QTimer(self)
+            t.setInterval(280)
+            t.timeout.connect(self._tiles_poll)
+            self._tiles_timer = t
+        t.start()
+
+    def _tiles_poll(self):
+        """把已经生成好的封面补到平铺格子上；全部补齐后自动停。"""
+        wait = list(getattr(self, "_tiles_wait", None) or [])
+        if not wait:
+            t = getattr(self, "_tiles_timer", None)
+            if t is not None:
+                t.stop()
+            return
+        left = []
+        for idx, p in wait:
+            pix = cover_pixmap_cached(p, COVER_SRC_W, COVER_SRC_H)
+            if pix is None or pix.isNull():
+                left.append((idx, p))
+                continue
+            # 平铺格的 item 顺序 = 加入顺序，`idx` 就是当时的下标
+            it = self.tiles.item(idx)
+            if it is None:
+                continue
+            it.setIcon(QIcon(pix.scaled(COVER_W, COVER_H, Qt.IgnoreAspectRatio,
+                                        Qt.SmoothTransformation)))
+        self._tiles_wait = left
+        if not left:
+            t = getattr(self, "_tiles_timer", None)
+            if t is not None:
+                t.stop()
 
     def _on_tile_current_changed(self, cur, _prev):
         """平铺选中变化 → 同步给封面流（v3.0.52）。

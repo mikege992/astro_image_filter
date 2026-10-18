@@ -7,15 +7,16 @@ import json
 import os
 import subprocess
 import sys
+import time
 import traceback
 
-from PySide6.QtCore import QRect, QRectF, QTimer, Qt
+from PySide6.QtCore import QRect, QRectF, QThread, QTimer, Qt
 from PySide6.QtGui import QColor, QGuiApplication, QPainterPath, QPalette, QRegion
 from PySide6.QtWidgets import (QApplication, QGridLayout, QHBoxLayout, QVBoxLayout,
                                QWidget)
 from qfluentwidgets import (FluentIcon, FluentWindow, InfoBar, InfoBarPosition,
                             SegmentedWidget, Theme, setTheme)
-from qt_ui_kit import TTBtn
+from qt_ui_kit import TTBtn, ask
 
 import ui_metrics as M
 
@@ -55,7 +56,10 @@ class _SettingsOverlay(QWidget):
     RATIO_H = 0.86
     MAX_W = 960
     MARGIN = 16
-    MIN_W = 720
+    # v3.1.65：MIN_W 从 720 提到 950。720 是按「窗口很小也别太小」定的，
+    # 但窗口最小宽是 1143，×76% ≈ 868 —— 比设置页需要的 950 还窄，
+    # 于是每到窄窗口，「粗略」那一列就被切掉。改成按**内容下限**兜底。
+    MIN_W = 950
     MIN_H = 460
     RADIUS = 12
 
@@ -94,11 +98,14 @@ class _SettingsOverlay(QWidget):
 
     def sync_size(self):
         """遮罩铺满本控件；卡片按比例居中。窗口尺寸变化时也要调一次。"""
-        w = min(int(self.width() * self.RATIO_W), self.width() - 2 * self.MARGIN,
-                self.MAX_W)
+        avail_w = max(240, self.width() - 2 * self.MARGIN)
+        w = min(int(self.width() * self.RATIO_W), self.MAX_W)
         h = min(int(self.height() * self.RATIO_H), self.height() - 2 * self.MARGIN)
         # 窗口被压得很小的时候，比例值会小于可用空间——此时用「撑满可用空间」兜底。
-        w = max(w, min(self.MIN_W, self.width()))
+        # v3.1.65：宽度兜底改成「内容下限 MIN_W，但不能超出可用宽度」，否则窄窗口
+        # 下兜底值 720 反而低于设置页需要的 950，右列会被切。
+        w = max(w, min(self.MIN_W, avail_w))
+        w = min(w, avail_w)
         h = max(h, min(self.MIN_H, self.height()))
         self.card.setFixedSize(max(240, w), max(180, h))
         self._apply_mask()
@@ -663,15 +670,21 @@ class MainWindow(FluentWindow):
             self._close_settings_card()
         # v3.0.26：从「项目库详情页」切走时，若配置有改动先问是否保存；
         # 用户取消则中止本次切换（导航高亮回到项目库）。
+        # v3.1.65：原条件是 `key != "library"` —— 停在详情页时点「① 项目库」既不
+        # 问保存也不回浏览页（看着像按钮失灵），改完的不保存就没了。现在点 ①
+        # 也算「离开详情页」：先问保存，再退回列表。
         lp = self.library_page
-        if lp is not None and key != "library":
+        _just_left = False
+        if lp is not None:
             try:
-                if not lp.request_leave_detail():
-                    try:
-                        self.nav_seg.setCurrentItem("library")
-                    except Exception:
-                        pass
-                    return
+                if lp.in_detail():
+                    if not lp.request_leave_detail():
+                        try:
+                            self.nav_seg.setCurrentItem("library")
+                        except Exception:
+                            pass
+                        return
+                    _just_left = True
             except Exception:
                 traceback.print_exc()
         if key == "stack":
@@ -706,10 +719,13 @@ class MainWindow(FluentWindow):
                 except Exception:
                     pass
         if page is not None and self.library_page is not None and page is self.library_page:
-            try:
-                self.library_page.refresh()
-            except Exception:
-                pass
+            # v3.1.65：刚从详情页退回时 `_leave_detail()` 已经刷过一遍，不再重复
+            # （v3.0.31 记过：连刷两遍会让「返回项目库」明显卡一下）。
+            if not _just_left:
+                try:
+                    self.library_page.refresh()
+                except Exception:
+                    pass
         # v3.0.82：两段导航互斥高亮（左侧①②③ / 右侧「设置」）——统一在这里收尾，
         # 免得每加一个切页入口就多一处判法。
         self._sync_nav_highlight(key)
@@ -786,6 +802,22 @@ class MainWindow(FluentWindow):
         ov = getattr(self, "settings_overlay", None)
         if ov is None:
             return
+        # v3.1.65：改过没点「保存」就关卡片（点遮罩 / 点 × / Esc 都会走到这里）
+        # 原来一个字都不提，改动直接丢。先问一句，用户选择留下就不关。
+        pg = getattr(self, "settings_page", None)
+        try:
+            dirty = bool(pg is not None and pg.is_dirty())
+        except Exception:
+            dirty = False
+        if dirty:
+            if not ask("设置还没保存",
+                       "刚才改过的设置还没点「保存」，关掉就丢了。\n\n确定关闭吗？",
+                       self):
+                return
+            try:
+                pg.mark_clean()
+            except Exception:
+                pass
         ov.hide()
         self._sync_nav_highlight(str(getattr(self, "_last_page", "") or "library"))
 
@@ -1066,6 +1098,18 @@ class MainWindow(FluentWindow):
         save_config(self.collect_config())
 
     def closeEvent(self, ev):
+        # v3.1.65：后台还有活在跑时先拦一下 —— QThread 在父对象析构时还在运行会
+        # qFatal 直接崩进程（栈页/筛选页/一键执行都是这种结构）。这里先问、再
+        # 让各线程收尾、最多等 4 秒；用户选「取消」则窗口不关。
+        busy = self._busy_tasks()
+        if busy:
+            if not ask("还有任务在跑",
+                       "下面这些任务还没结束：\n\n  · %s\n\n现在退出会中断它们"
+                       "（已处理的帧不受影响，但本次不会出成品）。\n确定要退出吗？"
+                       % "\n  · ".join(busy), self):
+                ev.ignore()
+                return
+            self._stop_busy_tasks()
         # v3.0.26：停在项目详情页且有未保存改动时，先问是否保存（取消则不关窗）
         lp = getattr(self, "library_page", None)
         if lp is not None:
@@ -1079,6 +1123,85 @@ class MainWindow(FluentWindow):
             self.save_config_now()
         finally:
             super().closeEvent(ev)
+
+    # ---- 关窗前的后台任务收集 / 收尾（v3.1.65） -------------------------- #
+    def _busy_tasks(self):
+        """返回还在跑的任务名列表（空列表＝没有活）。
+
+        逐个入口问，任何一处取不到就当「没在跑」：关窗不该因为某个页面
+        没加载出来而卡住用户。
+        """
+        out = []
+        q = getattr(self, "pipeline_queue", None)
+        if q is not None:
+            try:
+                if q.busy():
+                    n = len([x for x in q.snapshot()
+                             if x.get("state") == "pending"])
+                    out.append("一键执行" + ("（另有 %d 个项目在排队）" % n if n else ""))
+            except Exception:
+                pass
+        fp = getattr(self, "filter_page", None)
+        if fp is not None and bool(getattr(fp, "running", False)):
+            out.append("筛选页的批量识别")
+        sp = getattr(self, "stack_page", None)
+        if sp is not None and bool(getattr(sp, "_running", False)):
+            out.append("堆栈页的叠加")
+        # 兜底：任何还是 QThread 子对象且在跑的（扫描 / 重新分组 / 封面 / 预览…）。
+        # 上面三个入口已覆盖的线程不重复报——它们的 stop 由页面自己管。
+        skip = set()
+        for page in (fp, sp):
+            if page is not None:
+                skip.update(id(x) for x in page.findChildren(QThread))
+        for th in self.findChildren(QThread):
+            if id(th) in skip:
+                continue
+            try:
+                if not th.isRunning():
+                    continue
+            except Exception:
+                continue
+            out.append("后台线程（%s）" % type(th).__name__.lstrip("_"))
+        return out
+
+    def _stop_busy_tasks(self):
+        """请所有后台任务收尾，再等它们退出（总计最多 4 秒，超时不强杀）。"""
+        try:
+            q = getattr(self, "pipeline_queue", None)
+            if q is not None:
+                q.cancel_all()
+        except Exception:
+            traceback.print_exc()
+        for attr, fn in (("filter_page", "request_stop"),
+                         ("stack_page", "stop")):
+            page = getattr(self, attr, None)
+            f = getattr(page, fn, None) if page is not None else None
+            if callable(f):
+                try:
+                    f()
+                except Exception:
+                    traceback.print_exc()
+        try:
+            threads = [th for th in self.findChildren(QThread) if th.isRunning()]
+        except Exception:
+            threads = []
+        if not threads:
+            return
+        # 4 秒是**总数**，不是每个线程各 4 秒 —— 否则点一下「退出」要等半天。
+        left_ms = 4000
+        for th in threads:
+            if left_ms <= 0:
+                break
+            t0 = time.time()
+            try:
+                th.wait(left_ms)
+            except Exception:
+                traceback.print_exc()
+            left_ms -= int((time.time() - t0) * 1000)
+            try:
+                QApplication.processEvents()   # 让「正在中止…」的提示重绘一次
+            except Exception:
+                pass
 
     # ------------------------------------------------------------------ #
     # 自检（仅命令行 --selftest 触发，正常使用不涉及）

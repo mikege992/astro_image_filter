@@ -9,6 +9,31 @@ import time
 
 from .paths import FITS_DEVICE_KEYS, FITS_EXTS, NAME_SUFFIXES, SCAN_EXTS
 
+def _fits_card_value(card):
+    """从 80 列卡片里抠出「值」；不像 `KEY = value` 的卡片返回 None。
+
+    v3.1.65：只在**引号外**的 `/` 处截注释。原来直接 `split("/", 1)[0]`，于是
+    `FILTER = 'UV/IR Cut'` 会被截成 `'UV`（滤镜名从此变成 UV），而且这种帧的
+    滤镜键与别的帧对不上，三级分组会把同一批素材拆成两组。
+    """
+    if "=" not in card[:9]:
+        return None
+    out, quote = [], None
+    for ch in card.split("=", 1)[1]:
+        if quote:
+            out.append(ch)
+            if ch == quote:
+                quote = None
+        elif ch in ("'", '"'):
+            quote = ch
+            out.append(ch)
+        elif ch == "/":
+            break
+        else:
+            out.append(ch)
+    return "".join(out).strip()
+
+
 def read_fits_cards(path, max_blocks=64):
     """轻量解析 FITS 主头所有卡片，返回 {KEY: value_str}；非 FITS / 损坏返回 {}。
 
@@ -28,8 +53,9 @@ def read_fits_cards(path, max_blocks=64):
                         return cards
                     if "=" in card[:9]:
                         key = card[:8].strip().upper()
-                        if key and key not in cards:
-                            cards[key] = card.split("=", 1)[1].split("/", 1)[0].strip()
+                        v = _fits_card_value(card)
+                        if key and v and key not in cards:
+                            cards[key] = v
     except Exception:
         return {}
     return cards

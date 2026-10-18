@@ -8,6 +8,7 @@
 （自 `project_lib_qt/detail.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
 import os
+import traceback
 
 from PySide6.QtCore import Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QBrush, QColor
@@ -195,8 +196,17 @@ class _ScanMixin:
             except Exception:
                 pass
             return
+        # v3.1.65：连点两下会开两个扫描线程，两份结果互相覆盖（还可能把旧项目的
+        # 结果灌进新项目）→ 正在扫就直接忽略第二次点击。
+        w0 = getattr(self, "_scan_worker", None)
+        if w0 is not None and w0.isRunning():
+            self._info("正在扫描", "上一次扫描还没结束，请稍候…", 2500)
+            return
         # v3.0.61：扫描期间显示进度条 + 「已读 N 帧」，扫完在 _on_scan_done 收起
         self._scan_begin()
+        # v3.1.65：记下「这次扫描是给哪个项目扫的」—— 扫描期间用户切到别的项目时，
+        # 结果必须丢掉，不能往新项目的 `sessions` 里灌（会串项目）。
+        self._scan_owner = self.proj
         self._scan_worker = _ScanWorker(root)
         self._scan_worker.progress.connect(self._on_scan_progress)
         self._scan_worker.finished.connect(self._on_scan_done)
@@ -249,6 +259,17 @@ class _ScanMixin:
           · **增加 / 减少** → 按三级规则**完整重跑一遍**，位移门槛取**门槛框里的值**，
             并告诉用户增减了多少帧。
         """
+        owner = getattr(self, "_scan_owner", None)
+        if owner is not None and owner is not self.proj:
+            # 扫描期间换了项目：这份结果属于上一个项目，直接丢掉 —— 灌进来会把
+            # 新项目的帧组换成上一个项目的（用户完全不知道发生了什么）。
+            try:
+                self.scan_bar.hide()
+                self.scan_hint.hide()
+            except Exception:
+                pass
+            self._info("扫描结果已丢弃", "扫描期间切换了项目，本次结果未写入", 3000)
+            return
         self._scan_end()
         # v3.1.61：素材刚重读过一遍，之前记下的坐标 / 画幅可能已经过期（换过滤镜、
         # 换过素材目录）→ 一把清掉，后面谁要谁再读。
@@ -324,8 +345,11 @@ class _ScanMixin:
                 pass
         use_pct = cur_pct if (sug is None or keep_box) else sug["mid"]
 
-        self._fill_sessions(sessions)
+        # ★ v3.1.65：先写回项目再建表 —— `_fill_sessions()` 里会触发漂移图重算，
+        # 而它是按 `proj["sessions"]` 取帧的；顺序反了就会拿**旧分组**画图（用户会
+        # 看到「表里是新分组、图上还是老框」）。
         self.proj["sessions"] = sessions
+        self._fill_sessions(sessions)
         # v3.1.60：扫描 = 按素材重来 → 之前的手动合并 / 拆分作废（否则下一步
         # 一键执行还会照已经过时的划分出图）。提示文案里会说明这一点。
         self.proj["sessions_manual"] = False
@@ -426,6 +450,7 @@ class _ScanMixin:
             return False
         self._resplit_busy = True
         self._resplit_why = why
+        self._resplit_owner = self.proj        # v3.1.65：结果只准落到发起它的项目
         self._resplit_btn_busy(True)
         self._resplit_ui_begin()
         w = _ResplitWorker(sessions, pct)
@@ -479,6 +504,8 @@ class _ScanMixin:
         self._resplit_busy = False
         self._resplit_btn_busy(False)
         self._resplit_ui_end()
+        if getattr(self, "_resplit_owner", None) is not self.proj:
+            return                            # v3.1.65：算完前换了项目 → 丢弃
         try:
             new, pct, err = pack
         except (TypeError, ValueError):
