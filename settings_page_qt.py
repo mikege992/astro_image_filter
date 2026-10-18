@@ -100,6 +100,17 @@ v3.0.84 改版（用户：「全局设置界面展开后，不要将全部内容
           `settings.json`（`pm.get_ui_state` / `set_ui_state`，本页是这条链路的
           第一个使用方）。`_cells` / `_switches` / `LABEL_W` / `presetLevelCard`
           等接口与列头的 objectName 全部保留。
+  v3.1.57 布局修正（用户 2026-10-18：「设置卡片里红框里每个界面里，文字或者输入框的
+          布局，现在的间距都太大了，以后这种布局问题要自检」）：7 个单卡分类的 body
+          原来直接交给 `setWidgetResizable` 的滚动区，**切到该页时**被拉到视口满高
+          （716px），卡内 QVBoxLayout 把多出的 580 多像素平摊给每个子项（实测标题
+          220、说明 220、输入行 220）。间距常量本身没错，被撑开的是控件自己。
+          ① `GlobalSettingsPage` 给每页套一层顶对齐宿主（尾部 addStretch 吸收余高），
+             这是「塞进滚动区」的唯一出口，以后新加分类自动受益；
+          ② `IsolatedSizeCard` / `PerfCard` / `_Placeholder` 按「段间分级」重排：
+             标题↔说明 4、说明↔首行 8、行间 4、末行↔按钮 12（用户选的档位）。
+          ⚠️ 自检量几何**必须先切到该分类**：未显示的页量到的是 sizeHint（150），
+          看着正常其实是假绿（见 `_selftest_3029_grid.py` 的 C3 组）。
 """
 
 from PySide6.QtCore import Qt, QSize
@@ -725,7 +736,7 @@ class IsolatedSizeCard(CardWidget):
         self._w_label = 132
         v = QVBoxLayout(self)
         v.setContentsMargins(*M.PAD_CARD)
-        v.setSpacing(M.ROW_GAP)
+        v.setSpacing(M.ROW_GAP)      # 段内行距 4；段与段之间靠 addSpacing 再补（见下）
         v.addWidget(Lbl(StrongBodyLabel, "孤立尺寸剔除", self))
 
         note = Lbl(CaptionLabel,
@@ -735,6 +746,9 @@ class IsolatedSizeCard(CardWidget):
         note.setWordWrap(True)
         note.setStyleSheet("color:%s;" % _HINT)
         v.addWidget(note)
+
+        # 段间分级（v3.1.57）：说明 → 首个输入行 8（= 行距 4 + 额外 4）
+        v.addSpacing(M.GAP_XS)
 
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
@@ -761,6 +775,9 @@ class IsolatedSizeCard(CardWidget):
         row.addWidget(hint)
         row.addStretch(1)
         v.addLayout(row)
+
+        # 段间分级（v3.1.57）：配置区 → 操作区（按钮行）12（= 行距 4 + 额外 8）
+        v.addSpacing(M.GAP_SM)
 
         bar = QHBoxLayout()
         bar.setContentsMargins(0, 0, 0, 0)
@@ -844,6 +861,9 @@ class PerfCard(CardWidget):
         note.setStyleSheet("color:%s;" % _HINT)
         v.addWidget(note)
 
+        # 段间分级（v3.1.57）：说明 → 首个设置行 8（= 行距 4 + 额外 4）
+        v.addSpacing(M.GAP_XS)
+
         self.par_box = self._row(v, "并行档位", list(pm.PAR_VALUES.values()),
                                  "每帧的读图与对齐解算怎么并行："
                                  "省电＝单进程；均衡＝物理核-1（推荐）；"
@@ -871,6 +891,9 @@ class PerfCard(CardWidget):
                                  "CUDA 加速尚未开发：本程序当前没有一处计算跑在 GPU 上"
                                  "（与显卡型号无关），「自动」与「关闭」眼下效果相同；"
                                  "待到 CUDA 支持落地，选「自动」即会启用。")[1]
+
+        # 段间分级（v3.1.57）：配置区 → 操作区（按钮行）12（= 行距 4 + 额外 8）
+        v.addSpacing(M.GAP_SM)
 
         bar = QHBoxLayout()
         bar.setContentsMargins(0, 0, 0, 0)
@@ -1045,10 +1068,16 @@ class _Placeholder(CardWidget):
         cap.setStyleSheet("color:%s;" % _HINT)
         v.addWidget(cap)
 
+        # 段间分级（v3.1.57）：说明 → 清单 8（= 行距 4 + 额外 4）
+        v.addSpacing(M.GAP_XS)
+
         for b in bullets:
             lb = Lbl(BodyLabel, "· " + b, self)
             lb.setStyleSheet("color:%s;" % _HINT)
             v.addWidget(lb)
+
+        # 段间分级（v3.1.57）：清单 → 结尾说明 8（= 行距 4 + 额外 4）
+        v.addSpacing(M.GAP_XS)
 
         tail = Lbl(CaptionLabel, "以上各项将在后续版本里逐项接入。", self)
         tail.setStyleSheet("color:%s;" % _HINT)
@@ -1155,7 +1184,22 @@ class GlobalSettingsPage(QWidget):
                 self.stack.addWidget(body)
             else:
                 # 每一类各自滚动（滚动框走唯一入口 make_scroll_area + 滚轮转发）
-                scroll = make_scroll_area(self, body)
+                #
+                # ★ v3.1.57：卡片**按内容高度贴顶**，别交给滚动区拉满。
+                #   以前直接把 body 塞进 setWidgetResizable 的滚动区 → body 被拉到
+                #   视口满高，卡内 QVBoxLayout 把这 580 多像素的多余高度**平摊给每个
+                #   子项**（实测标题 220px、说明 220px、输入行 220px），看着就是
+                #   「间距巨大」。间距常量本身没错，被撑开的是控件自己。
+                #   修法：套一层顶对齐宿主，多余高度全留给尾部 stretch。
+                #   ⚠️ 别改成给每个 Card 内部加 addStretch —— 只在「卡被塞进会拉伸
+                #   它的容器」时才是问题，收在这里一处即可，新加的分类自动受益。
+                host = QWidget(self)
+                hv = QVBoxLayout(host)
+                hv.setContentsMargins(0, 0, 0, 0)
+                hv.setSpacing(0)
+                hv.addWidget(body, 0, Qt.AlignTop)
+                hv.addStretch(1)
+                scroll = make_scroll_area(self, host)
                 install_wheel_relay(scroll)
                 self.stack.addWidget(scroll)
 

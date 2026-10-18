@@ -381,6 +381,87 @@ def test_pipeline_card(app):
         "实测 %d" % card.msg_lb.width())
 
 
+def test_settings_density(app):
+    """C3. 运行层：设置浮层里的卡片**不被拉伸**（v3.1.57）。
+
+    用户 2026-10-18 报「设置卡片里红框那几个界面，文字或者输入框的间距都太大」。
+    真因不是间距常量：单卡页面（素材与分组 / 文件与路径 / 处理默认值 / 性能 /
+    无限画布 / 界面与显示 / 高级与诊断）的 body 直接被塞进 setWidgetResizable
+    的滚动区，被拉到视口满高，卡内 QVBoxLayout 又把多余高度**平摊给每个子项**
+    （实测 716px 高，标题 220、说明 220、输入行 220）。所以本组量的是
+    「控件有没有被撑开」，不是「常量多少」。
+
+    判据三条（都是**切到该分类**之后量的 —— 卡片只在真正显示时才被容器拉伸，
+    不切页量到的永远是 sizeHint，会假绿）：
+      ① 视口高度 +200，该页卡片高度不变 —— 抓「被拉伸」最灵的一条；
+      ② 卡内直接子控件不超过自己的 sizeHint —— 抓「被均分撑开」；
+      ③ 卡内相邻元素空隙 ≤ GAP_MD(12) —— 抓「均分式大空档」。
+    「筛选与判据」自管滚动（卡片流 + 固定列头），不在本组范围。
+    """
+    print("\n-- C3. 运行层：设置页卡片不被拉伸 --")
+    import settings_page_qt as spg
+
+    page = spg.GlobalSettingsPage()
+    page.resize(960, 732)
+    page.show()
+    for _ in range(4):
+        app.processEvents()
+
+    keys = [k for k, b in page._bodies.items()
+            if not getattr(b, "self_managed_scroll", False)]
+    chk("设置页有 7 个单卡分类（筛选与判据自管滚动，另算）",
+        len(keys) == 7, "实测 %d" % len(keys))
+
+    grew, over_tall, big_gap = [], [], []
+    for key in keys:
+        page.nav.setCurrentRow(list(page._bodies).index(key))
+        for _ in range(4):
+            app.processEvents()
+        body = page._bodies[key]
+        h1 = body.height()
+
+        # ②③ 卡内几何（当前页已显示才有真实几何）
+        lay = body.layout()
+        if lay is not None:
+            lay.activate()
+            prev_bottom = None
+            for i in range(lay.count()):
+                it = lay.itemAt(i)
+                w, sub = it.widget(), it.layout()
+                if w is not None:
+                    if w.height() - w.sizeHint().height() > 8:
+                        over_tall.append((key, type(w).__name__,
+                                          w.height(), w.sizeHint().height()))
+                    rect = w.geometry()
+                elif sub is not None:
+                    rect = sub.geometry()
+                else:
+                    continue      # addSpacing 的 spacer：本就不是元素
+                if prev_bottom is not None and rect.top() - prev_bottom > M.GAP_MD:
+                    big_gap.append((key, rect.top() - prev_bottom))
+                prev_bottom = rect.top() + rect.height()
+
+        # ① 视口变高 200
+        page.resize(960, 932)
+        for _ in range(4):
+            app.processEvents()
+        h2 = body.height()
+        page.resize(960, 732)
+        for _ in range(4):
+            app.processEvents()
+        if h2 - h1 > 4:
+            grew.append((key, h1, h2))
+
+    chk("视口变高 200 后各页卡片高度不变（没被滚动区拉伸）",
+        not grew, "实测变化 %r" % (grew[:4],))
+    chk("卡内子控件不高于自身 sizeHint（没被均分撑开）", not over_tall,
+        "实测 %r" % (over_tall[:4],))
+    chk("卡内相邻元素空隙 ≤ GAP_MD(%d)（不出现均分式大空档）" % M.GAP_MD,
+        not big_gap, "实测 %r" % (big_gap[:4],))
+
+    page.hide()
+
+
 def main():
     app = QApplication.instance() or QApplication([])
     print("=" * 72)
@@ -390,6 +471,7 @@ def main():
     test_source()
     test_detail_runtime(app)
     test_pipeline_card(app)
+    test_settings_density(app)
     print("\n" + "=" * 72)
     print("结果：%d / %d" % (_ok, _all))
     print("=" * 72)
