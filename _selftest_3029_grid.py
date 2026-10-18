@@ -21,11 +21,20 @@
 
 离屏运行（QT_QPA_PLATFORM=offscreen）：几何真实，配色假象不影响本测试。
 """
+import atexit
 import os
 import re
+import shutil
 import sys
+import tempfile
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+# v3.1.56：**隔离真实配置**。本用例要量「左右两列默认 2:1」，而用户拖过分隔条后
+# `settings.json` 的 `ui.detail_split` 会落盘（本机实测 0.528 → 819/733），读到
+# 真实配置就必然误报。用临时配置目录，量到的才是出厂默认值。
+_CFG_TMP = tempfile.mkdtemp(prefix="astr_grid_cfg_")
+os.environ.setdefault("ASTRO_FILTER_CONFIG_DIR", _CFG_TMP)
+atexit.register(shutil.rmtree, _CFG_TMP, True)
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from PySide6.QtWidgets import (QApplication, QLabel, QWidget, QScrollArea,  # noqa: E402

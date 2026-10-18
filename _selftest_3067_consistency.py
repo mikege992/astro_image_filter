@@ -127,13 +127,18 @@ ck(sa.horizontalScrollBarPolicy().name == "ScrollBarAlwaysOff",
 ck(hasattr(K, "install_fluent_scrollbars"), "qt_ui_kit.install_fluent_scrollbars 存在")
 _lw = QListWidget()
 _bars = K.install_fluent_scrollbars(_lw)
-ck(len(_bars) == 1 and type(_bars[0]).__name__ == "SmoothScrollBar",
-   "install_fluent_scrollbars 装上 Fluent 细条（%s）"
+ck(len(_bars) == 2 and all(type(b).__name__ == "SmoothScrollBar" for b in _bars),
+   "install_fluent_scrollbars 装上横竖两根 Fluent 细条（%s）"
    % [type(b).__name__ for b in _bars])
 ck(_lw.verticalScrollBarPolicy().name == "ScrollBarAlwaysOff",
    "装完后原生竖直条已隐藏（%s）" % _lw.verticalScrollBarPolicy().name)
-ck(_lw.horizontalScrollBarPolicy().name == "ScrollBarAsNeeded",
-   "横向滚动条未被接管（%s）" % _lw.horizontalScrollBarPolicy().name)
+# v3.1.56：横向也一起换 —— 只换竖直会留一根带箭头的系统粗条，和细条摆在一起不统一
+ck(_lw.horizontalScrollBarPolicy().name == "ScrollBarAlwaysOff",
+   "装完后原生横向条也隐藏（%s）" % _lw.horizontalScrollBarPolicy().name)
+_lw2 = QListWidget()
+_bars2 = K.install_fluent_scrollbars(_lw2, horizontal=False)
+ck(len(_bars2) == 1 and _lw2.horizontalScrollBarPolicy().name == "ScrollBarAsNeeded",
+   "horizontal=False 时仍只换竖直（%s）" % _lw2.horizontalScrollBarPolicy().name)
 
 ok = all(c for c, _ in R)
 for c, m in R:

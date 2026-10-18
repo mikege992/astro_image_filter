@@ -25,6 +25,8 @@ from PySide6.QtWidgets import (QApplication, QDialog, QFrame, QGraphicsDropShado
 
 from qt_ui_kit import PBtn, accent_text_color
 
+import ui_metrics as M          # 间距一律走 8pt 令牌（_selftest_3029_grid 静态把关）
+
 from . import whatsnew
 
 # 卡片配色（与 project_lib_qt/style.py 的浮层口径一致：底 #2b2b2b / 描边 #4a4a4a）
@@ -34,7 +36,7 @@ TEXT_MAIN = "#f5f5f7"      # 第一档：产品名
 TEXT_BODY = "#dcdce0"      # 第二档：更新条目
 TEXT_SUB = "#9a9a9a"       # 第三档：副标题 / 署名 / 版本号
 
-_PAD_L, _PAD_T, _PAD_R, _PAD_B = 24, 20, 24, 18
+_PAD_L, _PAD_T, _PAD_R, _PAD_B = M.GAP_XL, M.GAP_XL, M.GAP_XL, M.GAP_LG
 
 
 class InfoPanel(QDialog):
@@ -73,7 +75,7 @@ class InfoPanel(QDialog):
         card.setGraphicsEffect(sh)
 
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(16, 16, 16, 16)    # 给投影留的余量
+        outer.setContentsMargins(M.GAP_LG, M.GAP_LG, M.GAP_LG, M.GAP_LG)  # 给投影留的余量
         outer.addWidget(card)
 
         v = QVBoxLayout(card)
@@ -83,41 +85,41 @@ class InfoPanel(QDialog):
         # ---- 标题行：产品名 + 版本号 ---- #
         head = QHBoxLayout()
         head.setContentsMargins(0, 0, 0, 0)
-        head.setSpacing(8)
+        head.setSpacing(M.GAP_SM)
         head.addWidget(self._label(title, 17, TEXT_MAIN, bold=True))
         if version:
             lb_ver = self._label("v" + str(version), 12, accent_text_color())
-            head.addSpacing(2)
+            head.addSpacing(M.GAP_XS)
             head.addWidget(lb_ver, 0, Qt.AlignBottom)
         head.addStretch(1)
         v.addLayout(head)
 
-        v.addSpacing(4)
+        v.addSpacing(M.GAP_XS)
         v.addWidget(self._label(subtitle, 12, TEXT_SUB))
-        v.addSpacing(14)
+        v.addSpacing(M.GAP_MD)
         v.addWidget(self._divider(card))
-        v.addSpacing(14)
+        v.addSpacing(M.GAP_MD)
 
         # ---- 最近更新 ---- #
         v.addWidget(self._label(section, 12, accent_text_color(), bold=True))
-        v.addSpacing(8)
+        v.addSpacing(M.GAP_SM)
         inner = self.CARD_W - _PAD_L - _PAD_R
         for txt in items:
             lb = self._label("· " + str(txt), 13, TEXT_BODY)
             lb.setWordWrap(True)
             lb.setFixedWidth(inner)      # 定宽折行，高度随行数长
             v.addWidget(lb)
-            v.addSpacing(6)
+            v.addSpacing(M.GAP_SM)
         if not items:
             v.addWidget(self._label("· 本版无更新说明", 13, TEXT_SUB))
 
         # ---- 底栏：署名 + 开始使用 ---- #
-        v.addSpacing(10)
+        v.addSpacing(M.GAP_SM)
         v.addWidget(self._divider(card))
-        v.addSpacing(12)
+        v.addSpacing(M.GAP_MD)
         foot = QHBoxLayout()
         foot.setContentsMargins(0, 0, 0, 0)
-        foot.setSpacing(8)
+        foot.setSpacing(M.GAP_SM)
         sign = ("作者：" + author) if author else title
         foot.addWidget(self._label(sign, 12, TEXT_SUB))
         foot.addStretch(1)
