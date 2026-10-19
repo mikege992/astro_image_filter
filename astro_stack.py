@@ -474,6 +474,23 @@
        ⑤ 对齐档位默认 chain → parallel（残差不累积、可多进程；老项目存 chain 的照旧）。
        ⑥ 镜头畸变模型（桶形/枕形、TPS）：用户明确待定，未做。
 
+    1.31.6 2026-10-19  内存预算补上「去马赛克峰值」这一笔（第 16 次破例）
+       背景：v1.31.5 把去马赛克换成 Malvar-He-Cutler，实测（2160x3840x3、GRBG）
+       单次峰值分配 **379.7MB**，是旧 OpenCV 双线性（189.8MB）的两倍 —— 而这
+       笔钱**不在任何预算里**：`resolve_parallel_workers()` 只按核数定进程数，
+       `_shrink_band_h()` 与 `compute_bands_in_flight()` 用的都是**整机**可用内存。
+       12 进程等于凭空多出 4.6GB，内存小的机器会开始换页，反而更慢。
+       改法（只动「预算怎么扣」，三处）：
+       ① 新增 `DEBAYER_PEAK_COPIES=4.0` 与 `_debayer_extra_mb()`：按「画幅 float32
+          输出 × 4 份」估单进程瞬时峰值（实测 379.7MB / 95.3MB = 4.0）；非 Bayer
+          帧、或 `demosaic_quality=False` 走双线性时返回 0。
+       ② `_shrink_band_h()` 新增 `extra_mb`：保险丝上限先让出这笔再比带缓冲；
+       ③ `compute_bands_in_flight()` 新增 `extra_mb`：并发带数同理（否则带高降了
+          L 会补回来，主进程照旧把可用内存分光）。
+       ④ 调用处乘进程数传入，并在日志里报「为 N 个进程各留 X MB」。
+       红线：只改带怎么切、带并发几份 —— **像素数值、算法、返回字段一律不变**；
+       帧数少的普通单（单带远小于上限）带高与并发带数都不变，行为完全相同。
+
     1.31.5 2026-10-19  治星点发胖的真凶：两处双线性插值（第 15 次破例）
        背景：v1.31.4 上线后复测 LBN 576（V2 10618 帧 vs Siril 12368 帧，同天区
        配准 RMS 0.11px、逐像素相关 0.9995）——星点一点没变瘦（3.35 vs 2.76），
@@ -521,7 +538,7 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.31.5"
+__version__ = "1.31.6"
 
 
 # --------------------------------------------------------------------------- #
@@ -1069,20 +1086,25 @@ def resolve_gpu_backend(p, log=None):
 
 
 def compute_bands_in_flight(n_frames, band_h, band_w, channels, avail_mb=None,
-                            total_bands=None):
+                            total_bands=None, extra_mb=0.0):
     """并发带数 L（v1.16）：由可用内存决定「同时驻留几份带缓冲」。
 
     单份带缓冲 = 参与帧数 × 带高 × 带宽 × 通道 × 4 字节（band_buf 本体）；合成期间
     combine_band 另需 2~3 份同量级临时数组，故按 ×3 估算，可用内存再折半（另一半留
     给系统 / 帧来源缓存 / 其它进程）。下限 1（= 与串行完全相同的内存口径），上限为
     总带数。返回 (L, 单份带缓冲字节数)。
+
+    v1.31.6：新增 `extra_mb` —— 预算里**不属于带缓冲**的那笔（调用方传
+    「进程数 × 单次去马赛克峰值」，见 `_debayer_extra_mb`）。worker 进程与主进程
+    同时吃内存，不先把这笔扣掉，L 算出来照样把整机可用内存分光。
     """
     one = max(1, int(n_frames) * int(band_h) * int(band_w) * int(channels) * 4)
     if avail_mb is None:
         avail_mb = available_memory_mb()
     if avail_mb is None or int(avail_mb) <= 0:
         return 1, one
-    usable = max(0, int(avail_mb) - MEM_RESERVE_MB)
+    usable = max(0.0, float(int(avail_mb) - MEM_RESERVE_MB)
+                 - float(extra_mb or 0.0))
     L = max(1, int((usable * 1024 * 1024 * 0.5) // (one * 3)))
     if total_bands:
         L = min(L, max(1, int(total_bands)))
@@ -1927,7 +1949,9 @@ def warp_band(src, M, ox, oy, ow, oh, W, H, C, p, local=None):
 
     与「整幅 warp 再切片」数值等价，但只对需要的源行带做读取与插值：
     用 M 的逆把输出带四角反投影回源图求出源行带范围，外扩 BAND_MARGIN 像素
-    （debayer 3x3 与双线性各需 ±1 邻域）后取像素，再折算成带坐标系 warp。
+    （v1.31.5 起去马赛克默认走 Malvar-He-Cutler 5x5 核，需 ±2 邻域；BAND_MARGIN=8
+    已足够。双线性路径 ±1 就够，但两者共用同一个外扩值）后取像素，再折算成带坐标系
+    warp。
     src 为 None（对齐失败且未丢弃的帧）时按全 0 处理，与原 mm[i]=0 行为一致。
 
     v1.31.4：local 非 None（残差场局部修正开启且该帧解出了残差场）时改走 remap：
@@ -2929,8 +2953,34 @@ def combine_chunk_cols(n_frames, band_h, chunk_mb=None):
     return max(1, min(2048, cols))
 
 
+# v1.31.6 实测（2160x3840x3，GRBG，numpy 分配峰值）：Malvar-He-Cutler 去马赛克
+# 379.7MB / OpenCV 双线性 189.8MB。单份 RGB float32 输出 = 95.3MB → MHC ≈ 4 份
+# （输出 + clip 临时 + 三个平面中间量 + 核卷积结果），双线性 ≈ 2 份。
+# 这里按 4 份估，偏保守：估多了只是带切得更碎，不影响任何像素数值。
+DEBAYER_PEAK_COPIES = 4.0
+
+
+def _debayer_extra_mb(width, height, channels, bayer_pat, p):
+    """**一个**进程做一次去马赛克的瞬时峰值（MB）；不适用时返回 0。
+
+    v1.31.6 新增。这笔钱原先谁都没算：`resolve_parallel_workers()` 只按核数定进程数、
+    带高保险丝 `avail_mb` 用的是整机可用内存，于是「进程数 × 去马赛克峰值」这一项
+    完全在预算之外（12 进程 × 380MB ≈ 4.6GB）。调用方乘进程数后传给
+    `_shrink_band_h(extra_mb=...)`，让保险丝先把这笔让出来。
+
+    非 Bayer 帧不经过这一步。**双线性路径（`demosaic_quality=False`）刻意返回 0**：
+    它同样每次约 190MB，但那是 v1.31.5 之前就存在的固定开销，历来的预算口径也一直
+    没算它；补进来会改变所有老项目的切分（越界），所以本次只给 v1.31.5 **新增**的
+    这笔补账，不追溯旧账。
+    """
+    if not bayer_pat or not bool(p.get("demosaic_quality", True)):
+        return 0.0
+    one = float(int(width) * int(height) * max(1, int(channels)) * 4) / 1048576.0
+    return one * DEBAYER_PEAK_COPIES
+
+
 def _shrink_band_h(n_frames, width, channels, band_h, avail_mb=None, log=None,
-                   copies=1):
+                   copies=1, extra_mb=0.0):
     """带高保险丝（v1.30.0）：单带缓冲超过可用内存四成就逐次减半（下限 4 行）。
 
     `_band_height` 的 16 行地板在「参与帧数 × 带宽」极大时会自己就吃光内存（本批
@@ -2944,25 +2994,33 @@ def _shrink_band_h(n_frames, width, channels, band_h, avail_mb=None, log=None,
     v1.31.1：`copies` = 同一时刻要同时驻留几份带量级的内存。并行路径下，一条带的
     全部 warp 任务会一次提交、取回前逐份结果都留在内存里，与 `band_buf` 同时存在
     → 按 2 份复核（串行路径不存在这份，仍是 1 份）。只改切分，成品逐位一致。
+
+    v1.31.6：`extra_mb` = 保险丝之外还要**另外**让出来的字节数（调用方传
+    「进程数 × 单次去马赛克峰值」，见 `_debayer_extra_mb`）。与 `copies` 分开是因为
+    它不是带缓冲的倍数、却同样要在主进程过线前先让出来。limit 下限 1MB，避免
+    「预留比整块还大」时算出负数。
     """
     h = max(BAND_MIN_H, int(band_h))
     if not avail_mb or int(avail_mb) <= 0 or int(n_frames) <= 0:
         return h
     copies = max(1, int(copies))
-    limit = float(avail_mb) * BAND_SAFE_FRAC
+    limit = max(1.0, float(avail_mb) * BAND_SAFE_FRAC - float(extra_mb or 0.0))
     while h > BAND_MIN_H:
         mb = (int(n_frames) * h * int(width) * int(channels) * 4) / 1048576.0 * copies
         if mb <= limit:
             break
         h = max(BAND_MIN_H, h // 2)
     if log and h != int(band_h):
+        extra_txt = ("，另给去马赛克峰值留出 %.0fMB" % float(extra_mb)
+                     if float(extra_mb or 0.0) > 0 else "")
         if copies > 1:
-            log("内存分带：单带缓冲 ×%d 份超可用内存的 %.0f%%，带高 %d → %d 行"
-                "（只影响切分，不影响成品）" % (copies, BAND_SAFE_FRAC * 100,
-                                                int(band_h), h))
+            log("内存分带：单带缓冲 ×%d 份超可用内存的 %.0f%%%s，"
+                "带高 %d → %d 行（只影响切分，不影响成品）"
+                % (copies, BAND_SAFE_FRAC * 100, extra_txt, int(band_h), h))
         else:
-            log("内存分带：单带缓冲超可用内存的 %.0f%%，带高 %d → %d 行"
-                "（只影响切分，不影响成品）" % (BAND_SAFE_FRAC * 100, int(band_h), h))
+            log("内存分带：单带缓冲超可用内存的 %.0f%%%s，带高 %d → %d 行"
+                "（只影响切分，不影响成品）"
+                % (BAND_SAFE_FRAC * 100, extra_txt, int(band_h), h))
     return h
 
 
@@ -4796,12 +4854,20 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
         bh = _band_height(len(aligns), cw, C, p["mem_budget_mb"])
         # v1.30.0 保险丝：单带缓冲超过可用内存四成就减带高（只改切分，不改数值）
         # v1.31.1：并行时按 2 份算（band_buf + 整带回传结果）
+        # v1.31.6：每个 worker 都要各自做一次去马赛克，瞬时峰值约 4 份画幅（实测
+        # 2160x3840x3 → 380MB）。这笔钱原先不在任何预算里：进程数只看核数、保险丝
+        # 看的是整机可用内存 → 12 进程等于凭空多出 4.6GB。乘进程数让保险丝先让出来。
+        _deb = _debayer_extra_mb(cw, ch, C, prep.get("bayer"), p) * max(1, workers)
+        if _deb > 0:
+            _log("内存分带：为 %d 个进程各留 %.0fMB 去马赛克峰值（合计 %.0fMB）"
+                 % (max(1, workers), _deb / max(1, workers), _deb))
         bh = _shrink_band_h(len(aligns), cw, C, bh, avail_mb=avail_mb, log=_log,
-                            copies=2 if workers > 1 else 1)
+                            copies=2 if workers > 1 else 1, extra_mb=_deb)
         total_bands = int(np.ceil(ch / float(bh)))
         # 并发带数由可用内存决定：每份带缓冲 ≈ 参与帧数 × 带高 × 带宽 × 通道 × 4B
         L, one_bytes = compute_bands_in_flight(
-            len(aligns), bh, cw, C, avail_mb=avail_mb, total_bands=total_bands)
+            len(aligns), bh, cw, C, avail_mb=avail_mb, total_bands=total_bands,
+            extra_mb=_deb)
         # v1.15.1：把「内存分带」显式写进日志与进度文案 —— 带数只反映内存预算切分，
         # 与参与帧数无关；此前 GUI 显示裸「堆栈 12/240」被误读成「只有 240 帧」。
         _log("内存分带：画幅 %dx%d 共 %d 带（每带 %d 行，参与叠加 %d 帧）"

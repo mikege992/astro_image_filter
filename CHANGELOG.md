@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.67**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.5；无限画布模块 `canvas_module/` 至 v0.9.28；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.68**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.6；无限画布模块 `canvas_module/` 至 v0.9.28；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -38,10 +38,73 @@ AIGC:
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
 
+### GUI v3.1.68 / 引擎 v1.31.6 — 2026-10-19 补记 v1.31.5 漏记的行为变更 + 去马赛克峰值进内存预算
+
+**背景**：对 v1.31.5（提交 `e89c32d`）做代码审查与真机验证后补的三处。
+
+**① 补记：默认对齐策略实际从 v1.31.5 才切到 parallel（v1.31.4 没生效）**
+
+v1.31.4 把 `DEFAULTS` 的 `align_strategy` 改成了 `parallel`，但 `normalize_params()`
+里还有 `str(p["align_strategy"] or "chain")` —— 未显式指定时**强制回落 chain**，所以
+v1.31.4 宣称的「默认 parallel」**根本没有生效**，跑的仍是链式。v1.31.5 才把
+`normalize_params()` 同步改成 parallel。
+
+**后果**：所有没在 `settings.json` 里存过 `align_strategy` 的老项目，重跑堆栈时
+对齐策略会从 chain 变成 parallel —— 结果不再与历史逐位一致（残差不逐帧累积、
+可多进程，属于质量提升而非退化）。
+
+**② 去马赛克峰值进内存预算（引擎 v1.31.6）**
+
+实测（2160×3840×3、GRBG、numpy 分配峰值）：
+
+| 路径 | 单次耗时 | 单次峰值分配 |
+|---|---|---|
+| OpenCV 双线性（v1.31.4 及以前） | 0.102 s | 189.8 MB |
+| Malvar-He-Cutler（v1.31.5 起） | 0.365 s | **379.7 MB** |
+
+这笔钱原先不在任何预算里：进程数 `resolve_parallel_workers()` 只按核数算；
+带高保险丝 `_shrink_band_h()` 与并发带数 `compute_bands_in_flight()` 用的都是
+**整机**可用内存。12 进程即凭空多出 4.6 GB。
+
+改法（只动「预算怎么扣」，**像素数值、算法、返回字段一律不变**）：
+
+- 新增 `DEBAYER_PEAK_COPIES = 4.0` 与 `_debayer_extra_mb()`：按「画幅 float32 输出
+  × 4 份」估单进程瞬时峰值（实测 379.7 / 95.3 = 4.0）；非 Bayer 帧或
+  `demosaic_quality=False` 时返回 0。
+- `_shrink_band_h()` 新增 `extra_mb`：保险丝上限先让出这笔再比带缓冲；
+- `compute_bands_in_flight()` 新增 `extra_mb`：并发带数同理（只改带高的话 L 会补
+  回来，主进程照旧把可用内存分光）；
+- 调用处乘进程数传入，日志报「为 N 个进程各留 X MB」。
+
+**③ `warp_band()` docstring 更正**：仍写着「debayer 3x3 与双线性各需 ±1 邻域」，
+与 v1.31.5 起的 5×5 核（±2）不符。外扩值 `BAND_MARGIN=8` 仍足够，只是注释过时。
+
+**审查时的验证**（临时脚本已删）：
+
+- **OpenCV 兼容性**：官方文档称 `INTER_LANCZOS4` 只支持 8-bit，而引擎送 float32。
+  建临时 venv 装 **OpenCV 4.10.0** 实测，`warpAffine` / `remap` **均可用**（本机 5.0.0
+  同样可用）→ `requirements.txt` 的 `opencv-python>=4.5` 无需改。（>4 通道才会被拒，
+  本项目只有 1/3 通道。）
+- **MHC 正确性**：线性斜坡图过一遍，单通道最大偏差 **0.000**（灰阶级差 3），R/G/B
+  三通道完全一致 —— 线性插值的守恒性质成立。三个卷积核、四种 BAYERPAT 的 CFA 位置
+  映射、绿像素插值方向判据（看左右是否同色）逐一核对无误。
+- **端到端**：8 帧真实素材跑通，`ok=True`，输出 FITS 头
+  `DEBAYALG=MHC / WARPINT=LANCZOS4 / BAYPAT=GRBG / NCHAN=3`。
+
+**遗留**（未改，记此备查）：`normalize_params()` 里
+`p["demosaic_quality"] = bool(p.get(...))` —— 若将来某条链路传字符串 `"false"`
+会被当成 True。当前两条链路都传真 bool，未触发。
+
+---
+
 ### GUI v3.1.67 / 引擎 v1.31.5 — 2026-10-19 星点发胖的真凶：两处双线性插值
 
 **用户口径**：「继续查和 siril 的 21% 差距是在哪里」「siril 是开源项目，他的代码在
 github 上能全部查到的，本机也安装了，你不能先查一下它的代码吗」「两个都做」。
+
+> ⚠️ **本版有一处行为变更当时漏记了**：v1.31.4 宣称的「默认对齐策略改 parallel」
+> 实际被 `normalize_params()` 的 `or "chain"` 覆盖，**直到 v1.31.5 才真正生效**。
+> 老项目重跑会变，详见 **v3.1.68 ①**。
 
 **查 Siril 源码得到的硬事实**（1.4.4，本机 `C:\Program Files\Siril`，源码
 `gitlab.com/free-astro/siril`）：
