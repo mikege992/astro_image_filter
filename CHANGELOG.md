@@ -67,7 +67,9 @@ AIGC:
 3. **设置页新增「项目数据与备份」分类**（`settings_page_qt.DataDirCard`）：当前
    位置 + 打开文件夹、更改位置 / 改回默认、备份到 / 从备份恢复、「素材位置变了？」
    （旧前缀 → 新前缀，先预览影响再执行，只改记录不动文件）。这些控件打了
-   `no_dirty` 标记，点它们不会被当成「设置改了没保存」。
+   `no_dirty` 标记，点它们不会被当成「设置改了没保存」；搬家 / 备份 / 恢复前
+   先问一句 `MainWindow._busy_tasks()`，有后台任务在跑就说清「等它结束再来」
+   （复制到一半的项目库比旧库更糟）。
 4. `astro_gui/config.py` 与 `applog._fallback_config_dir()` 改为跟随数据层 ——
    否则搬完家 `config.json` 与日志还写 C 盘，两边分叉。
 5. `set_data_dir()` 在存在 `ASTRO_FILTER_CONFIG_DIR` 时直接拒绝：自检隔离运行时

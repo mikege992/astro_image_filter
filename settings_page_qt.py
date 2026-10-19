@@ -137,7 +137,7 @@ from qfluentwidgets import (CardWidget, StrongBodyLabel, BodyLabel, CaptionLabel
 
 import project_model as pm
 from qt_ui_kit import (PBtn, TTBtn, Lbl, accent_text_color, fmt_param_text,
-                       make_scroll_area, install_wheel_relay, ask, err, info)
+                       make_scroll_area, install_wheel_relay, ask, err, info, warn)
 import ui_metrics as M
 
 # v3.1.24：「性能」卡的「内存预算」提示要显示本机当前可用内存 → 按档位算出的预计
@@ -1470,6 +1470,28 @@ class DataDirCard(QWidget):
         if d:
             edit.setText(os.path.normpath(d))
 
+    def _blocked_by_tasks(self):
+        """有后台任务在跑就不让复制 / 覆盖数据目录。
+
+        搬家与恢复都是「读一份、写一份」：一键执行 / 批量识别 / 叠加正在写项目库
+        时复制，拿到的可能是上一秒的状态；覆盖类操作更会把对方刚写的改动冲掉。
+        向主窗口要一份正在跑的任务清单（`MainWindow._busy_tasks()`，v3.1.65 加的口）。
+        """
+        w = self.window()
+        fn = getattr(w, "_busy_tasks", None)
+        if not callable(fn):
+            return False
+        try:
+            tasks = fn()
+        except Exception:
+            return False
+        if not tasks:
+            return False
+        warn("还有任务在跑",
+             "请等这些任务结束再操作，否则可能复制到一半的数据：\n\n· "
+             + "\n· ".join(str(t) for t in tasks), self)
+        return True
+
     def _move(self):
         start = os.path.dirname(pm.config_dir())
         d = QFileDialog.getExistingDirectory(
@@ -1477,6 +1499,8 @@ class DataDirCard(QWidget):
         if not d:
             return
         d = os.path.normpath(d)
+        if self._blocked_by_tasks():
+            return
         if os.path.isfile(os.path.join(d, "projects.json")):
             if not ask("目标文件夹里已经有项目库",
                        "「%s」里已经有 projects.json，继续会被当前数据覆盖。\n\n"
@@ -1512,6 +1536,8 @@ class DataDirCard(QWidget):
             return
         if pm.config_dir() == d:
             return
+        if self._blocked_by_tasks():
+            return
         if not ask("改回默认位置",
                    "把当前数据搬回默认位置？\n\n%s\n\n旧位置的文件不会删除。" % d, self):
             return
@@ -1529,6 +1555,8 @@ class DataDirCard(QWidget):
         if not d:
             return
         d = os.path.normpath(d)
+        if self._blocked_by_tasks():
+            return
         if os.path.isfile(os.path.join(d, "projects.json")):
             if not ask("这个文件夹里已经有备份",
                        "继续会覆盖里面的同名文件（原有内容不保留）。\n\n确定继续吗？",
@@ -1549,6 +1577,8 @@ class DataDirCard(QWidget):
         if not d:
             return
         d = os.path.normpath(d)
+        if self._blocked_by_tasks():
+            return
         if not ask("确认恢复",
                    "用这个备份覆盖当前数据？\n\n备份：%s\n当前：%s\n\n"
                    "现有数据会先自动另存一份到当前目录下的 backup_<时间>。"
