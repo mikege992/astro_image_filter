@@ -472,7 +472,28 @@
           FITS 头 REFINE。
        ④ 旋转上限 8° → 15°（上限放宽到 45°）、星点数上限 150 → 400（放宽到 5000）。
        ⑤ 对齐档位默认 chain → parallel（残差不累积、可多进程；老项目存 chain 的照旧）。
-       ⑥ 镜头畸变模型（桶形/枕形、TPS）：用户明确待定，未做。"""
+       ⑥ 镜头畸变模型（桶形/枕形、TPS）：用户明确待定，未做。
+
+    1.31.5 2026-10-19  治星点发胖的真凶：两处双线性插值（第 15 次破例）
+       背景：v1.31.4 上线后复测 LBN 576（V2 10618 帧 vs Siril 12368 帧，同天区
+       配准 RMS 0.11px、逐像素相关 0.9995）——星点一点没变瘦（3.35 vs 2.76），
+       说明「场旋位置相关残差致胖」不是主因。查 Siril 源码（1.4.4，librtprocess）
+       后定位到两处插值：
+       ① 去马赛克（demosaic_quality，默认开）：
+          OpenCV 的 cvtColor(COLOR_Bayer*2BGR) 是**双线性**。合成星场实测（真值
+          FWHM 2.75px）：双线性 → 亮度 3.23（+0.48px）、R +0.56、B +0.54，而 G
+          只 +0.25 —— 这正是实测 V2「R 3.66 / G 3.18 / B 3.52 三通道不齐」的来源。
+          改用 Malvar-He-Cutler（ICASSP 2004）固定 5x5 核 → 亮度 2.74（+0.14px），
+          三通道齐平。Siril 走的是 librtprocess 的 RCD（更高阶，但 MHC 已回收大部分）。
+       ② 对齐重采样（warp_interp，默认 lanczos4）：
+          cv2.warpAffine/remap 原来用 INTER_LINEAR，在「平移+旋转」下单次重采样
+          就固定加宽 0.19~0.21px（与角度无关）；Lanczos4 只 +0.00~0.03px。
+       账目闭合：Siril 2.760 + 0.473（去马赛克）+ 0.190（重采样）= 3.423，
+       实测 V2 3.460，残差 0.04px。FITS 头 DEBAYALG / WARPINT。
+       ③ 已排除（均为实测）：叠加/kappa/合成（整像素输入 +0.8%）、局部残差修正
+          （开关无差别）、半分辨率找星（误差被 400 星最小二乘平均）、场旋/畸变/
+          拖线（孤立星 elong 1.095 vs 1.086）、帧数（16→1024 帧结果稳定）、
+          按噪声加权（账目已闭合，不需要）。"""
 
 
 from __future__ import annotations
@@ -500,7 +521,7 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.31.4"
+__version__ = "1.31.5"
 
 
 # --------------------------------------------------------------------------- #
@@ -603,6 +624,10 @@ DEFAULTS = {
     # 彩色
     "debayer": True,              # 单通道 Bayer 原始帧按 BAYERPAT 去马赛克（须在 warp 前）
     "bayer_pattern": "auto",      # auto=读 FITS 头 BAYERPAT；none=关闭；也可强制 GRBG/RGGB/BGGR/GBRG
+    "demosaic_quality": True,     # v1.31.5：True=Malvar-He-Cutler 5x5 高质量核（锐）；
+                                  #           False=OpenCV 双线性（快，星点胖约 0.5px）
+    "warp_interp": "lanczos4",    # v1.31.5：lanczos4=对齐重采样用 Lanczos4（锐，默认）；
+                                  #           linear=双线性（快，旋转下固定加宽 0.19px）
     # 输出
     "out_dir": "",                # 输出目录（空=源帧所在文件夹，不另建子目录）
     "out_prefix": "stack",        # 输出文件名前缀（v3.0.96 起固定小写开头）
@@ -731,14 +756,19 @@ def normalize_params(params):
     p["gpu_accel"] = str(p["gpu_accel"] or "auto").strip().lower()
     if p["gpu_accel"] not in ("auto", "force", "off"):
         p["gpu_accel"] = "auto"
-    # v1.17 对齐档位：chain=链式（默认，逐位与历史结果一致）；parallel=对齐全并行
-    p["align_strategy"] = str(p["align_strategy"] or "chain").strip().lower()
+    # v1.17 对齐档位：parallel=对齐全并行（v1.31.4 起为默认）；chain=链式（逐位与旧结果一致）
+    p["align_strategy"] = str(p["align_strategy"] or "parallel").strip().lower()
     if p["align_strategy"] not in ("chain", "parallel"):
-        p["align_strategy"] = "chain"
+        p["align_strategy"] = "parallel"
     # v1.15：预览黑点口径（auto_sigma=各通道中位-lo_sigma×σ，方案 D；pct=历史低分位）
     if str(p["png_lo_mode"]) not in ("auto_sigma", "pct"):
         p["png_lo_mode"] = "auto_sigma"
     p["png_lo_sigma"] = max(0.0, min(10.0, p["png_lo_sigma"]))
+    # v1.31.5：去马赛克质量 / 对齐重采样插值
+    p["demosaic_quality"] = bool(p.get("demosaic_quality", True))
+    p["warp_interp"] = str(p.get("warp_interp") or "lanczos4").strip().lower()
+    if p["warp_interp"] not in ("lanczos4", "linear"):
+        p["warp_interp"] = "lanczos4"
     return p
 
 
@@ -1399,6 +1429,85 @@ BAYER2CV = {
 }
 
 
+# --------------------------------------------------------------------------- #
+# 去马赛克：Malvar-He-Cutler 5x5 高质量线性插值（v1.31.5）
+# --------------------------------------------------------------------------- #
+# OpenCV 的 Bayer*2BGR 是**双线性**插值。实测（合成星场，真值 FWHM 2.75px）：
+# 双线性把亮度撑到 3.23（+0.48px）、R/B 各 +0.56/+0.54px，而 G 只 +0.25px ——
+# 这就是「三通道不一致、亮度被拖胖」的来源，也是本引擎成品比 Siril 胖 21%
+# 的主因（Siril 走 librtprocess 的 RCD）。
+# Malvar-He-Cutler（ICASSP 2004）用固定 5x5 核做「带 Laplacian 修正的线性插值」，
+# 同一张合成星场只多 0.15px，且三通道基本齐平。核是常量、无参数、无过冲。
+_MHC_CFA_INDEX = {
+    "RGGB": ((0, 1), (1, 2)),
+    "BGGR": ((2, 1), (1, 0)),
+    "GBRG": ((1, 2), (0, 1)),
+    "GRBG": ((1, 0), (2, 1)),
+}
+_MHC_G = np.array([[0, 0, -1, 0, 0],
+                   [0, 0, 2, 0, 0],
+                   [-1, 2, 4, 2, -1],
+                   [0, 0, 2, 0, 0],
+                   [0, 0, -1, 0, 0]], np.float32) / 8.0
+_MHC_H = np.array([[0, 0, 0.5, 0, 0],
+                   [0, -1, 0, -1, 0],
+                   [-1, 4, 5, 4, -1],
+                   [0, -1, 0, -1, 0],
+                   [0, 0, 0.5, 0, 0]], np.float32) / 8.0
+_MHC_D = np.array([[0, 0, -1.5, 0, 0],
+                   [0, 2, 0, 2, 0],
+                   [-1.5, 0, 6, 0, -1.5],
+                   [0, 2, 0, 2, 0],
+                   [0, 0, -1.5, 0, 0]], np.float32) / 8.0
+
+
+def demosaic_mhc(gray, pat):
+    """按 BAYERPAT 做 Malvar-He-Cutler 去马赛克，返回 (H, W, 3) float32（RGB 序）。
+
+    pat 取 GRBG/RGGB/BGGR/GBRG，语义与 FITS 的 BAYERPAT 一致（首字符是 (0,0)）。
+    需要 ±2 像素邻域，调用方须保证带外扩 ≥ 2（BAND_MARGIN=8 已满足）。
+    """
+    if pat not in _MHC_CFA_INDEX:
+        return None
+    r0, r1 = _MHC_CFA_INDEX[pat]
+    f = np.asarray(gray, np.float32)
+    h, w = f.shape
+    idx = np.empty((h, w), np.uint8)
+    idx[0::2, 0::2] = r0[0]
+    idx[0::2, 1::2] = r0[1]
+    idx[1::2, 0::2] = r1[0]
+    idx[1::2, 1::2] = r1[1]
+    isG = (idx == 1)
+
+    def _conv(k):
+        return cv2.filter2D(f, -1, k, borderType=cv2.BORDER_REFLECT)
+
+    g_plane = np.where(isG, f, _conv(_MHC_G))
+    kh = _conv(_MHC_H)
+    kv = _conv(np.ascontiguousarray(np.rot90(_MHC_H)))
+    kd = _conv(_MHC_D)
+
+    def _plane(c):
+        mask = (idx == c).astype(np.float32)
+        pad = np.pad(mask, 1, mode="reflect")
+        horiz = (pad[1:h + 1, 0:w] + pad[1:h + 1, 2:w + 2]) > 1.5
+        at_g = np.where(horiz, kh, kv)
+        return np.where(idx == c, f, np.where(isG, at_g, kd))
+
+    return np.clip(np.stack([_plane(0), g_plane, _plane(2)], axis=2),
+                   0.0, None).astype(np.float32)
+
+
+def debayer_frame(gray, pat, p):
+    """单通道 Bayer → (H, W, 3) float32 RGB。高质量走 MHC，关掉则用 OpenCV 双线性。"""
+    if p.get("demosaic_quality", True):
+        out = demosaic_mhc(gray, pat)
+        if out is not None:
+            return out
+    bgr = cv2.cvtColor(gray, BAYER2CV[pat])
+    return np.ascontiguousarray(bgr[:, :, ::-1]).astype(np.float32)
+
+
 def read_fits_bayerpat(path):
     """只读 FITS 头块取 BAYERPAT（不读像素数据）。读不到或非 FITS 返回 ""。"""
     if os.path.splitext(path)[1].lower() not in (".fits", ".fit", ".fts"):
@@ -1456,10 +1565,8 @@ def read_frame_hwc(path, p):
     if not pat:
         return hwc, layout                      # 灰度相机 / 非 FITS / 已关闭
     gray = np.clip(hwc[:, :, 0], 0, 65535).astype(np.uint16)
-    bgr = cv2.cvtColor(gray, BAYER2CV[pat])
-    # OpenCV 的 Bayer?2BGR 输出是 BGR 序，而下游（拉伸 / PNG 编码 / GUI 预览）
-    # 全链路按 RGB 处理——这里统一翻转成 RGB，否则成品图红蓝互换。
-    return np.ascontiguousarray(bgr[:, :, ::-1]).astype(np.float32), "HWC"
+    # v1.31.5：默认走 Malvar-He-Cutler（比 OpenCV 双线性锐），输出已是 RGB 序
+    return debayer_frame(gray, pat, p), "HWC"
 
 
 # --------------------------------------------------------------------------- #
@@ -1812,8 +1919,7 @@ class FrameSource(object):
         if not self.bayer:
             return sub[:, :, None]
         gray = np.clip(sub, 0, 65535).astype(np.uint16)
-        bgr = cv2.cvtColor(gray, BAYER2CV[self.bayer])
-        return np.ascontiguousarray(bgr[:, :, ::-1]).astype(np.float32)
+        return debayer_frame(gray, self.bayer, p)
 
 
 def warp_band(src, M, ox, oy, ow, oh, W, H, C, p, local=None):
@@ -1831,6 +1937,10 @@ def warp_band(src, M, ox, oy, ow, oh, W, H, C, p, local=None):
     """
     if src is None:
         return np.zeros((oh, ow, C), np.float32)
+    # v1.31.5：默认 Lanczos4。双线性在「平移+旋转」下单次重采样就固定加宽
+    # 0.19~0.21px（与旋转角无关，是插值核本身的损失），Lanczos4 只 +0.00~0.03px。
+    interp = cv2.INTER_LANCZOS4 if str(p.get("warp_interp", "lanczos4")).lower() == "lanczos4" \
+        else cv2.INTER_LINEAR
     Minv = cv2.invertAffineTransform(np.asarray(M, np.float64))
     # 四个角点都要反投影：旋转/缩放后矩形的像不是轴对齐矩形，
     # 只取对角两点会漏掉另外两角的极值，源行带取窄 → 输出边缘被填 0。
@@ -1867,13 +1977,13 @@ def warp_band(src, M, ox, oy, ow, oh, W, H, C, p, local=None):
             ex, ey = du, dv
         map_x = (su - ex - x0s).astype(np.float32)            # 转带内坐标
         map_y = (sv - ey - y0s).astype(np.float32)
-        out = cv2.remap(band, map_x, map_y, cv2.INTER_LINEAR,
+        out = cv2.remap(band, map_x, map_y, interp,
                         borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
     else:
         Mb = np.array(M, np.float64, copy=True)
         Mb[0, 2] += Mb[0, 0] * x0s + Mb[0, 1] * y0s - ox
         Mb[1, 2] += Mb[1, 0] * x0s + Mb[1, 1] * y0s - oy
-        out = cv2.warpAffine(band, Mb, (ow, oh), flags=cv2.INTER_LINEAR,
+        out = cv2.warpAffine(band, Mb, (ow, oh), flags=interp,
                              borderMode=cv2.BORDER_CONSTANT, borderValue=0.0)
     if out.ndim == 2:
         out = out[:, :, None]
@@ -4926,6 +5036,10 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
             "NCHAN": n_chan, "DEBAYER": int(bool(bayer_pat)),
             "BAYPAT": bayer_pat or "NONE",
             "BAYMAP": "v1.11+",       # 去马赛克映射表版本（v1.10.1- 为错配，红蓝互换）
+            # v1.31.5：去马赛克算法（MHC=Malvar-He-Cutler / BILINEAR=OpenCV / NONE=不转色）
+            "DEBAYALG": ("MHC" if p.get("demosaic_quality", True) else "BILINEAR")
+                        if bayer_pat else "NONE",
+            "WARPINT": str(p.get("warp_interp", "lanczos4")).upper(),   # 对齐重采样插值
             "PREVNTRL": int(bool(p["png_neutralize"])),
             # v1.15：把本次预览口径写进头，便于事后复现同一张预览
             # （黑点=各通道中位-2.8σ 自动口径，边缘压框暗区保留不剔除）

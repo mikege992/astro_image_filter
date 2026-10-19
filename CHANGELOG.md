@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.66**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.4；无限画布模块 `canvas_module/` 至 v0.9.28；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.67**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.5；无限画布模块 `canvas_module/` 至 v0.9.28；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -37,6 +37,83 @@ AIGC:
 ## 1. v3.x —— Qt（WinUI-Fluent）界面期
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
+
+### GUI v3.1.67 / 引擎 v1.31.5 — 2026-10-19 星点发胖的真凶：两处双线性插值
+
+**用户口径**：「继续查和 siril 的 21% 差距是在哪里」「siril 是开源项目，他的代码在
+github 上能全部查到的，本机也安装了，你不能先查一下它的代码吗」「两个都做」。
+
+**查 Siril 源码得到的硬事实**（1.4.4，本机 `C:\Program Files\Siril`，源码
+`gitlab.com/free-astro/siril`）：
+
+| 环节 | Siril 用的 | AIF 原来用的 |
+|---|---|---|
+| 去马赛克 | `librtprocess` 的 **RCD**（`demosaicing_rtp.cpp`：`bayer_inter` 默认分支 `rcd_demosaic`；本机配置 `interpolation=8`）。可选项还有 AHD / AMaZE / DCB / VNG4 / LMMSE / IGV / HPHD | `cv2.cvtColor(COLOR_Bayer*2BGR)`＝**双线性** |
+| 对齐重采样 | OpenCV 五档（Nearest/Linear/Cubic/Area/**Lanczos4**） | `INTER_LINEAR` |
+
+**为什么以前查错了方向**：v1.31.4 押的是「场旋在天区不同位置偏移不同」（残差场
+局部修正）。上线后复测 LBN 576（V2 10618 帧 vs Siril 12368 帧，配准 RMS 0.11px、
+逐像素相关 0.9995）：**开不开 local_warp 星点完全一样（3.35 vs 3.36）**，说明那条
+不是主因。
+
+**真正的主因——分通道星点尺寸的指纹**：
+
+| 成品 | R | G | B | 亮度 |
+|---|---|---|---|---|
+| V2（旧引擎） | 3.658 | **3.181** | 3.520 | 3.460 |
+| Siril 1.4.4 | 2.802 | 2.747 | 2.696 | 2.760 |
+| 机内堆栈 331 帧 | 3.971 | 3.600 | 3.835 | 3.797 |
+
+V2 的 R/B 比 G 胖 0.34~0.48px，Siril 三通道只差 0.11px —— 只有「绿通道密度是红蓝
+两倍」的拜耳阵列会出现这种不对称，指向去马赛克。
+
+**合成实验（真值 2.75px 星场 → 拜耳采样 → 各算法）**：
+
+| 算法 | R | G | B | 亮度 |
+|---|---|---|---|---|
+| OpenCV 双线性 | 3.374 | 3.127 | 3.388 | 3.229 |
+| Malvar-He-Cutler | 3.012 | 2.732 | 2.228 | **2.735** |
+
+**账目闭合**：Siril 亮度 2.760 ＋ 去马赛克 0.473 ＋ 重采样 0.190 ＝ **3.423**，
+实测 V2 3.460（残差 0.04px）。去马赛克占 71%、重采样占 29%。
+
+**端到端验证（16 帧解析生成的拜耳帧，亚像素 ±1px + 旋转 ±0.4°，真值 2.75px）**：
+
+| 配置 | 输出 FWHM | 相对真值 |
+|---|---|---|
+| 双线性 + 双线性（旧） | 3.428 | +0.678 |
+| 双线性 + Lanczos4 | 3.270 | +0.520 |
+| MHC + 双线性 | 3.047 | +0.297 |
+| **MHC + Lanczos4（新默认）** | **2.892** | **+0.142** |
+
+**改动**：
+
+1. **`astro_stack.py` v1.31.5**（第 15 次破例）：
+   ① 新增 `demosaic_mhc()`：Malvar-He-Cutler（ICASSP 2004）固定 5×5 核，
+   三通道各自用对应姿态的核（水平/垂直/对角），`debayer_frame()` 统一出口，
+   `read_frame_hwc()` 与 `FrameSource.region()` 两处调用；
+   ② `warp_band()` 的 `INTER_LINEAR` → 可配置，默认 `INTER_LANCZOS4`
+   （`warpAffine` 与 `remap` 两条分支都改）；
+   ③ 新增参数 `demosaic_quality`（默认 True）、`warp_interp`（默认 `lanczos4`），
+   `normalize_params()` 校验；FITS 头新增 `DEBAYALG` / `WARPINT`；
+   ④ 顺手把 `align_strategy` 的兜底值从 `chain` 改成 `parallel`（与 v1.31.4 的默认一致）。
+2. **`project_model`**：`paths.py` 加两个键，`screen.py` 的 `ALIGN_DEFAULTS` /
+   `align_settings()` / `set_align_settings()` 各加两项，新增 `ALIGN_WARP_INTERP`
+   与 `_norm_align_warp()`。
+3. **设置页**：`AlignCard` 新增「重采样插值」下拉与「高质量去马赛克」开关。
+4. **两条参数链路**：`pipeline_runner.stack_params_for_project()` 与
+   `stack_page_qt/build.py::_build_params()` 同步喂引擎。
+
+**代价（实测，8.3 Mpix 全画幅单帧）**：去马赛克 13ms → 313ms；Lanczos4 warp
+2.4ms → 14.3ms（每 0.96Mpix）。10618 帧按 8 进程并行约多花 8~10 分钟。
+两个开关都能在设置页关掉退回旧行为。
+
+**已排除（全部实测，勿再猜）**：叠加/kappa/合成（整像素输入只 +0.8%）、局部残差
+修正（开关无差别）、半分辨率找星（误差被 400 星最小二乘平均到 0.015px）、
+场旋/畸变/拖线（孤立星 elong 1.095 vs 1.086）、帧数（16→1024 帧结果稳定）、
+按噪声加权（账目已闭合，不需要）。
+
+---
 
 ### GUI v3.1.66 — 2026-10-19 项目信息保存在哪：设置里看得见、搬得走、备份得出
 

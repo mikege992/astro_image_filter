@@ -290,6 +290,8 @@ SETTINGS_ALIGN_MAX_STARS = "align_max_stars"          # 每帧参与匹配的星
 SETTINGS_ALIGN_LOCAL_WARP = "align_local_warp"        # 残差场局部修正开关
 SETTINGS_ALIGN_QUALITY_FILTER = "align_quality_filter"  # 对齐质量筛选开关
 SETTINGS_ALIGN_REFINE = "align_refine"                # 迭代精修开关
+SETTINGS_DEMOSAIC_QUALITY = "demosaic_quality"        # 去马赛克走 Malvar-He-Cutler（vs 双线性）
+SETTINGS_WARP_INTERP = "warp_interp"                  # 对齐重采样插值：lanczos4 / linear
 
 
 def settings_path():

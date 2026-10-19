@@ -202,6 +202,9 @@ def stack_params_for_project(proj):
     p["local_warp"] = _align["local_warp"]
     p["quality_filter"] = _align["quality_filter"]
     p["refine"] = _align["refine"]
+    # v3.1.66：去马赛克质量 / 对齐重采样插值（星点发胖的真凶，见引擎 v1.31.5）
+    p["demosaic_quality"] = _align["demosaic_quality"]
+    p["warp_interp"] = _align["warp_interp"]
     # v3.1.26：天光处理档位（唯一出处 pm.SKY_NORM_LEVELS）→ 引擎的两个开关。
     # 界面侧是一个 5 档下拉，这里拆成 (sky_norm, sky_flat) 两个独立开关喂引擎：
     #   off / group / flat / both 四档直接映射；auto 档先给**回退档**（只做组 · 加性

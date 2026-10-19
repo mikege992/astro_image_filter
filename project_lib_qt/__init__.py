@@ -608,6 +608,10 @@ v3.0.67 2026-10-05  统一滚动条样式：项目页此前用 Qt 原生 QScroll
      `self._msgbox(...)`（ProjectLibraryPage 与 ProjectDetailView 各一个转发方法）。
   3. 新增 `_selftest_3067_consistency.py` 静态把关：以后谁再裸写 QScrollArea /
      MessageBox / 自带滚轮实现，一律报红。
+v3.1.67 2026-10-19  同步版本标识（**本包无逻辑改动**，配合引擎 v1.31.5 / 设置页
+  新增「重采样插值」「高质量去马赛克」两项）：参数读写出口仍是
+  `project_model.screen.align_settings()` / `set_align_settings()`，本次只是把
+  `demosaic_quality`（bool）与 `warp_interp`（lanczos4/linear）并进同一份 dict。
 v3.1.66 2026-10-19  同步版本标识（**本包无逻辑改动**）：项目信息保存位置做成设置页
   入口（数据目录可搬 / 备份 / 恢复 / 素材路径重写），实现全在
   `project_model.paths` + `project_model.datadir` + `settings_page_qt.DataDirCard`。
@@ -1263,7 +1267,7 @@ v3.0.12 2026-09-30  修详情页「配置分组」左栏配色（用户反馈：
   Fluent 深色导航面板一致；右侧表单翻页逻辑不变。
 v3.0.11 2026-09-30  首次加入：项目库 Cover Flow 浏览 + 项目详情配置。
 """
-__version__ = "3.1.66"
+__version__ = "3.1.67"
 
 # ---------------------------------------------------------------------------
 # 对外接口：把各子模块的全部名字再导出到包命名空间。

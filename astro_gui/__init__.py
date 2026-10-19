@@ -20,6 +20,15 @@ AstroImageFilter GUI（Qt / WinUI-Fluent 版）—— 天文摄影照片识别�
 
 界面修订记录
 ------------
+v3.1.67 2026-10-19  **星点发胖的两个真凶做成设置项**（配合引擎 v1.31.5）：查 Siril
+                    1.4.4 源码后定位到「去马赛克」和「对齐重采样」都用了双线性插值，
+                    合计把亮度 FWHM 撑宽 0.54px（LBN 576 实测占 21% 差距的绝大部分）。
+                    ① 设置页「处理默认值 → 堆栈对齐参数」新增「重采样插值」下拉
+                       （Lanczos4 / 双线性）与「高质量去马赛克」开关；
+                    ② `pipeline_runner.stack_params_for_project()` 与
+                       `stack_page_qt/build.py::_build_params()` 两处按
+                       `pm.align_settings()` 喂引擎（与既有五项同一出口）；
+                    ③ 唯一读写出口仍是 `pm.align_settings()` / `set_align_settings()`。
 v3.1.66 2026-10-19  **项目信息保存在哪的入口**（用户：「把拍摄项目保存信息的位置留下入口，
                     方便用户寻找或者另外找个地方保存……换一台电脑也能直接读取」）：
                     ① `config.py::config_dir()` 改为跟随 `project_model.config_dir()`

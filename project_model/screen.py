@@ -10,6 +10,7 @@ import os
 from .paths import (LIB_SCHEMA, SCREEN_FILENAME, SETTINGS_ALIGN_LOCAL_WARP,
                     SETTINGS_ALIGN_MAX_ROT_DEG, SETTINGS_ALIGN_MAX_STARS,
                     SETTINGS_ALIGN_QUALITY_FILTER, SETTINGS_ALIGN_REFINE,
+                    SETTINGS_DEMOSAIC_QUALITY, SETTINGS_WARP_INTERP,
                     config_dir, load_settings, save_settings)
 
 def norm_kappa(v):
@@ -733,9 +734,12 @@ ALIGN_DEFAULTS = {
     "local_warp": True,      # 残差场局部修正（治星点被抹开的根本项）
     "quality_filter": True,  # 对齐质量筛选（剔除残差超标的脏帧）
     "refine": False,         # 迭代精修（RANSAC 内部已有 LM 精修，默认关）
+    "demosaic_quality": True,   # v1.31.5：Malvar-He-Cutler 去马赛克（关闭=OpenCV 双线性）
+    "warp_interp": "lanczos4",  # v1.31.5：对齐重采样插值（lanczos4 锐 / linear 快）
 }
 ALIGN_MAX_ROT_MIN, ALIGN_MAX_ROT_MAX = 1.0, 45.0
 ALIGN_MAX_STARS_MIN, ALIGN_MAX_STARS_MAX = 50, 5000
+ALIGN_WARP_INTERP = ("lanczos4", "linear")
 
 
 def _norm_align_rot(v):
@@ -765,6 +769,12 @@ def _norm_align_bool(v, key):
     return bool(v)
 
 
+def _norm_align_warp(v):
+    """重采样插值清洗：只认 lanczos4 / linear；其它（含未设置）→ 默认。"""
+    s = str(v or "").strip().lower()
+    return s if s in ALIGN_WARP_INTERP else ALIGN_DEFAULTS["warp_interp"]
+
+
 def align_settings():
     """取全局堆栈对齐参数 → dict（键见 ALIGN_DEFAULTS）。
 
@@ -779,11 +789,15 @@ def align_settings():
         "quality_filter": _norm_align_bool(
             st.get(SETTINGS_ALIGN_QUALITY_FILTER), "quality_filter"),
         "refine": _norm_align_bool(st.get(SETTINGS_ALIGN_REFINE), "refine"),
+        "demosaic_quality": _norm_align_bool(
+            st.get(SETTINGS_DEMOSAIC_QUALITY), "demosaic_quality"),
+        "warp_interp": _norm_align_warp(st.get(SETTINGS_WARP_INTERP)),
     }
 
 
 def set_align_settings(max_rot_deg=None, max_stars=None, local_warp=None,
-                       quality_filter=None, refine=None):
+                       quality_filter=None, refine=None,
+                       demosaic_quality=None, warp_interp=None):
     """写全局堆栈对齐参数。某一项传 None = 删掉该项、回默认。
 
     返回是否写入成功（False = 配置目录不可写）。
@@ -811,6 +825,14 @@ def set_align_settings(max_rot_deg=None, max_stars=None, local_warp=None,
         st.pop(SETTINGS_ALIGN_REFINE, None)
     else:
         st[SETTINGS_ALIGN_REFINE] = bool(refine)
+    if demosaic_quality is None:
+        st.pop(SETTINGS_DEMOSAIC_QUALITY, None)
+    else:
+        st[SETTINGS_DEMOSAIC_QUALITY] = bool(demosaic_quality)
+    if warp_interp is None:
+        st.pop(SETTINGS_WARP_INTERP, None)
+    else:
+        st[SETTINGS_WARP_INTERP] = _norm_align_warp(warp_interp)
     if st:
         data["stack"] = st
     else:

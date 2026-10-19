@@ -840,6 +840,9 @@ class _BuildMixin:
         p["local_warp"] = _align["local_warp"]
         p["quality_filter"] = _align["quality_filter"]
         p["refine"] = _align["refine"]
+        # v3.1.66：去马赛克质量 / 对齐重采样插值（星点发胖的真凶，见引擎 v1.31.5）
+        p["demosaic_quality"] = _align["demosaic_quality"]
+        p["warp_interp"] = _align["warp_interp"]
         # v3.1.26：天光档位（5 档）→ 引擎的两个开关。本页可以脱离项目直接收帧堆栈、
         # 拿不到筛选结论，故 auto 一律按回退档「只做组归一化 · 加性平移」执行
         # （= v3.1.25 前项目详情页的默认行为）。

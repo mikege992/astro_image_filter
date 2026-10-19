@@ -935,6 +935,40 @@ class AlignCard(CardWidget):
             "第一次拟合后再用内点星迭代一轮。引擎内部本就有精修，这一轮增益很小、"
             "每帧多花几毫秒；默认关，需要时再开。")
 
+        # ---- 成像质量两项（v3.1.66）：星点发胖的两个真凶 ----
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(M.GAP_SM)
+        lb = Lbl(BodyLabel, "重采样插值", self)
+        lb.setFixedWidth(self._w_label)
+        row.addWidget(lb)
+        self.warp_box = ComboBox(self)
+        self.warp_box.setFixedWidth(160)
+        self.warp_box.addItem("Lanczos4（锐，默认）", userData="lanczos4")
+        self.warp_box.addItem("双线性（快，偏糊）", userData="linear")
+        self.warp_box.setToolTip(
+            "对齐时每帧都要重采样一次。双线性只要帧带一点旋转，就固定把星点加宽 "
+            "0.19~0.21px（与角度无关，是插值核本身的损失）；Lanczos4 只加 0.00~0.03px。"
+            "代价是慢约 5 倍（每帧多几十毫秒）。")
+        row.addWidget(self.warp_box)
+        hint_w = Lbl(CaptionLabel, "默认 Lanczos4；嫌慢可换回双线性", self)
+        hint_w.setStyleSheet("color:%s;" % _HINT)
+        row.addWidget(hint_w)
+        row.addStretch(1)
+        v.addLayout(row)
+
+        self.sw_debayer = self._switch_row(
+            v, "高质量去马赛克",
+            "单通道拜耳原始帧转彩色时的插值算法。关闭＝OpenCV 双线性：亮度星点被撑宽约 "
+            "0.48px，而且 R/B 通道比 G 还胖（LBN 576 实测 R 3.66 / G 3.18 / B 3.52）。"
+            "开启＝Malvar-He-Cutler 5x5 核：亮度只多 0.14px、三通道齐平。"
+            "默认开；代价是每帧多约 0.3 秒。")
+        hint_d = Lbl(CaptionLabel,
+                     "默认开（关掉更快，但星点会明显变胖）", self)
+        hint_d.setStyleSheet("color:%s;" % _HINT)
+        hint_d.setContentsMargins(self._w_label + M.GAP_SM, 0, 0, 0)
+        v.addWidget(hint_d)
+
         # 段间分级（v3.1.57）：配置区 → 操作区（按钮行）12（= 行距 4 + 额外 8）
         v.addSpacing(M.GAP_SM)
 
@@ -999,6 +1033,8 @@ class AlignCard(CardWidget):
         self.sw_local.setChecked(bool(a["local_warp"]))
         self.sw_quality.setChecked(bool(a["quality_filter"]))
         self.sw_refine.setChecked(bool(a["refine"]))
+        self.sw_debayer.setChecked(bool(a["demosaic_quality"]))
+        self.warp_box.setCurrentIndex(0 if a["warp_interp"] == "lanczos4" else 1)
 
     def _restore(self):
         self.rot_edit.setText("%g" % pm.ALIGN_DEFAULTS["max_rot_deg"])
@@ -1006,6 +1042,9 @@ class AlignCard(CardWidget):
         self.sw_local.setChecked(bool(pm.ALIGN_DEFAULTS["local_warp"]))
         self.sw_quality.setChecked(bool(pm.ALIGN_DEFAULTS["quality_filter"]))
         self.sw_refine.setChecked(bool(pm.ALIGN_DEFAULTS["refine"]))
+        self.sw_debayer.setChecked(bool(pm.ALIGN_DEFAULTS["demosaic_quality"]))
+        self.warp_box.setCurrentIndex(
+            0 if pm.ALIGN_DEFAULTS["warp_interp"] == "lanczos4" else 1)
         self._say("已填回默认值，点「保存」后生效", ok=True)
 
     def _say(self, text, ok=False):
@@ -1030,7 +1069,9 @@ class AlignCard(CardWidget):
                 max_stars=int(self.stars_spin.value()),
                 local_warp=bool(self.sw_local.isChecked()),
                 quality_filter=bool(self.sw_quality.isChecked()),
-                refine=bool(self.sw_refine.isChecked())):
+                refine=bool(self.sw_refine.isChecked()),
+                demosaic_quality=bool(self.sw_debayer.isChecked()),
+                warp_interp=str(self.warp_box.currentData() or "lanczos4")):
             self._say("写入配置失败——配置目录不可写？")
             return
         self.reload()
