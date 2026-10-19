@@ -409,8 +409,14 @@ def test_settings_density(app):
 
     keys = [k for k, b in page._bodies.items()
             if not getattr(b, "self_managed_scroll", False)]
-    chk("设置页有 7 个单卡分类（筛选与判据自管滚动，另算）",
-        len(keys) == 7, "实测 %d" % len(keys))
+    # v3.1.66：不再写死个数 —— 分类清单加一行（新增「项目数据与备份」）就会误报。
+    # 口径：单卡分类数 == 清单行数 − 自管滚动的分类数（「筛选与判据」自管）。
+    n_all = len(spg.SETTINGS_SECTIONS)
+    n_self = sum(1 for b in page._bodies.values()
+                 if getattr(b, "self_managed_scroll", False))
+    chk("单卡分类数与分类清单一致（自管滚动的另算）",
+        len(keys) == n_all - n_self,
+        "实测 %d，清单 %d，自管 %d" % (len(keys), n_all, n_self))
 
     grew, over_tall, big_gap = [], [], []
     for key in keys:
@@ -425,6 +431,7 @@ def test_settings_density(app):
         if lay is not None:
             lay.activate()
             prev_bottom = None
+            prev_is_card = False
             for i in range(lay.count()):
                 it = lay.itemAt(i)
                 w, sub = it.widget(), it.layout()
@@ -438,8 +445,14 @@ def test_settings_density(app):
                 else:
                     continue      # addSpacing 的 spacer：本就不是元素
                 if prev_bottom is not None and rect.top() - prev_bottom > M.GAP_MD:
-                    big_gap.append((key, rect.top() - prev_bottom))
+                    # v3.1.66：**卡片与卡片之间**按 CARD_GAP(16) 算（`ui_metrics`
+                    # 的规范值，如「项目数据与备份」里三张子卡竖排）；其余相邻
+                    # 元素仍要 ≤ GAP_MD(12)，否则就是均分式大空档。
+                    both_card = prev_is_card and isinstance(w, CardWidget)
+                    if not both_card or rect.top() - prev_bottom > M.CARD_GAP:
+                        big_gap.append((key, rect.top() - prev_bottom))
                 prev_bottom = rect.top() + rect.height()
+                prev_is_card = isinstance(w, CardWidget)
 
         # ① 视口变高 200
         page.resize(960, 932)
