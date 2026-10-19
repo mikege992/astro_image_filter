@@ -432,6 +432,62 @@ note 不写不存在的 RA/DEC。护栏在 `_selftest_3058_groupedit.py` D 段�
 
 ---
 
+### 8.13 星点发胖的两处根因：去马赛克与对齐重采样（v3.1.67 / 引擎 v1.31.5）
+
+用户 2026-10-19：「为什么 AIF 的星点会胖，堆栈引擎如何优化？」→ 逐层排查后，
+要求「去马赛克和重采样两个都做」，并点明「siril 是开源项目……你不能先查一下它的代码吗」。
+
+**结论（已闭合，别再重推）**：输出星点比实际宽，**几乎全部来自两处连续的线性插值**——
+①拆拜耳、②对齐时重采样本帧。叠加、kappa、分带合成本身干净（16 帧纯整像素平移只 +0.02px）。
+
+**Siril 1.4.4 的真实做法**（读源码 + 本机配置确认，用于对标）：
+
+| 环节 | Siril | 依据 |
+|---|---|---|
+| 去马赛克 | **RCD**（`rcd_demosaic()`），走 `librtprocess` | `demosaicing_rtp.cpp` 的 `default` 分支；本机 `config.1.4.ini` `[debayer] interpolation=8` |
+| 重采样 | **Lanczos4** | `siril.h` 枚举 `OPENCV_LANCZOS4=4`；本机 `[gui_registration] interpolation=0` |
+
+**本引擎的两个开关**（唯一读取口仍是 `pm.align_settings()`，落在 `settings.json` 的 `stack` 段）：
+
+| 键 | 默认 | 取值 | 引擎内位置 |
+|---|---|---|---|
+| `demosaic_quality` | `True` | `True`=Malvar-He-Cutler 5×5 核；`False`=OpenCV 双线性 | `astro_stack.py::demosaic_mhc()` / `debayer_frame()` |
+| `warp_interp` | `"lanczos4"` | `"lanczos4"` / `"linear"` | `astro_stack.py::warp_band()`，`remap` 与 `warpAffine` 两条分支共用 |
+
+**不变量 / 判据**：
+
+- 常量为 `paths.SETTINGS_DEMOSAIC_QUALITY` / `SETTINGS_WARP_INTERP`；校验集合 `screen.ALIGN_WARP_INTERP`，
+  非 `settings_page_qt.AlignCard` 那一处 UI 之外，**别再开第二个入口**。
+- 两处喂引擎的地方必须同时给这两个键：`pipeline_runner.py`（一键执行）与
+  `stack_page_qt/build.py`（堆栈页）。**只改一处等于只改一半**。
+- 去马赛克**不用 cv2 的 `cvtColor` 做高质量**：OpenCV 只有双线性，高质量必须自己上核；
+  已排除自写 Hamilton-Adams（弱通道过冲、B 通道虚高 70%），别回头再试。
+- MHC 核是**常量**、无参数、无过冲；`_MHC_G/_MHC_H/_MHC_D` 三个 5×5 核已除 8，
+  按「绿位 / 红蓝位的水平·垂直·对角」掩码选核，四种拜耳都覆盖（`_MHC_CFA_INDEX`）。
+- 成品 FITS 头新增 `DEBAYALG`（MHC/BILINEAR/NONE）、`WARPINT`（LANCZOS4/LINEAR），
+  出问题先看这两个头，比翻日志快。
+- 代价：去马赛克 13ms → **313ms/帧**（8.3Mpix），重采样 +12ms/帧。10618 帧 8 进程约多 **8~10 分钟**。
+  嫌慢可在设置页只关「高质量去马赛克」，留 Lanczos4（几乎不花钱）。
+
+**实测账**（端到端：16 帧解析生成的拜耳帧，真值 FWHM 2.750px，生成过程零插值损失）：
+
+| 配置 | 输出 | 相对真值 |
+|---|---|---|
+| 双线性 ＋ 双线性（旧默认） | 3.428 | +0.678 |
+| 双线性 ＋ Lanczos4 | 3.270 | +0.520 |
+| Malvar ＋ 双线性 | 3.047 | +0.297 |
+| **Malvar ＋ Lanczos4（新默认）** | **2.892** | **+0.142** |
+| Siril 1.4.4（基准） | 2.760 | +0.010 |
+
+⇒ 总改善 −0.536px（−15.6%）；拆开看 **去马赛克 −0.381**、**重采样 −0.158**。
+离 Siril 只剩 0.132px（差在 RCD 更高阶，RCD 要多轮迭代、一帧数秒，全量不划算，**暂不做**）。
+
+**已排除**（别重复排查）：降采样找星、`local_warp`、kappa 剔除、帧数、场旋、SIP 畸变
+（全幅 <1px）、画幅裁剪、按噪声加权（账已闭合，不需要）。镜头畸变模型（桶形/枕形、TPS）
+**仍是待定项，未做**。
+
+---
+
 ### 8.9 「重新分组」为什么以前会卡死，现在怎么保证不卡（v3.1.61）
 
 用户 2026-10-18：「如果原帧数量很多，按下重新分组按钮之后，程序会卡住」。
