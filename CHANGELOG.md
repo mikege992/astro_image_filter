@@ -72,6 +72,18 @@ AIGC:
 **验证**：`dev.py compile` 通过；`verify --all --only 3058 --only 3022 --only layout` → 41/41、
 45/45、29/29；`dev.py smoke`（主程序 + 画布离屏）均 OK。版本护栏 `_selftest_version` PASS。
 
+**Windows 分发版（2026-10-19）**：`_old_version/AstroImageFilter_v3.1.65_win64_exe.zip`
+（105.9 MB，解压 252.8 MB，onedir）。两处打包专用设置，缺一就会出问题：
+
+- **入口要自己摆启动卡**：`frozen_entry.py` 先 `app_splash.start()` 再 import 界面。打包后
+  `astro_filter_gui_qt` 是被 import 的（`__name__` 不是 `"__main__"`），顶层的启动卡代码不执行 ——
+  不补这一步，分发版启动时干等 1.5 秒、看不到版本卡。
+- **版本文件要当数据带上**：`--add-data "astro_gui/version.py;astro_gui"`（`whatsnew.py` 同）。
+  `app_splash._read_text()` 在 frozen 下按 `_MEIPASS/astro_gui/*.py` 找文件，不带就退回空版本号。
+
+实测：启动卡显示 v3.1.65 + 4 条本版更新 → 点「开始使用」卡片消失 → 关主窗进程 rc=0；
+zip 解压到短路径再跑一遍同样通过（CRC 全过，359 个文件）。
+
 ---
 
 ### GUI v3.1.64 — 2026-10-18 帧组备注按当前顺序重编，和漂移图对上号

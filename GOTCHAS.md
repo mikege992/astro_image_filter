@@ -540,6 +540,28 @@ PySide6 / qfluentwidgets 那 1.5 秒之前先把窗口摆出来）。而堆栈�
 
 ---
 
+## G25 — 打包版「启动卡不出现」或「版本号 / 本版更新空白」
+
+**症状**：源码跑有启动卡；打成 exe 后直接干等 1.5 秒进主界面，或者卡出来了但只有产品名，
+版本号与更新条目是空的。
+
+**两个独立原因，各修一处**：
+
+1. **启动卡整段不执行**。`astro_filter_gui_qt.py` 顶层的 `app_splash.start()` 挂在
+   `_IS_MAIN = __name__ == "__main__"` 下面；打包入口 `frozen_entry.py` 是
+   `import astro_filter_gui_qt`，那时 `__name__` 是 `"astro_filter_gui_qt"` → 不走。
+   → 入口自己先 `app_splash.start()` 再 import 界面（顺序不能反，否则抢不到那 1.5 秒）。
+2. **读不到版本文件**。`app_splash._read_text()` 用 `__file__` 所在目录拼
+   `astro_gui/version.py` / `whatsnew.py`。frozen 下 `__file__` 在 `_MEIPASS`
+   （onedir 即 `_internal`），里面没有这两份源码 → 退回空值。
+   → 打包加 `--add-data "astro_gui/version.py;astro_gui"`（`whatsnew.py` 同）。
+
+**判据**（不用看像素）：打包后 `EnumWindows` 找标题**恰好**为 `AstroImageFilter` 的窗口
+（主窗标题带版本号，两者好区分）→ 点右下「开始使用」应消失 → 关主窗，进程退出码 0。
+⚠️ 主窗还没建好时枚举到的那个同名窗口可能不是主窗，先等 12～14 秒再发 `WM_CLOSE`。
+
+---
+
 ## 附：已确认「无用可排除」的依赖
 
 Qt 版不再需要（Tkinter 版遗留）：`tkinter`、`matplotlib`、`scipy`。

@@ -174,7 +174,7 @@ Get-FileHash astro_image_filter.py, astro_stack.py -Algorithm SHA256 | Format-Ta
 | 窗口模式 | `--windowed`（无控制台窗口） |
 | 入口文件 | **必须自建**：先 `multiprocessing.freeze_support()`，再转调界面 `main()` |
 | 为什么必须 freeze_support | 引擎用 `ProcessPoolExecutor` 多进程；缺它会在打包后无限重开窗口（见 `GOTCHAS.md` G05） |
-| 历史产物 | v3.0.4（109 MB）、v3.0.8（104.9 MB）、**v3.1.53（`AstroImageFilter_v3.1.53_win64_exe.zip`，105.8 MB，当前）** |
+| 历史产物 | v3.0.4（109 MB）、v3.0.8（104.9 MB）、v3.1.53（105.8 MB）、**v3.1.65（`AstroImageFilter_v3.1.65_win64_exe.zip`，105.9 MB，解压 252.8 MB，当前）** |
 | onefile 补充（v3.1.53 新增） | 另出**单文件版**：同一份源码加 `--onefile`（同样 `--windowed` + `freeze_support` 入口）再打一次，产物 **125.7 MB**（PyInstaller 内部压缩，比 onedir 的 252 MB 小一半）。⚠️ 单文件**没法事后瘦身**（内容已封进 exe）；启动后**任务管理器里是 2 个同名进程**（引导进程 ~9 MB + 主进程 ~191 MB），这是 onefile 的正常父子结构，**不是**「无限重开窗口」。冷启动 10～30 秒。打包耗时：onedir 2m53s / onefile 3m53s（同一台机器） |
 | 打包环境 | PyInstaller 6.22.3 + 真实解释器（§1.1） |
 | ⚠ 路径长度 | **不要把 onedir 目录展开在深路径下**：`_internal` 内文件全长会超 Windows 260 字符上限，导致静默丢文件、启动报「Unhandled exception in script」。工作区只放 **zip**；验证时解压到短路径。详见 `GOTCHAS.md` G19 |
@@ -182,30 +182,50 @@ Get-FileHash astro_image_filter.py, astro_stack.py -Algorithm SHA256 | Format-Ta
 
 ### 5.2 步骤
 
-**① 准备构建目录**：新建独立构建目录，把**当前源码**复制进去（不要在发布目录里原地打包）。
+**① 准备构建目录**：新建独立构建目录（**短路径**，如 `H:\aif_build_v3165`），把**当前源码**复制进去（不要在发布目录里原地打包）。⚠️ 代码已拆成子包，只复制 `*.py` 会打不出：
 
 ```powershell
-$build = Join-Path $env:TEMP "aif_build_v305"      # 构建目录（中间产物）
+$src   = "H:\astro_image_filter"
+$build = "H:\aif_build_v3165"                     # 构建目录（短路径）
 New-Item -ItemType Directory -Force -Path $build | Out-Null
-Copy-Item "<ROOT>\*.py","<ROOT>\requirements.txt" $build -Force
+Copy-Item "$src\*.py","$src\requirements.txt" $build -Force
+Copy-Item "$src\astro_gui","$src\project_lib_qt","$src\project_model","$src\stack_page_qt" $build -Recurse -Force
+Remove-Item "$build\dev.py" -Force               # 只给开发用，会拖进画布模块
+Get-ChildItem $build -Recurse -Directory -Filter __pycache__ | Remove-Item -Recurse -Force
 ```
 
-**② 写入口文件** `frozen_entry.py`（放在构建目录内）。要点：入口必须先做多进程冻结准备，再调用界面 `main()`，把命令行参数原样透传：
+**② 写入口文件** `frozen_entry.py`（放在构建目录内）。要点：入口必须先做多进程冻结准备，再摆启动卡，最后调用界面 `main()`，把命令行参数原样透传：
 
 ```python
-# frozen_entry.py —— 打包专用入口（等价实现，按以下要点自行创建）
+# frozen_entry.py —— 打包专用入口（v3.1.65 起）
 import multiprocessing
 import sys
+
+_SPLASH = None
+
+
+def _start_splash():
+    # 打包后 astro_filter_gui_qt 是被 import 的（__name__ 不是 "__main__"），
+    # 它顶层的启动卡代码不会执行 —— 不补这一步，分发版就没有启动卡。
+    global _SPLASH
+    try:
+        import app_splash
+        app_splash.start()
+        _SPLASH = app_splash
+    except Exception:
+        _SPLASH = None
 
 
 def _run():
     import astro_filter_gui_qt as gui
     gui.main()
+    return 0
 
 
 if __name__ == "__main__":
     multiprocessing.freeze_support()   # 必须在最前，且必须位于 __main__ 保护块内
-    sys.exit(_run())
+    _start_splash()
+    sys.exit(_run() or 0)
 ```
 
 **③ 打包**
@@ -218,11 +238,18 @@ $py = "C:\Users\Administrator\AppData\Local\Python\bin\python.exe"
 & $py -m PyInstaller `
     --noconfirm --clean `
     --onedir --windowed `
-    --name "AstroImageFilter_v3.0.8" `
+    --name "AstroImageFilter_v3.1.65" `
     --hidden-import astro_image_filter `
     --hidden-import astro_stack `
+    --add-data "astro_gui/version.py;astro_gui" `
+    --add-data "astro_gui/whatsnew.py;astro_gui" `
     frozen_entry.py
 ```
+
+⚠️ 最后两行 `--add-data` 不能省：`app_splash._read_text()` 在 frozen 下按
+`_MEIPASS/astro_gui/*.py` 找版本与更新条目，不带就退回空版本号（启动卡只剩产品名）。
+⚠️ 重打包时 PyInstaller 会先删旧 `dist\<名字>\`，773 个文件会撞上安全删除确认；
+卡住就换 `--distpath dist2 --workpath build2` 输出到新目录，别在前台干等。
 
 产物：`dist\AstroImageFilter_v3.0.8\`（内含 exe 与 `_internal\`）。实测耗时约 2～3 分钟。
 
