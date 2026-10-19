@@ -11,6 +11,10 @@
 Windows `%APPDATA%\\AstroImageFilter\\projects.json`，
 自检时由环境变量 `ASTRO_FILTER_CONFIG_DIR` 隔离（与 config.json 同一套规则）。
 
+v3.1.66 起用户可以把整个数据目录搬到别处（D 盘 / 移动硬盘 / 网盘同步目录）：
+默认位置留一张指针 `datadir.json`，`config_dir()` 优先读它。指针指向的目录
+不可用时自动退回默认位置。搬家 / 备份 / 恢复 / 素材路径重写见 `datadir.py`。
+
 设计约束（沿用项目铁律）
 ------------------------
 - R4：键名与取值口径**只增不改**；读盘时逐项补齐缺失键，缺失/非法一律回退默认值，
@@ -20,6 +24,18 @@ Windows `%APPDATA%\\AstroImageFilter\\projects.json`，
 
 修订记录
 --------
+v3.1.66 2026-10-19  数据目录可搬家 / 可备份（用户：「把拍摄项目保存信息的位置留下入口，
+  方便用户寻找或者另外找个地方保存，如果用户重装电脑也不会丢失项目信息」）：
+  · `paths.py`：`config_dir()` 改为「环境变量 → 自定义（可用时）→ 平台默认」。
+    自定义位置记在**默认位置**的指针 `datadir.json`（`{"data_dir": "D:/..."}`）——
+    指针不能跟着数据搬，否则搬完没人知道新位置。新增 `default_config_dir()` /
+    `datadir_pointer_path()` / `custom_data_dir()` / `data_dir_state()` /
+    `set_data_dir()` / `reset_config_dir_cache()`。指针指向的目录不可用时（移动硬盘
+    没插）自动退回默认位置，不让软件打不开。
+  · 新增模块 `datadir.py`：`migrate_data_dir()`（搬家）/ `backup_to()`（备份）/
+    `restore_from()`（恢复，先自动备份现有数据）/ `rewrite_prefix()`（素材路径前缀
+    批量替换，治换电脑后盘符变化）/ `suggest_old_root()` / `dir_usage()`。
+    项目库一律「读成内存 → 改 → 原子写」，不直接拷文件（避免拷到半截 JSON）。
 v3.1.65 2026-10-19  全面体检，本包侧 4 处：
   · `grouping.split_session_into()`：碎片簇合并写错（`clusters[j] = clusters[j] +
     clusters.pop(i)` 先取后按旧下标赋值）→ 特定输入直接 IndexError，改为先加再 pop；
@@ -350,10 +366,11 @@ v3.0.11 2026-09-30  首次加入：项目库（管理多个深空拍摄项目及
 # 调用方无需任何改动——`import project_model as pm` / `pm.xxx` /
 # `from project_model import xxx` 一律照旧可用（含下划线开头的内部名）。
 # ---------------------------------------------------------------------------
-from . import (cache, cover, frames, grouping, model,  # noqa: F401
+from . import (cache, cover, datadir, frames, grouping, model,  # noqa: F401
                paths, screen, stackresult)
 
-_SUBMODULES = (paths, screen, model, frames, grouping, cover, stackresult, cache)
+_SUBMODULES = (paths, screen, model, frames, grouping, cover, stackresult, cache,
+               datadir)
 
 __all__ = []
 

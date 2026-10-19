@@ -17,10 +17,20 @@ CONFIG_FILENAME = "config.json"
 
 
 def config_dir():
-    """配置目录：按平台定位；环境变量缺失时回退用户主目录下的标准路径"""
+    """配置目录：环境变量优先（自检隔离），其余跟随数据层（含用户自定义位置）。
+
+    v3.1.66：用户可以把数据目录搬到别处（`project_model.config_dir()` 读指针）。
+    本函数原先自己算一遍平台路径，搬运之后 `config.json` 会继续写 C 盘、与项目库
+    分家 —— 所以改成问数据层。`project_model` 导入失败时才退回本地算法。
+    """
     override = os.environ.get("ASTRO_FILTER_CONFIG_DIR")   # 自检用：隔离真实配置
     if override:
         return override
+    try:
+        import project_model as _pm
+        return _pm.config_dir()
+    except Exception:
+        pass
     if sys.platform == "darwin":
         base = os.path.join(os.path.expanduser("~"), "Library", "Application Support")
     elif sys.platform == "win32":

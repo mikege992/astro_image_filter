@@ -100,10 +100,19 @@ def configure(config_dir=None, app_version=None, engine_version=None):
 
 
 def _fallback_config_dir():
-    """兜底配置目录（非权威）。与 GUI 的 `config_dir()` 口径保持一致。"""
+    """兜底配置目录（非权威）。与 GUI 的 `config_dir()` 口径保持一致。
+
+    v3.1.66：跟随数据层，用户把数据目录搬到别处后日志也跟着走
+    （否则新位置一切正常、旧位置却还在长日志，排查时容易看错）。
+    """
     base = os.environ.get("ASTRO_FILTER_CONFIG_DIR")
     if base:
         return base
+    try:
+        import project_model as _pm
+        return _pm.config_dir()
+    except Exception:
+        pass
     if sys.platform == "darwin":
         base = os.path.join(os.path.expanduser("~"), "Library",
                             "Application Support")

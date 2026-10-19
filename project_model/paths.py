@@ -32,11 +32,27 @@ NAME_SUFFIXES = frozenset((
     "registered", "drizzle", "drizzled", "reject", "rejected", "bad", "good",
     "ok", "compressed", "conv", "converted", "solved", "debayer", "debayered",
 ))
-def config_dir():
-    """与 astro_filter_gui_qt.config_dir() 同一口径（这里独立实现，避免循环依赖）。"""
-    override = os.environ.get("ASTRO_FILTER_CONFIG_DIR")
-    if override:
-        return override
+# --------------------------------------------------------------------------- #
+# 数据目录（v3.1.66）：用户可以把它搬到别处
+#
+# 默认位置按平台定（Windows = `%APPDATA%\AstroImageFilter`）。用户可以把整个
+# 数据目录搬到 D 盘 / 移动硬盘 / 同步盘 —— 做法是在**默认位置**留一张指针
+# `datadir.json`（`{"data_dir": "D:/AstroData"}`），启动时读它。
+#
+# 为什么指针必须留在默认位置：数据目录本身被搬走了，指针要是跟着搬，就再也没
+# 人知道新位置在哪。默认位置是**唯一一个程序永远找得到**的地方。
+#
+# 优先级：环境变量 `ASTRO_FILTER_CONFIG_DIR`（自检隔离用，设了它**不读指针**，
+# 否则自检会读到用户真实的自定义目录）→ 指针指向的目录（可用时）→ 默认位置。
+# --------------------------------------------------------------------------- #
+DATADIR_FILENAME = "datadir.json"
+DATADIR_KEY = "data_dir"
+
+_CUSTOM_CACHE = None      # None=还没读；""=读过且没有自定义；其它=自定义目录
+
+
+def default_config_dir():
+    """平台默认的数据目录（不含任何覆盖）。"""
     if sys.platform == "darwin":
         base = os.path.join(os.path.expanduser("~"), "Library", "Application Support")
     elif sys.platform == "win32":
@@ -47,6 +63,95 @@ def config_dir():
     if not base:
         base = os.path.expanduser("~")
     return os.path.join(base, "AstroImageFilter")
+
+
+def datadir_pointer_path():
+    """指针文件路径 —— **永远在默认位置**，不跟着数据目录搬。"""
+    return os.path.join(default_config_dir(), DATADIR_FILENAME)
+
+
+def _read_pointer():
+    """读指针；文件不在 / 读坏 / 值为空 → ""（一律回退默认，坏文件不炸程序）。"""
+    try:
+        with open(datadir_pointer_path(), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        p = str((data or {}).get(DATADIR_KEY) or "").strip()
+        return os.path.abspath(os.path.expanduser(p)) if p else ""
+    except Exception:
+        return ""
+
+
+def custom_data_dir(refresh=False):
+    """用户设定的数据目录；没设 / 读不到 → ""。**不校验目录是否还在**。"""
+    global _CUSTOM_CACHE
+    if _CUSTOM_CACHE is None or refresh:
+        _CUSTOM_CACHE = _read_pointer()
+    return _CUSTOM_CACHE
+
+
+def reset_config_dir_cache():
+    """丢掉进程内缓存（改完指针、或换盘之后由界面调用）。"""
+    global _CUSTOM_CACHE
+    _CUSTOM_CACHE = None
+
+
+def data_dir_state():
+    """返回 `(状态, 路径)`，状态是 `default` / `custom` / `missing`。
+
+    `missing` = 指针指向的目录当前不可用（移动硬盘没插 / 文件夹被删）。
+    这时 `config_dir()` 暂用默认位置 —— 不能因为少一块盘就让整个软件打不开。
+    """
+    d = custom_data_dir()
+    if not d:
+        return "default", default_config_dir()
+    if os.path.isdir(d):
+        return "custom", d
+    return "missing", d
+
+
+def config_dir():
+    """数据目录（**唯一出口**）：环境变量 → 自定义（可用时）→ 平台默认。"""
+    override = os.environ.get("ASTRO_FILTER_CONFIG_DIR")
+    if override:
+        return override
+    d = custom_data_dir()
+    if d and os.path.isdir(d):
+        return d
+    return default_config_dir()
+
+
+def set_data_dir(path):
+    """设定数据目录；`path` 为空 = 改回默认位置。返回 `(ok, msg)`。
+
+    只写指针，**不搬文件** —— 搬家由 `datadir.migrate_data_dir()` 负责，
+    两者分开是为了「目标目录不可写 / 搬到一半失败」时不把用户指针改坏。
+    """
+    if os.environ.get("ASTRO_FILTER_CONFIG_DIR"):
+        # 自检 / 临时隔离运行时指针不生效，写了只会污染真实环境
+        return False, "当前由环境变量 ASTRO_FILTER_CONFIG_DIR 指定位置，不能改用指针"
+    p = str(path or "").strip()
+    if not p:
+        try:
+            os.remove(datadir_pointer_path())
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            return False, "删除指针文件失败：%s" % e
+        reset_config_dir_cache()
+        return True, "已改回默认位置：%s" % default_config_dir()
+    p = os.path.abspath(os.path.expanduser(p))
+    if not os.path.isdir(p):
+        return False, "这个文件夹不存在或不可访问：%s" % p
+    try:
+        os.makedirs(default_config_dir(), exist_ok=True)
+        tmp = datadir_pointer_path() + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({DATADIR_KEY: p}, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, datadir_pointer_path())
+    except OSError as e:
+        return False, "写指针文件失败：%s" % e
+    reset_config_dir_cache()
+    return True, "数据目录已设为：%s" % p
 
 
 def library_path():

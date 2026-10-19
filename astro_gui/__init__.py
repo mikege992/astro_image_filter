@@ -20,6 +20,13 @@ AstroImageFilter GUI（Qt / WinUI-Fluent 版）—— 天文摄影照片识别�
 
 界面修订记录
 ------------
+v3.1.66 2026-10-19  **项目信息保存在哪的入口**（用户：「把拍摄项目保存信息的位置留下入口，
+                    方便用户寻找或者另外找个地方保存……换一台电脑也能直接读取」）：
+                    ① `config.py::config_dir()` 改为跟随 `project_model.config_dir()`
+                       —— 用户把数据目录搬到别处后，`config.json` 不能还写 C 盘；
+                    ② `applog._fallback_config_dir()` 同样跟随数据层（日志跟着数据走，
+                       排查时不会看错旧位置的日志）；
+                    ③ 设置页新增「项目数据与备份」分类（见 `settings_page_qt.DataDirCard`）。
 v3.1.65 2026-10-19  **全面体检（用户：「全部检查一遍所有代码…列出任务清单逐一修复」）**，
                     本包侧 8 处：
                     ① `mainwindow.py`：关窗先拦后台任务（`_busy_tasks()` /
