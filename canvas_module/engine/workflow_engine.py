@@ -123,7 +123,13 @@ class Graph(object):
 
     def __init__(self):
         self.nodes = []            # 节点顺序 = 拓扑序（build 后填充）
-        self.edges = {}            # key → [上游 key, ...]
+        # key → [(上游 key, 上游第几个输出口), ...]
+        #
+        # v0.9.29 起每条边多带一个**输出端口序号**：一个节点可能产出多张图
+        # （「提取 Ha / OIII」就同时出两张），下游连的是哪个口，就该拿哪一张。
+        # 以前只记上游 key，第二个口的连线拿到的永远是第一张——静默错图，
+        # 比报错难查得多。
+        self.edges = {}
         self.node_of = {}          # key → 节点对象
         self.index_of = {}         # key → 执行序号（从 1 开始）
 
@@ -179,8 +185,15 @@ class Graph(object):
             dn = _key_of(g, dn_item)
             if up is None or dn is None:
                 continue
-            if up not in g.edges[dn]:
-                g.edges[dn].append(up)
+            # 输出端口序号决定"下游拿上游的第几张图"（单输出节点恒为 0）。
+            # `PortItem.index` 在建节点时按 outputs 顺序给，稳定不变。
+            op = getattr(src, "index", 0)
+            try:
+                op = int(op)
+            except (TypeError, ValueError):
+                op = 0
+            if (up, op) not in g.edges[dn]:
+                g.edges[dn].append((up, op))
 
         g.nodes = g.topo_sort()
         for i, k in enumerate(g.nodes):
@@ -205,7 +218,8 @@ class Graph(object):
         # 下游表：上游 → [下游...]
         down = {k: [] for k in keys}
         for k in keys:
-            for up in self.edges[k]:
+            for edge in self.edges[k]:
+                up = edge[0]                    # (上游 key, 输出口序号)
                 if up in down:
                     down[up].append(k)
 
@@ -237,12 +251,35 @@ class Graph(object):
 
     # ---------------- 查询 ---------------- #
     def upstreams(self, key):
-        """某个节点的直接上游。"""
-        return list(self.edges.get(key, ()))
+        """某个节点的直接上游 key（去重；同一上游连两个口也只算一个）。
+
+        返回**纯 key 列表**是为了不打断已经写好调用方（拓扑、状态、诊断都
+        只关心"谁在上游"）。要端口信息的用 `upstream_edges()`。
+        """
+        out = []
+        for edge in self.edges.get(key, ()):
+            k = edge[0]
+            if k not in out:
+                out.append(k)
+        return out
+
+    def upstream_edges(self, key):
+        """某个节点的上游边 —— `[(上游 key, 上游输出口序号), ...]`。
+
+        顺序 = 建图时连线的先后（与 `scene.items()` 一致，可复现）。
+        引擎靠它给下游装配输入：**第几条边就用上游的第几张产物**。
+        """
+        out = []
+        for edge in self.edges.get(key, ()):
+            item = (edge[0], edge[1]) if len(edge) > 1 else (edge[0], 0)
+            if item not in out:
+                out.append(item)
+        return out
 
     def downstreams(self, key):
         """某个节点的直接下游。"""
-        return [k for k, ups in self.edges.items() if key in ups]
+        return [k for k, edges in self.edges.items()
+                if any(e[0] == key for e in edges)]
 
     def entries(self):
         """`(key, 显示名)` 列表（按执行顺序），交给 StatusMonitor 初始化。"""
@@ -280,13 +317,14 @@ class NodeContext(object):
         params: 参数字典（节点对象里的当前值）。
         inputs: 上游产物路径列表（按上游顺序）。
         output: 本节点应该写出的路径。
+        outputs: 本节点**实际产出的全部路径**（按输出口顺序；v0.9.29）。
         work_dir: 过程文件目录。
         script: 本节点的 .ssf 路径（需要外部软件时才有意义）。
         extra: 自由槽位，节点可往里塞东西传给下游。
     """
 
     __slots__ = ("index", "node", "name", "params", "inputs", "output",
-                 "work_dir", "script", "extra", "engine")
+                 "outputs", "work_dir", "script", "extra", "engine")
 
     def __init__(self, index, node, name, params, inputs, output, work_dir,
                  script="", engine=None):
@@ -296,10 +334,29 @@ class NodeContext(object):
         self.params = dict(params or {})
         self.inputs = list(inputs or [])
         self.output = output
+        # 多产物：`outputs[i]` 就是第 i 个输出口的图。默认空 = 单产物，
+        # 引擎按 `[ctx.output]` 处理，老节点一行都不用改。
+        self.outputs = []
         self.work_dir = work_dir
         self.script = script
         self.extra = {}
         self.engine = engine
+
+    def set_outputs(self, paths):
+        """声明本节点产出了**多张**图（按输出口顺序）。
+
+        Args:
+            paths: 路径列表。空串 / None 会被剔除。
+
+        为什么要这个出口而不是直接改 `outputs`：`ctx.output` 也必须跟着指向
+        第一张（日志、产物校验、存盘都还在看它），两处要一起改才不会出现
+        "日志写的是 OIII、下游拿的是 Ha" 这种错位。
+        """
+        self.outputs = [p for p in (paths or [])
+                        if isinstance(p, str) and p]
+        if self.outputs:
+            self.output = self.outputs[0]
+        return self.outputs
 
     def first_input(self):
         """第一个输入路径（没有就返回空串）。"""
@@ -408,7 +465,8 @@ class WorkflowEngine(QObject):
         self.status.begin()
         self.started.emit(total)
 
-        # 产物路径表：key → 这个节点写出的文件路径（下游据它取输入）
+        # 产物路径表：key → [这个节点写出的文件路径, ...]（按输出口顺序）。
+        # 单产物节点就是只装一个元素的列表——下游 op=0，行为与以前完全一致。
         produced = {}
         # 本阶段"源路径"从哪来：图里最上游、且自己有文件属性的节点。
         # 目前两个真节点都没有文件选择控件，所以为 None，
@@ -432,8 +490,10 @@ class WorkflowEngine(QObject):
                     msg = why
                     failed_key = key
                     break
-                if ctx.output:
-                    produced[key] = ctx.output
+                outs = list(ctx.outputs) if ctx.outputs else (
+                    [ctx.output] if ctx.output else [])
+                if outs:
+                    produced[key] = outs
         except Exception as e:                      # noqa: BLE001
             # 引擎自身的意外错误也必须让界面看到，不能静默死在后台线程
             ok = False
@@ -472,9 +532,15 @@ class WorkflowEngine(QObject):
         node = graph.node_of.get(key)
         idx = graph.index_of.get(key, 0)
         name = _name_of(node)
-        ups = graph.upstreams(key)
-        inputs = [produced.get(u, "") for u in ups]
-        inputs = [p for p in inputs if p]
+        # 每条上游边 = (上游 key, 它从上游的第几个输出口连过来)。
+        # 一个节点出几张图（如「提取 Ha / OIII」），下游连哪个口就拿哪一张。
+        # 口越界 / 那张图没产出 → 这一路留空，绝不退而求其次塞第一张
+        # （塞错了就是静默错图，比少一张难查得多）。
+        inputs = []
+        for up, op in graph.upstream_edges(key):
+            outs = produced.get(up) or []
+            if 0 <= op < len(outs) and outs[op]:
+                inputs.append(outs[op])
 
         work = tm.process_dir(src_hint, override=self.process_dir_override)
         out = tm.node_output_path(src_hint, idx, name, ext=".fit",

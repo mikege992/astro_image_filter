@@ -458,7 +458,29 @@
              （`thumbnail_cache.PLACEHOLDER_SIZE`），否则读不到的素材会
              跟着盒子变成竖长条。
 
-仍**不做**：通道 / 拉伸 / 增强 / GraXpert（分类树里占位）；
+阶段三十六：新增真节点「提取 Ha / OIII」+ 引擎支持多产物（v0.9.29）——
+          用户需求：「如何把彩色相机拍到的照片提取出 Ha、OIII 两种信号？
+          需要哪些操作？设计一个节点块来一次性实现，可以先去看下 siril
+          是如何操作的，自己重写代码」。
+          ① **算法照 Siril 源码重写**（`src/algos/extraction.c` 的
+             `extractHa` / `extractHaOIII`，只读参考、引擎一行未改）：
+             Ha = R 光站（1/4 采样）→ Lanczos 放大；OIII = G 原值 + B 按
+             「中位数 + MAD」拉齐 + R 位置反距离加权插值（轴向 √2 / 斜角 1）；
+             两通道再按 MAD/中位数做亮度匹配（＝脚本末尾那条 PixelMath）。
+          ② 新节点 `channel/extract_ha_oiii`（`nodes/channel/`）：
+             自动认两种输入 —— 2 维 + BAYERPAT 走原生路径，3 通道成品走
+             「R 当 Ha、G/B 组合当 OIII」的近似路径；纯本地 `process()`，
+             不调 siril（3840×2160 实测约 0.5 s）。
+             参数：Bayer 排列 / Ha 上采样 / 连续谱扣除 / 亮度匹配。
+          ③ **引擎支持一个节点出多张图**：`Graph.edges` 每条边多带一个
+             **上游输出口序号**（`upstream_edges()`），`produced[key]` 从
+             单路径变成列表，`NodeContext` 新增 `set_outputs()`。
+             下游连第几个口就拿第几张；口越界时**留空、不退而求其次拿第一张**。
+             单产物节点的行为完全不变（op 恒为 0）。
+          ④ 通道分类原有的三个占位（分离通道 / 通道合成 / 抽亮度）撤掉 ——
+             同分类下真节点与灰占位并存会让用户以为"还有三个没做"。
+
+仍**不做**：拉伸 / 增强 / GraXpert（分类树里占位）；
 星点去除 / 星点回贴（占位）；
 RBF 背景 / SetiAstro DBE / MGC（占位不可拖，待外部依赖确定）。
 
@@ -491,7 +513,7 @@ from canvas_module.ui.run_bar import RunBar                              # noqa:
 from canvas_module.ui.toolbox_panel import ToolboxPanel                  # noqa: E402
 
 # 模块版本（与主程序版本号解耦：本模块独立演进，接入主程序时再统一）
-__version__ = "0.9.28"
+__version__ = "0.9.29"
 
 # 页面底色（与画布 `canvas_scene.BG_COLOR` 同值）。
 # ⚠️ **必须有**：三个子控件各自铺自己的矩形，但布局缝（spacing / 状态栏上方）
