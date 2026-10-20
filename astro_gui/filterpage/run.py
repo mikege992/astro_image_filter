@@ -13,6 +13,7 @@ import traceback
 
 import applog
 import astro_image_filter as af
+from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QFileDialog
 
 from .._optional import pm
@@ -147,6 +148,11 @@ class _RunMixin:
         self._maybe_write_back_overlay(overlay)
         self._save_config()             # 开始识别即落盘，防止异常退出丢失参数
         self.table.setRowCount(0)
+        # v3.1.70：清空上一批可能没放完的显示队列（正常收尾时已排空，这里是兜底）
+        self._row_q = []
+        self._row_total = 0
+        if getattr(self, "_row_timer", None) is not None:
+            self._row_timer.stop()
         self._preview_plain = None
         self._preview_marked = None
         self._preview_path = None
@@ -234,13 +240,66 @@ class _RunMixin:
         self.status_lb.setText("正在停止...")
 
     # ---- 行回填（主线程） ---- #
+    # v3.1.70：结果**逐个放出**。引擎是「算完一张就送一张」，但并行时各进程耗时
+    # 几乎相同（同尺寸同参数）→ 第 1 张到第 N 张其实在同一瞬间算完，界面一次要
+    # 插 6~12 行、进度条一次跳 6~12 格，看着就像卡死。这里改成先入队、再由定时器
+    # 一张一张放：**只是显示节奏变慢，行数 / 顺序 / 内容 / 总耗时都不变**。
+    # 队列长度决定节奏（约 0.6 秒放完一批）：1 张 60ms、12 张 50ms、24 张 25ms。
+    _DRAIN_TARGET_MS = 600      # 一批（当前队列）大约用多久放完
+    _DRAIN_MIN_MS = 12          # 单张最快间隔（积压时兜底）
+    _DRAIN_MAX_MS = 60          # 单张最慢间隔（只有一两张时慢慢放）
+    _DRAIN_BULK = 40            # 队列超过这个数就被追上来了，每次多放几张
+
     def on_row(self, idx, row, total):
+        if getattr(self, "_row_timer", None) is None:
+            self._row_q = []
+            self._row_timer = QTimer(self)
+            self._row_timer.timeout.connect(self._drain_one)
+        if total:
+            self._row_total = int(total)
+        self._row_q.append((int(idx), row))
+        self._kick_drain()
+
+    def _drain_interval(self):
+        n = len(self._row_q) or 1
+        step = self._DRAIN_TARGET_MS / float(n)
+        return max(self._DRAIN_MIN_MS, min(self._DRAIN_MAX_MS, int(step)))
+
+    def _kick_drain(self):
+        """按当前队列长度重设节奏；已经在走就只改间隔，不重启。"""
+        if not self._row_q:
+            return
+        self._row_timer.start(self._drain_interval())
+
+    def _drain_one(self):
+        q = getattr(self, "_row_q", None) or []
+        take = self._DRAIN_BULK if len(q) > self._DRAIN_BULK else 1
+        while q and take > 0:
+            idx, row = q.pop(0)
+            self._apply_row(idx, row)
+            take -= 1
+        if not q:
+            self._row_timer.stop()
+        else:
+            self._row_timer.start(self._drain_interval())
+
+    def _flush_rows(self):
+        """停止 / 完成时把队列里剩下的立刻放完 —— 保证 rows 与导出 CSV 不缺行。"""
+        timer = getattr(self, "_row_timer", None)
+        if timer is not None:
+            timer.stop()
+        q = getattr(self, "_row_q", None) or []
+        self._row_q = []
+        for idx, row in q:
+            self._apply_row(idx, row)
+
+    def _apply_row(self, idx, row):
         self.rows.append(row)
         self._append_table_row(row)
         n_ok = sum(1 for r in self.rows if r.get("verdict") == "OK")
         n_bad = sum(1 for r in self.rows if r.get("verdict") == "BAD")
         n_err = sum(1 for r in self.rows if r.get("verdict") == "ERROR")
-        t = total or len(self.files)
+        t = getattr(self, "_row_total", 0) or len(self.files)
         self.status_lb.setText("处理中 %d/%d | OK:%d BAD:%d 错误:%d"
                                % (idx, t, n_ok, n_bad, n_err))
         self.progress.setRange(0, max(1, t))
@@ -270,6 +329,9 @@ class _RunMixin:
                 pass
 
     def _on_batch_done(self, n_ok, n_bad, n_err, total, stopped, workers):
+        # v3.1.70：先把「排队待显示」的行全部落表。否则下面按 len(self.rows) 出的
+        # 完成数、进度条终值、导出 CSV 都会少最后一批（最后一批还压在队列里没放）。
+        self._flush_rows()
         # v3.1.25：引擎的「背景光害」三判据门槛 = 本批全体帧中位数 × 倍数，只能在
         # 全部跑完后回判（`analyze_batch` 收尾已就地更新每行 verdict/issues）。表格
         # 是边跑边填的（on_row 流式），所以这里必须重刷一遍，否则显示的还是逐帧老结论。
