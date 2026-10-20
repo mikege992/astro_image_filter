@@ -8,12 +8,13 @@
 """
 import json
 import os
+import statistics
 import time
 import traceback
 
 import applog
 import astro_image_filter as af
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QFileDialog
 
 from .._optional import pm
@@ -151,6 +152,9 @@ class _RunMixin:
         # v3.1.70：清空上一批可能没放完的显示队列（正常收尾时已排空，这里是兜底）
         self._row_q = []
         self._row_total = 0
+        self._elapsed_hist = []      # v3.1.71：上一批的单帧耗时不能用来算这一批的节奏
+        self._drain_started = False  # 开头重新攒存货
+        self._next_due = 0.0         # 绝对排期时间轴也重置
         if getattr(self, "_row_timer", None) is not None:
             self._row_timer.stop()
         self._preview_plain = None
@@ -244,32 +248,90 @@ class _RunMixin:
     # 几乎相同（同尺寸同参数）→ 第 1 张到第 N 张其实在同一瞬间算完，界面一次要
     # 插 6~12 行、进度条一次跳 6~12 格，看着就像卡死。这里改成先入队、再由定时器
     # 一张一张放：**只是显示节奏变慢，行数 / 顺序 / 内容 / 总耗时都不变**。
-    # 队列长度决定节奏（约 0.6 秒放完一批）：1 张 60ms、12 张 50ms、24 张 25ms。
-    _DRAIN_TARGET_MS = 600      # 一批（当前队列）大约用多久放完
-    _DRAIN_MIN_MS = 12          # 单张最快间隔（积压时兜底）
-    _DRAIN_MAX_MS = 60          # 单张最慢间隔（只有一两张时慢慢放）
-    _DRAIN_BULK = 40            # 队列超过这个数就被追上来了，每次多放几张
+    #
+    # v3.1.71：节奏改成「跟随真实产出速度」，并预留开头那 0.5 秒的存货。
+    # 平均产出一张要多久 = 单帧耗时中位数 ÷ 进程数（12 进程 2.61s → 218ms，
+    # 6 进程 1.66s → 277ms），与实测总吞吐的倒数基本一致（4.93 / 3.65 帧每秒）。
+    # 按这个间隔匀速放，队列里就始终留着一批货，放完正好接上下一批 —— 屏幕上
+    # 一张接一张，中间不再出现「什么都还没来」的长空档。
+    # 再叠一层反馈：队列比一批多就**加快**（只加快、不放慢，放慢会把间隔拉大）。
+    _DRAIN_LEAD_MS = 500       # 开头先攒 0.5 秒再开始放（留一点存货）
+    _DRAIN_TARGET_MS = 600     # 拿不到任何速率时的兜底：一批大约用多久放完
+    _DRAIN_MIN_MS = 20         # 单张最快间隔（严重积压时兜底）
+    _DRAIN_MAX_MS = 1200       # 单张最慢间隔
+    _DRAIN_BULK = 80           # 队列积压到这个数就每次多放几张（免得越落越远）
+    _ELAPSED_KEEP = 40         # 单帧耗时只留最近 N 个算中位数
 
     def on_row(self, idx, row, total):
         if getattr(self, "_row_timer", None) is None:
             self._row_q = []
+            self._elapsed_hist = []
             self._row_timer = QTimer(self)
+            # v3.1.71：CoarseTimer 精度 ±5%，203ms 的间隔会慢慢漂到 240ms，
+            # 累积下来每批都放不完 → 队列越落越远。换成精确计时器。
+            self._row_timer.setTimerType(Qt.PreciseTimer)
             self._row_timer.timeout.connect(self._drain_one)
         if total:
             self._row_total = int(total)
+        try:
+            el = float(row.get("elapsed") or 0.0)
+        except (TypeError, ValueError):
+            el = 0.0
+        if el > 0:
+            self._elapsed_hist.append(el)
+            if len(self._elapsed_hist) > self._ELAPSED_KEEP:
+                del self._elapsed_hist[:-self._ELAPSED_KEEP]
         self._row_q.append((int(idx), row))
         self._kick_drain()
 
+    def _workers_in_use(self):
+        """实际会开几个进程（「自动」档要按同一套口径推出来，否则节奏算错）。"""
+        w = getattr(self, "_workers", None)
+        if w:
+            return max(1, int(w))
+        try:
+            return max(1, int(af.auto_worker_count(
+                len(getattr(self, "files", None) or []),
+                reserved_cores=getattr(self, "_reserved", 0) or 0)))
+        except Exception:
+            return 1
+
     def _drain_interval(self):
-        n = len(self._row_q) or 1
-        step = self._DRAIN_TARGET_MS / float(n)
-        return max(self._DRAIN_MIN_MS, min(self._DRAIN_MAX_MS, int(step)))
+        """这一张该等多久再放（毫秒）。"""
+        n = len(getattr(self, "_row_q", None) or []) or 1
+        w = self._workers_in_use()
+        hist = getattr(self, "_elapsed_hist", None) or []
+        if hist:
+            # 平均产出一张的间隔 = 单帧耗时 ÷ 进程数（12 进程 2.70s → 225ms，
+            # 实测总吞吐 238ms，两者差 6%，走这个口径最稳）。
+            base = statistics.median(hist) * 1000.0 / w
+        else:
+            base = self._DRAIN_TARGET_MS / float(n)
+        # v3.1.71：积压多了只**加快**（clamp 1.0~1.5，温和）。
+        #
+        # 试过但**不要再用**的三条（都实测过，全都会让空档变多）：
+        #   ① 按「上一批的真实间隔」定节奏 —— 引擎返回是「一簇 + 零星」，
+        #      一批结果会在 0.2~0.7s 内陆续回来，量出来的速率能偏大 2.6 倍；
+        #   ② 「队列少就放慢」—— 把 0.22s 拉成 0.4s，空档反而更明显；
+        #   ③ 「只剩两张时拖长 1.8 倍」—— 开头就把节奏拖慢，后面一路积压。
+        load = n / float(w)
+        step = base / max(1.0, min(1.5, load))
+        return int(max(self._DRAIN_MIN_MS, min(self._DRAIN_MAX_MS, step)))
 
     def _kick_drain(self):
-        """按当前队列长度重设节奏；已经在走就只改间隔，不重启。"""
+        """队列有货就让它开始走；已经在走就不打断（打断会把间隔越拖越长）。"""
         if not self._row_q:
             return
-        self._row_timer.start(self._drain_interval())
+        if self._row_timer.isActive():
+            return
+        self._next_due = 0.0            # 重新起排期，不继承上一段的时间轴
+        if not getattr(self, "_drain_started", False):
+            self._drain_started = True
+            self._row_timer.start(self._DRAIN_LEAD_MS)      # 开头攒够 0.5 秒
+        else:
+            step = self._drain_interval()
+            self._next_due = time.perf_counter() + step / 1000.0
+            self._row_timer.start(step)
 
     def _drain_one(self):
         q = getattr(self, "_row_q", None) or []
@@ -280,8 +342,18 @@ class _RunMixin:
             take -= 1
         if not q:
             self._row_timer.stop()
-        else:
-            self._row_timer.start(self._drain_interval())
+            self._next_due = 0.0
+            return
+        # v3.1.71：按**绝对时刻表**排下一张 —— 某次 tick 迟到多少，下一张就提前
+        # 多少补回来，间隔不会越漂越长（普通的「每次重启 N 毫秒」会累积漂移）。
+        step = self._drain_interval()
+        now = time.perf_counter()
+        due = getattr(self, "_next_due", 0.0) or now
+        due += step / 1000.0
+        if due < now - 0.5:             # 落后太多就别追了，从现在重新起算
+            due = now + step / 1000.0
+        self._next_due = due
+        self._row_timer.start(max(1, int(round((due - now) * 1000.0))))
 
     def _flush_rows(self):
         """停止 / 完成时把队列里剩下的立刻放完 —— 保证 rows 与导出 CSV 不缺行。"""
