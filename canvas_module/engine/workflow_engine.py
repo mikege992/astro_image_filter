@@ -192,8 +192,18 @@ class Graph(object):
                 op = int(op)
             except (TypeError, ValueError):
                 op = 0
-            if (up, op) not in g.edges[dn]:
-                g.edges[dn].append((up, op))
+            # v0.9.30：**输入口序号也要记**（`ip`）。
+            # 以前只记 (上游, 上游第几口)，下游拿到的是一个**压缩过的**列表：
+            # 五输入的「合成彩色」只接了 R/G/B 三口时，列表就是 [R,G,B]，
+            # 节点按位置取会把 R 当成 Ha —— 静默错图，比直接缺一张难查得多。
+            # 记下 ip 之后下游能用 `ctx.input_at(i)` 按端口号精确取。
+            ip = getattr(dst, "index", 0)
+            try:
+                ip = int(ip)
+            except (TypeError, ValueError):
+                ip = 0
+            if (up, op, ip) not in g.edges[dn]:
+                g.edges[dn].append((up, op, ip))
 
         g.nodes = g.topo_sort()
         for i, k in enumerate(g.nodes):
@@ -264,14 +274,19 @@ class Graph(object):
         return out
 
     def upstream_edges(self, key):
-        """某个节点的上游边 —— `[(上游 key, 上游输出口序号), ...]`。
+        """某个节点的上游边 —— `[(上游 key, 上游输出口序号, 本节点输入口序号), ...]`。
 
         顺序 = 建图时连线的先后（与 `scene.items()` 一致，可复现）。
-        引擎靠它给下游装配输入：**第几条边就用上游的第几张产物**。
+        引擎靠它给下游装配输入：**第几个上游输出口出图、接到第几个输入口**。
+
+        第三位 `ip` 是 v0.9.30 加的：多输入节点（如「合成彩色」的 R/G/B/Ha/OIII）
+        必须知道每条线落在自己哪个口上，否则少接一个口就会整体错位。
+        老调用方按 `edge[0]` 取上游 key 的写法完全不受影响。
         """
         out = []
         for edge in self.edges.get(key, ()):
-            item = (edge[0], edge[1]) if len(edge) > 1 else (edge[0], 0)
+            item = (edge[0], edge[1] if len(edge) > 1 else 0,
+                    edge[2] if len(edge) > 2 else 0)
             if item not in out:
                 out.append(item)
         return out
@@ -316,6 +331,7 @@ class NodeContext(object):
         name: 节点显示名。
         params: 参数字典（节点对象里的当前值）。
         inputs: 上游产物路径列表（按上游顺序）。
+        port_inputs: 输入口序号 → 该口的图路径（v0.9.30）。
         output: 本节点应该写出的路径。
         outputs: 本节点**实际产出的全部路径**（按输出口顺序；v0.9.29）。
         work_dir: 过程文件目录。
@@ -323,16 +339,19 @@ class NodeContext(object):
         extra: 自由槽位，节点可往里塞东西传给下游。
     """
 
-    __slots__ = ("index", "node", "name", "params", "inputs", "output",
-                 "outputs", "work_dir", "script", "extra", "engine")
+    __slots__ = ("index", "node", "name", "params", "inputs", "port_inputs",
+                 "output", "outputs", "work_dir", "script", "extra", "engine")
 
     def __init__(self, index, node, name, params, inputs, output, work_dir,
-                 script="", engine=None):
+                 script="", engine=None, port_inputs=None):
         self.index = index
         self.node = node
         self.name = name
         self.params = dict(params or {})
         self.inputs = list(inputs or [])
+        # 输入口序号 → 路径。五输入的合成节点靠它精确取某一路；
+        # 空口**不占位**（字典里干脆没有这个键），所以形状天然可判。
+        self.port_inputs = dict(port_inputs or {})
         self.output = output
         # 多产物：`outputs[i]` 就是第 i 个输出口的图。默认空 = 单产物，
         # 引擎按 `[ctx.output]` 处理，老节点一行都不用改。
@@ -361,6 +380,19 @@ class NodeContext(object):
     def first_input(self):
         """第一个输入路径（没有就返回空串）。"""
         return self.inputs[0] if self.inputs else ""
+
+    def input_at(self, index):
+        """取**第 index 个输入口**上的图路径；那个口没接线返回空串。
+
+        为什么要有它：`inputs` 是压缩过的列表（没接的线不占位），
+        多输入节点按位置取会错位。例如五输入节点只接了 R/G/B 三口时
+        `inputs == [R, G, B]`，`inputs[3]` 越界、`inputs[0]` 是 R 而不是 Ha。
+        按端口号取（`input_at(0)`=R、`input_at(3)`=Ha）才是稳定的。
+        """
+        try:
+            return self.port_inputs.get(int(index), "")
+        except (TypeError, ValueError):
+            return ""
 
     def p(self, name, default=None):
         """便捷取参数值。"""
@@ -537,10 +569,15 @@ class WorkflowEngine(QObject):
         # 口越界 / 那张图没产出 → 这一路留空，绝不退而求其次塞第一张
         # （塞错了就是静默错图，比少一张难查得多）。
         inputs = []
-        for up, op in graph.upstream_edges(key):
+        port_inputs = {}
+        # 按**输入口序号**排序再装配：多输入节点（R/G/B/Ha/OIII）的取图
+        # 顺序才与端口表一致，不受用户先连哪根线影响。
+        edges = sorted(graph.upstream_edges(key), key=lambda e: e[2])
+        for up, op, ip in edges:
             outs = produced.get(up) or []
             if 0 <= op < len(outs) and outs[op]:
                 inputs.append(outs[op])
+                port_inputs[ip] = outs[op]
 
         work = tm.process_dir(src_hint, override=self.process_dir_override)
         out = tm.node_output_path(src_hint, idx, name, ext=".fit",
@@ -555,7 +592,7 @@ class WorkflowEngine(QObject):
         except Exception:                           # noqa: BLE001
             params = {}
         return NodeContext(idx, node, name, params, inputs, out, work,
-                           script=script, engine=self)
+                           script=script, engine=self, port_inputs=port_inputs)
 
     def _run_node(self, key, ctx, src_hint):
         """跑一个节点。返回 `(是否成功, 说明)`；内部负责状态与日志广播。"""

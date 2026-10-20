@@ -60,6 +60,7 @@ from .background.background_neutralize import BackgroundNeutralizeNode
 from .star.plate_solve import PlateSolveNode
 # 通道处理
 from .channel.extract_ha_oiii import ExtractHaOIIINode
+from .channel.compose_color import ComposeColorNode
 
 # 全部节点类，**按工具箱里希望出现的顺序**排（同一分类内就是拖动顺序）
 NODE_CLASSES = [
@@ -79,6 +80,7 @@ NODE_CLASSES = [
     BackgroundNeutralizeNode,
     # 通道处理
     ExtractHaOIIINode,
+    ComposeColorNode,
     # 星点处理
     PlateSolveNode,
 ]
