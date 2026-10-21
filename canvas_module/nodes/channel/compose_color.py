@@ -73,6 +73,19 @@ MODES = (MODE_HARG_B, MODE_HOO, MODE_RGB)
 # 五路在端口表里的位置 —— 全模块只认这个顺序，绝不写魔法数字
 PORT_R, PORT_G, PORT_B, PORT_HA, PORT_OIII = 0, 1, 2, 3, 4
 
+# 端口号 → 界面叫法（报"某口接了但没用"时用，别在代码里再抄一遍字面量）
+PORT_NAMES = {PORT_R: "R", PORT_G: "G", PORT_B: "B",
+              PORT_HA: "Ha", PORT_OIII: "OIII"}
+
+# 每个模式**实际参与计算**的输入口（v0.9.32）。
+# 三个模式要的口数不同（2 / 3 / 5），端口只能按最大值摆五个，所以必须声明
+# "这一模式用哪几个"——界面靠它把其余口画灰，`process()` 靠它报"接了但没用"。
+USED_PORTS = {
+    MODE_HARG_B: (PORT_R, PORT_G, PORT_B, PORT_HA, PORT_OIII),
+    MODE_HOO: (PORT_HA, PORT_OIII),
+    MODE_RGB: (PORT_R, PORT_G, PORT_B),
+}
+
 U16_MAX = 65535.0
 
 
@@ -288,6 +301,9 @@ class ComposeColorNode(BaseNode):
     description = ("把 R/G/B/Ha/OIII 合成一张彩色图：HaRGB 保真实星色、"
                    "HOO 突出气体结构、纯 RGB 只看三通道")
 
+    # 三个模式用到的口不同 → 把不用的画灰（口数不能变，见 NodeSpec.port_modes）
+    port_modes = {"模式": USED_PORTS}
+
     # ---------------------------------------------------------------- #
     def _load(self, ctx, port, label):
         """读一个输入口。返回 `(2d 数组, 提示串)`；没接线返回 `(None, "")`。"""
@@ -315,6 +331,15 @@ class ComposeColorNode(BaseNode):
 
         got = {}
         notes = []
+        # 当前模式下"接了线却不参与"的口 —— 必须明说（v0.9.32）。
+        # 空口不可怕，静默忽略才可怕：用户在 HOO 模式下把 R 接上，
+        # 不说一句就当作没连，出来的图会让他以为是算法有问题。
+        unused = [PORT_NAMES[pt] for pt in PORT_NAMES
+                  if pt not in USED_PORTS[mode] and ctx.port_inputs.get(pt)]
+        unused_tip = ""
+        if unused:
+            unused_tip = "（%s 口接了线，但 %s 模式不用它，未参与计算）" % (
+                "、".join(unused), mode)
         for port, label in ((PORT_R, "R"), (PORT_G, "G"), (PORT_B, "B"),
                             (PORT_HA, "Ha"), (PORT_OIII, "OIII")):
             arr, why = self._load(ctx, port, label)
@@ -326,12 +351,13 @@ class ComposeColorNode(BaseNode):
                    if got[pt] is None]
         if mode in (MODE_HARG_B, MODE_RGB) and missing:
             ctx.extra["note"] = ("%s 模式需要 R、G、B 三路都接上，缺 %s"
-                                 % (mode, "、".join(missing)))
+                                 % (mode, "、".join(missing))) + unused_tip
             return None
         if mode == MODE_HOO and (got[PORT_HA] is None or got[PORT_OIII] is None):
             lack = "Ha" if got[PORT_HA] is None else ""
             lack += "、OIII" if got[PORT_OIII] is None else ""
-            ctx.extra["note"] = "HOO 模式需要 Ha 和 OIII 两路，缺 %s" % lack.strip("、")
+            ctx.extra["note"] = ("HOO 模式需要 Ha 和 OIII 两路，缺 %s"
+                                 % lack.strip("、")) + unused_tip
             return None
 
         # ---- 用到哪几路，就只让哪几路参与裁画幅 ----
@@ -396,6 +422,10 @@ class ComposeColorNode(BaseNode):
             notes.append("几路画幅不一致，已居中裁到 %d×%d" % (
                 got[keys[0]].shape[1], got[keys[0]].shape[0]))
         detail = "%s · %d×%d" % (how, shape[2], shape[1])
+        if unused:
+            # 并进同一个括号，别在结果行尾巴上挂第二个括号
+            notes.append("%s 口接了线但 %s 模式不用，未参与" % (
+                "、".join(unused), mode))
         if notes:
             detail += "（%s）" % "；".join(notes)
         ctx.extra["note"] = detail

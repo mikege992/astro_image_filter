@@ -85,6 +85,7 @@ class BaseNode(object):
         placeholder  True = 占位节点（工具箱标灰、不可拖）。
         needs_siril  True = 这个节点要调 siril（决定引擎走不走外部命令分支）。
         params_tight True = 参数区紧贴标题（不吃端口行那份空白）。见 `NodeSpec`。
+        port_modes   `{参数名: {取值: 输入口序号}}`，声明每个模式用到哪几个口。见 `NodeSpec`。
     """
 
     # ---- 子类必须覆盖 ---- #
@@ -100,6 +101,8 @@ class BaseNode(object):
     placeholder = False
     needs_siril = True
     params_tight = False
+    # 每个模式用到哪几个输入口（v0.9.32）。空 = 所有口始终有效。
+    port_modes = {}
 
     # ------------------------------------------------------------------ #
     # 说明书
@@ -121,6 +124,7 @@ class BaseNode(object):
             description=cls.description,
             placeholder=bool(cls.placeholder),
             params_tight=bool(cls.params_tight),
+            port_modes=dict(getattr(cls, "port_modes", None) or {}),
         )
 
     @classmethod

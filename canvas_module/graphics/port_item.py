@@ -116,6 +116,10 @@ class PortItem(QGraphicsItem):
 
         self._radius = PORT_RADIUS
         self._hover = False
+        # 「当前用不到」标记（v0.9.32）：由 `NodeItem._sync_port_modes()` 按
+        # 模式参数置位。**只影响观感**——圆点照样可连、命中区域不变，
+        # 因为用户可以先接线再切模式，端口不能因为"当前没用"就拒绝连接。
+        self.inactive = False
         # 端口自己不做鼠标事件（拉线由场景统一处理，避免两套命中逻辑打架），
         # 但需要能被射线命中，所以保留 shape()。
         self.setAcceptHoverEvents(False)
@@ -146,8 +150,14 @@ class PortItem(QGraphicsItem):
 
         # 底色：圆内填淡化后的类型色（深色底上不刺眼），边线用纯色
         fill = QColor(c)
-        fill.setAlpha(210 if self._hover else 255)
-        pen = QPen(QColor("#1e1e1e"))       # 深色描边：把圆点从节点底色里"抠"出来
+        if self.inactive:
+            # 用不到的口：类型色抽掉饱和、压暗（不是隐藏）——用户能看出
+            # "这一模式里它不参与"，但它仍在原位、仍可接线。
+            fill = QColor("#5c5c5c")
+            fill.setAlpha(150 if self._hover else 105)
+        else:
+            fill.setAlpha(210 if self._hover else 255)
+        pen = QPen(QColor("#2a2a2a" if self.inactive else "#1e1e1e"))
         pen.setWidthF(PORT_RING)
         pen.setCosmetic(True)
 
@@ -158,7 +168,7 @@ class PortItem(QGraphicsItem):
 
         # 悬停时外面再套一圈半透明光晕，给"可以拉线"的反馈
         if self._hover:
-            glow = QColor(c)
+            glow = QColor("#8a8a8a" if self.inactive else c)
             glow.setAlpha(70)
             gp = QPen(glow)
             gp.setWidthF(3.0)

@@ -64,11 +64,11 @@ class NodeSpec(object):
 
     __slots__ = ("node_type", "title", "category", "inputs", "outputs",
                  "param_labels", "params", "description", "placeholder",
-                 "params_tight")
+                 "params_tight", "port_modes")
 
     def __init__(self, node_type, title, category, inputs=(), outputs=(),
                  param_labels=(), params=(), description="", placeholder=False,
-                 params_tight=False):
+                 params_tight=False, port_modes=None):
         """
         Args:
             node_type: 全局唯一标识，约定 `分类英文/动作`，如 `io/load_image`。
@@ -91,6 +91,11 @@ class NodeSpec(object):
                 注意它**只影响纵向排布**：端口圆点、连线、命中区域一概不变，
                 圆点会与第一行参数并排（各自贴左右边缘，不会撞上）。
                 这一类节点应在自己的类里写 `params_tight = True`。
+            port_modes: `{参数名: {取值: 输入口序号元组}}`，声明"哪种模式下
+                哪几个输入口真的参与计算"（v0.9.32）。界面只拿它**画灰**
+                当前用不到的口，口数、序号、连线一概不变——端口序号是连线的
+                锚点（引擎的边记的是"第几个输入口"），增删口会让已连的线错位。
+                只对"一个节点管多种模式、各模式所需口数不同"的节点有意义。
 
         为什么同时留 `param_labels` 和 `params`：前者让写规格时少打字
         （大量参数就是"0~1 的滑块"），后者用于需要范围 / 单位 / 下拉的场合。
@@ -106,6 +111,11 @@ class NodeSpec(object):
         self.description = description
         self.placeholder = bool(placeholder)
         self.params_tight = bool(params_tight)
+        # 「哪个模式用哪几个输入口」（v0.9.32）：`{参数名: {取值: 输入口序号元组}}`。
+        # 只有一个节点管多种模式、而各模式所需口数不同时才需要它
+        # （合成节点：HOO 用 2 个、RGB 用 3 个、HaRGB 用 5 个，端口只能按最大值摆）。
+        # 界面据此把当前模式用不到的口画灰；**口本身不增不减**，连线不受影响。
+        self.port_modes = {k: dict(v) for k, v in (port_modes or {}).items()}
 
     def param_specs(self):
         """把规格翻译成 `ParamSpec` 列表（界面层唯一的参数来源）。

@@ -136,6 +136,7 @@ BORDER_NORMAL = QColor("#4a4a4a")
 BORDER_SELECTED = QColor("#4a9eff")   # 选中高亮边框（用户要求）
 TEXT_COLOR = QColor("#e8e8e8")
 TEXT_DIM = QColor("#a0a0a0")
+TEXT_FAINT = QColor("#6a6a6a")     # 「当前模式用不到」的端口名（v0.9.32）
 THUMB_BG = QColor("#252525")
 THUMB_BORDER = QColor("#454545")
 ACTION_BG = QColor("#3a6ea5")
@@ -169,7 +170,7 @@ class NodeItem(QGraphicsItem, QObject):
 
     def __init__(self, title, node_type="", inputs=None, outputs=None,
                  param_labels=None, params=None, params_tight=False,
-                 parent=None):
+                 parent=None, port_modes=None):
         """
         Args:
             title: 标题栏显示的名字。
@@ -182,6 +183,11 @@ class NodeItem(QGraphicsItem, QObject):
                 与 `param_labels` 二选一，`params` 优先。
             params_tight: True = 参数区紧贴标题，不吃端口行那份空白
                 （v0.9.4；由 `NodeSpec.params_tight` 带过来，见其文档）。
+            port_modes: 「哪种参数取哪个值时，哪几个输入口参与计算」
+                （v0.9.32；由 `NodeSpec.port_modes` 带过来）。形如
+                `{"模式": {"HaRGB": (0,1,2,3,4), "HOO": (3,4)}}`：
+                没被列出的输入口会被画成灰点、端口名也变暗，但**照样能连**
+                （先接线后切模式是正常操作）。传空 = 所有口始终有效。
         """
         # 两个基类都要初始化：QObject 必须先建（信号系统靠它），
         # QGraphicsItem.__init__ 接受 parent（可能是另一个 QGraphicsItem）。
@@ -195,6 +201,8 @@ class NodeItem(QGraphicsItem, QObject):
         # 参数区是否紧贴标题（不吃端口行那份空白）。见 `_params_tight()`：
         # 只在"真有参数"且"两侧端口都不画文字"时才会真的生效。
         self._params_tight = bool(params_tight)
+        # 模式 → 有效输入口（v0.9.32）。空 = 不做任何灰化，老节点行为不变。
+        self._port_modes = {k: dict(v) for k, v in (port_modes or {}).items()}
         self._thumb_pixmap = None      # 缩略图（QPixmap，由 set_thumbnail 填入）
         self._param_values = {}        # 参数名 → 当前值（**脱离界面也存在**）
         # 「解析结果」只读行（v0.9.24）：空串 = 不显示这一行。由引擎在节点
@@ -236,6 +244,9 @@ class NodeItem(QGraphicsItem, QObject):
             self.outputs.append(self._make_port(spec, SIDE_OUTPUT, i))
 
         self._relayout()
+        # 建完口就按**默认参数**灰化一次：合成节点的默认模式是 HaRGB（五口全用），
+        # 但以后若把默认改成 HOO，节点一拖出来就该是 HOO 的样子。
+        self._sync_port_modes()
 
     # ---------------- 端口构造 ---------------- #
     def _make_port(self, spec, side, index):
@@ -662,6 +673,33 @@ class NodeItem(QGraphicsItem, QObject):
         """
         self._param_values[name] = value
         self.param_changed.emit(self, name, value)
+        if name in self._port_modes:
+            self._sync_port_modes()
+
+    def _sync_port_modes(self):
+        """按"模式"类参数把当前用不到的输入口变灰（v0.9.32）。
+
+        为什么要有这个：一个节点管三种合成模式，输入口数是三者的**最大值**
+        （HOO 只要 2 个、RGB 只要 3 个、HaRGB 要 5 个）。口全部固定摆着，
+        用户看不出"这个模式里哪几路根本没用"，就容易以为连上就算参与计算。
+        灰化只是把这件事**摆到明面上**：圆点压暗、端口名变暗。
+
+        注意两条边界：
+        1. **不动端口表、不动连线**。端口序号是连线的锚点（引擎的边记的是
+           "第几个输入口"），删/加口会让已连的线错位到别的口上。
+        2. 灰化的口**仍然可连**。先接线后切模式是正常操作，禁止连接反而更烦人。
+        """
+        if not self._port_modes:
+            return
+        for pname, table in self._port_modes.items():
+            used = table.get(self._param_values.get(pname))
+            if used is None:
+                continue                      # 参数值不在表里 → 保持现状
+            keep = set(used)
+            for p in self.inputs:
+                p.inactive = p.index not in keep
+            self.update()
+            return                            # 目前只支持一个驱动参数
 
     def _on_panel_layout_changed(self):
         """参数区里的控件显隐变了 → 节点框重算高度并重新摆放。
@@ -906,6 +944,8 @@ class NodeItem(QGraphicsItem, QObject):
         if self._param_panel is not None:
             self._param_panel.set_value(name, value)
         self.param_changed.emit(self, name, value)
+        if name in self._port_modes:
+            self._sync_port_modes()
 
     # ---------------- 选中 ---------------- #
     def set_selected(self, on):
@@ -1074,7 +1114,8 @@ class NodeItem(QGraphicsItem, QObject):
             if not getattr(p, "show_label", True):
                 continue
             pos = self._port_pos(p)
-            painter.setPen(QPen(TEXT_DIM))
+            painter.setPen(QPen(TEXT_FAINT if getattr(p, "inactive", False)
+                                else TEXT_DIM))
             painter.drawText(QRectF(pos.x() + PORT_LABEL_GAP,
                                     pos.y() - PORT_ROW_H / 2.0,
                                     PORT_LABEL_W, PORT_ROW_H),

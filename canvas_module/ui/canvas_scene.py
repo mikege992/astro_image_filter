@@ -128,7 +128,9 @@ class CanvasScene(QGraphicsScene):
             outputs=list(spec.outputs),
             params=list(spec.param_specs()),
             # 参数区是否紧贴标题 —— 由规格声明（v0.9.4，见 NodeSpec.params_tight）
-            params_tight=bool(getattr(spec, "params_tight", False)))
+            params_tight=bool(getattr(spec, "params_tight", False)),
+            # 「哪种模式用哪几个输入口」—— 只用来把用不到的口画灰（v0.9.32）
+            port_modes=getattr(spec, "port_modes", None))
         n.setPos(PointF(scene_pos))
         n.setToolTip(spec.description or spec.title)
         self.addItem(n)
