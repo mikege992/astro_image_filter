@@ -46,41 +46,55 @@ def fmt_span(seconds):
     return "%ds" % sec
 
 
-def summary_line(data, max_people=4):
-    """把 `pm.project_summary()` 的结果压成**一行**摘要（v3.1.77）。
-
-    格式：``素材累计：5130 帧 · 85h26m ｜ 堆栈累计：2868 帧 · 47h48m ｜ 6 片天区
-    　　拍摄者：葛(832) | 等潮(704) | …``
+def summary_head(data):
+    """摘要**第一行**：素材累计 ｜ 堆栈累计 ｜ 几片天区（v3.1.77）。
 
     Args:
         data: `pm.project_summary()` 的返回值。
-        max_people: 最多列几个拍摄者，其余折成「等 N 人」。卡片宽度有限，
-            全列会被省略号吃掉，反而看不出所以然。
 
     Returns:
-        str: 一行文本；没有任何素材时返回空串（由调用方决定占位文案）。
+        str: 一行文本；没有任何素材时返回空串。
     """
     d = data or {}
     mat = d.get("material") or {}
     st = d.get("stack") or {}
-    n_groups = int(d.get("groups") or 0)
     if not int(mat.get("frames") or 0):
         return ""
-    parts = ["素材累计：%d 帧 · %s" % (int(mat.get("frames") or 0),
-                                       fmt_span(mat.get("seconds"))),
-             "堆栈累计：%d 帧 · %s" % (int(st.get("frames") or 0),
-                                       fmt_span(st.get("seconds"))),
-             "%d 片天区" % n_groups]
-    txt = " ｜ ".join(parts)
-    ppl = list(d.get("contributors") or [])
-    if ppl:
-        shown = ["%s(%d)" % (p.get("name"), int(p.get("frames") or 0))
-                 for p in ppl[:max(1, int(max_people))]]
-        more = len(ppl) - len(shown)
-        if more > 0:
-            shown.append("等 %d 人" % more)
-        txt += "　　" + "拍摄者：" + " | ".join(shown)
-    return txt
+    return " ｜ ".join([
+        "素材累计：%d 帧 · %s" % (int(mat.get("frames") or 0),
+                                  fmt_span(mat.get("seconds"))),
+        "堆栈累计：%d 帧 · %s" % (int(st.get("frames") or 0),
+                                  fmt_span(st.get("seconds"))),
+        "%d 片天区" % int(d.get("groups") or 0),
+    ])
+
+
+def summary_people(data):
+    """摘要**第二行**：全部拍摄者，一个不省（v3.1.77）。
+
+    用户 2026-10-22：「『等 8 人』不行，要所有的拍摄者」—— 所以这里**不截断**，
+    靠调用方把标签设成 `setWordWrap(True)`，宽度不够就换行。
+
+    Args:
+        data: `pm.project_summary()` 的返回值。
+
+    Returns:
+        str: ``拍摄者：葛(832) | 等潮(704) | …``；无拍摄者信息时返回空串。
+    """
+    ppl = list((data or {}).get("contributors") or [])
+    if not ppl:
+        return ""
+    return "拍摄者：" + " | ".join(
+        "%s(%d)" % (p.get("name"), int(p.get("frames") or 0)) for p in ppl)
+
+
+def summary_line(data):
+    """整段摘要压成一行（悬停提示 / 无第二行位置时用）。"""
+    head = summary_head(data)
+    ppl = summary_people(data)
+    if not head:
+        return ""
+    return head + ("　　" + ppl if ppl else "")
 
 
 def summary_tooltip(data):

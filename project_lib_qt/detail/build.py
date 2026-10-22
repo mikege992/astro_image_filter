@@ -1184,18 +1184,20 @@ class _BuildMixin:
     def _page_sessions_card(self, fg):
         """帧组卡内容（v3.0.27 / v3.1.77）：目录行 + 分组树整行铺满，尾部接项目摘要。"""
         fg.full(self._page_sessions())
-        # v3.1.77：卡尾从「已接入 N 个亮帧组目录（目录级继承）」换成**项目信息摘要**
-        # （用户：「我想这个位置提供用户一段项目信息摘要：素材累计…堆栈累计…拍摄者」
-        # ——旧文案里的「目录级继承，处理按此分组」v3.0.24 之后已经不成立，且目录
-        # 在帧组表里本来就有）。摘要文字 + 右侧一个「详细」按钮。
+        # v3.1.77：卡尾换成**项目信息摘要**（用户：「我想这个位置提供用户一段项目信息
+        # 摘要：素材累计…堆栈累计…拍摄者」）；v3.1.78 再拆成两行 —— 用户「『等 8 人』
+        # 不行，要所有的拍摄者」，一行放不下 12~14 个人名，第二行允许自动换行。
         # ⚠️ 用 `full()` 而不是 `caption()`：caption 会把行高压到 18px，28px 的按钮放不进。
         box = QWidget(self)
-        lay = QHBoxLayout(box)
-        lay.setContentsMargins(0, 0, 0, 0)
-        lay.setSpacing(M.GAP_SM)
-        self._w["inherit_hint"] = CaptionLabel("尚未扫描到亮帧，素材与堆栈累计暂无数据。", self)
-        self._w["inherit_hint"].setWordWrap(False)
-        lay.addWidget(self._w["inherit_hint"], 1)
+        vbox = QVBoxLayout(box)
+        vbox.setContentsMargins(0, 0, 0, 0)
+        vbox.setSpacing(M.GAP_XS)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(M.GAP_SM)
+        self._w["summary_head"] = CaptionLabel("尚未扫描到亮帧，素材与堆栈累计暂无数据。", self)
+        self._w["summary_head"].setWordWrap(False)
+        row.addWidget(self._w["summary_head"], 1)
         # ⚠️ `PBtn(text, icon, primary, parent)` —— 第三个位置参数是 primary，
         # 传 box 会把 QWidget 当成 True 塞进去，parent 必须用关键字。
         b_detail = PBtn("详细", _icon("INFO"), parent=box)
@@ -1204,7 +1206,12 @@ class _BuildMixin:
         b_detail.setToolTip("按天区看素材与堆栈时长、按拍摄者看帧数")
         b_detail.clicked.connect(lambda: self._open_summary_detail())
         self._w["btn_summary_detail"] = b_detail
-        lay.addWidget(b_detail, 0)
+        row.addWidget(b_detail, 0)
+        vbox.addLayout(row)
+        # 第二行：全部拍摄者（一个不省）或缺帧告警 —— 宽度不够自动换行
+        self._w["inherit_hint"] = CaptionLabel("", self)
+        self._w["inherit_hint"].setWordWrap(True)
+        vbox.addWidget(self._w["inherit_hint"])
         fg.full(box)
 
     def _apply_tree_theme(self):

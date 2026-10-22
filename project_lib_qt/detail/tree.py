@@ -21,7 +21,8 @@ import project_model as pm
 from qt_ui_kit import ask
 
 from ..style import FORM_BTN_W_SCAN
-from .summary import ProjectSummaryDialog, summary_line, summary_tooltip
+from .summary import (ProjectSummaryDialog, summary_head, summary_line,
+                      summary_people, summary_tooltip)
 
 # v3.1.42：帧数是**扫描那一刻**登记的数量，素材被移走后不会自己变。进详情页时
 # 顺手核对一遍盘面：缺帧的组在「帧数」列显示 `2191（缺 160）`，「扫描」按钮自动
@@ -597,50 +598,48 @@ class _TreeMixin:
             traceback.print_exc()
 
     def _refresh_inherit_hint(self):
-        """帧组卡尾部：**项目信息摘要**（v3.1.77 重写；此前是「已接入 N 个亮帧组目录」）。
+        """帧组卡尾部：**项目信息摘要**（v3.1.77；v3.1.78 拆两行）。
 
         用户 2026-10-22：「红圈圈出来的是不是帧组扫描的信息摘要？…我要重新调整一下
         这些信息摘要」—— 旧文案的「目录级继承，处理按此分组」在 v3.0.24 改成后台
-        执行器之后已经不成立，目录信息在帧组表里本来就有，所以整段换成：
+        执行器之后已经不成立，目录信息在帧组表里本来就有，所以整段换成项目累计。
 
-            素材累计：5130 帧 · 85h26m ｜ 堆栈累计：2868 帧 · 47h48m ｜ 6 片天区
-            　　拍摄者：葛(832) | 等潮(704) | …
+        第一行（`summary_head`）：素材累计 ｜ 堆栈累计 ｜ N 片天区 + 右侧「详细」按钮。
+        第二行（`inherit_hint`）：**全部拍摄者**（用户：「『等 8 人』不行，要所有的
+        拍摄者」），宽度不够自动换行；有帧丢失时这一行改报缺帧（比累计数更急），
+        摘要退进 tooltip。
 
         数据一律来自 `pm.project_summary()`（摘要行与「详细」窗口同一份，不各算一套）。
-
-        卡尾只有一行高度：单行省略 + 全文进 tooltip。**有帧丢了时仍然先报缺帧**
-        （v3.1.42 的口径，比累计数更急），摘要退进 tooltip。
         """
+        head = self._w.get("summary_head")
         lbl = self._w.get("inherit_hint")
-        if lbl is None:
+        if head is None or lbl is None:
             return
         data = self._summary_data()
+        head.setText(summary_head(data) or "尚未在「帧组」扫描到亮帧，素材与堆栈累计暂无数据。")
+        head.setToolTip(summary_tooltip(data))
+
         miss = getattr(self, "_miss_by_gi", None) or []
         total = sum(int(x or 0) for x in miss)
         if total:
             reg = sum(int((s or {}).get("count") or 0)
                       for s in ((self.proj or {}).get("sessions") or []))
-            self._set_elided(
-                lbl, "⚠ %d 帧素材已不在原目录（登记 %d 帧，盘上可用 %d 帧）"
-                     "—— 点「重新扫描」按当前素材更新" % (total, reg, reg - total),
-                1100)
+            lbl.setText("⚠ %d 帧素材已不在原目录（登记 %d 帧，盘上可用 %d 帧）"
+                        "—— 点「重新扫描」按当前素材更新" % (total, reg, reg - total))
             detail = ["各组缺口：" + "、".join(
                 "组%d 缺 %d" % (i + 1, m) for i, m in enumerate(miss) if m)]
             line = summary_line(data)
             if line:
                 detail.append(line)
-            tip = summary_tooltip(data)
-            if tip:
-                detail.append(tip)
             lbl.setToolTip("\n".join(detail))
+            lbl.setVisible(True)
             return
-        line = summary_line(data)
-        if line:
-            self._set_elided(lbl, line, 1100)
-            lbl.setToolTip(summary_tooltip(data))
-        else:
-            lbl.setText("尚未在「帧组」扫描到亮帧，素材与堆栈累计暂无数据。")
-            lbl.setToolTip("")
+        ppl = summary_people(data)
+        lbl.setText(ppl)
+        lbl.setToolTip(summary_tooltip(data) if ppl else "")
+        # 没有可推的拍摄者时整行收起，不留半行空白（IC 1396 那种素材直接摊在
+        # `lights/` 下的项目就是空的）
+        lbl.setVisible(bool(ppl))
 
     def _summary_data(self):
         """算一次项目摘要并缓存（v3.1.77）。
