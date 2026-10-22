@@ -46,6 +46,11 @@ PROCESS_DIRNAME = "process_files"
 # 节点产物文件名前缀 —— 带它才能一眼看出"这是画布生成的中间产物"
 NODE_PREFIX = "n"
 
+# 产物账本（引擎记账用：哪个节点上一轮写出了哪些文件）。放在过程目录里、
+# 下划线开头与 `n01_xxx.fit` 区分。用户清理产物时它要一起走——否则里面
+# 会躺一堆指向已删文件的记录。
+INDEX_NAME = "_node_products.json"
+
 # 文件名里不允许出现的字符（Windows 比 POSIX 严格，统一按 Windows 来）
 _BAD_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
@@ -179,6 +184,10 @@ def list_products(src_path=None, override=None):
     out = []
     try:
         for n in os.listdir(d):
+            # 下划线打头的是引擎内部文件（产物账本 `_node_products.json`），
+            # 不是产物，别算进用户看到的"过程文件"列表里
+            if n.startswith("_"):
+                continue
             p = os.path.join(d, n)
             if os.path.isfile(p):
                 try:
@@ -217,6 +226,14 @@ def clean(src_path=None, override=None, only_canvas=True):
             os.remove(p)
             n += 1
             size += sz
+        except OSError:
+            pass
+    # 产物都没了，账本里记的路径也就全失效了 —— 一起删掉，
+    # 免得它越攒越大、里面躺一堆指向已删文件的记录。
+    if n:
+        try:
+            os.remove(os.path.join(d, INDEX_NAME))
+            n += 1
         except OSError:
             pass
     return n, size

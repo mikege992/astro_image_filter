@@ -76,6 +76,8 @@
 - `ui/canvas_scene.py`       提供节点与连线（本引擎的输入）。
 """
 
+import hashlib
+import json
 import os
 import threading
 import time
@@ -525,29 +527,30 @@ class WorkflowEngine(QObject):
         if isinstance(plan, str):                   # 参数不对，plan 里放的是错误话
             self.finished.emit(False, plan)
             return False, plan
+        # 本阶段"源路径"从哪来：图里最上游、且自己有文件属性的节点。
+        src_hint = self._guess_source(scene)
+
+        # ---- 已经有能用的产物就别重跑（v0.9.37）----
+        # 用户口径：「前面的节点已经运行过了，参数也没改，产物也在，
+        # 为什么必须全部重跑一遍？」—— 确实不该。所以跑子范围时先问一句
+        # 「这个上游节点上一轮的产物还在不在、还是不是同一套参数」，
+        # 能用的直接拿来当输入，只补真正缺的那几个。
+        produced, reused = {}, []
+        if only is not None or until is not None:
+            target = only if only is not None else until
+            produced, plan, reused = self._plan_incremental(
+                graph, src_hint, target)
 
         total = len(plan)
         self.status.reset([(k, _name_of(graph.node_of.get(k))) for k in plan])
         self.status.begin()
         self.started.emit(total)
 
-        # 产物路径表：key → [这个节点写出的文件路径, ...]（按输出口顺序）。
-        # 单产物节点就是只装一个元素的列表——下游 op=0，行为与以前完全一致。
-        produced = {}
-        # 本阶段"源路径"从哪来：图里最上游、且自己有文件属性的节点。
-        src_hint = self._guess_source(scene)
-
-        # 「单独运行一次」没有上游的**本轮**产物可用，只能去盘上捡上一轮的
-        # （v0.9.35）。捡不到就明确报错，绝不悄悄换成"占位图"往下跑——
-        # 那会让用户拿到一张莫名其妙的图还不知道为什么。
-        if only is not None:
-            try:
-                produced = self._seed_from_disk(graph, only, src_hint)
-            except WorkflowError as e:
-                self.status.skip_remaining(only)
-                self.status.end(False)
-                self.finished.emit(False, str(e))
-                return False, str(e)
+        target = only if only is not None else until
+        if reused and target is not None:
+            self.node_log.emit(
+                target, "复用上一轮产物（参数没变、文件还在）：%s"
+                % "、".join(reused))
 
         ok = True
         msg = ""
@@ -570,6 +573,9 @@ class WorkflowEngine(QObject):
                     [ctx.output] if ctx.output else [])
                 if outs:
                     produced[key] = outs
+                    # 跑一个记一个：中途取消/失败时，已经跑完的那些
+                    # 下次还能直接复用，不用从头再来。
+                    self._remember(ctx, outs)
         except Exception as e:                      # noqa: BLE001
             # 引擎自身的意外错误也必须让界面看到，不能静默死在后台线程
             ok = False
@@ -596,33 +602,101 @@ class WorkflowEngine(QObject):
         need = {only} if only is not None else graph.upstream_closure(until)
         return [k for k in graph.nodes if k in need]
 
-    def _seed_from_disk(self, graph, key, src_hint):
-        """给「单独运行一次」备料：上游每个输出口去盘上找**已有的**产物。
+    def _plan_incremental(self, graph, src_hint, target):
+        """算「跑到 target 为止」这一次真正要跑哪些节点，能复用的旧产物直接用。
 
-        为什么不复用上一轮的 `produced` 表：那张表只活在某一轮执行里，
-        用户点「单独运行一次」时上一轮早就结束了。而产物文件名是**确定的**
-        （`n{序号}_{节点名}.fit`，序号就是拓扑序里的位置），直接去
-        `process_files/` 里按名字找，比记一张跨轮缓存可靠得多——找到的就是
-        用户自己在资源管理器里看得到的那些文件。
+        范围是 target 的**上游闭包**（不是 `_plan_nodes()` 给的那几个）：
+        点「单独运行一次」时 plan 里本来只有 target 自己，如果只盯着 plan 看，
+        上游既不在待跑清单里、也没被装进输入表——下游就会拿到空输入。
+        v0.9.37 之前靠 `_seed_from_disk()` 补这一步，但它按「序号+节点名」
+        猜文件名，而产物名是节点自己定的，永远猜不中（用户报的正是这个错）。
+
+        返回 `(produced, plan, reused)`：
+            produced  已经能用的上游产物（key → 文件列表，按输出口顺序）
+            plan      要真正执行的节点（拓扑序）
+            reused    复用了旧产物的节点显示名（只用来打日志）
         """
-        out = {}
-        missing = []
         folder = tm.process_dir(src_hint, override=self.process_dir_override,
                                 create=False)
-        for up, _op, _ip in sorted(graph.upstream_edges(key),
-                                   key=lambda e: e[2]):
-            files = _products_of(folder, graph.index_of.get(up, 0),
-                                 _name_of(graph.node_of.get(up)))
+        scope = graph.upstream_closure(target)
+        produced, plan, reused = {}, [], []
+        # `stale` = 这一轮已经确定要重跑的节点。它们的下游**也**必须重跑：
+        # 上游参数一改，下游那份产物的输入就变了，拿旧图接着算出来的是
+        # "用旧参数做的半成品"，比整段重跑更坑（用户看不出来哪里不对）。
+        stale = set()
+        for key in graph.nodes:             # 拓扑序 → 上下游关系已经就位
+            if key not in scope:
+                continue
+            if key == target:               # 用户点的就是它，永远跑
+                plan.append(key)
+                continue
+            ups = [e[0] for e in graph.upstream_edges(key)]
+            if any(u in stale for u in ups):
+                plan.append(key)
+                stale.add(key)
+                continue
+            files = self._cached_products(graph, key, folder)
             if files:
-                out[up] = files
+                produced[key] = files
+                reused.append(_name_of(graph.node_of.get(key)) or key)
             else:
-                missing.append(_name_of(graph.node_of.get(up)) or up)
-        if missing:
-            raise WorkflowError(
-                "单独运行这个节点需要上游产物，但过程目录里没有：%s\n"
-                "——先把上游跑一次，或者用右键菜单的「运行到此节点块」。\n"
-                "过程目录：%s" % ("、".join(missing), folder))
-        return out
+                plan.append(key)
+                stale.add(key)
+        return produced, plan, reused
+
+    def _cached_products(self, graph, key, folder):
+        """这个节点上一轮的产物还能不能用？能用就把路径列表交回来。
+
+        三个条件全满足才算"能用"：
+            1. `_node_products.json` 里有它的记录；
+            2. 参数指纹与记录里的一致（改过参数、甚至只是拖了下滑杆，就得重跑）；
+            3. 记录里的文件现在都还在盘上（被清理或手工删掉就得重跑）。
+        返回顺序就是记录里的原顺序，也就是当初的输出口顺序——
+        按文件名排序会把 Ha / OIII 排反，下游就拿到错通道了。
+        """
+        node = graph.node_of.get(key)
+        if node is None:
+            return []
+        gtype = str(getattr(node, "node_type", "") or "")
+        rec = _find_record(_load_index(folder), gtype, _name_of(node),
+                           graph.index_of.get(key, 0))
+        if rec is None or rec.get("hash") != _params_hash(node):
+            return []
+        outs = [p for p in (rec.get("outputs") or []) if isinstance(p, str)]
+        files = [p for p in outs if os.path.isfile(p)]
+        # 少一个都算作废：多输出节点只捡回一张，下游那个口就成了空，
+        # 用户会拿到一张"少一路通道"的合成图——比整段重跑难查得多。
+        if not files or len(files) != len(outs):
+            return []
+        return files
+
+    def _remember(self, ctx, outputs):
+        """记账：这个节点这一轮写出了哪些文件（供下次单独运行复用）。
+
+        为什么必须由引擎记账、不能靠文件名反推：产物名是**节点自己定**的
+        （「提取 Ha/OIII」写 `n02_ha_oiii_Ha.fit`，「自动边缘裁剪」写
+        `n02_自动边缘裁剪.fit`），跟节点显示名对不上。v0.9.35 靠
+        `序号+节点名` 猜文件名，结果一次都猜不中，用户点「单独运行一次」
+        就被判"上游没产物"——正是这次报错的来源。
+        """
+        if ctx is None:
+            return
+        folder = ctx.work_dir
+        files = [p for p in (outputs or [])
+                 if isinstance(p, str) and os.path.isfile(p)]
+        rec = {"type": str(getattr(ctx.node, "node_type", "") or ""),
+               "name": ctx.name or "",
+               "index": int(ctx.index or 0),
+               "hash": _params_hash(ctx.node),
+               "outputs": files,
+               "time": time.time()}
+        records = [r for r in _load_index(folder)
+                   if not (isinstance(r, dict)
+                           and r.get("type") == rec["type"]
+                           and r.get("name") == rec["name"]
+                           and r.get("index") == rec["index"])]
+        records.append(rec)
+        _save_index(folder, records)
 
     def _guess_source(self, scene):
         """猜源图路径（用于定位 process_files/ 该建在哪）。
@@ -1029,33 +1103,93 @@ class WorkflowEngine(QObject):
 # --------------------------------------------------------------------------- #
 # 小工具
 # --------------------------------------------------------------------------- #
+# 产物账本：记「哪个节点上一轮写出了哪些文件」，放在过程目录里跟产物同处。
+# 名字由 `temp_manager` 给（清理过程文件时会一起删掉）。
+INDEX_VERSION = 1
+INDEX_NAME = tm.INDEX_NAME
+
+
 def _name_of(node):
     if node is None:
         return ""
     return getattr(node, "node_name", "") or ""
 
 
-def _products_of(folder, index, node_name):
-    """在过程目录里找某个节点的产物文件（按名字排序，`.ssf` 不算）。
+def _params_hash(node):
+    """给节点的参数算一个指纹（用来判断"设置变了没变"）。
 
-    命名规则见 `temp_manager.node_output_path`：`n{序号:02d}_{节点名}` 打头，
-    多输出节点会在后面接 `_tag`。序号就是拓扑序里的位置，所以"盘上有没有
-    这个节点的产物"这件事，只看文件名就能答，不用读任何工程文件。
+    只拿界面上的参数做输入，与参数顺序无关（`sort_keys`）：
+    用户动过任何一个值，指纹就变，旧产物立刻作废。
     """
-    stem = "%s%02d_%s" % (tm.NODE_PREFIX, int(index), tm.sanitize(node_name))
-    out = []
+    pf = getattr(node, "params", None)
+    params = {}
+    if callable(pf):
+        try:
+            params = pf() or {}
+        except Exception:                           # noqa: BLE001
+            params = {}
     try:
-        names = os.listdir(folder)
+        raw = json.dumps(params, ensure_ascii=False, sort_keys=True,
+                         default=str)
+    except (TypeError, ValueError):
+        raw = repr(sorted(params.items())) if isinstance(params, dict) else ""
+    return hashlib.md5(raw.encode("utf-8")).hexdigest()
+
+
+def _load_index(folder):
+    """读过程目录里的产物账本，返回记录列表（读不到就当空的）。"""
+    try:
+        with open(_index_path(folder), "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return []
+    nodes = data.get("nodes") if isinstance(data, dict) else None
+    return nodes if isinstance(nodes, list) else []
+
+
+def _save_index(folder, records):
+    """写产物账本（先写 .tmp 再换名，断电不会留半截 json）。"""
+    if not folder:
+        return
+    tmp = _index_path(folder) + ".tmp"
+    try:
+        os.makedirs(folder, exist_ok=True)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"version": INDEX_VERSION, "nodes": records}, f,
+                      ensure_ascii=False, indent=1)
+        os.replace(tmp, _index_path(folder))
     except OSError:
-        return out
-    for name in names:
-        if not name.startswith(stem) or name.lower().endswith(".ssf"):
+        pass
+
+
+def _index_path(folder):
+    return os.path.join(folder or "", INDEX_NAME)
+
+
+def _find_record(records, gtype, name, index):
+    """在账本里找某个节点的最新记录。
+
+    匹配**先看类型、再看名字**，序号只用来在同名同类型的多条里挑一条
+    （画布上加删节点会让序号整体挪位，光靠序号找等于每次都找不到）。
+    """
+    best = None
+    for r in records:
+        if not isinstance(r, dict):
             continue
-        p = os.path.join(folder, name)
-        if os.path.isfile(p):
-            out.append(p)
-    out.sort()
-    return out
+        if gtype and r.get("type") and r.get("type") != gtype:
+            continue
+        if name and r.get("name") != name:
+            continue
+        if best is None:
+            best = r
+            continue
+        rank = (int(r.get("index") or 0) == int(index),
+                float(r.get("time") or 0))
+        best_rank = (int(best.get("index") or 0) == int(index),
+                     float(best.get("time") or 0))
+        if rank > best_rank:
+            best = r
+    return best
 
 
 def _cmd_text(c):
