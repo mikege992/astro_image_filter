@@ -20,9 +20,9 @@
     ports_rows      = max(len(inputs), len(outputs))   两侧取多者（左右并列，不叠加）
     ports_h         = ports_rows * PORT_ROW_H
     params_h        = 参数区实际高度（本阶段固定，将来由控件表算出）
-    thumb_h         = 展开时 THUMB_H，紧凑态 0
-    action_h        = 展开时 ACTION_H，紧凑态 0
-    总高 = TITLE_H + ports_h + PAD + params_h + thumb_h + action_h + PAD
+    thumb_h         = 展开时有图才占位（高度按图长宽比，默认 THUMB_H），紧凑态 0
+    总高 = TITLE_H + ports_h + PAD + params_h + thumb_h + PAD
+    （v0.9.34 起节点上不再有「执行」按钮，ACTION_* 两个常量已删除）
 
 要点：**端口区左右并列**，所以是「取两侧的较大值」而不是「相加」——如果相加，
 一个 2 进 1 出的节点会凭空高一截，端口之间出现大片空白。这是 ComfyUI 的实际做法。
@@ -104,11 +104,15 @@ COLLAPSED_PORT_GAP = 4.0       # 折叠态下相邻端口圆点的净距（避�
 # 会算得太窄，留个下限兜底，保证"折叠圆点 + 状态灯 + 输出端口"仍排得下。
 COLLAPSED_MIN_W = 96.0
 
-# 参数区 / 缩略图区 / 执行按钮（尺寸与 widgets/param_widgets.py 口径对齐）
+# 参数区 / 缩略图区（尺寸与 widgets/param_widgets.py 口径对齐）
 THUMB_H = 140.0                # 展开态缩略图高度（**默认值**；可被 set_thumbnail 的 height 覆盖）
 THUMB_GAP = 6.0
-ACTION_H = 28.0                # 展开态执行按钮高度
-ACTION_GAP = 6.0
+# ⚠️ v0.9.34：节点上的「执行」按钮已**删除**。原因有两条：
+#   1. 它是个死按钮 —— `exec_requested` 信号从建出来那天起**没有任何接收方**，
+#      点了什么都不发生（用户实测就是这个反应）；
+#   2. 执行入口只有顶部控制条的「运行全流程」，节点上再摆一个重复按钮，
+#      只会让人以为"点它能单独跑这一个节点"，实际做不到。
+# 真要做节点级执行，得先让引擎支持"只跑某节点的上游子链"，那是一件独立的事。
 
 # 宽度可变（v0.9.33）
 #
@@ -153,7 +157,6 @@ TEXT_DIM = QColor("#a0a0a0")
 TEXT_FAINT = QColor("#6a6a6a")     # 「当前模式用不到」的端口名（v0.9.32）
 THUMB_BG = QColor("#252525")
 THUMB_BORDER = QColor("#454545")
-ACTION_BG = QColor("#3a6ea5")
 ACTION_TEXT = QColor("#ffffff")
 
 STATUS_COLORS = {
@@ -174,13 +177,10 @@ class NodeItem(QGraphicsItem, QObject):
     对外信号（QGraphicsItem 本身不是 QObject，所以要**多继承 QObject**
     才能定义信号；两个基类的初始化都在 __init__ 里显式调用）：
         param_changed(NodeItem, str, object)  某个参数被用户改了
-        exec_requested(NodeItem)              点了「执行」按钮
     """
 
     # 参数被用户改动： (节点, 参数名, 新值)
     param_changed = Signal(object, str, object)
-    # 「执行」按钮被点： (节点)
-    exec_requested = Signal(object)
 
     def __init__(self, title, node_type="", inputs=None, outputs=None,
                  param_labels=None, params=None, params_tight=False,
@@ -251,8 +251,6 @@ class NodeItem(QGraphicsItem, QObject):
         self._preview = None           # ImagePreview（缩略图控件）
         self._proxy = None             # QGraphicsProxyWidget（参数控件的代理）
         self._proxy2 = None            # QGraphicsProxyWidget（缩略图控件的代理）
-        self._action_proxy = None      # 执行按钮的代理
-        self._exec_btn = None
 
         # 交互：可移动、可选中
         self.setFlags(QGraphicsItem.ItemIsMovable
@@ -493,8 +491,12 @@ class NodeItem(QGraphicsItem, QObject):
         return self._result_text
 
     def _action_height(self):
-        """执行按钮区高度：展开 + 有图才显示（按钮在缩略图下方，用户要求）。"""
-        return ACTION_H + ACTION_GAP if (not self._collapsed and self._thumb_pixmap) else 0.0
+        """执行按钮区高度 —— **恒为 0**（v0.9.34 撤掉节点上的执行按钮）。
+
+        保留这个方法而不是删掉：`body_height()` / `_section_y()` 都在调用它，
+        恒返回 0 就是"这一段不存在"，改动面最小、也不会漏掉某处导致算高。
+        """
+        return 0.0
 
     def _port_labels_drawn(self):
         """两侧端口里，有没有哪一个是要画文字的。"""
@@ -620,7 +622,10 @@ class NodeItem(QGraphicsItem, QObject):
             y += self._result_height()
         thumb_top = y if self._thumb_height() > 0 else None
         if thumb_top is not None:
-            y += THUMB_H + THUMB_GAP
+            # ⚠️ 必须加 `_thumb_height()`（= 预览格实际高度 + 留白），
+            # 不能写死 `THUMB_H` —— 预览节点按图片长宽比定高（竖构图远高于
+            # 140），写死会让下面的「执行」按钮算到图**中间**去（v0.9.34 修）。
+            y += self._thumb_height()
         action_top = y if self._action_height() > 0 else None
         return params_top, result_top, thumb_top, action_top
 
@@ -641,7 +646,6 @@ class NodeItem(QGraphicsItem, QObject):
 
         need_params = (not self._collapsed) and bool(self._param_specs)
         need_preview = (not self._collapsed) and (self._thumb_pixmap is not None)
-        need_action = need_preview          # 执行按钮只在缩略图下方（用户要求）
 
         params_top, result_top, thumb_top, action_top = self._section_y()
 
@@ -656,10 +660,6 @@ class NodeItem(QGraphicsItem, QObject):
             self._create_preview()
         elif not need_preview and self._preview is not None:
             self._destroy_widget("_preview", "_proxy2")
-        if need_action and self._exec_btn is None:
-            self._create_action_button()
-        elif not need_action and self._exec_btn is not None:
-            self._destroy_widget("_exec_btn", "_action_proxy")
 
         # ---- 摆位置 ----
         if self._proxy is not None and params_top is not None:
@@ -670,9 +670,6 @@ class NodeItem(QGraphicsItem, QObject):
             self._proxy2.setPos(PAD_X, thumb_top)
             self._proxy2.resize(self._node_width() - PAD_X * 2,
                                 self._thumb_body_h())
-        if self._action_proxy is not None and action_top is not None:
-            self._action_proxy.setPos(PAD_X, action_top)
-            self._action_proxy.resize(self._node_width() - PAD_X * 2, ACTION_H)
 
     def _destroy_widget(self, widget_attr, proxy_attr):
         """销毁一个内嵌控件及其代理。"""
@@ -719,29 +716,6 @@ class NodeItem(QGraphicsItem, QObject):
         proxy.setWidget(pv)
         proxy.setZValue(1.5)
         self._proxy2 = proxy
-
-    def _create_action_button(self):
-        """造「执行」按钮并挂上代理（在缩略图下方）。"""
-        from PySide6.QtWidgets import QGraphicsProxyWidget, QPushButton
-        from PySide6.QtGui import QFont
-        btn = QPushButton("执行")
-        btn.setCursor(Qt.PointingHandCursor)
-        btn.setStyleSheet(
-            "QPushButton { background:%s; color:#ffffff; border:none;"
-            " border-radius:4px; font-weight:bold; }"
-            "QPushButton:hover { background:#4581bd; }"
-            "QPushButton:pressed { background:#356a9e; }"
-            % ACTION_BG.name())
-        f = QFont()
-        f.setPointSizeF(8.5)
-        f.setBold(True)
-        btn.setFont(f)
-        btn.clicked.connect(self._on_exec_clicked)
-        self._exec_btn = btn
-        proxy = QGraphicsProxyWidget(self)
-        proxy.setWidget(btn)
-        proxy.setZValue(1.5)
-        self._action_proxy = proxy
 
     def _on_param_changed(self, name, value):
         """参数被用户改动 → 存进节点对象（用户要求"保存到节点对象"）。
@@ -794,9 +768,6 @@ class NodeItem(QGraphicsItem, QObject):
         self._sync_widgets()
         self.update()
 
-    def _on_exec_clicked(self):
-        """「执行」按钮被点。当前阶段只发信号，真正执行在阶段七的引擎。"""
-        self.exec_requested.emit(self)
 
     # ---------------- 折叠 ---------------- #
     def is_collapsed(self):
@@ -1045,8 +1016,14 @@ class NodeItem(QGraphicsItem, QObject):
         h, w = u8.shape[0], u8.shape[1]
         content_w = max(60.0, self._node_width() - PAD_X * 2)
         body_h = min(PREVIEW_MAX_H, max(60.0, content_w * h / float(max(1, w))))
-        self.set_thumbnail(QPixmap.fromImage(qimage_from_array(u8)),
-                           height=body_h)
+        pm = QPixmap.fromImage(qimage_from_array(u8))
+        self.set_thumbnail(pm, height=body_h)
+        # ⚠️ 关键一步（v0.9.34 修）：`set_thumbnail()` 只更新节点自己记的那张
+        # pixmap 与高度，**不会**把新图塞回已经建好的 `ImagePreview` 控件 ——
+        # 控件只在 `_create_preview()` 里设过一次图。于是"第一次能显示、之后
+        # 拖滑杆数值变了图不变"。这里必须显式把新图交回控件。
+        if self._preview is not None:
+            self._preview.set_pixmap(pm, auto_stretch=False)
 
     def params(self):
         """当前参数值（参数名 → 值）。

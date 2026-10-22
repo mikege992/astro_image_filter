@@ -12,7 +12,7 @@ siril 命令（**1.4.4 实测**）
 对齐为什么用 `crop` 而不是 `resample`
 -------------------------------------
 "对齐"在后期里的常见含义是：把两张尺寸不同的图对齐到同一画幅。
-siril 里做这件事最稳的方式是**按共同的小画幅裁剪**（`crop 宽 高 x y`），
+siril 里做这件事最稳的方式是**按共同的小画幅裁剪**（`crop x y 宽 高`），
 而不是把小的拉伸成大的（会引入插值假像，天文图上尤其明显）。
 所以本节点提供两种意图：
 
@@ -145,7 +145,8 @@ class ResizeAlignNode(BaseNode):
             cmds = [("resample", round(float(arg), 6))]
         else:
             w, h, x, y = arg
-            cmds = [("crop", int(w), int(h), int(x), int(y))]
+            # ⚠️ 顺序是 **x y 宽 高**（1.4.4 实测，见 basic_crop 文首记录）
+            cmds = [("crop", int(x), int(y), int(w), int(h))]
         if ctx.output:
             cmds.append(("save", ctx.output))
         return cmds
