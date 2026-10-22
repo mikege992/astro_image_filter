@@ -17,6 +17,30 @@ LIB_SCHEMA = 1
 SCAN_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
              ".orf", ".rw2", ".tif", ".tiff", ".png", ".jpg", ".jpeg")
 
+# v3.1.76：扫描收帧时**整目录跳过**的文件夹名（小写比对）—— 这些位置放的是
+# 后期处理的工作台，不是拍摄素材。用户 2026-10-22 报的就是 Siril 的 `stack`
+# 目录被当成素材收了进来：
+#   K:/NGC 6960_sub/stack/L_00008.fit      ← 后期中间文件
+#   K:/NGC 6960_sub/stack/r_L_00008.fit    ← 已配准的中间文件
+#   K:/NGC 6960_sub/stack/NGC 6960 MOSICA.png  ← 成品图
+# ⚠️ 光看**文件名**分辨不出来：`L_00008.fit` 与真素材 `L_00108.fit` 同一套命名，
+# 唯一区别就是父目录叫 stack —— 所以判据只能是目录名。
+# ⚠️ 只比「相对素材根目录的路径段」，素材根本身叫 stack 时不会被误跳。
+SCAN_SKIP_DIRS = frozenset((
+    # 本程序自己的过程目录 / 旧成品（paths.PROCESS_SUBDIR 同名）
+    "process_files", "旧成品",
+    # 常见后期工具与人工建的工作目录
+    "process", "processed", "stack", "stacked", "stacks", "stacking",
+    "aligned", "registered", "converted", "debayer", "debayered",
+    "drizzle", "drizzled", "integrated", "成品",
+))
+
+# v3.1.76：扫描收帧时**跳过**的扩展名 —— 深空原始素材是 FITS / RAW，PNG、JPG、
+# TIFF 在这一套流程里只会是成品图或截图，收进来只会污染帧组。
+# ⚠️ 只作用于「项目扫描」与「② 筛选识别页收帧」；③ 对齐堆栈页仍按自己的
+#    DEFAULTS_EXT 收（行星月面的 PNG/TIFF 序列在那里还要用）。
+SCAN_SKIP_EXTS = frozenset((".png", ".jpg", ".jpeg", ".tif", ".tiff"))
+
 # v3.0.38：新建项目「探设备型号」只看**纯 FITS**（RAW/PNG 没有标准头可探）。
 FITS_EXTS = (".fits", ".fit", ".fts")
 # 设备型号关键字优先级：INSTRUME（仪器/相机）→ TELESCOP（望远镜）→ CAMERA。

@@ -714,6 +714,48 @@ IC 1318B 2 片 / NGC 1499 15 片 / 蝴蝶 25 片 **全部不变**。
 
 ---
 
+### 8.19 扫描为什么把后期文件当素材，现在靠什么挡住（v3.1.76）
+
+用户 2026-10-22：「扫描会把后期处理的过程文件或者 jpg、png 文件也扫入帧组，能不能自动
+剔除掉，现在是可以手动删掉这个分组的，稍微有点麻烦。」
+
+**实测**（NGC 6960 多出 6 个假组）：全部来自 `K:/NGC 6960_sub/stack/` —
+`L_00008.fit`、`r_L_00008.fit`（Siril 中间文件 + 已配准版）、`NGC 6960 MOSICA.png`。
+
+**★ 根因：收帧只认文件名，从不看目录**。`frames.is_stacked(cards, name)` 认的是文件名里的
+stack / master / final 等关键词，而 `L_00008.fit` 与真素材 `L_00108.fit` **同一套命名**。
+PNG/JPG/TIFF 又都在 `paths.SCAN_EXTS` 里（行星月面素材确实可能是这些格式，不能一律禁）。
+
+**判据（唯一出口 `pm.is_ignored_source(path, root)`，两条命中任一即忽略）**：
+
+1. 扩展名 ∈ `pm.SCAN_SKIP_EXTS`（png / jpg / jpeg / tif / tiff）；
+2. **相对 root 的路径段** ∈ `pm.SCAN_SKIP_DIRS`（stack / stacked / stacks / stacking /
+   process / processed / process_files / aligned / registered / converted / debayer /
+   debayered / drizzle / drizzled / integrated / 旧成品 / 成品）。
+
+⚠️ **必须给 root**：只比「素材根目录以下」的那几段。素材根本身叫 `stack`
+（`D:/photos/stack/`）时相对路径为空 → 不会把自己整个跳掉。`root=None` 才退回整条绝对路径。
+
+**改在哪**：
+
+| 位置 | 动作 |
+|---|---|
+| `frames.scan_frames()` | `os.walk` 里 `dirnames[:] = [d for d in dirnames if not skip_walk_dir(d)]`（**整目录剪枝**，少读一堆头）；扩展名再过滤一道 |
+| `frames.find_first_fits()` | 同样剪枝 —— 新建项目探设备型号不从 `stack/` 里的成品读 |
+| `astro_gui/filterpage/run.py::collect_files()` | 选**目录**时按同一判据过滤；直接点名选**文件**的照收（明确意图） |
+| `detail/loadsave.py::load_project()` | 老项目里若 `scan_manifest` 还有这类路径 → InfoBar 提示「有 N 个后期文件还在分组里，点『重新扫描』自动清掉」，**不自动重扫**（读头几十秒） |
+
+**未动**：③ 对齐堆栈页按自己的 `DEFAULTS_EXT` 收帧，行星月面的 PNG/TIFF 序列在那里还要用；
+`paths.SCAN_EXTS` 本身没改（改它会波及堆栈页）。
+
+**实测**：`K:/NGC 6960_sub` 真实目录 3113 个 fit，重扫后残留后期文件 **0**，23 组全部
+「尺寸档 = 1」；NGC 1499 素材根目录下的 2 张成品 jpg、蝴蝶星云的 1 张 jpg 同样命中。
+
+**老项目怎么清**：用户点一次「重新扫描」。新清单少了这些路径 → `manifest_delta` 得
+`"del"` → 走完整重跑分支，假组自动消失（`detail/scan.py::_on_scan_done` 分支 ③）。
+
+---
+
 ### 8.9 「重新分组」为什么以前会卡死，现在怎么保证不卡（v3.1.61）
 
 用户 2026-10-18：「如果原帧数量很多，按下重新分组按钮之后，程序会卡住」。

@@ -108,6 +108,16 @@ class _RunMixin:
                 self._err("错误", "输入路径不存在: %s" % inp)
             return None
         files = af.collect_files(inp, af.SUPPORTED_EXTS)
+        # v3.1.76：与项目扫描同一套口径 —— 后期工作目录（stack / process /
+        # aligned / process_files …）里的文件，以及 png/jpg/tiff 图片一律不收；
+        # 收进来只会得到一堆「2 种尺寸」的假帧组。
+        # ⚠️ 只在**选的是目录**时过滤：用户直接点名一个文件，那是明确意图，照收。
+        # ⚠️ pm 是可选依赖（缺数据层时本页仍要能用），取不到就不过滤。
+        if os.path.isdir(inp) and pm is not None:
+            try:
+                files = [f for f in files if not pm.is_ignored_source(f, inp)]
+            except Exception:
+                traceback.print_exc()
         self._skipped_stacked = []
         if self.skip_stack_sw.isChecked():
             # v3.1.22：判据换掉「只看 STACK_ 前缀」——那样 `Light_NGC1499_stack.tif`、

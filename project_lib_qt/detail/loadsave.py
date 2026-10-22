@@ -70,6 +70,20 @@ class _LoadSaveMixin:
             self._kick_suggest_if_stale()
         except Exception:
             traceback.print_exc()
+        # v3.1.76：升级前扫进来的「后期处理文件」分组（stack/ 里的中间文件、
+        # 成品 png）还留在项目里。这里只提示、不自动重扫 —— 扫描要逐个读 FITS 头，
+        # 大目录几十秒，进页面就闷头跑更糟。点一下「重新扫描」即按新口径清掉。
+        try:
+            _root = (str(proj.get("raw_dir") or "").strip()
+                     or pm.first_frame_dir(proj) or "")
+            _bad = sum(1 for _p in (proj.get("scan_manifest") or [])
+                       if pm.is_ignored_source(_p, _root))
+            if _bad:
+                self._info("有 %d 个后期文件还在分组里" % _bad,
+                           "点「重新扫描」自动清掉：后期目录与图片不再当素材",
+                           6000)
+        except Exception:
+            traceback.print_exc()
 
     def auto_scan_once(self):
         """进详情页后自动扫一次帧组目录（v3.0.30）。

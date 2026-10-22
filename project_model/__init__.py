@@ -24,6 +24,17 @@ v3.1.66 起用户可以把整个数据目录搬到别处（D 盘 / 移动硬盘 
 
 修订记录
 --------
+v3.1.76 2026-10-22  扫描不再把后期处理文件当素材（用户：「扫描会把后期处理的过程文件或者
+  jpg、png 文件也扫入帧组，能不能自动剔除掉」）。`stack/L_00008.fit` 与真素材
+  `L_00108.fit` 是同一套命名，靠文件名永远分不出来 —— 判据只能是**所在目录**。
+  · `paths.py`：新增 `SCAN_SKIP_DIRS`（stack / stacked / process / process_files /
+    aligned / registered / converted / debayer / drizzle / integrated / 旧成品 / 成品）
+    与 `SCAN_SKIP_EXTS`（png / jpg / jpeg / tif / tiff）。`SCAN_EXTS` **不动** ——
+    ③ 对齐堆栈页仍按自己的 `DEFAULTS_EXT` 收帧（行星月面的 PNG/TIFF 要用）。
+  · `frames.py`：新增 `is_ignored_source(path, root)`（**唯一判据出口**）与
+    `skip_walk_dir(name)`；`scan_frames()` 的 `os.walk` 整目录剪枝 + 扩展名过滤；
+    `find_first_fits()` 同步剪枝（新建项目探设备型号不再从 stack/ 里读成品）。
+    ⚠️ 判据只比「相对素材根目录的路径段」，素材根本身叫 stack 时不会整个跳掉。
 v3.1.66 2026-10-19  数据目录可搬家 / 可备份（用户：「把拍摄项目保存信息的位置留下入口，
   方便用户寻找或者另外找个地方保存，如果用户重装电脑也不会丢失项目信息」）：
   · `paths.py`：`config_dir()` 改为「环境变量 → 自定义（可用时）→ 平台默认」。

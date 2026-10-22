@@ -7,7 +7,45 @@ import os
 import re
 import time
 
-from .paths import FITS_DEVICE_KEYS, FITS_EXTS, NAME_SUFFIXES, SCAN_EXTS
+from .paths import (FITS_DEVICE_KEYS, FITS_EXTS, NAME_SUFFIXES, SCAN_EXTS,
+                    SCAN_SKIP_DIRS, SCAN_SKIP_EXTS)
+
+
+def is_ignored_source(path, root=None):
+    """该文件是不是「后期处理产物 / 图片文件」→ 收帧时应当直接忽略（v3.1.76）。
+
+    两条判据，命中任一即忽略：
+      ① 扩展名在 `SCAN_SKIP_EXTS`（png / jpg / jpeg / tif / tiff）；
+      ② **相对 root 的路径**里出现 `SCAN_SKIP_DIRS` 中的目录名（stack / process
+         / aligned / process_files / 旧成品 …）。
+
+    为什么必须给 root：判据只看**素材根目录以下**的那几段。素材根自己叫 `stack`
+    （`D:/photos/stack/`）时，相对路径为空，不会把自己整个跳掉。
+
+    root 传 None 时按整条绝对路径的目录段判断（调用方拿不到根目录时的兜底）。
+    """
+    p = str(path or "")
+    if not p:
+        return True
+    if os.path.splitext(p)[1].lower() in SCAN_SKIP_EXTS:
+        return True
+    try:
+        r = str(root or "")
+        rel = os.path.relpath(p, r) if r else p
+        if rel.startswith(".."):        # 不在 root 下：退回整条路径
+            rel = p
+    except (ValueError, OSError):
+        rel = p
+    parts = [x for x in re.split(r"[\\/]+", os.path.dirname(rel)) if x]
+    if not parts and root is None:
+        parts = [x for x in re.split(r"[\\/]+", os.path.dirname(p)) if x]
+    return any(x.lower() in SCAN_SKIP_DIRS for x in parts)
+
+
+def skip_walk_dir(name):
+    """`os.walk` 剪枝用：这个子目录名要不要整目录跳过（v3.1.76）。"""
+    return str(name or "").lower() in SCAN_SKIP_DIRS
+
 
 def _fits_card_value(card):
     """从 80 列卡片里抠出「值」；不像 `KEY = value` 的卡片返回 None。
@@ -339,11 +377,15 @@ def find_first_fits(root, max_items=50000):
     try:
         for dirpath, dirnames, filenames in os.walk(root):
             dirnames.sort()
+            # v3.1.76：后期工作目录不当素材 —— 探设备型号时也不能从 stack/ 里
+            # 那个裁切过的成品去读（读到的设备名可能对，但口径应当与扫描一致）。
+            dirnames[:] = [d for d in dirnames if not skip_walk_dir(d)]
             for fn in sorted(filenames):
                 seen += 1
                 if seen > max_items:
                     return ""
-                if os.path.splitext(fn)[1].lower() in FITS_EXTS:
+                _ext = os.path.splitext(fn)[1].lower()
+                if _ext in FITS_EXTS and _ext not in SCAN_SKIP_EXTS:
                     return os.path.join(dirpath, fn)
     except Exception:
         return ""
@@ -389,6 +431,12 @@ def scan_frames(root, exts=None, on_progress=None):
 
     on_progress（v3.0.61）：可选回调 `on_progress(已扫描文件数, 当前文件名)`，
     每读一帧调一次——界面据此显示扫描进度（此前是静默扫描，用户提过）。
+
+    v3.1.76：**后期工作目录整目录跳过**（`SCAN_SKIP_DIRS`：stack / process /
+    aligned / process_files / 旧成品 …），**图片扩展名不收**（`SCAN_SKIP_EXTS`：
+    png / jpg / tif …）。判据出口是 `is_ignored_source()`。用户场景：Siril 的
+    `stack/` 里 `L_00008.fit` 与真素材 `L_00108.fit` 同一套命名，只看文件名
+    永远分不出来，会多出一堆「2 种尺寸」的假帧组。
     """
     if exts is None:
         exts = SCAN_EXTS
@@ -397,10 +445,13 @@ def scan_frames(root, exts=None, on_progress=None):
         return []
     frames = []
     seen = 0
-    for dirpath, _, files in os.walk(root):
+    for dirpath, dirnames, files in os.walk(root):
+        # v3.1.76：整目录剪枝 —— 后期工作目录（stack / process / aligned …）里
+        # 放的是加工产物，收进来会变成「2 种尺寸」的假帧组，还要用户手动删。
+        dirnames[:] = [d for d in dirnames if not skip_walk_dir(d)]
         for fn in files:
             ext = os.path.splitext(fn)[1].lower()
-            if ext not in exts:
+            if ext not in exts or ext in SCAN_SKIP_EXTS:
                 continue
             fp = os.path.join(dirpath, fn)
             seen += 1

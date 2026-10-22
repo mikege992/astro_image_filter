@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.75**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.8；无限画布模块 `canvas_module/` 至 v0.9.33；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.76**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.8；无限画布模块 `canvas_module/` 至 v0.9.33；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -37,6 +37,50 @@ AIGC:
 ## 1. v3.x —— Qt（WinUI-Fluent）界面期
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
+
+### GUI v3.1.76 — 2026-10-22 扫描不再把后期处理文件当素材（自动跳过后期目录与图片）
+
+**用户原话**：「扫描会把后期处理的过程文件或者 jpg、png 文件也扫入帧组，能不能自动
+剔除掉，现在是可以手动删掉这个分组的，稍微有点麻烦。」
+
+**事实**：NGC 6960 项目里多出 6 个假帧组，全部来自 `K:/NGC 6960_sub/stack/`：
+
+| 文件 | 性质 |
+|---|---|
+| `stack/L_00008.fit`、`stack/r_L_00008.fit` | Siril 后期中间文件（`r_` ＝已配准） |
+| `stack/NGC 6960 MOSICA.png` | 成品图 |
+
+**为什么以前挡不住**：收帧只按**文件名**判成品（含 stack / master / final 等关键词），
+而 `L_00008.fit` 与真素材 `L_00108.fit` 是同一套命名 —— 唯一区别是父目录叫 `stack`，
+而扫描从来看目录名。PNG/JPG/TIFF 又在 `SCAN_EXTS` 里（行星月面素材确实可能是这些格式，
+不能一刀切）。
+
+**改法（两处收帧入口共用一套判据）**：
+
+- `project_model/paths.py` 新增 `SCAN_SKIP_DIRS`（`stack` / `stacked` / `process` /
+  `process_files` / `aligned` / `registered` / `converted` / `debayer` / `drizzle` /
+  `integrated` / `旧成品` / `成品` …，小写比对）与 `SCAN_SKIP_EXTS`
+  （`png` / `jpg` / `jpeg` / `tif` / `tiff`）。
+- `project_model/frames.py` 新增 `is_ignored_source(path, root)` 与 `skip_walk_dir(name)`。
+  `scan_frames()` 走 `os.walk` 时**整目录剪枝**（少读一堆文件，也更快），扩展名再过一道；
+  `find_first_fits()` 同步剪枝（新建项目探设备型号不再从 `stack/` 里的成品读）。
+- `astro_gui/filterpage/run.py::collect_files()`：② 筛选识别页选目录时按同一判据过滤
+  （直接点名选文件的照收，那是明确意图）。
+- `project_lib_qt/detail/loadsave.py`：打开老项目时，若旧清单里还有这类路径，提示
+  「有 N 个后期文件还在分组里，点『重新扫描』自动清掉」——**不自动重扫**（读头几十秒，
+  进页面就闷头跑更糟）。
+
+⚠️ **判据只看「相对素材根目录的路径段」**：素材根本身叫 `stack`（`D:/photos/stack/`）
+时相对路径为空，不会把自己整个跳掉。
+
+**实测**：NGC 6960 真实素材目录（3113 个 fit）重扫后残留后期文件 **0**，23 个组全部
+「尺寸档 = 1」；项目清单里 17 条 `stack/` 路径正确命中。NGC 1499 与蝴蝶星云素材根目录
+下的成品 jpg 各 2 条 / 1 条同样命中。
+
+**未动**：③ 对齐堆栈页仍按自己的 `DEFAULTS_EXT` 收帧 —— 行星月面的 PNG/TIFF 序列在
+那一页还要用。
+
+---
 
 ### GUI v3.1.75 — 2026-10-22 「最大化」画幅真的比一帧大了；漂移图的「重心」框不再画反
 
