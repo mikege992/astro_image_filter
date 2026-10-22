@@ -134,6 +134,12 @@ SUGGEST_COV_MIN_INSIDE = 0.40
 # ⚠️ 旧条件「cov_out < cov_in」在 1499 上只差 0.5pp（88.6 vs 89.1）就通过 ——
 # 它几乎没有防线作用，别指望它单独挡拆碎。
 SUGGEST_COV_MAX_OUT = 0.92
+# v3.1.73：建议算法的**版本戳** —— 改了 `suggest_pointing_tol_range` 的挑选规则就
+# **必须 +1**（同 `GROUP_ALGO` 的道理）。界面用它判断项目里存着的建议值是不是老算法
+# 算的：是 → 后台悄悄重算一次，用户重扫 / 重开就能看到新建议。
+# 为什么要有它：建议值是落盘的、只在首扫或素材有增减时才算，否则用户会遇到
+# 「算法改了、素材没变 → 重扫一次建议还是老数字」（2026-10-22 用户实测报的情况）。
+SUGGEST_ALGO = "2026-10-22.v2"
 
 
 def normalize_pointing_tol(v):
@@ -1119,6 +1125,21 @@ def suggest_pointing_tol(frames, min_pct=None, max_pct=None):
     """
     rng = suggest_pointing_tol_range(frames, min_pct, max_pct)
     return None if rng is None else rng["mid"]
+
+
+def suggest_stale(proj):
+    """项目里存着的门槛建议值是不是**老算法**算的（v3.1.73）→ True/False。
+
+    判据只看独立的版本字段 `pointing_tol_suggest_algo`：
+      · 缺失 / 空串 / 与 `SUGGEST_ALGO` 不等 → 过期（该重算）；
+      · 相等 → 不过期（**包括「算过但算不出建议」的项目** —— 那种项目下次扫描不该
+        再白算 5.8 秒，所以版本字段与「有没有建议」必须分开存）。
+
+    ⚠️ 别拿 `pointing_tol_suggest` 本身当判据：算不出建议时它是 None，而 None 既
+    表示「没算过」也表示「算过但没有」—— 分不开就会每次扫描都重算一遍。
+    """
+    v = (proj or {}).get("pointing_tol_suggest_algo")
+    return str(v or "") != SUGGEST_ALGO
 
 
 def normalize_pointing_suggest(v):

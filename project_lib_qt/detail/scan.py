@@ -177,6 +177,34 @@ class _ResplitWorker(QThread):
             pass                              # 页面已销毁：静默丢弃
 
 
+class _SuggestWorker(QThread):
+    """门槛建议的后台重算（v3.1.73）。
+
+    为什么必须挪到线程里：算一次要逐档过门槛（6109 帧实测 5.8 秒），而它要触发的
+    时机偏偏是「用户刚点完扫描、界面正在等反馈」—— 同步跑就是一次 5.8 秒假死，
+    用户会以为程序坏了。
+
+    只读 `frames`（帧 dict 列表的浅拷贝），不碰项目、不碰界面；结果由 `done` 送回
+    界面线程再写库。
+    """
+
+    done = Signal(object)          # 建议 dict 或 None（算不出）
+
+    def __init__(self, frames):
+        super().__init__()
+        self.frames = list(frames or [])
+
+    def run(self):
+        try:
+            sug = pm.suggest_pointing_tol_range(self.frames)
+        except Exception:              # 坏坐标 / 盘掉线不该把页面搞崩
+            sug = None
+        try:
+            self.done.emit(sug)
+        except RuntimeError:
+            pass                       # 页面已销毁：静默丢弃
+
+
 class _ScanMixin:
     """扫描 / 重新分组 / 指向分裂检测与拆分。"""
 
@@ -307,11 +335,15 @@ class _ScanMixin:
                         cur_pct, why="扫描：素材无增减，按当前分组算法补算一次"):
                     self._refresh_stat()
                     self._refresh_inherit_hint()
+                    self._kick_suggest_if_stale(sessions)
                     return
             self._fill_sessions(self.proj.get("sessions") or [])
             self._info("已重新扫描", "无增减，分组不变", 3000)
             self._refresh_stat()
             self._refresh_inherit_hint()
+            # v3.1.73：素材没变也要检查一次「建议值是不是老算法算的」—— 否则算法
+            # 升级后用户重扫一遍，建议还是老数字（2026-10-22 用户实测报的就是这个）。
+            self._kick_suggest_if_stale(sessions)
             return
 
         # ② 素材没变化，但用户改过门槛 → **只重算第三层（位移）**
@@ -615,7 +647,69 @@ class _ScanMixin:
         d = pm.normalize_pointing_suggest(sug)
         if d:
             self.proj["pointing_tol_suggest"] = d
+        # v3.1.73：不管算没算出建议，都记下「按哪一版算法算过」。这一笔是给
+        # `pm.suggest_stale()` 用的 —— 没有它，「算不出建议」的项目每次扫描都会
+        # 白算一遍 5.8 秒。
+        self.proj["pointing_tol_suggest_algo"] = pm.SUGGEST_ALGO
         self._refresh_tol_hint()
+
+    def _kick_suggest_if_stale(self, sessions=None):
+        """项目里的建议值是老算法算的 → 后台重算一次（v3.1.73）。
+
+        触发点：① 扫描结束（素材有增减 / 没增减两条路都会走到这里）；② 载入项目。
+        不过期就一次字符串比较返回，零开销；已经在算就不重复起线程。
+        """
+        try:
+            if self.proj is None or not pm.suggest_stale(self.proj):
+                return
+            if getattr(self, "_suggest_worker", None) is not None:
+                return
+            src = sessions if sessions is not None else (self.proj.get("sessions") or [])
+            frames = [f for s in src for f in (s.get("frames") or [])
+                      if isinstance(f, dict) and f.get("path")]
+            if not frames:
+                return
+            owner = self.proj
+            w = _SuggestWorker(frames)
+            w.done.connect(lambda sug, _o=owner: self._on_suggest_done(sug, _o))
+            w.finished.connect(self._on_suggest_thread_end)
+            self._suggest_worker = w
+            w.start()
+        except Exception:
+            traceback.print_exc()
+
+    def _on_suggest_thread_end(self):
+        """线程对象撒手 —— 不置空的话下一次判断会以为「还在算」，永远不再重算。"""
+        self._suggest_worker = None
+
+    def _on_suggest_done(self, sug, owner=None):
+        """后台算出建议 → 写进项目；界面没有未保存改动时顺手落盘（v3.1.73）。
+
+        为什么要求「没有未保存改动」才落盘：用户可能在这几秒里正在调参数，
+        自动保存会把人家改到一半的东西一起写进库。有改动就只更新内存里的项目，
+        等他自己点保存（`collect_to_project` 会把 `pointing_tol_suggest` 一起带走）。
+        """
+        if owner is not None and owner is not self.proj:
+            return                     # 算的这段时间换了项目 → 丢弃
+        if self.proj is None:
+            return
+        try:
+            dirty = bool(self.is_dirty())
+        except Exception:
+            dirty = True
+        try:
+            self._store_tol_suggest(sug)
+            if not dirty:
+                try:
+                    self.save_quiet()
+                except Exception:
+                    traceback.print_exc()
+            if sug is not None:
+                self._info("门槛建议已更新",
+                           "按新算法重算：视场 %s"
+                           % pm.format_pointing_tol_range(sug), 4000)
+        except Exception:
+            traceback.print_exc()
 
     def _tol_is_program_value(self, cur_pct):
         """门槛框里的值是不是**程序填的**（＝用户没手改过）。

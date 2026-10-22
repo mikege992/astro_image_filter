@@ -76,6 +76,10 @@ def default_project(name="新建项目"):
         # 时更新一次（那时本来就要读全部帧头，增量成本可忽略）。
         # ⚠️ 别在**显示路径**上现算 —— 它要逐帧读头卡，千帧项目是秒级。
         "pointing_tol_suggest": None,
+        # v3.1.73：算出上面那个建议值时用的**算法版本**（`pm.SUGGEST_ALGO`）。
+        # 与建议值分开存：算不出建议时它是 None，光看它分不开「没算过」和「算过但
+        # 没有」，这里留个版本戳就能分开 —— 老项目（空串）下次进详情页/重扫会补算一次。
+        "pointing_tol_suggest_algo": "",
         # v3.1.60：**这几组是用户手动划分过的**（详情页漂移图上用过「合并 / 拆分」）。
         # True → 一键执行**不再按坐标重算分组**，直接照 `sessions` 现在的划分出图
         # （用户口径：手动改完就该按新的划分处理）。扫描 / 重新分组会清回 False，
@@ -241,6 +245,10 @@ def normalize_project(proj):
     # 一律清成 None —— 界面按「没有建议」处理（不显示小字），而不是读的时候崩。
     p["pointing_tol_suggest"] = normalize_pointing_suggest(
         p.get("pointing_tol_suggest"))
+    # v3.1.73：建议算法的版本戳 —— 归一成字符串；数字 / None / 手改坏一律当空串
+    # （＝「没按当前算法算过」，下次触发重算，不会因为一个脏值卡住不动）。
+    _sa = p.get("pointing_tol_suggest_algo")
+    p["pointing_tol_suggest_algo"] = _sa if isinstance(_sa, str) else ""
     # v3.1.60：手动划分标记归一成 bool —— 库里可能是 "0"/"false"/None（手改坏），
     # 而 `pipeline_runner.stackable_groups()` 要靠它决定「要不要重算分组」，
     # 非空字符串一律会被当 True，所以这里必须收口。

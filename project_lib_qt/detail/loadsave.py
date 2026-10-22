@@ -64,6 +64,12 @@ class _LoadSaveMixin:
         self._baseline = self._snapshot()
         if auto_scan:
             self.auto_scan_once()
+        # v3.1.73：门槛建议值若是老算法算的，进页面就在后台补算一次 —— 用户不必
+        # 为了「建议值跟上新算法」特意去点扫描。不触发重分组、不改门槛框里的值。
+        try:
+            self._kick_suggest_if_stale()
+        except Exception:
+            traceback.print_exc()
 
     def auto_scan_once(self):
         """进详情页后自动扫一次帧组目录（v3.0.30）。

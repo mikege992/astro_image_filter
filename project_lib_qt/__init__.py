@@ -608,6 +608,10 @@ v3.0.67 2026-10-05  统一滚动条样式：项目页此前用 Qt 原生 QScroll
      `self._msgbox(...)`（ProjectLibraryPage 与 ProjectDetailView 各一个转发方法）。
   3. 新增 `_selftest_3067_consistency.py` 静态把关：以后谁再裸写 QScrollArea /
      MessageBox / 自带滚轮实现，一律报红。
+v3.1.73 2026-10-22  建议值跟着算法版本走（用户：「重新打开、重新扫描了，建议值还是没变」）：
+  项目多存 `pointing_tol_suggest_algo`，与 `pm.SUGGEST_ALGO` 不等就后台重算一次
+  （`detail/scan.py::_SuggestWorker` + `_kick_suggest_if_stale`，不卡界面、算完自动写库）。
+  触发点 = 扫描结束（素材有无增减都查）+ `load_project` 进详情页。分组与门槛框不动。
 v3.1.72 2026-10-21  同步版本标识（**本包无逻辑改动**）：天区门槛建议值不再把同一片天区
   拆成两层（`project_model/grouping.py` 新增「片间最密处重合 ≥92% 不合格」）。本包的
   建议值读写路径（`detail/scan.py::_store_tol_suggest` / `_refresh_tol_hint`）未动；
@@ -1283,7 +1287,7 @@ v3.0.12 2026-09-30  修详情页「配置分组」左栏配色（用户反馈：
   Fluent 深色导航面板一致；右侧表单翻页逻辑不变。
 v3.0.11 2026-09-30  首次加入：项目库 Cover Flow 浏览 + 项目详情配置。
 """
-__version__ = "3.1.72"
+__version__ = "3.1.73"
 
 # ---------------------------------------------------------------------------
 # 对外接口：把各子模块的全部名字再导出到包命名空间。
