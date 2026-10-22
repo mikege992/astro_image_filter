@@ -108,33 +108,46 @@ def _stretch_simple(a):
     return (x * 255.0 + 0.5).astype(np.uint8)
 
 
-def stretch_to_8bit(arr):
-    """把任意范围的图像数组**自动拉伸**到 0~255（uint8）。
+def stretch_with(arr, lo_pct=LO_PCT, hi_pct=HI_PCT, gamma=ASINH_K):
+    """按**指定**黑点 / 高光点 / 后拉伸强度做自动拉伸（0~255，uint8）。
 
-    v0.9.26 起**复用主程序引擎的实现**（`astro_stack.stretch_to_8bit`），
-    不再自己维护一套口径 —— 参数为 0.5% / 99.6% / asinh 2.5，
-    与 `project_lib_qt/cover.py` 的单帧封面、堆栈页预览完全一致。
-    好处是画布上看到的预览与主程序看到的**是同一张图**，
-    不会再出现"同一份素材两个页面两个样子"。
+    v0.9.33 从 `stretch_to_8bit()` 里拆出来的：预览节点要能调这三个数，
+    而固定口径那一份仍要有人用（缩略图、加载节点首帧），所以参数化版本
+    单独成函数，`stretch_to_8bit()` 变成"用默认值调它"。
 
-    ⚠️ 引擎那份**只接受 3 维数组**：2 维进去会在它内部的 `x[:, :, 0]`
-    上越界报错。所以这里统一把灰度升成 (H, W, 1)，输出再自动降回 2 维
-    （它内部按 `shape[2] > 1` 判断彩色/灰度）。
-
-    输入可以是 2D（灰度）或 3D（H,W,3）。返回同形状的 uint8。
+    三个参数的口径与主程序完全一致（`astro_stack.stretch_to_8bit`）：
+    `lo_pct` / `hi_pct` 是**分位数百分数**（0~100），`gamma` 是 asinh 强度。
+    引擎那份只吃 3 维数组，2 维在这里升维、出来再降回。
     """
     a = np.asarray(arr, dtype=np.float32)
     if a.size == 0:
         return np.zeros_like(a, dtype=np.uint8)
+    try:
+        lo = float(lo_pct)
+        hi = float(hi_pct)
+        g = float(gamma)
+    except (TypeError, ValueError):
+        lo, hi, g = LO_PCT, HI_PCT, ASINH_K
+    # 高光点必须大于黑点，否则分位区间为空 → 引擎会拉出全白/全黑
+    if hi <= lo + 0.01:
+        hi = min(100.0, lo + 0.01)
 
     fn = engine_stretch()
     if fn is not None:
         try:
-            return fn(a if a.ndim == 3 else a[:, :, None],
-                      LO_PCT, HI_PCT, ASINH_K)
+            return fn(a if a.ndim == 3 else a[:, :, None], lo, hi, g)
         except Exception:                           # noqa: BLE001
             pass        # 引擎报错（数据异常 / 版本不符）→ 退回简化实现
     return _stretch_simple(a)
+
+
+def stretch_to_8bit(arr):
+    """把任意范围的图像数组**自动拉伸**到 0~255（uint8）。
+
+    v0.9.26 起**复用主程序引擎的实现**（`astro_stack.stretch_to_8bit`），
+    参数取默认的 0.5% / 99.6% / asinh 2.5（见 `stretch_with`）。
+    """
+    return stretch_with(arr, LO_PCT, HI_PCT, ASINH_K)
 
 
 def qimage_from_array(arr):

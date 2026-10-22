@@ -414,6 +414,7 @@ class WorkflowEngine(QObject):
         node_started(str, str)        (key, 节点名)
         node_log(str, str)            (key, 一行日志)
         node_result(str, str)         (key, 一行只读结果)；v0.9.24
+        node_preview(str, object)     (key, 抽稀后的原始数组)；v0.9.33
         node_finished(str, bool, str) (key, 是否成功, 说明)
         progress(int, int)            (已结束, 总数)
         finished(bool, str)           (整体是否成功, 一句话总结)
@@ -423,6 +424,7 @@ class WorkflowEngine(QObject):
     node_started = Signal(str, str)
     node_log = Signal(str, str)
     node_result = Signal(str, str)
+    node_preview = Signal(str, object)
     node_finished = Signal(str, bool, str)
     progress = Signal(int, int)
     finished = Signal(bool, str)
@@ -629,6 +631,12 @@ class WorkflowEngine(QObject):
         self.status.mark_done(key, note, elapsed=el)
         self.node_finished.emit(key, True, note)
         self.node_log.emit(key, "  完成（%.1f 秒）%s" % (el, note))
+        # 「预览图像」把要在画布上显示的原始小数组塞在 `ctx.extra["preview"]`，
+        # 这里原文转给界面（v0.9.33）。跨线程发信号 → 界面在主线程收，
+        # 再由界面自己拉伸成 8bit 图（QPixmap 不能在工作线程里造）。
+        prev = ctx.extra.get("preview")
+        if prev is not None:
+            self.node_preview.emit(key, prev)
         return True, note
 
     # ---------------- 命令来源 ---------------- #

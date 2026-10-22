@@ -45,6 +45,7 @@ from .base_node import (CAT_ENHANCE, CAT_GRAXPERT, CAT_STAR,
 # 文件输入输出
 from .io.load_fits import LoadFitsNode
 from .io.save_image import SaveImageNode
+from .io.preview_image import PreviewImageNode
 # 裁剪与尺寸调整
 from .crop.basic_crop import BasicCropNode
 from .crop.auto_crop import AutoCropNode
@@ -67,6 +68,7 @@ from .channel.extract_luminance import ExtractLuminanceNode
 NODE_CLASSES = [
     # 文件输入输出（最常用，放最前）
     LoadFitsNode,
+    PreviewImageNode,
     SaveImageNode,
     # 裁剪与尺寸调整
     BasicCropNode,

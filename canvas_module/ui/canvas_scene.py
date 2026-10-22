@@ -130,7 +130,10 @@ class CanvasScene(QGraphicsScene):
             # 参数区是否紧贴标题 —— 由规格声明（v0.9.4，见 NodeSpec.params_tight）
             params_tight=bool(getattr(spec, "params_tight", False)),
             # 「哪种模式用哪几个输入口」—— 只用来把用不到的口画灰（v0.9.32）
-            port_modes=getattr(spec, "port_modes", None))
+            port_modes=getattr(spec, "port_modes", None),
+            # 宽度可变（v0.9.33）：只对「预览图像」这类节点生效
+            node_w=(getattr(spec, "node_w", 0.0) or None),
+            resizable=bool(getattr(spec, "resizable", False)))
         n.setPos(PointF(scene_pos))
         n.setToolTip(spec.description or spec.title)
         self.addItem(n)

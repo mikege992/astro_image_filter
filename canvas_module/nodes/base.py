@@ -103,6 +103,9 @@ class BaseNode(object):
     params_tight = False
     # 每个模式用到哪几个输入口（v0.9.32）。空 = 所有口始终有效。
     port_modes = {}
+    # 宽度可变（v0.9.33）：0 = 常规 220；resizable = 右下角可拖宽。
+    node_w = 0.0
+    resizable = False
 
     # ------------------------------------------------------------------ #
     # 说明书
@@ -125,6 +128,8 @@ class BaseNode(object):
             placeholder=bool(cls.placeholder),
             params_tight=bool(cls.params_tight),
             port_modes=dict(getattr(cls, "port_modes", None) or {}),
+            node_w=float(getattr(cls, "node_w", 0.0) or 0.0),
+            resizable=bool(getattr(cls, "resizable", False)),
         )
 
     @classmethod

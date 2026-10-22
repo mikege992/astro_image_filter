@@ -513,7 +513,7 @@ from canvas_module.ui.run_bar import RunBar                              # noqa:
 from canvas_module.ui.toolbox_panel import ToolboxPanel                  # noqa: E402
 
 # 模块版本（与主程序版本号解耦：本模块独立演进，接入主程序时再统一）
-__version__ = "0.9.32"
+__version__ = "0.9.33"
 
 # 页面底色（与画布 `canvas_scene.BG_COLOR` 同值）。
 # ⚠️ **必须有**：三个子控件各自铺自己的矩形，但布局缝（spacing / 状态栏上方）
@@ -604,6 +604,8 @@ class CanvasPage(QWidget):
         ctl.engine.finished.connect(self._on_engine_finished)
         # 「只读结果」→ 贴在节点上（v0.9.24；目前只有「星点解析」用）
         ctl.engine.node_result.connect(self._on_node_result)
+        # 预览节点跑完 → 把抽稀后的原始数组交给画布，由画布按滑杆现拉伸
+        ctl.engine.node_preview.connect(self._on_node_preview)
         # 状态变化 → 刷节点颜色（颜色唯一出处是 node_item.STATUS_COLORS）
         ctl.status.node_changed.connect(self._on_node_status)
 
@@ -620,6 +622,20 @@ class CanvasPage(QWidget):
         setter = getattr(node, "set_result_text", None)
         if callable(setter):
             setter(text)
+
+    def _on_node_preview(self, key, arr):
+        """引擎交来一张"待显示的原始小数组" → 交给对应节点画出来（v0.9.33）。
+
+        和 `_on_node_result` 同一条路：引擎在工作线程发信号，这里在主线程收，
+        所以 `QPixmap` 的创建是安全的。真正的拉伸发生在节点里
+        （`NodeItem._render_preview`），因为它要读节点上的三个滑杆。
+        """
+        if self.controller is None:
+            return
+        node = self.controller.node_of(key)
+        setter = getattr(node, "set_preview_data", None)
+        if callable(setter):
+            setter(arr)
 
     def _on_node_status(self, key, state, message):
         """引擎报状态 → 找到对应节点改颜色。"""

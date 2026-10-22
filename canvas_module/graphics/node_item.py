@@ -105,10 +105,24 @@ COLLAPSED_PORT_GAP = 4.0       # 折叠态下相邻端口圆点的净距（避�
 COLLAPSED_MIN_W = 96.0
 
 # 参数区 / 缩略图区 / 执行按钮（尺寸与 widgets/param_widgets.py 口径对齐）
-THUMB_H = 140.0                # 展开态缩略图高度
+THUMB_H = 140.0                # 展开态缩略图高度（**默认值**；可被 set_thumbnail 的 height 覆盖）
 THUMB_GAP = 6.0
 ACTION_H = 28.0                # 展开态执行按钮高度
 ACTION_GAP = 6.0
+
+# 宽度可变（v0.9.33）
+#
+# 绝大多数节点仍然固定 220 宽（用户 v0.9.4 口径：宽度由参数控件决定会参差不齐）。
+# 唯一例外是「预览图像」这类**内容本身就是图**的节点——220 宽塞一张预览图，
+# 星点形状都看不出来。所以给它们单独开一个"宽度可按节点声明、可拖拽调整"的口子：
+#   `node_w`   该节点展开态宽度（None = 用 NODE_W）
+#   `resizable` 右下角能不能拖（只有它拖出缩放）
+# 端口、参数行、缩略图区、状态灯、边框全都跟着 `_node_width()` 走，
+# 所以改宽度不需要各处特殊处理。
+MIN_NODE_W = NODE_W            # 最窄就是常规节点宽（再窄参数行就挤了）
+MAX_NODE_W = 900.0             # 最宽上限（再宽屏幕上摆不下第二列节点）
+GRIP_SIZE = 14.0               # 右下角拖拽热区边长
+PREVIEW_MAX_H = 640.0          # 预览图最高（竖构图按宽度算会很高，封顶）
 
 # 「解析结果」只读行（v0.9.24）
 #
@@ -170,7 +184,7 @@ class NodeItem(QGraphicsItem, QObject):
 
     def __init__(self, title, node_type="", inputs=None, outputs=None,
                  param_labels=None, params=None, params_tight=False,
-                 parent=None, port_modes=None):
+                 parent=None, port_modes=None, node_w=None, resizable=False):
         """
         Args:
             title: 标题栏显示的名字。
@@ -188,6 +202,9 @@ class NodeItem(QGraphicsItem, QObject):
                 `{"模式": {"HaRGB": (0,1,2,3,4), "HOO": (3,4)}}`：
                 没被列出的输入口会被画成灰点、端口名也变暗，但**照样能连**
                 （先接线后切模式是正常操作）。传空 = 所有口始终有效。
+            node_w: 展开态宽度（v0.9.33）。None = 用 `NODE_W`（220）。
+                只有"内容本身是图"的节点（「预览图像」）才传更宽的值。
+            resizable: 右下角能否拖拽改宽度（v0.9.33）。目前只给预览节点开。
         """
         # 两个基类都要初始化：QObject 必须先建（信号系统靠它），
         # QGraphicsItem.__init__ 接受 parent（可能是另一个 QGraphicsItem）。
@@ -203,6 +220,15 @@ class NodeItem(QGraphicsItem, QObject):
         self._params_tight = bool(params_tight)
         # 模式 → 有效输入口（v0.9.32）。空 = 不做任何灰化，老节点行为不变。
         self._port_modes = {k: dict(v) for k, v in (port_modes or {}).items()}
+        # 宽度可变（v0.9.33，见文件头 `MIN_NODE_W` 的说明）
+        self._node_w = float(node_w) if node_w else NODE_W
+        self._resizable = bool(resizable)
+        self._resizing = False          # 正在拖右下角
+        # 缩略图高度：0 = 用默认 THUMB_H；预览节点按图的长宽比给一个更大的值。
+        self._thumb_h = 0.0
+        # 预览节点的原始（已降采样、0~1）数组 —— 拖拉伸参数时靠它即时重画，
+        # 不用重读文件、更不用重跑上游。其它节点这份永远是 None。
+        self._preview_raw = None
         self._thumb_pixmap = None      # 缩略图（QPixmap，由 set_thumbnail 填入）
         self._param_values = {}        # 参数名 → 当前值（**脱离界面也存在**）
         # 「解析结果」只读行（v0.9.24）：空串 = 不显示这一行。由引擎在节点
@@ -293,10 +319,35 @@ class NodeItem(QGraphicsItem, QObject):
         return min(NODE_W, max(tw + TITLE_H * 2.0, COLLAPSED_MIN_W))
 
     def _node_width(self):
-        """当前节点宽度：展开态固定 `NODE_W`；折叠态自适应（见 `_collapsed_width`）。"""
+        """当前节点宽度：折叠态自适应（见 `_collapsed_width`）；展开态取
+        `self._node_w`（默认 `NODE_W`，只有预览类节点会更宽，v0.9.33）。"""
         if self._collapsed:
             return self._collapsed_width()
-        return NODE_W
+        return self._node_w
+
+    def node_width(self):
+        """展开态宽度（对外读取，存盘 / 自检用）。"""
+        return self._node_w
+
+    def set_node_width(self, w):
+        """改节点宽度（拖右下角或外部设值）。会重排所有内嵌控件。
+
+        夹在 `[MIN_NODE_W, MAX_NODE_W]` 之间：比常规节点还窄会把参数行挤烂，
+        比 `MAX_NODE_W` 更宽则屏幕上摆不下第二个节点。
+        宽度变了预览图也要按新宽度重算高度（`_render_preview`）。
+        """
+        try:
+            w = float(w)
+        except (TypeError, ValueError):
+            return
+        w = max(MIN_NODE_W, min(MAX_NODE_W, w))
+        if abs(w - self._node_w) < 0.5:
+            return
+        self.prepareGeometryChange()
+        self._node_w = w
+        self._relayout()
+        if self._preview_raw is not None:
+            self._render_preview()
 
     def _ports_rows(self):
         """端口区占几行 = 两侧中较多的一侧（左右并列，不叠加）。"""
@@ -374,9 +425,30 @@ class NodeItem(QGraphicsItem, QObject):
                 h += row_extra_height(spec, True)
         return h
 
+    def _thumb_body_h(self):
+        """预览格**本身**的高度（不含它上方那段留白）。
+
+        默认 `THUMB_H`（140）；`set_thumbnail()` 带 height 时用那个值 ——
+        预览节点按图的长宽比算高度，竖构图会明显比 140 高（v0.9.33）。
+        """
+        return self._thumb_h if self._thumb_h > 0 else THUMB_H
+
     def _thumb_height(self):
-        """缩略图区高度：展开 + 有图才占位。"""
-        return THUMB_H + THUMB_GAP if (not self._collapsed and self._thumb_pixmap) else 0.0
+        """缩略图区占的总高度（预览格 + 上方留白）；不占位时返回 0。
+
+        三种情况：
+        1. 折叠态 → 0（整块收进标题栏）；
+        2. 有图 → 预览格高度 + 留白；
+        3. 没有图但是**可缩放节点**（「预览图像」刚拖出来还没跑）→ 给一个
+           占位框的高度，画布上画"运行后显示预览"，免得空得像个坏节点。
+        """
+        if self._collapsed:
+            return 0.0
+        if self._thumb_pixmap is not None:
+            return self._thumb_body_h() + THUMB_GAP
+        if self._resizable:
+            return THUMB_H + THUMB_GAP
+        return 0.0
 
     # ---------------- 「解析结果」只读行（v0.9.24）---------------- #
     def _result_shown(self):
@@ -476,7 +548,8 @@ class NodeItem(QGraphicsItem, QObject):
         return TITLE_H + self.body_height()
 
     def boundingRect(self):
-        # 折叠态宽度自适应（见 `_node_width()`），展开态仍是固定 NODE_W。
+        # 折叠态宽度自适应（见 `_node_width()`）；展开态默认 NODE_W，
+        # 只有预览类节点会用它自己的 `_node_w`（v0.9.33）。
         return QRectF(0.0, 0.0, self._node_width(), self.total_height())
 
     def shape(self):
@@ -510,7 +583,7 @@ class NodeItem(QGraphicsItem, QObject):
         if port.side == SIDE_INPUT:
             x = PORT_EDGE_GAP
         else:
-            x = NODE_W - PORT_EDGE_GAP
+            x = self._node_width() - PORT_EDGE_GAP
         return QPointF(x, y)
 
     def _relayout(self):
@@ -591,13 +664,15 @@ class NodeItem(QGraphicsItem, QObject):
         # ---- 摆位置 ----
         if self._proxy is not None and params_top is not None:
             self._proxy.setPos(PAD_X, params_top)
-            self._proxy.resize(NODE_W - PAD_X * 2, self._params_height())
+            self._proxy.resize(self._node_width() - PAD_X * 2,
+                               self._params_height())
         if self._proxy2 is not None and thumb_top is not None:
             self._proxy2.setPos(PAD_X, thumb_top)
-            self._proxy2.resize(NODE_W - PAD_X * 2, THUMB_H)
+            self._proxy2.resize(self._node_width() - PAD_X * 2,
+                                self._thumb_body_h())
         if self._action_proxy is not None and action_top is not None:
             self._action_proxy.setPos(PAD_X, action_top)
-            self._action_proxy.resize(NODE_W - PAD_X * 2, ACTION_H)
+            self._action_proxy.resize(self._node_width() - PAD_X * 2, ACTION_H)
 
     def _destroy_widget(self, widget_attr, proxy_attr):
         """销毁一个内嵌控件及其代理。"""
@@ -635,7 +710,10 @@ class NodeItem(QGraphicsItem, QObject):
         from ..widgets.image_preview import ImagePreview
         pv = ImagePreview()
         pv.set_caption("已拉伸" if self._thumb_pixmap is not None else "")
-        pv.set_pixmap(self._thumb_pixmap, auto_stretch=True)
+        # 预览节点交上来的是**已经按参数拉过**的 8bit 图，再拉一次会把
+        # 黑点/高光点二次搬移，看到的就不是滑杆上的那个口径了。
+        pv.set_pixmap(self._thumb_pixmap,
+                      auto_stretch=(self._preview_raw is None))
         self._preview = pv
         proxy = QGraphicsProxyWidget(self)
         proxy.setWidget(pv)
@@ -675,6 +753,9 @@ class NodeItem(QGraphicsItem, QObject):
         self.param_changed.emit(self, name, value)
         if name in self._port_modes:
             self._sync_port_modes()
+        # 预览节点：任意参数变了就按新值重画（三个拉伸滑杆 / 将来加什么都覆盖）
+        if self._preview_raw is not None:
+            self._render_preview()
 
     def _sync_port_modes(self):
         """按"模式"类参数把当前用不到的输入口变灰（v0.9.32）。
@@ -800,7 +881,7 @@ class NodeItem(QGraphicsItem, QObject):
         # 输入框的实际可用宽度：节点内宽 - 标签列 - 行间距。
         # 为什么不靠控件自己的 `width()`：proxy 里的控件**显示前不派发
         # `resizeEvent`**（实测），那时算出来的是假宽度 → 该省略的没省略。
-        avail = NODE_W - PAD_X * 2 - LABEL_W - ROW_GAP
+        avail = self._node_width() - PAD_X * 2 - LABEL_W - ROW_GAP
         src = self.upstream_source_name() or "原素材名"
         for spec in self._param_specs:
             ph = getattr(spec, "placeholder", "") or ""
@@ -862,7 +943,7 @@ class NodeItem(QGraphicsItem, QObject):
         if self._collapsed:
             right = self._collapsed_pill_right()
         else:
-            right = NODE_W - STATUS_PILL_GAP
+            right = self._node_width() - STATUS_PILL_GAP
         top = (TITLE_H - STATUS_PILL_H) / 2.0
         return QRectF(right - STATUS_PILL_W, top, STATUS_PILL_W, STATUS_PILL_H)
 
@@ -910,18 +991,62 @@ class NodeItem(QGraphicsItem, QObject):
     def status(self):
         return self._status
 
-    def set_thumbnail(self, pixmap):
+    def set_thumbnail(self, pixmap, height=None):
         """设置缩略图（传 QPixmap 或 None）。展开态才显示。
 
         有没有图会改变节点高度（缩略图 / 执行按钮两段的高度），
         所以这里必须走 `_relayout()`，不能只 `update()`。
+
+        Args:
+            height: 预览格高度（v0.9.33）。None / 0 = 用默认 `THUMB_H`。
+                预览节点按图片长宽比和节点宽度算一个更高的值。
         """
         self.prepareGeometryChange()
         self._thumb_pixmap = pixmap
+        self._thumb_h = float(height) if height else 0.0
         self._relayout()
 
     def thumbnail(self):
         return self._thumb_pixmap
+
+    # ---------------- 预览节点的图（v0.9.33） ---------------- #
+    def set_preview_data(self, arr):
+        """接收上游产物**降采样后的原始数值**并画出来（只给「预览图像」用）。
+
+        为什么不是直接收一张 8bit 图：拉伸参数是节点上的滑杆，改一下就该
+        立刻看到效果。所以这里存的是 0~1 的 float 小数组（长边约 1000px），
+        拉伸在**主线程**按当前参数现算（13 万像素，几十毫秒），既不重读文件
+        也不重跑上游。
+        """
+        self._preview_raw = arr
+        self._render_preview()
+
+    def has_preview_data(self):
+        return self._preview_raw is not None
+
+    def _render_preview(self):
+        """按节点上的三个拉伸参数把原始小数组画成预览图。
+
+        黑白/彩色由数组维度决定（灰度 2 维、彩色 3 维），不需要用户选：
+        `qimage_from_array` 会按维数给 QImage 不同的像素格式。
+        高度按"节点内容宽度 × 图的长宽比"算，所以拖宽节点时图会跟着变大、
+        高度自动跟上（封顶 `PREVIEW_MAX_H`，竖构图不至于长到屏幕外）。
+        """
+        arr = self._preview_raw
+        if arr is None:
+            return
+        from PySide6.QtGui import QPixmap
+        from ..widgets.image_preview import qimage_from_array, stretch_with
+
+        u8 = stretch_with(arr,
+                          self._param_values.get("暗部裁剪", 0.5),
+                          self._param_values.get("高光裁剪", 99.6),
+                          self._param_values.get("拉伸强度", 2.5))
+        h, w = u8.shape[0], u8.shape[1]
+        content_w = max(60.0, self._node_width() - PAD_X * 2)
+        body_h = min(PREVIEW_MAX_H, max(60.0, content_w * h / float(max(1, w))))
+        self.set_thumbnail(QPixmap.fromImage(qimage_from_array(u8)),
+                           height=body_h)
 
     def params(self):
         """当前参数值（参数名 → 值）。
@@ -946,6 +1071,9 @@ class NodeItem(QGraphicsItem, QObject):
         self.param_changed.emit(self, name, value)
         if name in self._port_modes:
             self._sync_port_modes()
+        # 外部设值（存盘回放 / 自检 / 脚本）也要重画预览，否则"数值变了图没变"
+        if self._preview_raw is not None:
+            self._render_preview()
 
     # ---------------- 选中 ---------------- #
     def set_selected(self, on):
@@ -1021,12 +1149,38 @@ class NodeItem(QGraphicsItem, QObject):
             self.toggle_collapsed()
             event.accept()
             return
+        # 点右下角把手 → 进入"改宽度"状态（不改节点位置）
+        if (event.button() == Qt.LeftButton and self._resizable
+                and not self._collapsed
+                and self._grip_rect().contains(event.pos())):
+            self._resizing = True
+            self.setSelected(True)
+            event.accept()
+            return
         super().mousePressEvent(event)
 
+    def mouseMoveEvent(self, event):
+        """拖右下角：按指针 x 算新宽度（左边缘固定，向右长）。"""
+        if self._resizing:
+            self.set_node_width(event.pos().x() + PAD_X)
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if self._resizing:
+            self._resizing = False
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
     def hoverMoveEvent(self, event):
-        """悬停到折叠圆点上时给个手型光标，告诉用户"这里能点"。"""
+        """悬停提示：折叠圆点给手型，右下角把手给斜向缩放光标。"""
         if self._collapse_dot_rect().contains(event.pos()):
             self.setCursor(Qt.PointingHandCursor)
+        elif (self._resizable and not self._collapsed
+                and self._grip_rect().contains(event.pos())):
+            self.setCursor(Qt.SizeFDiagCursor)
         else:
             self.unsetCursor()
         super().hoverMoveEvent(event)
@@ -1168,17 +1322,50 @@ class NodeItem(QGraphicsItem, QObject):
         # 缩略图区画一个深色圆角底：控件还没建出来（或图还没生成）时也有个感观，
         # 控件建出来后正好盖在它上面。
         if thumb_top is not None:
-            th = QRectF(PAD_X, thumb_top, NODE_W - PAD_X * 2, THUMB_H)
+            th = QRectF(PAD_X, thumb_top, self._node_width() - PAD_X * 2,
+                        self._thumb_body_h())
             painter.setPen(QPen(THUMB_BORDER, 1.0))
             painter.setBrush(QBrush(THUMB_BG))
             painter.drawRoundedRect(th, 4.0, 4.0)
+            if self._thumb_pixmap is None:
+                # 还没有图（刚拖出来 / 还没跑）→ 说清楚在等什么
+                painter.setPen(QPen(TEXT_FAINT))
+                painter.setFont(pf)
+                painter.drawText(th, Qt.AlignCenter, "运行后显示预览")
 
         # 参数区 / 执行区只留一条提示线，具体内容由真控件画。
         if params_top is not None and self._param_panel is None:
-            hint = QRectF(PAD_X, params_top, NODE_W - PAD_X * 2, self._params_height())
+            hint = QRectF(PAD_X, params_top, self._node_width() - PAD_X * 2,
+                          self._params_height())
             painter.setPen(QPen(TEXT_DIM))
             painter.setFont(pf)
             painter.drawText(hint, Qt.AlignCenter, "（参数控件未就绪）")
+
+        # ---- 右下角拖拽把手 ----
+        # 只有声明了 resizable 的节点（「预览图像」）才画，别的节点右下角
+        # 什么都不出现，免得用户以为所有节点都能拖宽。
+        if self._resizable and not self._collapsed:
+            self._paint_grip(painter)
+
+    def _grip_rect(self):
+        """右下角拖拽热区的矩形（节点本地坐标）。"""
+        return QRectF(self._node_width() - GRIP_SIZE + 4.0,
+                      self.total_height() - GRIP_SIZE + 4.0,
+                      GRIP_SIZE, GRIP_SIZE)
+
+    def _paint_grip(self, painter):
+        """画三条斜线当把手（∟ 形状的通用提示，不依赖字体）。"""
+        painter.setRenderHint(painter.RenderHint.Antialiasing, False)
+        pen = QPen(TEXT_DIM if self.underMouse() else TEXT_FAINT)
+        pen.setWidthF(1.0)
+        pen.setCosmetic(True)
+        painter.setPen(pen)
+        x1 = self._node_width() - PAD_X
+        y1 = self.total_height() - PAD_X
+        for i in range(3):
+            off = i * 3.5
+            painter.drawLine(QPointF(x1 - 9.0 + off, y1),
+                             QPointF(x1, y1 - 9.0 + off))
 
     # ---------------- 供阶段三/四使用 ---------------- #
     def output_port(self, index=0):

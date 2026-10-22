@@ -64,11 +64,12 @@ class NodeSpec(object):
 
     __slots__ = ("node_type", "title", "category", "inputs", "outputs",
                  "param_labels", "params", "description", "placeholder",
-                 "params_tight", "port_modes")
+                 "params_tight", "port_modes", "node_w", "resizable")
 
     def __init__(self, node_type, title, category, inputs=(), outputs=(),
                  param_labels=(), params=(), description="", placeholder=False,
-                 params_tight=False, port_modes=None):
+                 params_tight=False, port_modes=None, node_w=0.0,
+                 resizable=False):
         """
         Args:
             node_type: 全局唯一标识，约定 `分类英文/动作`，如 `io/load_image`。
@@ -91,6 +92,10 @@ class NodeSpec(object):
                 注意它**只影响纵向排布**：端口圆点、连线、命中区域一概不变，
                 圆点会与第一行参数并排（各自贴左右边缘，不会撞上）。
                 这一类节点应在自己的类里写 `params_tight = True`。
+            node_w / resizable: 展开态宽度（0=常规 220）与"右下角能否拖宽"
+                （v0.9.33）。**只给内容本身是图的节点用**（「预览图像」）：
+                220 宽塞一张预览图看不清星点，所以它默认 420 且可拖到 900。
+                其余节点保持固定宽度，画布才不会参差不齐。
             port_modes: `{参数名: {取值: 输入口序号元组}}`，声明"哪种模式下
                 哪几个输入口真的参与计算"（v0.9.32）。界面只拿它**画灰**
                 当前用不到的口，口数、序号、连线一概不变——端口序号是连线的
@@ -116,6 +121,11 @@ class NodeSpec(object):
         # （合成节点：HOO 用 2 个、RGB 用 3 个、HaRGB 用 5 个，端口只能按最大值摆）。
         # 界面据此把当前模式用不到的口画灰；**口本身不增不减**，连线不受影响。
         self.port_modes = {k: dict(v) for k, v in (port_modes or {}).items()}
+        # 宽度可变（v0.9.33）：`node_w`=0 表示用常规宽度 220；
+        # `resizable`=True 时节点右下角出现拖拽把手。只给"内容本身是图"的
+        # 节点（「预览图像」）用 —— 其余节点一律固定宽度，避免画布参差不齐。
+        self.node_w = float(node_w or 0.0)
+        self.resizable = bool(resizable)
 
     def param_specs(self):
         """把规格翻译成 `ParamSpec` 列表（界面层唯一的参数来源）。
