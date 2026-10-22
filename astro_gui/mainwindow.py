@@ -224,6 +224,8 @@ class MainWindow(FluentWindow):
         self.pipeline_card = PipelineCard(self)
         self.pipeline_queue.sig_snapshot.connect(self.pipeline_card.on_snapshot)
         self.pipeline_queue.sig_stage.connect(self.pipeline_card.on_stage)
+        # v3.1.82：引擎日志实时转发到浮层卡（让用户随时看到「它在算什么」）
+        self.pipeline_queue.sig_log.connect(self.pipeline_card.on_log)
         # v3.0.72：片天区信息（第几片 / 共几片 / 本片帧数）
         self.pipeline_queue.sig_group.connect(self.pipeline_card.on_group)
         self.pipeline_queue.sig_project_done.connect(

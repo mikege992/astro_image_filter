@@ -11,6 +11,9 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, FluentIcon, ProgressBar,
                             StrongBodyLabel, ToolTipFilter, ToolTipPosition)
 from qt_ui_kit import Lbl, TTBtn
 
+import time
+import traceback
+
 import ui_metrics as M
 
 
@@ -189,6 +192,18 @@ class PipelineCard(QWidget):
         self.btn_stop.clicked.connect(self._stop_running)
         self.btn_stop.hide()
         head.addWidget(self.btn_stop)
+        # v3.1.82：满速按钮 —— 一键切到最激进档（进程吃满 CPU、内存预算拉满），
+        # 下一单开始生效；再点一次还原（v3.1.82 起）。非 toggle 态靠 `_rocket_on` 反查，
+        # 启动即按当前性能档判断：已是 aggressive 就默认点亮，避免和「性能」设置页打架。
+        self.btn_rocket = TTBtn(FluentIcon.SPEED_HIGH.icon(), parent=self)
+        self.btn_rocket.setToolTip(
+            "满速模式：一键把性能拉到最激进（进程吃满 CPU、内存预算拉满）；"
+            "下一单开始生效，再点一次还原")
+        self.btn_rocket.installEventFilter(
+            ToolTipFilter(self.btn_rocket, 300, ToolTipPosition.TOP))
+        self.btn_rocket.clicked.connect(self._toggle_rocket)
+        head.addWidget(self.btn_rocket)
+        self._rocket_saved = None
         self.btn_fold = TTBtn(FluentIcon.UP.icon(), parent=self)
         self.btn_fold.setToolTip("收起 / 展开")
         # v3.0.45：native setToolTip 在深色主题下弹系统浅色黄框，配色不对
@@ -236,6 +251,35 @@ class PipelineCard(QWidget):
         # v3.0.28：固定文本宽 = 卡片宽 - 左右内边距，折行高度与布局时序解耦
         self.msg_lb.setFixedWidth(self.CARD_W - 2 * M.FLOAT_PAD[0])
         bl.addWidget(self.msg_lb)
+        # v3.1.82：最近一条引擎日志（实时滚动）——大 mosaic 在「天光估计 / 背景压平」
+        # 阶段会好几分钟不刷进度条，用户看不见动静就以为卡死（实际在算）。给一行引擎
+        # 原文，随时能确认它在干活；只有当前运行项目的日志才显示（队列里别的项目的
+        # 日志不打扰）。
+        self.log_lb = Lbl(CaptionLabel, "", self.body)
+        self.log_lb.setStyleSheet("color:#8a8a8a;")
+        self.log_lb.setWordWrap(True)
+        self.log_lb.setFixedWidth(self.CARD_W - 2 * M.FLOAT_PAD[0])
+        bl.addWidget(self.log_lb)
+        # v3.1.82：运行心跳 —— 显示已运行时长；超过 2 分钟没进度刷新时明确提示
+        # 「正在计算，非卡死」，直接治「以为卡死误点停止」那个病根。
+        self.idle_lb = Lbl(CaptionLabel, "", self.body)
+        self.idle_lb.setStyleSheet("color:#8a8a8a;")
+        self.idle_lb.setFixedWidth(self.CARD_W - 2 * M.FLOAT_PAD[0])
+        bl.addWidget(self.idle_lb)
+        self._last_active = 0
+        self._run_start = 0
+        self._tick = QTimer(self)
+        self._tick.setInterval(1000)
+        self._tick.timeout.connect(self._on_tick)
+        self._tick.start()
+        # v3.1.82：满速按钮初始态——已是最激进档就点亮（与「性能」设置页一致，
+        # 不另存开关状态，避免两边打架）
+        try:
+            from project_model import screen as _pms
+            self._rocket_on = (_pms.perf_settings()[0] == "aggressive")
+        except Exception:
+            self._rocket_on = False
+        self._apply_rocket_style()
         # 排队列表
         self.pend_box = QWidget(self.body)
         self.pend_lay = QVBoxLayout(self.pend_box)
@@ -373,6 +417,80 @@ class PipelineCard(QWidget):
         self.reposition()
         QTimer.singleShot(0, self._settle)
 
+    # ---------------- 满速按钮（v3.1.82） ---------------- #
+    def _apply_rocket_style(self):
+        """按 `_rocket_on` 给满速按钮上色：开启时橙色高亮，关闭时常规。"""
+        try:
+            self.btn_rocket.setStyleSheet(
+                "QToolButton{color:#ff9f43;}" if self._rocket_on else "")
+        except Exception:
+            pass
+
+    def _toggle_rocket(self):
+        """满速开关：开启=性能切到最激进（进程吃满 CPU、内存预算拉满）；
+        关闭=还原开启前的档位。改的是全局「性能」设置，下一单开始生效（当前正在跑的
+        任务不会中途变档——perf 在每单启动时读取一次）。"""
+        try:
+            from project_model import screen as _pms
+            if not self._rocket_on:
+                par, wk, mem, gpu = _pms.perf_settings()
+                self._rocket_saved = {"parallel": par, "workers": wk,
+                                      "mem_pct": mem, "gpu": gpu}
+                # 内存预算拉满到表内上限 90%（再高有 OOM 风险，引擎按本机内存动态算），
+                # 进程数交给 aggressive（逻辑核-1）自动吃满。
+                _pms.set_perf_settings(parallel="aggressive", workers=0,
+                                       mem_pct="90", gpu=gpu)
+                self._rocket_on = True
+                self.btn_rocket.setToolTip(
+                    "满速模式：已开启（进程吃满 CPU、内存预算拉满）；"
+                    "下一单开始生效，再点一次还原")
+            else:
+                s = self._rocket_saved or {}
+                _pms.set_perf_settings(
+                    parallel=s.get("parallel", "balanced") or "balanced",
+                    workers=s.get("workers", 0),
+                    mem_pct=s.get("mem_pct", "auto") or "auto",
+                    gpu=s.get("gpu", "auto") or "auto")
+                self._rocket_on = False
+                self.btn_rocket.setToolTip(
+                    "满速模式：一键把性能拉到最激进（进程吃满 CPU、内存预算拉满）；"
+                    "下一单开始生效，再点一次还原")
+            self._apply_rocket_style()
+        except Exception:
+            traceback.print_exc()
+
+    # ---------------- 实时引擎日志 / 心跳（v3.1.82） ---------------- #
+    def on_log(self, pid, line):
+        """队列转发的引擎日志（pipeline_runner.sig_log）。只在当前运行项目的日志时显示。"""
+        if not (self._snap and self._snap[0].get("state") == "running"
+                and self._run_pid == pid):
+            return
+        txt = str(line or "").strip()
+        if not txt:
+            return
+        # 引擎某些行带 \r 回车（覆盖式进度），只取最后一段可见内容
+        txt = txt.replace("\r", "\n").splitlines()[-1].strip()
+        self.log_lb.setText(txt[-90:])
+        self._last_active = time.time()
+        if self.isVisible():
+            QTimer.singleShot(0, self._settle)
+
+    def _on_tick(self):
+        """每秒心跳：显示已运行时长；超过 2 分钟没进度/日志刷新时，明确提示非卡死。"""
+        if not (self._snap and self._snap[0].get("state") == "running"):
+            return
+        now = time.time()
+        el = int(now - (self._run_start or now))
+        hh, mm, ss = el // 3600, (el % 3600) // 60, el % 60
+        t = ("%d:%02d:%02d" % (hh, mm, ss)) if hh else ("%02d:%02d" % (mm, ss))
+        idle = int(now - (self._last_active or now))
+        if idle >= 120:
+            # 长时间无进度刷新：大 mosaic 在「天光估计 / 背景压平」阶段确实要算好几分钟，
+            # 这会儿进度条不动，但引擎在算——点明，别让用户误以为卡死去点停止。
+            self.idle_lb.setText("已运行 %s ｜ 正在计算大量数据（非卡死）" % t)
+        else:
+            self.idle_lb.setText("已运行 %s" % t)
+
     # ---------------- 队列事件 ---------------- #
     def on_snapshot(self, items):
         items = list(items or [])
@@ -391,6 +509,13 @@ class PipelineCard(QWidget):
                 self.nodes.reset()
                 self.prog.setValue(0)
                 self.msg_lb.setText("")
+                # v3.1.82：新项目开跑 → 重置运行时钟与心跳
+                self._run_start = time.time()
+                self._last_active = time.time()
+                self.idle_lb.setText("已运行 00:00")
+            else:
+                # 队列跑空：心跳行清空（结果由摘要行接住）
+                self.idle_lb.setText("")
         self._snap = items
         running = next((x for x in self._snap if x.get("state") == "running"), None)
         pend = [x for x in self._snap if x.get("state") == "pending"]
@@ -459,6 +584,7 @@ class PipelineCard(QWidget):
                     dict(self.NODES).get(stage, stage), int(i), int(total),
                     self.STAGE_UNIT.get(stage, "")))
         self._refresh_summary()
+        self._last_active = time.time()   # v3.1.82：进度在动 → 心跳不报「计算」
         if self.isVisible():
             QTimer.singleShot(0, self._settle)   # v3.0.28：文案换行后底板跟着长
 
