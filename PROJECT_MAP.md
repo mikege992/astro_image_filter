@@ -41,7 +41,7 @@ astro_image_filter/
 ├─ astro_filter_gui_qt.py  入口薄壳 → 最顶部（且**只在主进程**）`app_splash.start()`，再 `from astro_gui import *`（bat 的启动目标）
 ├─ app_splash.py           ★ 启动提示卡（纯 ctypes/Win32，**不许引重库**）：**一张卡**，第一帧就带版本/更新/署名；`set_ready()` 只把底栏换成「开始使用」（v3.1.62，尺寸不变）
 ├─ astro_gui/              主程序·主窗口 + 筛选识别页（包）
-│    ├─ whatsnew.py        　└ 更新清单**唯一出处**（发版只改这个文件）
+│    ├─ whatsnew.py        　└ 「本版更新」**唯一出处**：v3.1.80 起**自动读** `CHANGELOG.md` 里与 `__version__` 同版那一节的 `<!-- whatnew -->` 块（没有则退到该节 `- ` 条目 → 节标题 → 内置兜底）；发版不再手写这个文件
 │    └─ filterpage/        　└ 筛选识别页子包（page 骨架 + build/level/run/table/viewer/cfg 六个 mixin）
 ├─ stack_page_qt/          主程序·对齐堆栈页（包）
 ├─ settings_page_qt.py     主程序·全局设置页
