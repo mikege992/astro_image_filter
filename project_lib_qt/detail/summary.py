@@ -117,6 +117,10 @@ def summary_tooltip(data):
         lines.append("")
         lines.append("堆栈累计按输出目录里的成品统计：每个天区取最新一份，"
                      "读成品头的帧数 × 单帧曝光。")
+    elif src == "foreign":
+        lines.append("")
+        lines.append("堆栈累计取自帧组里的外来堆栈成品（别人交来的整文件成品，"
+                     "帧数 × 单帧曝光按成品头算）；本程序还没在这个项目里堆过。")
     return "\n".join(lines)
 
 
@@ -145,7 +149,8 @@ class ProjectSummaryDialog(MessageBoxBase):
         self.viewLayout.addWidget(head)
 
         self.viewLayout.addWidget(
-            CaptionLabel("按当前天区分组（堆栈列靠成品的参考帧对位，没对上的显示「—」）：",
+            CaptionLabel("按当前天区分组（堆栈列靠成品的参考帧对位，没对上的显示「—」；"
+                         "「外来」= 别人交来的整文件成品）：",
                          self))
         self.group_table = self._make_table(
             _GROUP_COLS, self._group_rows(d.get("per_group") or []))
@@ -153,7 +158,8 @@ class ProjectSummaryDialog(MessageBoxBase):
 
         ppl = list(d.get("contributors") or [])
         if ppl:
-            self.viewLayout.addWidget(CaptionLabel("按拍摄者（取自素材文件夹名）：", self))
+            self.viewLayout.addWidget(CaptionLabel(
+                "按拍摄者（取自素材文件夹名；外来成品文件夹没名字时取文件名代号）：", self))
             self.viewLayout.addWidget(self._make_table(
                 _PERSON_COLS,
                 [["%s" % p.get("name"), "%d" % int(p.get("frames") or 0),
@@ -163,6 +169,8 @@ class ProjectSummaryDialog(MessageBoxBase):
         if st.get("source") == "record":
             txt_note = ("堆栈累计取自过程目录里的堆栈记录（成品文件当前不在输出目录里，"
                         "所以「堆栈帧数」这一列对不上具体天区）。")
+        elif st.get("source") == "foreign":
+            txt_note = ("堆栈累计取自帧组里的外来堆栈成品（别人交来的整文件成品）。")
         elif st.get("source") == "none":
             txt_note = "还没有跑过堆栈，堆栈累计为空。"
         if txt_note:
@@ -214,7 +222,8 @@ class ProjectSummaryDialog(MessageBoxBase):
         rows = []
         for r in per_group:
             rows.append([
-                "第 %d 片" % int(r.get("idx") or 0),
+                ("第 %d 片" % int(r.get("idx") or 0))
+                + ("（外来）" if r.get("foreign") else ""),
                 "%d" % int(r.get("frames") or 0),
                 fmt_span(r.get("seconds")),
                 ("%d" % int(r.get("stack_frames") or 0)

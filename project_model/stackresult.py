@@ -311,7 +311,10 @@ _PRODUCT_NF_RE = re.compile(r"_(\d+)f_")
 _SERIAL_RE = re.compile(r"^\s*\d+\s*[.、,，_\-]?\s*")
 # 一眼就不是拍摄者的目录名（缓存 / 系统默认名）
 _NOT_A_NAME = frozenset(("cache", "caches", "缓存", "临时", "tmp", "temp",
-                         "新建文件夹", "new folder", "output", "out"))
+                         "新建文件夹", "new folder", "output", "out",
+                         # v3.1.81：这几个是「另存 / 附加」的杂项文件夹名，
+                         # 不是人名 —— 里面放的外来成品从**文件名**取人名
+                         "add", "adds", "extra", "misc", "others", "other"))
 _PRODUCT_CACHE = {}          # 成品路径(规范化) -> (mtime, info)
 
 
@@ -473,6 +476,61 @@ def contributor_of(path, root=""):
     return name
 
 
+# 文件名里不像人名的段（小写比对）：滤镜 / 处理状态 / 天体编号那一类
+_FILENAME_STOP = frozenset((
+    "stack", "stacked", "master", "integrated", "final", "result", "drizzle",
+    "autostack", "mosaic", "composite", "hoo", "lp", "ircut", "uv", "ir",
+    "cut", "ha", "halpha", "oiii", "sii", "rgb", "lrgb", "l", "r", "g", "b",
+    "ngc", "ic", "sh2", "ldn", "m", "light", "lights", "fits", "fit", "fz",
+    "bit", "siril", "seestar", "dss", "pixinsight", "wb", "duo", "osc",
+))
+_PERSON_TOKEN_RE = re.compile(r"^[A-Za-z][A-Za-z]+$")   # 纯字母、至少两位
+
+
+def _person_from_filename(name):
+    """从**文件名**里推人名拼音 → 找不到返回 ""（v3.1.81 新增）。
+
+    场景：`add/` 这种「没有名字的文件夹」里躺着别人交来的堆栈成品，人名只写在
+    文件名里（`NGC_7000_764x30sec_jiroujiaoshou.fit`、`Stacked_1115_…_dengchao_2`、
+    `stack_…_duantianya_16bit.fits`）。按 `_` 切段**从右往左**找第一段「像人名」的：
+
+      · 纯字母（`_PERSON_TOKEN_RE`）—— 带数字的段是尺寸 / 帧数 / 位深
+        （`764x30sec`、`257f`、`16bit`），带点是曝光（`10.0s`），都排除；
+      · 不在 `_FILENAME_STOP` 黑名单里、不是帧类型后缀（`NAME_SUFFIXES`）；
+      · `dengchao_2` 的尾段 `2` 是数字被跳过 → 取到 `dengchao`。
+
+    用户口径：拼音**照原样显示**，不猜中文（「jiroujiaoshou」就是「肌肉教授」，
+    但程序认不准，宁肯原样摆出来）。
+    """
+    base = os.path.splitext(str(name or ""))[0]
+    if base.lower().endswith(".fit"):
+        base = base[:-4]
+    for tok in reversed(base.split("_")):
+        t = tok.strip()
+        if not t or len(t) < 3:
+            continue
+        if not _PERSON_TOKEN_RE.match(t):
+            continue
+        low = t.lower()
+        if low in _FILENAME_STOP or low in NAME_SUFFIXES:
+            continue
+        return t
+    return ""
+
+
+def foreign_stack_contributor(path, root=""):
+    """外来堆栈成品的「拍摄者」→ 文件夹名优先，文件名兜底（v3.1.81 新增）。
+
+    用户口径（2026-10-22）：「文件夹名优先，文件名兜底」。`4 肌肉教授/…fit.fz`
+    从文件夹取到「肌肉教授」；`add/…_jiroujiaoshou.fit` 的文件夹叫 add（没名字）
+    → 从文件名取 `jiroujiaoshou`。
+    """
+    nm = contributor_of(path, root)
+    if nm:
+        return nm
+    return _person_from_filename(os.path.basename(str(path or "")))
+
+
 def project_summary(proj, out_dir=None):
     """项目信息摘要（v3.1.77）—— 摘要行与「详细」窗口共用这一份结果。
 
@@ -506,6 +564,8 @@ def project_summary(proj, out_dir=None):
     material = {"frames": 0, "seconds": 0.0}
     contrib = {}                       # 名字 -> [帧数, 秒数]
     per = []
+    foreign_frames = 0                 # v3.1.81：外来成品的等效堆栈量
+    foreign_seconds = 0.0
     for i, s in enumerate(ss):
         try:
             n = int(float(s.get("count") or 0))
@@ -517,11 +577,34 @@ def project_summary(proj, out_dir=None):
         sec = n * exp
         material["frames"] += n
         material["seconds"] += sec
+        is_foreign = bool(s.get("foreign_stack"))
+        if is_foreign:
+            foreign_frames += n
+            foreign_seconds += sec
         per.append({"idx": i + 1, "frames": n, "seconds": round(sec, 1),
                     "filter": str(s.get("filter") or ""),
                     "date": str(s.get("date") or ""),
                     "dir": str(s.get("dir") or ""),
-                    "stack_frames": 0, "stack_seconds": 0.0, "product": ""})
+                    "foreign": is_foreign,
+                    # v3.1.81：外来成品自己就是堆栈结果 —— 堆栈列直接填自身，
+                    # 不用（也不能）靠输出目录成品反查
+                    "stack_frames": (n if is_foreign else 0),
+                    "stack_seconds": (round(sec, 1) if is_foreign else 0.0),
+                    "product": ""})
+        if is_foreign:
+            # 拍摄者按**组**归：一个文件代表 n 帧，全记在一个人头上
+            # （文件夹名优先，`add` 这种没名字的文件夹退文件名拼音）
+            nm = ""
+            for f in (s.get("frames") or []):
+                if isinstance(f, dict) and f.get("path"):
+                    nm = foreign_stack_contributor(f["path"], root)
+                    if nm:
+                        break
+            if nm:
+                slot = contrib.setdefault(nm, [0, 0.0])
+                slot[0] += n
+                slot[1] += sec
+            continue
         for f in (s.get("frames") or []):
             if not isinstance(f, dict):
                 continue
@@ -536,15 +619,27 @@ def project_summary(proj, out_dir=None):
                 pass
 
     products, sf, ssec = scan_stack_products(proj, out_dir)
-    source = "products" if products else "none"
+    # v3.1.81：外来成品也是「已经堆掉的素材」，堆栈累计要加上它们的量
+    if foreign_frames:
+        sf += foreign_frames
+        ssec = round(float(ssec) + foreign_seconds, 1)
+    if products:
+        source = "products"
+    elif foreign_frames:
+        source = "foreign"            # 还没在本程序里堆过，但手上有外来成品
+    else:
+        source = "none"
     if not products:
         rec = load_stack_result(proj)
         if rec:
-            sf = int(rec.get("frame_count") or len(rec.get("frames") or []) or 0)
-            ssec = float(rec.get("stack_seconds") or 0.0)
-            if sf and not ssec:
-                ssec = stack_integration_seconds(rec.get("frames") or [], proj)
-            source = "record" if (sf or ssec) else "none"
+            rf = int(rec.get("frame_count") or len(rec.get("frames") or []) or 0)
+            rsec = float(rec.get("stack_seconds") or 0.0)
+            if rf and not rsec:
+                rsec = stack_integration_seconds(rec.get("frames") or [], proj)
+            if rf or rsec:
+                sf += rf
+                ssec = round(float(ssec) + rsec, 1)
+                source = source if source != "none" else "record"
 
     # 成品 → 当前分组：靠参考帧文件名反查（`_g<N>` 是历史序号，不等于当前第几片）
     if products:

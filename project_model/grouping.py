@@ -1246,7 +1246,11 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None,
     n_total = sum(len((s.get("frames") or [])) for s in sess_list
                   if s.get("id") not in keep)
     for s in sess_list:
-        if s.get("id") in keep or len(s.get("frames") or []) < 1:
+        # v3.1.81：外来堆栈成品（别人交来的整文件成品）**不参与聚簇** —— 它自己
+        # 就是一「片」，混进坐标聚簇会被并进别的组，count 语义（一个文件=几百帧）
+        # 也全乱了。与 keep 的组同待遇：原样附回。
+        if s.get("id") in keep or s.get("foreign_stack") \
+                or len(s.get("frames") or []) < 1:
             n_skip += 1
             continue
         for f in (s.get("frames") or []):
@@ -1407,7 +1411,7 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None,
     in_any = {_frame_key(p) for cl in clusters for p in cl}
     stray = []
     for s in sess_list:
-        if s.get("id") in keep:
+        if s.get("id") in keep or s.get("foreign_stack"):
             stray.append(s)
             continue
         st = [dict(f) for f in (s.get("frames") or [])
@@ -1553,6 +1557,10 @@ def renumber_sessions(sess):
         except (TypeError, ValueError):
             pos = ""
         inner = "；".join([x for x in (tag, pos, str(s.get("edit") or "").strip()) if x])
+        # v3.1.81：外来堆栈成品组，备注里点明来历 —— 否则「764 帧」摆在那，
+        # 用户翻遍文件夹只有 1 个文件，以为统计错了。
+        if s.get("foreign_stack"):
+            inner = "；".join([x for x in ("外来堆栈成品", inner) if x])
         if total < 2:
             s["note"] = ("单天区，%d 帧（%s）" % (cnt, inner)) if inner \
                 else ("单天区，%d 帧" % cnt)
@@ -1821,7 +1829,7 @@ _PT_ID_RE = re.compile(r"_pt\d+$")
 # 注意：只有**真跑过 `split_sessions_by_pointing` 并落盘**的地方才写它；
 # 扫描出来的「原始批次」不算（那是没归并过的中间态）。
 # --------------------------------------------------------------------------- #
-GROUP_ALGO = "2026-10-16.v1"
+GROUP_ALGO = "2026-10-22.v2"
 
 
 def needs_regroup(proj):

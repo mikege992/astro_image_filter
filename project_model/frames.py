@@ -9,6 +9,7 @@ import time
 
 from .paths import (FITS_DEVICE_KEYS, FITS_EXTS, NAME_SUFFIXES, SCAN_EXTS,
                     SCAN_SKIP_DIRS, SCAN_SKIP_EXTS)
+from .cover import is_stack_product_file
 
 
 def is_ignored_source(path, root=None):
@@ -77,8 +78,15 @@ def read_fits_cards(path, max_blocks=64):
 
     只读头块、不碰像素，与 astro_stack.parse_fits_geometry 思路一致但保留全部
     卡片（类型 / 滤镜 / 曝光 / 拍摄时间 / 增益 / 温度 / 是否已堆栈都从这里取）。
+
+    v3.1.81：**fpack 压缩文件（`.fit.fz`）自动穿透到扩展头**。Seestar 导出的
+    堆栈成品主头只有 `NAXIS=0` + `EXTEND=T`，真正的图像参数（STACKCNT / EXPTIME /
+    FILTER / ZNAXIS1…）全在后面那个 BINTABLE 扩展头里 —— 只读主头会什么都拿不到。
+    判据：主头读到 END 时若 `NAXIS=0`，继续往读到**扩展头的 END** 为止（普通帧
+    `NAXIS=2/3`，行为与从前一字不差，不多读一个字节）。
     """
     cards = {}
+    saw_end = False
     try:
         with open(path, "rb") as f:
             for _ in range(max_blocks):
@@ -88,6 +96,13 @@ def read_fits_cards(path, max_blocks=64):
                 for k in range(0, 2880, 80):
                     card = blk[k:k + 80].decode("ascii", "ignore")
                     if card[:8].strip() == "END":
+                        # 第一个 END：主头结束。主头没有图像数据（NAXIS=0，fpack
+                        # 的典型形状）→ 后面还有扩展头，继续；否则到此为止。
+                        if (not saw_end
+                                and str(cards.get("NAXIS") or "").strip()
+                                .startswith("0")):
+                            saw_end = True
+                            continue
                         return cards
                     if "=" in card[:9]:
                         key = card[:8].strip().upper()
@@ -139,13 +154,19 @@ def size_from_cards(cards):
 
     v3.1.61：扫描时和坐标一起存进帧记录（`naxis1` / `naxis2`），于是
     `group_key_of_frame()` 可以完全零 IO —— 分组前两级不用再开文件。
+    v3.1.81：fpack 压缩文件（`.fit.fz`）主头 `NAXIS=0`，`NAXIS1/2` 是压缩表的
+    尺寸（24×11520 之类），真画幅在扩展头的 `ZNAXIS1/2` —— 遇到 NAXIS=0 改读
+    Z 系，否则外来成品的「画幅」会显示成 24×11520。
     """
     def _i(key):
         try:
             return int(float((cards.get(key) or "0").split("/")[0]))
         except (TypeError, ValueError):
             return 0
-    w, h = _i("NAXIS1"), _i("NAXIS2")
+    if str(cards.get("NAXIS") or "").strip().startswith("0"):
+        w, h = _i("ZNAXIS1"), _i("ZNAXIS2")
+    else:
+        w, h = _i("NAXIS1"), _i("NAXIS2")
     return (max(0, w), max(0, h))
 
 
@@ -239,6 +260,26 @@ def is_stacked(cards, name):
                             "autostack", "drizzle")):
         return True
     return False
+
+
+def stack_count_from_cards(cards):
+    """头里的「这一帧代表多少帧」→ int；不是堆栈成品返回 0（v3.1.81 新增）。
+
+    看的是 `STACKCNT`（Siril / Seestar 堆栈成品都写）或 `NCOMBINE`（多帧合成），
+    >1 才算数 —— 普通亮帧没有这两个关键字，或写的是 1。
+    这是「别人交来的堆栈成品」与普通亮帧的**唯一**分界：不猜文件名
+    （Stacked_ / stack_ 命名五花八门），也不看文件夹（文件夹名跟内容无关）。
+    """
+    for k in ("STACKCNT", "NCOMBINE"):
+        v = _hdr_str(cards, k)
+        if v:
+            try:
+                n = float(v)
+            except (TypeError, ValueError):
+                continue
+            if n > 1:
+                return int(n)
+    return 0
 
 
 def is_stacked_file(path):
@@ -437,18 +478,32 @@ def scan_frames(root, exts=None, on_progress=None):
     png / jpg / tif …）。判据出口是 `is_ignored_source()`。用户场景：Siril 的
     `stack/` 里 `L_00008.fit` 与真素材 `L_00108.fit` 同一套命名，只看文件名
     永远分不出来，会多出一堆「2 种尺寸」的假帧组。
+
+    v3.1.81：**子文件夹里的外来堆栈成品**（用户：「如果是有单独文件夹里放了一个
+    堆栈好的文件，那就把这个堆栈好的拍摄者、堆栈时间也统计进去，帧组也纳入进去」）。
+    判据 = 文件在**子文件夹**里（素材根直接摊的不算，用户口径只算单独文件夹的）
+    且头里 `STACKCNT/NCOMBINE > 1`（`stack_count_from_cards()`）→ 作为一组单独
+    成组：`count` 按头里的帧数算（764）、`exposure` 按单帧曝光算（30s），
+    `foreign_stack=True`。这类文件以前要么被 `is_stacked()` 按名字丢掉
+    （`Stacked_…` / `stack_…`），要么被当成 1 帧收进来（挂在「add」这种文件夹名下）。
+    顺带：扩展名加 `.fz`（Seestar 导出的 fpack 压缩 fits）—— 只加在**项目扫描**
+    这里，筛选识别页 / 堆栈页不收。
     """
     if exts is None:
-        exts = SCAN_EXTS
+        exts = tuple(SCAN_EXTS) + (".fz",)   # v3.1.81：只项目扫描认 fpack 压缩 fits
     root = (root or "").strip()
     if not root or not os.path.isdir(root):
         return []
+    root_norm = os.path.normcase(os.path.abspath(root))
     frames = []
     seen = 0
     for dirpath, dirnames, files in os.walk(root):
         # v3.1.76：整目录剪枝 —— 后期工作目录（stack / process / aligned …）里
         # 放的是加工产物，收进来会变成「2 种尺寸」的假帧组，还要用户手动删。
         dirnames[:] = [d for d in dirnames if not skip_walk_dir(d)]
+        # v3.1.81：这个目录是不是素材根自己（外来成品只在**子文件夹**里认，
+        # 根目录散文件维持原口径 —— 用户 2026-10-22 定的范围）
+        in_sub = os.path.normcase(os.path.abspath(dirpath)) != root_norm
         for fn in files:
             ext = os.path.splitext(fn)[1].lower()
             if ext not in exts or ext in SCAN_SKIP_EXTS:
@@ -465,7 +520,16 @@ def scan_frames(root, exts=None, on_progress=None):
             except Exception:
                 cards = {}
             base = os.path.splitext(fn)[0]
-            if is_stacked(cards, base):
+            # v3.1.81：先认「外来堆栈成品」（子文件夹 + 头里 STACKCNT/NCOMBINE>1）。
+            # 命中就收（以前这类文件要么被 is_stacked 按名字丢掉、要么被当 1 帧）；
+            # 没命中才走原来的「已堆栈忽略」。
+            # ⚠️ **本程序自己的成品**（`stack_g10_mosaic_…_16bit.fits` 这类，
+            # `is_stack_product_file()` 认命名规则）不算「外来」—— 它们在输出
+            # 目录口径里已经是成品，以前被 is_stacked 按名字丢掉，现在照旧丢。
+            st_n = 0
+            if in_sub and not is_stack_product_file(fn):
+                st_n = stack_count_from_cards(cards)
+            if not st_n and is_stacked(cards, base):
                 continue
             _pt = pointing_from_cards(cards)   # v3.1.61：坐标随扫描一起存
             _wh = size_from_cards(cards)       # v3.1.61：画幅也一起存（分组前两级零 IO）
@@ -489,24 +553,34 @@ def scan_frames(root, exts=None, on_progress=None):
                 "ra": _pt[0], "dec": _pt[1],
                 "fov_x": _pt[2], "fov_y": _pt[3],
                 "naxis1": _wh[0], "naxis2": _wh[1],
+                # v3.1.81：外来堆栈成品在这一个文件里代表的帧数（普通帧=0）
+                "stack_n": st_n,
             })
     # v3.0.59：分组键加上「所在文件夹」。
     # 旧版是 (日期, 类型, 滤镜, 曝光)，**不看目录**——于是根目录下不同子文件夹
     # 的素材，只要那四项相同就被合并成一组（用户：子文件夹名字常代表「另一批
     # 素材 / 另一个人拍的」，合并后完全分不出来）。
     # 加上目录后每个子文件夹各自成组；同一文件夹内同晚同参数的多帧照旧正常合并。
+    # v3.1.81：键再加「是不是外来堆栈成品」—— 成品组绝不能与同文件夹的普通亮帧
+    # 混编（一个文件代表几百帧，混进去统计就乱了）。
     groups = {}
     for f in frames:
         key = (os.path.dirname(f["path"]), f["date"], f["kind"],
-               f["filter"], f["exposure"])
+               f["filter"], f["exposure"], bool(f.get("stack_n")))
         groups.setdefault(key, []).append(f)
     sessions = []
-    for (folder, date, kind, filt, exp), fr in groups.items():
+    for (folder, date, kind, filt, exp, is_foreign), fr in groups.items():
         fr_sorted = sorted(fr, key=lambda x: x["path"])
-        sessions.append({
+        if is_foreign:
+            # 外来成品：count 不是「文件数」，是头里写着的帧数总和
+            # （764 帧的堆栈成品 + 755 帧的 = 1519）。
+            cnt = sum(int(x.get("stack_n") or 1) for x in fr_sorted)
+        else:
+            cnt = len(fr_sorted)
+        sess = {
             "id": "s%s_%d" % (int(time.time()), len(sessions)),
             "kind": kind, "filter": filt, "exposure": exp,
-            "count": len(fr_sorted),
+            "count": cnt,
             "gain": fr_sorted[0]["gain"], "temp": fr_sorted[0]["temp"],
             "date": date, "dir": folder, "note": "",
             "frames": [{"path": x["path"], "name": x["name"], "kind": x["kind"],
@@ -514,9 +588,13 @@ def scan_frames(root, exts=None, on_progress=None):
                         "date": x["date"], "gain": x["gain"], "temp": x["temp"],
                         "ra": x["ra"], "dec": x["dec"],
                         "fov_x": x["fov_x"], "fov_y": x["fov_y"],
-                        "naxis1": x["naxis1"], "naxis2": x["naxis2"]}
+                        "naxis1": x["naxis1"], "naxis2": x["naxis2"],
+                        "stack_n": x.get("stack_n") or 0}
                        for x in fr_sorted],
-        })
+        }
+        if is_foreign:
+            sess["foreign_stack"] = True
+        sessions.append(sess)
     sessions.sort(key=lambda s: (s["date"], s["dir"], s["kind"],
                                  s["filter"], s["exposure"]))
     return sessions
