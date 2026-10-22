@@ -35,8 +35,9 @@ except Exception:                       # pragma: no cover - 仅包缺失时走
 from ..style import (FORM_BTN_W_ADD, FORM_BTN_W_DEL, FORM_BTN_W_RESPLIT,
                      FORM_BTN_W_RUN_CHANGED, FORM_BTN_W_SCAN,
                      FORM_BTN_W_SUMMARY_DETAIL, FORM_CTRL_H,
-                     FORM_ICON_W, FORM_LABEL_W, FORM_PATH_W, HINT_COLOR,
-                     TOL_HINT_W, WARN_COLOR)
+                     FORM_ICON_W, FORM_LABEL_W, FORM_PATH_MIN_W,
+                     FORM_PATH_W, HINT_COLOR, SCAN_BAR_W, TOL_HINT_W,
+                     WARN_COLOR)
 from ..widgets import _BtnRow, _FoldBox, _icon
 
 # 预览框最小高度（8pt 栅格）：左栏不能比右栏两卡矮太多，否则预览只剩一条缝
@@ -1274,19 +1275,29 @@ class _BuildMixin:
         rows = max(3, min(int(rows), 5))
         return self.TREE_HEAD_H + self.TREE_ROW_H * rows + self.TREE_PAD_H
 
-    # 目录行换行阀值（v3.1.43，实测值）：单行最小宽 753；再加建议小字 240 → 993
-    _DIR_ROW_MIN = 753
-    _DIR_ROW_HINT = 993
+    # 目录行换行阀值（v3.1.43 定性；v3.1.79 重新实测）
+    #
+    # v3.1.79 起扫描进度条另起一行（row3），目录行只剩
+    # 「标签 + 路径框 + 扫描」+「门槛组 + 建议字 + 两个按钮」，需求宽重算：
+    #   · 单行不含建议字 = 820（路径框取下限 152）
+    #   · 单行含建议字   = 968（= 820 + 建议字 136 + 间距 4 + 余量）
+    # 两个数都是量的 `layout.minimumSize()`，不是估的。
+    _DIR_ROW_MIN = 820
+    _DIR_ROW_HINT = 968
 
     def _dir_relayout(self):
         """目录行按可用宽自动换行 —— 宁可多一行，不压任何控件（v3.1.43）。
 
-        三档（实测最小宽 753，见 `_probe_row` 的量的数据）：
+        三档（数值见类头注释，v3.1.79 实测）：
 
-          · 宽 ≥ 993 —— 单行，含「建议区间」小字；
-          · 753 ~ 993 —— 单行，建议小字不参与布局（它 240 宽，会把整行顶爆）；
-          · < 753 —— 「天区门槛 + 输入 + % 视场 + 重新分组 + 移除分组」整组
+          · 宽 ≥ 968 —— 单行，含「建议区间」小字；
+          · 820 ~ 968 —— 单行，建议小字不参与布局（它 136 宽，会把整行顶爆）；
+          · < 820 —— 「天区门槛 + 输入 + % 视场 + 重新分组 + 移除分组」整组
             换到第 2 行，第 1 行只留「标签 + 路径框 + 扫描按钮」。
+
+        ★ 扫描进度条与「已读 N 帧」**不在这一行**（v3.1.79 起在 row3）：它们
+        一出现就占 204px，只能从路径框身上砍 —— 用户看到的就是「扫描时进度条
+        把后面的内容往右推」。分出去之后，扫描前后这一行宽度完全一致。
 
         每次清空两个布局重加：反复切换时弹簧会累积，行距会越拉越怪。
         """
@@ -1308,8 +1319,7 @@ class _BuildMixin:
         for lay in (l1, l2):
             while lay.count():
                 lay.takeAt(0)            # 只摘布局项，控件本身不受影响
-        head = [self._dir_lb_raw, self._dir_pathbox, self.scan_btn,
-                self.scan_bar, self.scan_hint]
+        head = [self._dir_lb_raw, self._dir_pathbox, self.scan_btn]
         tail = [self._dir_lb_tol, self.tol_edit, self._dir_lb_pct]
         if show_hint:
             tail.append(self.tol_hint)
@@ -1320,7 +1330,11 @@ class _BuildMixin:
         l1.addWidget(self._dir_pathbox, 1)
         for wdg in head[2:]:
             l1.addWidget(wdg)
-        l1.addStretch(1)                 # 中间留白：动作推到行尾（与 v3.0.27 一致）
+        # v3.1.79：**行尾不再挂弹簧**。以前 `addStretch(1)` 和路径框的 stretch
+        # 是 1:1，多出来的宽度对半分 —— 实测 1600 窗口下路径框只拿到 120，剩下
+        # 全成了右边一段空白。现在只留路径框一个伸缩项，它会一直长到
+        # `FORM_PATH_W`(460) 为止；到顶之后余下的宽度才会留在行尾（卡片实际
+        # 宽度 ≤1076，够不到 460，所以平时看不到这段空白）。
         if narrow:
             for wdg in tail:
                 l2.addWidget(wdg)
@@ -1329,11 +1343,28 @@ class _BuildMixin:
         else:
             for wdg in tail:
                 l1.addWidget(wdg)
-            l1.addStretch(1)
             self._dir_row2.hide()
         self._dir_row1.show()
         try:
             self._refresh_tol_hint()     # 小字的显隐随这一档走（见 scan.py 尾注）
+        except Exception:
+            traceback.print_exc()
+
+    def _scan_ui(self, on):
+        """扫描 / 重算分组的进度条 + 「已读 N 帧」显隐（v3.1.79）。
+
+        两者现在住在 row3（目录行下面那一行），所以要**连行一起**显隐 ——
+        只 show 进度条而不 show 行，用户什么都看不到。row3 平时不占高度，
+        所以扫描开始/结束只多出一行 14px，路径框宽度全程不变。
+
+        `on=True` 时只摆位置，文案仍由调用方写（"扫描中…" / "已读 N 帧"）。
+        """
+        try:
+            self.scan_bar.setVisible(bool(on))
+            self.scan_hint.setVisible(bool(on))
+            r3 = getattr(self, "_dir_row3", None)
+            if r3 is not None:
+                r3.setVisible(bool(on))
         except Exception:
             traceback.print_exc()
 
@@ -1362,7 +1393,7 @@ class _BuildMixin:
         dv.addWidget(row2)
         row2.hide()
         self._dir_rowbox, self._dir_row1, self._dir_row2 = dir_box, row1, row2
-        lb_raw = Lbl(BodyLabel, "原始素材目录", self)
+        lb_raw = Lbl(BodyLabel, "素材目录", self)
         lb_raw.setFixedSize(FORM_LABEL_W, FORM_CTRL_H)
         lb_raw.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         dl.addWidget(lb_raw)
@@ -1372,6 +1403,9 @@ class _BuildMixin:
         b_browse = self._ibtn("FOLDER", "选择素材目录", self._pick_raw_dir)
         path_box = _BtnRow(self, self.raw_dir_edit, [b_browse])
         path_box.setMaximumWidth(FORM_PATH_W)      # 路径框定宽，不跟整行拉长
+        # v3.1.79：给路径框一个**下限**。它是整行唯一能伸缩的东西，以前谁变宽
+        # 都来找它买单 —— 扫描进度条一出现就被压到 72，只看得见「_sub」。
+        path_box.setMinimumWidth(FORM_PATH_MIN_W)
         dl.addWidget(path_box, 1)
         b_scan = self._btn("扫描", "SEARCH", FORM_BTN_W_SCAN,
                            tip="递归读 FITS 头并按拍摄信息分组")
@@ -1379,26 +1413,42 @@ class _BuildMixin:
         # v3.1.42：素材有帧被移走时，这个按钮要变成「重新扫描」（见 tree._apply_miss）
         self.scan_btn = b_scan
         dl.addWidget(b_scan)
-        # v3.0.61：扫描进度条——「扫描」按钮右边就地显示进度，扫完自动隐藏。
-        # 用户口径：此前是静默扫描，看不到动静；现在扫描时进度条出现并走字。
+        # v3.0.61：扫描进度条——扫描时出现、扫完自动隐藏。
+        # v3.1.79：**挪出目录行**，单独放一行（见下面的 row3）。用户：
+        # 「扫描的时候，出现的进度条把后面的内容往右边推了」。放在目录行里时，
+        # 它 + 「已读 N 帧」共占 204px，只能从路径框身上砍 —— 所以每次扫描路径框
+        # 都缩一下、右边的门槛组跟着挪。单独一行后目录行宽度**扫描前后完全一致**。
         self.scan_bar = QProgressBar(self)
         self.scan_bar.setObjectName("scanBar")
         self.scan_bar.setFixedHeight(6)             # 6 = 4+2，贴近控件高但不抢视觉
         self.scan_bar.setTextVisible(False)
         self.scan_bar.setRange(0, 0)                # 未知总数 → 循环滚动条
-        self.scan_bar.setMinimumWidth(180)
-        self.scan_bar.setMaximumWidth(280)
+        self.scan_bar.setFixedWidth(SCAN_BAR_W)     # 72：细条足够看出在动
         self.scan_bar.setStyleSheet(                # 深色槽 + 品牌蓝进度（写死，见 v3.0.30 铁律）
             "QProgressBar#scanBar{background-color:#3a3a3a;border:none;"
             "border-radius:3px;}"
             "QProgressBar#scanBar::chunk{background-color:#60cdff;"
             "border-radius:3px;}")
-        self.scan_bar.hide()
-        dl.addWidget(self.scan_bar)
         self.scan_hint = Lbl(CaptionLabel, "", self)   # 「已读 N 帧」
         self.scan_hint.setObjectName("scanHint")
+        # v3.1.79：压到 20px。这一行只在扫描那几秒出现，能用 20 就别用 28 ——
+        # 多出来的高度在 1280×800 上会把详情页顶出 5px 滚动条（扫描时闪一下）。
+        self.scan_hint.setFixedHeight(20)
+        # row3：进度条 + 帧数提示（只在扫描 / 重算分组时出现，占一行 14px，
+        # 平时不占任何高度，也不影响目录行的宽度）
+        row3 = QWidget(dir_box)
+        dl3 = QHBoxLayout(row3)
+        dl3.setContentsMargins(0, 0, 0, 0)
+        dl3.setSpacing(M.GAP_SM)
+        dl3.addWidget(self.scan_bar)
+        dl3.addWidget(self.scan_hint)
+        dl3.addStretch(1)
+        row3.setFixedHeight(20)     # 与 scan_hint 同高：这一行只为进度服务，不占高
+        self._dir_row3 = row3
+        self.scan_bar.hide()
         self.scan_hint.hide()
-        dl.addWidget(self.scan_hint)
+        row3.hide()
+        dv.addWidget(row3)          # 追加在 row1 / row2 之后（Qt 按调用顺序排）
         # v3.1.43：弹簧交给 `_dir_relayout()` 统一摆（窄窗口换行时行数会变）
         # v3.0.65：天区分组门槛——每项目可调（默认 50% = 半个视场）。
         # 用户口径：实际拍摄时移动范围不一定是 50%，可能只挪 30% 就该分开。

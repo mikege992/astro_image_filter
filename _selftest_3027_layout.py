@@ -234,8 +234,12 @@ def main():
     in_card = [c for c in inner.findChildren(CardWidget)
                if c.isAncestorOf(page._w["stat"])]
     chk("统计小字不在任何卡片内（归位页头）", not in_card)
-    chk("继承摘要挂在帧组卡（x 在控件列内）",
-        page._w["inherit_hint"].x() > pl.FORM_LABEL_W)
+    # v3.1.78 起帧组卡尾部是**两行**：第一行「素材/堆栈累计 + 详细按钮」，
+    # 第二行全是拍摄者（长名单要换行，不能挤在一行）。所以「x 大于标签列」
+    # 这个旧判据已经不成立（第二行从 x=0 起），改成判「两行同一个竖排容器」。
+    chk("摘要两行同容器（都在帧组卡尾部）",
+        page._w["inherit_hint"].parentWidget() is
+        page._w["summary_head"].parentWidget())
     chk("FormGrid 类存在且 _frow/_num_row 已退役",
         hasattr(pl, "FormGrid") and not hasattr(pl.ProjectDetailView, "_frow")
         and not hasattr(pl.ProjectDetailView, "_num_row"))

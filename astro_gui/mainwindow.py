@@ -528,7 +528,7 @@ class MainWindow(FluentWindow):
         if not raw or not os.path.isdir(raw):
             try:
                 InfoBar.error("缺少素材目录",
-                              "请先在项目『帧组』区设置原始素材目录（最顶层文件夹）",
+                              "请先在项目『帧组』区设置素材目录（最顶层文件夹）",
                               duration=3000, position=InfoBarPosition.TOP,
                               parent=self)
             except Exception:

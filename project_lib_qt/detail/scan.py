@@ -209,7 +209,7 @@ class _ScanMixin:
     """扫描 / 重新分组 / 指向分裂检测与拆分。"""
 
     def _pick_raw_dir(self):
-        d = QFileDialog.getExistingDirectory(self, "选择原始素材目录",
+        d = QFileDialog.getExistingDirectory(self, "选择素材目录",
                                             self.raw_dir_edit.text())
         if d:
             self.raw_dir_edit.setText(d)
@@ -218,7 +218,7 @@ class _ScanMixin:
         root = self.raw_dir_edit.text().strip()
         if not root or not os.path.isdir(root):
             try:
-                InfoBar.warning("未选择目录", "请先选择原始素材目录",
+                InfoBar.warning("未选择目录", "请先选择素材目录",
                                 duration=2000, position=InfoBarPosition.TOP,
                                 parent=self)
             except Exception:
@@ -241,12 +241,11 @@ class _ScanMixin:
         self._scan_worker.start()
 
     def _scan_begin(self):
-        """扫描开始：进度条 + 帧数提示就位（v3.0.61）。"""
+        """扫描开始：进度条 + 帧数提示就位（v3.0.61 / v3.1.79 走 `_scan_ui`）。"""
         try:
             self.scan_bar.setRange(0, 0)           # 循环态（总数未知）
-            self.scan_bar.show()
             self.scan_hint.setText("扫描中…")
-            self.scan_hint.show()
+            self._scan_ui(True)
         except Exception:
             pass
 
@@ -257,8 +256,7 @@ class _ScanMixin:
         这次读完盘面上的缺口才是最新的（结果对位不上会自动重查）。
         """
         try:
-            self.scan_bar.hide()
-            self.scan_hint.hide()
+            self._scan_ui(False)
         except Exception:
             pass
         try:
@@ -292,8 +290,7 @@ class _ScanMixin:
             # 扫描期间换了项目：这份结果属于上一个项目，直接丢掉 —— 灌进来会把
             # 新项目的帧组换成上一个项目的（用户完全不知道发生了什么）。
             try:
-                self.scan_bar.hide()
-                self.scan_hint.hide()
+                self._scan_ui(False)
             except Exception:
                 pass
             self._info("扫描结果已丢弃", "扫描期间切换了项目，本次结果未写入", 3000)
@@ -507,9 +504,8 @@ class _ScanMixin:
         """进度条 + 提示就位（复用扫描那一条，位置本来就挨着这个按钮）。"""
         try:
             self.scan_bar.setRange(0, 0)          # 循环态（总数已知前先转圈）
-            self.scan_bar.show()
             self.scan_hint.setText("正在重算分组…")
-            self.scan_hint.show()
+            self._scan_ui(True)
         except Exception:
             pass
 
@@ -526,8 +522,7 @@ class _ScanMixin:
         """收进度条。**不走 `_scan_end()`** —— 那会顺带再核一遍「帧还在不在盘上」，
         重算分组跟盘面无关，没必要多跑一趟。"""
         try:
-            self.scan_bar.hide()
-            self.scan_hint.hide()
+            self._scan_ui(False)
         except Exception:
             pass
 
