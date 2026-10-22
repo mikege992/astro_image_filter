@@ -296,6 +296,23 @@ class Graph(object):
         return [k for k, edges in self.edges.items()
                 if any(e[0] == key for e in edges)]
 
+    def upstream_closure(self, key):
+        """`key` 自己 + 它**全部上游**（递归）。空集合 = key 不在图里。
+
+        用途（v0.9.35）：画布右键「运行到此节点块」要知道"跑到这里需要哪些
+        节点"。为什么取全上游闭包而不是"拓扑序里在它前面的所有节点"——
+        后者会把同画布上另一条毫不相干的支路也跑一遍，白等几分钟。
+        """
+        seen = set()
+        stack = [key]
+        while stack:
+            k = stack.pop()
+            if k in seen or k not in self.edges:
+                continue
+            seen.add(k)
+            stack.extend(self.upstreams(k))
+        return seen
+
     def entries(self):
         """`(key, 显示名)` 列表（按执行顺序），交给 StatusMonitor 初始化。"""
         return [(k, _name_of(self.node_of.get(k))) for k in self.nodes]
@@ -462,31 +479,39 @@ class WorkflowEngine(QObject):
         if proc is not None:
             sr.terminate(proc)
 
-    def run_async(self, scene):
-        """在工作线程里跑整条流程（界面调这个，不会卡）。
+    def run_async(self, scene, only=None, until=None):
+        """在工作线程里跑流程（界面调这个，不会卡）。
+
+        Args:
+            only: 只跑这一个节点（key）。它的输入直接取**盘上已有的**上游产物
+                （v0.9.35，右键「单独运行一次」）。
+            until: 跑到这个节点为止（key）——实际只跑它 + 它全部上游
+                （v0.9.35，右键「运行到此节点块」）。
+            两者都为 None = 整图跑一遍（老行为，一模一样的代码路径）。
 
         Returns:
-            True 表示已启动；False 表示上一轮还没跑完。
+            True 表示已启动；False 表示上一轮还没跑完 / 参数不对。
         """
         if self.is_running():
             return False
         self._cancel.clear()
-        t = threading.Thread(target=self._thread_main, args=(scene,),
+        t = threading.Thread(target=self._thread_main,
+                             args=(scene, only, until),
                              name="workflow-engine", daemon=True)
         self._thread = t
         t.start()
         return True
 
-    def run(self, scene):
-        """**同步**跑完整条流程（自检脚本 / 命令行工具用）。
+    def run(self, scene, only=None, until=None):
+        """**同步**跑一次（自检脚本 / 命令行工具用）。
 
         Returns:
             `(是否成功, 一句话总结)`
         """
-        return self._thread_main(scene)
+        return self._thread_main(scene, only, until)
 
     # ---------------- 主流程（工作线程） ---------------- #
-    def _thread_main(self, scene):
+    def _thread_main(self, scene, only=None, until=None):
         t0 = time.time()
         try:
             graph = Graph.from_scene(scene)
@@ -494,8 +519,15 @@ class WorkflowEngine(QObject):
             self.finished.emit(False, str(e))
             return False, str(e)
 
-        total = len(graph)
-        self.status.reset(graph.entries())
+        # ---- 这一次到底要跑哪几个节点（v0.9.35）----
+        # 默认整图；`until` 取上游闭包；`only` 就一个。
+        plan = self._plan_nodes(graph, only, until)
+        if isinstance(plan, str):                   # 参数不对，plan 里放的是错误话
+            self.finished.emit(False, plan)
+            return False, plan
+
+        total = len(plan)
+        self.status.reset([(k, _name_of(graph.node_of.get(k))) for k in plan])
         self.status.begin()
         self.started.emit(total)
 
@@ -503,15 +535,25 @@ class WorkflowEngine(QObject):
         # 单产物节点就是只装一个元素的列表——下游 op=0，行为与以前完全一致。
         produced = {}
         # 本阶段"源路径"从哪来：图里最上游、且自己有文件属性的节点。
-        # 目前两个真节点都没有文件选择控件，所以为 None，
-        # temp_manager 会兜底到配置目录下的 process_files/。
         src_hint = self._guess_source(scene)
+
+        # 「单独运行一次」没有上游的**本轮**产物可用，只能去盘上捡上一轮的
+        # （v0.9.35）。捡不到就明确报错，绝不悄悄换成"占位图"往下跑——
+        # 那会让用户拿到一张莫名其妙的图还不知道为什么。
+        if only is not None:
+            try:
+                produced = self._seed_from_disk(graph, only, src_hint)
+            except WorkflowError as e:
+                self.status.skip_remaining(only)
+                self.status.end(False)
+                self.finished.emit(False, str(e))
+                return False, str(e)
 
         ok = True
         msg = ""
         failed_key = None
         try:
-            for key in graph.nodes:
+            for key in plan:
                 if self._cancel.is_set():
                     ok = False
                     msg = "已取消"
@@ -542,6 +584,45 @@ class WorkflowEngine(QObject):
                                         elapsed)
         self.finished.emit(ok, summary)
         return ok, summary
+
+    @staticmethod
+    def _plan_nodes(graph, only=None, until=None):
+        """算这一次要跑的节点列表（拓扑序）。参数非法时返回错误话（字符串）。"""
+        if only is None and until is None:
+            return list(graph.nodes)
+        target = only if only is not None else until
+        if target not in graph.edges:
+            return "找不到要运行的那个节点（画布刚变过？再点一次试试）。"
+        need = {only} if only is not None else graph.upstream_closure(until)
+        return [k for k in graph.nodes if k in need]
+
+    def _seed_from_disk(self, graph, key, src_hint):
+        """给「单独运行一次」备料：上游每个输出口去盘上找**已有的**产物。
+
+        为什么不复用上一轮的 `produced` 表：那张表只活在某一轮执行里，
+        用户点「单独运行一次」时上一轮早就结束了。而产物文件名是**确定的**
+        （`n{序号}_{节点名}.fit`，序号就是拓扑序里的位置），直接去
+        `process_files/` 里按名字找，比记一张跨轮缓存可靠得多——找到的就是
+        用户自己在资源管理器里看得到的那些文件。
+        """
+        out = {}
+        missing = []
+        folder = tm.process_dir(src_hint, override=self.process_dir_override,
+                                create=False)
+        for up, _op, _ip in sorted(graph.upstream_edges(key),
+                                   key=lambda e: e[2]):
+            files = _products_of(folder, graph.index_of.get(up, 0),
+                                 _name_of(graph.node_of.get(up)))
+            if files:
+                out[up] = files
+            else:
+                missing.append(_name_of(graph.node_of.get(up)) or up)
+        if missing:
+            raise WorkflowError(
+                "单独运行这个节点需要上游产物，但过程目录里没有：%s\n"
+                "——先把上游跑一次，或者用右键菜单的「运行到此节点块」。\n"
+                "过程目录：%s" % ("、".join(missing), folder))
+        return out
 
     def _guess_source(self, scene):
         """猜源图路径（用于定位 process_files/ 该建在哪）。
@@ -954,6 +1035,29 @@ def _name_of(node):
     return getattr(node, "node_name", "") or ""
 
 
+def _products_of(folder, index, node_name):
+    """在过程目录里找某个节点的产物文件（按名字排序，`.ssf` 不算）。
+
+    命名规则见 `temp_manager.node_output_path`：`n{序号:02d}_{节点名}` 打头，
+    多输出节点会在后面接 `_tag`。序号就是拓扑序里的位置，所以"盘上有没有
+    这个节点的产物"这件事，只看文件名就能答，不用读任何工程文件。
+    """
+    stem = "%s%02d_%s" % (tm.NODE_PREFIX, int(index), tm.sanitize(node_name))
+    out = []
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        return out
+    for name in names:
+        if not name.startswith(stem) or name.lower().endswith(".ssf"):
+            continue
+        p = os.path.join(folder, name)
+        if os.path.isfile(p):
+            out.append(p)
+    out.sort()
+    return out
+
+
 def _cmd_text(c):
     """把一条命令（字符串或元组）转成显示文本。"""
     if isinstance(c, str):
@@ -1136,8 +1240,20 @@ class WorkflowController(QObject):
         return self.engine.status
 
     def run(self):
-        """开始执行。返回 False 表示已经在跑了。"""
+        """开始执行整张图。返回 False 表示已经在跑了。"""
         return self.engine.run_async(self.scene)
+
+    def run_until(self, key):
+        """跑到某个节点为止：只跑它 + 它全部的**上游**（v0.9.35）。
+
+        为什么不跑"拓扑序里在它前面的所有节点"：同画布上常有另一条毫不相干
+        的支路，全跑一遍等于白等好几分钟。上游闭包才是"出这一张图真需要"。
+        """
+        return self.engine.run_async(self.scene, until=key)
+
+    def run_one(self, key):
+        """只跑这一个节点，输入取上游**盘上已有的**产物（v0.9.35）。"""
+        return self.engine.run_async(self.scene, only=key)
 
     def cancel(self):
         self.engine.cancel()
@@ -1145,8 +1261,39 @@ class WorkflowController(QObject):
     def is_running(self):
         return self.engine.is_running()
 
-    def reset_nodes(self):
-        """把所有节点状态刷回灰（开始新一轮前调用）。"""
+    def key_of(self, node):
+        """反查画布节点对应的 key（不在图里返回 None）。"""
+        try:
+            graph = Graph.from_scene(self.scene)
+        except WorkflowError:
+            return None
+        for k, nd in graph.node_of.items():
+            if nd is node:
+                return k
+        return None
+
+    def keys_involved(self, key, until=True):
+        """这次跑会动到哪些 key（界面用来只把这些节点刷回灰）。
+
+        `until=True` 取上游闭包（跑到某节点用），`False` 取它自己（单独运行用）。
+        算不出来返回 None = 别限制，全刷。
+        """
+        try:
+            graph = Graph.from_scene(self.scene)
+        except WorkflowError:
+            return None
+        if key not in graph.edges:
+            return None
+        return graph.upstream_closure(key) if until else {key}
+
+    def reset_nodes(self, keys=None):
+        """把节点状态刷回灰（开始新一轮前调用）。
+
+        Args:
+            keys: 只刷这些 key；None = 全刷（老行为）。
+                跑到某节点 / 单独运行某个节点时**只该刷会动到的那几个**——
+                把别人刷灰会让用户以为"刚才跑好的结果没了"（v0.9.35）。
+        """
         graph = None
         try:
             graph = Graph.from_scene(self.scene)
@@ -1154,7 +1301,9 @@ class WorkflowController(QObject):
             graph = None
         if graph is None:
             return
-        for nd in graph.node_of.values():
+        for k, nd in graph.node_of.items():
+            if keys is not None and k not in keys:
+                continue
             if hasattr(nd, "set_status"):
                 nd.set_status("idle")
             # 上一轮的"只读结果"也清掉（v0.9.24）：这一轮要是失败了，

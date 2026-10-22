@@ -11,6 +11,8 @@
     滚轮           以鼠标位置为中心缩放
     Ctrl + 滚轮    同样缩放（笔记本触控板友好）
     右键拖拽        平移画布
+    右键点一下      空白处 → 画布菜单（插入节点块 / 自动布局 / 吸附到网格）
+                    节点上 → 节点菜单（复制 / 删除 / 单独运行一次 / 运行到此）
     中键拖拽        平移画布（很多绘图软件的习惯，顺手加上）
     空格 + 左键拖拽 平移画布（ComfyUI / 各类白板的习惯）
     F              适应视图（把全部内容装进窗口；内容为空时回到原点 100%）
@@ -36,7 +38,7 @@ UE 蓝图的共同选择，用户迁移成本最低。
 """
 
 
-from PySide6.QtCore import QPoint, QPointF, Qt
+from PySide6.QtCore import QPoint, QPointF, Qt, Signal
 from PySide6.QtGui import QAction, QPainter
 from PySide6.QtWidgets import QGraphicsView, QMenu
 
@@ -54,6 +56,13 @@ ZOOM_KEY_STEP = 1.25
 
 class CanvasView(QGraphicsView):
     """节点画布视口。"""
+
+    # 节点右键菜单里两个「跑一次」的动作（v0.9.35）。
+    # 为什么走信号而不是直接调控制器：视口只管操作和几何，**不认识执行引擎**
+    # （引擎要建图、要读盘、要起线程）。页面接住这两个信号再决定怎么跑，
+    # 顺带能把「上一轮还没结束」这类判断留在页面里。
+    run_node_requested = Signal(object)       # 单独运行这个节点
+    run_to_node_requested = Signal(object)    # 运行到这个节点为止
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -82,6 +91,8 @@ class CanvasView(QGraphicsView):
         # v0.9.0：右键"点一下"与"拖拽平移"的区分（松手时判断）
         self._press_pos = QPoint()       # 本次按下的位置
         self._press_dragged = False      # 按下后有没有真的拖过
+        # v0.9.35：右键那一刻的场景坐标 —— 「插入节点块」就放在这里
+        self._menu_scene_pos = QPointF()
         # 空格键按住时，左键也当平移（白板习惯）
         self._space_down = False
 
@@ -223,10 +234,20 @@ class CanvasView(QGraphicsView):
                                                 Qt.LeftButton):
             self._panning = False
             self.viewport().setCursor(Qt.ArrowCursor)
-            # v0.9.0：右键在**空白处**点了一下（没拖动）→ 弹设置菜单；拖动过就是平移，不弹。
-            if (event.button() == Qt.RightButton and not self._press_dragged
-                    and self._is_blank_at(event.position().toPoint())):
-                self._show_canvas_menu(event.globalPosition().toPoint())
+            # 右键点了一下（没拖动）→ 弹菜单；拖动过就是平移，不弹。
+            # v0.9.35：菜单分两种——点在节点上是**节点菜单**，点在空白处是
+            # 画布菜单。判据顺序不能反：先问"有没有点到节点"，再问"是不是空白"。
+            # （端口、连线这两种"非空白但也不是节点"的位置，两个菜单都不弹，
+            #  免得用户在连线上右键弹出一个跟他想的完全无关的菜单。）
+            if event.button() == Qt.RightButton and not self._press_dragged:
+                vp = event.position().toPoint()
+                gpos = event.globalPosition().toPoint()
+                self._menu_scene_pos = self.mapToScene(vp)
+                node = self._node_at(vp)
+                if node is not None:
+                    self._show_node_menu(node, gpos)
+                elif self._is_blank_at(vp):
+                    self._show_canvas_menu(gpos)
             event.accept()
             return
         super().mouseReleaseEvent(event)
@@ -250,14 +271,49 @@ class CanvasView(QGraphicsView):
                 return False
         return True
 
+    def _node_at(self, view_pos):
+        """取这个位置命中的节点（点到节点里的控件也算，取它的父节点）。
+
+        为什么不直接用 `itemAt()`：节点里嵌着 `QGraphicsProxyWidget`（参数
+        控件、预览图），`itemAt` 命中的是那个代理项，不是节点本身。所以拿到
+        之后要**顺着 parentItem 往上爬**，爬到第一个 NodeItem 为止。
+        """
+        sc = self.scene()
+        if sc is None:
+            return None
+        from ..graphics.node_item import NodeItem
+        from ..graphics.port_item import PortItem
+        for it in sc.items(self.mapToScene(view_pos)):
+            if isinstance(it, PortItem):
+                continue                 # 端口上的右键留给将来做"拆线"菜单
+            n = it
+            while n is not None and not isinstance(n, NodeItem):
+                n = n.parentItem()
+            if n is not None:
+                return n
+        return None
+
     def _show_canvas_menu(self, global_pos):
-        """空白处右键菜单。当前只有「吸附到网格」一项（带勾）。"""
+        """空白处右键菜单：插入节点块 / 自动布局 / 吸附到网格（v0.9.35）。"""
         sc = self.scene()
         if sc is None:
             return
         menu = QMenu(self)
         menu.setObjectName("canvasMenu")
 
+        # 1) 插入节点块 —— 二级菜单按分类列出（用户口径）
+        insert = menu.addMenu("插入节点块")
+        self._fill_insert_menu(insert)
+
+        # 2) 自动布局
+        act_lay = QAction("自动布局", menu)
+        act_lay.setToolTip("按连线顺序把节点排成从左到右的列，对齐网格、拉开间距")
+        act_lay.triggered.connect(lambda *_: self._auto_layout())
+        menu.addAction(act_lay)
+
+        menu.addSeparator()
+
+        # 3) 吸附到网格（老功能，带勾）
         act = QAction("吸附到网格", menu)
         act.setCheckable(True)
         act.setChecked(bool(getattr(sc, "snap_enabled", False)))
@@ -265,6 +321,90 @@ class CanvasView(QGraphicsView):
         menu.addAction(act)
 
         menu.exec(global_pos)
+
+    def _fill_insert_menu(self, menu):
+        """往「插入节点块」二级菜单里按分类铺节点（数据来自注册表）。"""
+        from ..nodes import node_registry as reg
+        groups = reg.categories(include_placeholder=False)
+        if not groups:
+            empty = menu.addAction("（还没有可用节点）")
+            empty.setEnabled(False)
+            return
+        pos = QPointF(self._menu_scene_pos)
+        for cat, specs in groups:
+            sub = menu.addMenu(cat)
+            for spec in specs:
+                act = sub.addAction(spec.title)
+                if spec.description:
+                    act.setToolTip(spec.description)
+                # 用闭包默认参数把 spec / pos 绑死；菜单是**点完就删**的，
+                # 不用管生命周期，但 lambda 里直接引用循环变量会全是最后一个。
+                act.triggered.connect(
+                    lambda *_, s=spec, p=pos: self._spawn_at(s, p))
+
+    def _spawn_at(self, spec, scene_pos):
+        """在指定场景坐标放一个节点（插入菜单的落地动作）。"""
+        sc = self.scene()
+        if sc is None or spec is None:
+            return None
+        node = sc.spawn_node(spec, scene_pos, select=True)
+        self.setFocus()
+        return node
+
+    def _auto_layout(self):
+        """右键「自动布局」：重排全部节点并刷新连线。返回移动了几个。"""
+        sc = self.scene()
+        if sc is None:
+            return 0
+        moved = sc.auto_layout()
+        sc.refresh_connections()
+        return moved
+
+    # ---------------- 节点右键菜单（v0.9.35）---------------- #
+    def _show_node_menu(self, node, global_pos):
+        """节点右键菜单：复制 / 删除 / 单独运行一次 / 运行到此节点块。
+
+        右键的对象**顺手选中**：菜单里点完"删除"，用户得能看见删的是哪个。
+        """
+        sc = self.scene()
+        if sc is None or node is None:
+            return
+        sc.clearSelection()
+        node.set_selected(True)
+
+        menu = QMenu(self)
+        menu.setObjectName("nodeMenu")
+        # 顶部一行标题（不可点）——一屏好几个同款节点时，这一行能确认"我点的是谁"
+        menu.addSection(node.node_name)
+
+        act_copy = menu.addAction("复制此节点块")
+        act_del = menu.addAction("删除此节点块")
+        menu.addSeparator()
+        act_run = menu.addAction("单独运行一次")
+        act_run.setToolTip("只跑这一个节点，输入取上游上次跑出来的文件")
+        act_to = menu.addAction("运行到此节点块")
+        act_to.setToolTip("把它和它全部上游依次跑一遍，到它为止")
+
+        chosen = menu.exec(global_pos)
+        if chosen is None:
+            return
+        if chosen is act_copy:
+            sc.duplicate_node(node)
+        elif chosen is act_del:
+            self._delete_node(node)
+        elif chosen is act_run:
+            self.run_node_requested.emit(node)
+        elif chosen is act_to:
+            self.run_to_node_requested.emit(node)
+
+    def _delete_node(self, node):
+        """删掉一个节点（连带它的连线），并刷新剩余连线。返回删掉的线数。"""
+        sc = self.scene()
+        if sc is None or node is None:
+            return 0
+        n_conn = sc.remove_node(node)
+        sc.refresh_connections()
+        return n_conn
 
     def _set_snap(self, on):
         """切换网格吸附。**唯一写入口**（场景属性），节点那边只读。

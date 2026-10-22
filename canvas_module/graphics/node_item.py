@@ -1333,7 +1333,10 @@ class NodeItem(QGraphicsItem, QObject):
     def _paint_grip(self, painter):
         """画三条斜线当把手（∟ 形状的通用提示，不依赖字体）。"""
         painter.setRenderHint(painter.RenderHint.Antialiasing, False)
-        pen = QPen(TEXT_DIM if self.underMouse() else TEXT_FAINT)
+        # ⚠️ `QGraphicsItem` 上叫 `isUnderMouse()`，**没有** `underMouse()`
+        # （那个是 QWidget 的）。v0.9.33 写错过：每画一次就抛一次
+        # AttributeError，Qt 只是打进 stderr，画面照旧，所以肉眼看不出来。
+        pen = QPen(TEXT_DIM if self.isUnderMouse() else TEXT_FAINT)
         pen.setWidthF(1.0)
         pen.setCosmetic(True)
         painter.setPen(pen)

@@ -513,7 +513,7 @@ from canvas_module.ui.run_bar import RunBar                              # noqa:
 from canvas_module.ui.toolbox_panel import ToolboxPanel                  # noqa: E402
 
 # 模块版本（与主程序版本号解耦：本模块独立演进，接入主程序时再统一）
-__version__ = "0.9.34"
+__version__ = "0.9.35"
 
 # 页面底色（与画布 `canvas_scene.BG_COLOR` 同值）。
 # ⚠️ **必须有**：三个子控件各自铺自己的矩形，但布局缝（spacing / 状态栏上方）
@@ -566,6 +566,11 @@ class CanvasPage(QWidget):
         # 工具箱 → 画布：拖拽出货的唯一连线。
         # 用信号而不是让工具箱直接持有画布，是为了两边可以各自单独测。
         self.toolbox.spec_dropped.connect(self.view.handle_spec_drop)
+
+        # 画布右键的「跑一次」动作（v0.9.35）：视图只报"用户想在哪个节点上跑"，
+        # 具体怎么跑（整段上游 / 只跑自己）由本页面决定。
+        self.view.run_node_requested.connect(self.run_single_node)
+        self.view.run_to_node_requested.connect(self.run_workflow_to_node)
 
         # 执行引擎（阶段七）：把画布上的节点排成 DAG 跑起来。
         # 延迟导入 + 容错：引擎依赖未就绪时不该让整个页面打不开。
@@ -677,6 +682,48 @@ class CanvasPage(QWidget):
         if self.controller is not None:
             self.controller.cancel()
             self.run_bar.set_summary("正在停止…")
+
+    # ---------------- 右键菜单里的「跑一次」（v0.9.35）---------------- #
+    def run_single_node(self, node):
+        """只跑这一个节点（右键「单独运行一次」）。"""
+        return self._run_scope(node, until=False)
+
+    def run_workflow_to_node(self, node):
+        """跑到这个节点为止（右键「运行到此节点块」）。"""
+        return self._run_scope(node, until=True)
+
+    def _run_scope(self, node, until):
+        """跑一个子范围：`until=True` 连上游一起跑，`False` 只跑它自己。
+
+        与 `run_workflow()` 共用同一套准备动作（清日志、刷灰、置运行态），
+        区别只有两点：进入哪个引擎入口、以及**只刷会动到的那些节点**——
+        把整张图的节点都刷灰，用户会以为"刚才跑好的结果没了"。
+        """
+        if self.controller is None:
+            self.run_bar.set_summary("执行引擎未就绪", "err")
+            return False
+        if self.controller.is_running():
+            self.run_bar.set_summary("上一轮还没结束，等它跑完再点", "err")
+            return False
+        key = self.controller.key_of(node)
+        if not key:
+            self.run_bar.set_summary("找不到这个节点，再点一次试试", "err")
+            return False
+
+        what = node.node_name if node is not None else "节点"
+        self.run_bar.clear_log()
+        self.run_bar.set_summary(("运行到「%s」…" % what) if until
+                                 else ("运行「%s」…" % what))
+        self.run_bar.set_progress(0, 1)
+        self.controller.reset_nodes(
+            self.controller.keys_involved(key, until=until))
+        self.run_bar.set_running(True)
+        started = (self.controller.run_until(key) if until
+                   else self.controller.run_one(key))
+        if not started:
+            self.run_bar.set_running(False)
+            self.run_bar.set_summary("上一轮还没结束", "err")
+        return started
 
     # ---------------- 供主程序调用 ---------------- #
     def on_page_enter(self):

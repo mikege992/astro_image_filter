@@ -6,9 +6,11 @@
 把「背景」画出来：细网格 / 粗网格 / 坐标轴，并声明场景的可视范围足够大。
 **不处理任何鼠标、键盘、缩放、平移**——那是 `canvas_view.py` 的事。
 
-另有两个"改变场景内容"的出口（都不碰输入事件）：
+另有几个"改变场景内容"的出口（都不碰输入事件）：
     spawn_node(spec, scene_pos)   按规格在指定位置生成节点（阶段三拖放落地）
     node_count()                  数一数画布上有几个节点
+    duplicate_node(node)          原地复制一个节点（v0.9.35，右键菜单用）
+    auto_layout()                 按连线逻辑重排全部节点（v0.9.35，右键菜单用）
 
 为什么网格画在 `drawBackground()` 而不是 `drawForeground()`
 ------------------------------------------------------------
@@ -49,6 +51,20 @@ GRID_RATIO = 5.0
 # 屏幕上网格间距的舒适区间（像素）：低于下限就换粗档，高于上限就换细档
 GRID_MIN_PX = 8.0
 GRID_MAX_PX = 80.0
+
+# 自动布局的间距（v0.9.35，场景单位）。
+# 列间距要留够一根贝塞尔连线舒展开的余地：太小线挤成一团，太大一屏看不下三列。
+# 行间距按"两个节点之间还看得见格线"取值，比列间距小——数据是横着流的，
+# 纵向只是同列内部的排队。
+LAYOUT_H_GAP = 110.0
+LAYOUT_V_GAP = 56.0
+
+# 复制节点时的落点偏移（v0.9.35）：先往右让出一个节点身位，再往下挪。
+# 让出身位是为了"一眼看出这是两个节点"，下挪是为了"多按几次复制不会叠成一摞"。
+DUPLICATE_GAP_X = 40.0
+DUPLICATE_STEP_Y = 40.0
+# 找空位最多试几次（画布挤满时就认了，硬摆下去也比不响应强）
+DUPLICATE_TRIES = 80
 
 # 配色（本应用只保留深色主题，写死即可，不做 isDarkTheme 分支）
 BG_COLOR = QColor("#1e1e1e")          # 画布底
@@ -233,10 +249,219 @@ class CanvasScene(QGraphicsScene):
         doomed = set()
         for port in node.ports():
             doomed.update(self.connections_of(port))
+        # 线被删掉后，**对面那个节点**的端口显隐要重算（v0.9.35）：
+        # 折叠态下"没连线的端口"是藏起来的，不算这一下会出现
+        # "线没了、端口还亮着"，或者反过来"端口该出来却没出来"。
+        peers = []
+        for conn in doomed:
+            for p in (conn.src_port, conn.dst_port):
+                if p is not None and p.parentItem() is not node:
+                    peers.append(p)
         for conn in doomed:
             self.removeItem(conn)
         self.removeItem(node)
+        if peers:
+            self._refresh_ports_visibility(*peers)
         return len(doomed)
+
+    # ---------------- 复制 / 自动布局（v0.9.35）---------------- #
+    def duplicate_node(self, node, scene_pos=None):
+        """复制一个节点：外观、参数一模一样，落在原节点右侧的空位上。
+
+        **不复制连线**：输入端口只收一根线（`rule_check`），两个节点抢同一路
+        输入时这根线算谁的说不清。让用户自己连一根更清楚，也不会出现
+        "改一个动两个"的错觉。
+
+        重建优先走**注册表**（`node_type` → 规格 → 按规格生成），这样端口表、
+        宽度、`port_modes` 全都与"刚从工具箱拖出来"完全一致；注册表里查不到
+        （演示节点 / 已下线的老类型）时退回"照抄节点自己身上的端口表"——
+        查不到不等于该什么都不做。
+
+        Args:
+            node: 要复制的 NodeItem。
+            scene_pos: 新节点的左上角落点；None = 自动在右侧找空位。
+
+        Returns:
+            新节点；参数非法时返回 None。
+        """
+        if node is None:
+            return None
+        w = node.node_width()
+        h = node.total_height()
+        pos = PointF(scene_pos) if scene_pos is not None else self._free_slot(
+            node.pos(), w, h)
+
+        copy = self._rebuild_like(node, pos)
+        if copy is None:
+            return None
+        # 参数值照抄（`set_param` 对不认识的键直接忽略，所以老节点也不会炸）
+        for name, val in (node.params() or {}).items():
+            try:
+                copy.set_param(name, val)
+            except Exception:                       # noqa: BLE001
+                pass
+        # 用户拖宽过的预览节点也要保住宽度
+        if abs(w - copy.node_width()) > 0.5:
+            copy.set_node_width(w)
+        self.clearSelection()
+        copy.set_selected(True)
+        return copy
+
+    def _rebuild_like(self, node, pos):
+        """按 `node` 造一个同款新节点（只造外观，不搬参数）。"""
+        from ..nodes import node_registry as reg
+        spec = reg.spec_for(getattr(node, "node_type", ""))
+        if spec is not None:
+            return self.spawn_node(spec, pos, select=False)
+        # 注册表里没有 → 照抄现有端口表重建（演示节点走这条路）
+        inputs = [(p.name, p.dtype, p.multi, p.required, p.show_label)
+                  for p in node.inputs]
+        outputs = [(p.name, p.dtype, p.multi, p.required, p.show_label)
+                   for p in node.outputs]
+        n = NodeItem(title=node.node_name,
+                     node_type=getattr(node, "node_type", ""),
+                     inputs=inputs, outputs=outputs,
+                     params=node.param_specs(),
+                     params_tight=bool(node._params_tight),
+                     port_modes=dict(getattr(node, "_port_modes", {}) or {}),
+                     node_w=node.node_width(),
+                     resizable=bool(getattr(node, "_resizable", False)))
+        n.setPos(pos)
+        self.addItem(n)
+        return n
+
+    def _node_rect(self, node):
+        """节点在场景坐标里实际占的矩形（含端口圆点探出的那一点）。"""
+        return node.boundingRect().translated(node.pos())
+
+    def _occupied(self, rect, ignore=None):
+        """这个矩形有没有压住已有节点（留 8px 余量，贴着边也算压住）。"""
+        for it in self.items():
+            if not isinstance(it, NodeItem) or it is ignore:
+                continue
+            if self._node_rect(it).adjusted(-8.0, -8.0, 8.0, 8.0).intersects(rect):
+                return True
+        return False
+
+    def _free_slot(self, anchor, width, height):
+        """从 `anchor` 右边起找一个不压住任何节点的落点（找不到就往下摞）。"""
+        x = anchor.x() + width + DUPLICATE_GAP_X
+        y = anchor.y()
+        for _ in range(DUPLICATE_TRIES):
+            if not self._occupied(QRectF(x, y, width, height)):
+                return PointF(x, y)
+            y += DUPLICATE_STEP_Y
+        return PointF(x, y)
+
+    def auto_layout(self, to_grid=True):
+        """按连线逻辑重排全部节点（v0.9.35，画布右键「自动布局」）。
+
+        规则（用户口径：对齐网格、按顺序、大小、逻辑位置、合适的间距）：
+
+        1. **逻辑位置**：按连线算"第几列"——没有上游的排第 0 列，其余排在
+           "所有上游里最靠右那一列 + 1"。于是上游永远在左、下游永远在右，
+           不用读节点名字就能看出数据往哪流。
+        2. **顺序**：同一列内按**现在的上下位置**排。用户手工摆过的相对次序
+           尽量保住，连按两次自动布局结果一样（不会自己跳来跳去）。
+        3. **大小**：列宽取该列最宽的节点；行距按每个节点**自己的实际高度**
+           累加——「预览图像」比常规节点高出一大截，用固定行高会把它压住。
+        4. **网格**：落点吸到当前档位的格线上（与「吸附到网格」同一口径）。
+        5. **不跑偏**：整块摆完之后平移回原来的中心，画布不会突然跳走。
+
+        有环的图排不出列（`CycleError`），这时退回"按现有位置从左到右、
+        从上到下排成单列"——排不出逻辑顺序也要能整理，总比点了没反应强。
+
+        Returns:
+            被移动过的节点数。
+        """
+        nodes = [it for it in self.items() if isinstance(it, NodeItem)]
+        if not nodes:
+            return 0
+
+        cols = self._layout_columns(nodes)
+        if not cols:
+            return 0
+
+        # ---- 尺寸：列宽 / 列高 / 每列内的纵向起点（居中对齐） ----
+        col_w = {}
+        col_h = {}
+        for d, ns in cols.items():
+            col_w[d] = max(n.node_width() for n in ns)
+            col_h[d] = (sum(n.total_height() for n in ns)
+                        + LAYOUT_V_GAP * (len(ns) - 1))
+        max_h = max(col_h.values()) or 0.0
+
+        # 吸附步长。**每个节点的落点单独吸**，不是只把整块平移一下：
+        # 节点宽 220、列间距 110，算出来的 x 是 330 这种"格子中间"的数，
+        # 只对齐块原点的话，第二列往后一个都落不到格线上（用户一眼就能看出来）。
+        st = self.snap_step() if to_grid else 0.0
+        if not st or st <= 0:
+            st = 0.0
+
+        target = {}
+        x = 0.0
+        for d in sorted(cols):
+            y = (max_h - col_h[d]) / 2.0
+            for n in cols[d]:
+                px, py = x, y
+                if st:
+                    px = round(px / st) * st
+                    py = round(py / st) * st
+                target[id(n)] = PointF(px, py)
+                y += n.total_height() + LAYOUT_V_GAP
+            x += col_w[d] + LAYOUT_H_GAP
+        total_w = max(0.0, x - LAYOUT_H_GAP)
+
+        # ---- 整体平移回原来的中心（画布别跳走）----
+        # 平移量也吸到格线上，否则"每个节点都对齐了、整块却整体偏 3px"。
+        old = QRectF()
+        for n in nodes:
+            r = self._node_rect(n)
+            old = r if old.isNull() else old.united(r)
+        dx = old.center().x() - total_w / 2.0
+        dy = old.center().y() - max_h / 2.0
+        if st:
+            dx = round(dx / st) * st
+            dy = round(dy / st) * st
+
+        moved = 0
+        for n in nodes:
+            p = target.get(id(n))
+            if p is None:
+                continue
+            dst = PointF(p.x() + dx, p.y() + dy)
+            if (abs(dst.x() - n.pos().x()) > 0.5
+                    or abs(dst.y() - n.pos().y()) > 0.5):
+                n.setPos(dst)
+                moved += 1
+        if moved:
+            self.refresh_connections()
+        return moved
+
+    def _layout_columns(self, nodes):
+        """算出自动布局的"第几列 → 节点列表"（按连线拓扑）。"""
+        from ..engine.workflow_engine import Graph, WorkflowError
+        try:
+            graph = Graph.from_scene(self)
+        except WorkflowError:
+            graph = None
+
+        if graph is not None and len(graph) == len(nodes):
+            depth = {}
+            for k in graph.nodes:               # 拓扑序保证上游先算好
+                ups = graph.upstreams(k)
+                depth[k] = 0 if not ups else 1 + max(depth[u] for u in ups)
+            cols = {}
+            for k in graph.nodes:
+                cols.setdefault(depth[k], []).append(graph.node_of[k])
+        else:
+            # 有环 / 建图失败：退回单列，按现有的左上→右下顺序排
+            cols = {0: list(nodes)}
+
+        for d in cols:
+            cols[d].sort(key=lambda n: (round(n.pos().y(), 1),
+                                        round(n.pos().x(), 1)))
+        return cols
 
     def delete_selected(self):
         """删除当前选中的全部对象（节点删节点+其连线；连线删连线）。
