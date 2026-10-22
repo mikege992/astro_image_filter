@@ -43,6 +43,7 @@ from PySide6.QtGui import QAction, QPainter
 from PySide6.QtWidgets import QGraphicsView, QMenu
 
 from .canvas_scene import CanvasScene
+from .theme import style_menu
 from ..graphics.port_item import SIDE_INPUT, SIDE_OUTPUT
 
 # 缩放上下限（再小网格会失效，再大像素会糊）
@@ -320,6 +321,8 @@ class CanvasView(QGraphicsView):
         act.toggled.connect(lambda on: self._set_snap(on))
         menu.addAction(act)
 
+        # 配色统一走 theme（整棵菜单树造完之后再上色 —— 二级菜单也要一起）
+        style_menu(menu)
         menu.exec(global_pos)
 
     def _fill_insert_menu(self, menu):
@@ -374,8 +377,13 @@ class CanvasView(QGraphicsView):
 
         menu = QMenu(self)
         menu.setObjectName("nodeMenu")
-        # 顶部一行标题（不可点）——一屏好几个同款节点时，这一行能确认"我点的是谁"
-        menu.addSection(node.node_name)
+        # 顶部一行标题（不可点）——一屏好几个同款节点时，这一行能确认"我点的是谁"。
+        # ⚠️ **不能用 `menu.addSection()`**：Qt 里 addSection 造出来的是一个
+        # `setSeparator(True)` 的 action，被 `QMenu::separator` 的样式（1px 细线）
+        # 接管后**文字整行消失**（v0.9.36 实测）。用一个禁用项代替，走
+        # `::item:disabled` 的暗色，效果正是"标题"。
+        title = menu.addAction(node.node_name)
+        title.setEnabled(False)
 
         act_copy = menu.addAction("复制此节点块")
         act_del = menu.addAction("删除此节点块")
@@ -385,6 +393,7 @@ class CanvasView(QGraphicsView):
         act_to = menu.addAction("运行到此节点块")
         act_to.setToolTip("把它和它全部上游依次跑一遍，到它为止")
 
+        style_menu(menu)          # 配色统一走 theme（v0.9.36）
         chosen = menu.exec(global_pos)
         if chosen is None:
             return

@@ -513,7 +513,7 @@ from canvas_module.ui.run_bar import RunBar                              # noqa:
 from canvas_module.ui.toolbox_panel import ToolboxPanel                  # noqa: E402
 
 # 模块版本（与主程序版本号解耦：本模块独立演进，接入主程序时再统一）
-__version__ = "0.9.35"
+__version__ = "0.9.36"
 
 # 页面底色（与画布 `canvas_scene.BG_COLOR` 同值）。
 # ⚠️ **必须有**：三个子控件各自铺自己的矩形，但布局缝（spacing / 状态栏上方）
@@ -761,8 +761,13 @@ def _main(argv=None):
     from qfluentwidgets import setTheme, Theme
 
     app = QApplication(sys.argv if argv is None else [sys.argv[0]])
-    # 本应用只保留深色主题（与主程序一致），不做浅色分支
+    # 本应用只保留深色主题（与主程序一致），不做浅色分支。
+    # ⚠️ 两句缺一不可：`setTheme` 只管 qfluentwidgets 的控件（我们基本没用），
+    # **原生弹层（右键菜单、提示气泡）看的是 QApplication 调色板** —— 不设它
+    # 弹出来还是系统的浅色（v0.9.35 的右键菜单就是这么变白的，v0.9.36 补上）。
     setTheme(Theme.DARK)
+    from canvas_module.ui.theme import apply_dark_palette
+    apply_dark_palette(app)
 
     # 复用独立窗口外壳（含底部操作提示）；页面本体是 CanvasPage
     from canvas_module.ui.main_window import CanvasMainWindow

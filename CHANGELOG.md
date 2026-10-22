@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.80**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.8；无限画布模块 `canvas_module/` 至 v0.9.35；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.80**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.8；无限画布模块 `canvas_module/` 至 v0.9.36；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -4959,6 +4959,57 @@ v3.0.58 已归档的两处历史遗留（3031 / 3035）外全绿。
 **两处历史遗留失败与本轮无关**（已用「还原改动后再跑」法逐一排除）：
 `_selftest_3031` 的「开关右缘 == 输入控件右缘」13/14、
 `_selftest_3035` 的「封面流内找到正圆」32/33 —— 还原本轮改动后跑，结果完全相同。
+
+### 画布模块 v0.9.36 — 2026-10-22 「修：右键菜单配色不跟界面（补上配色的唯一出口）」
+
+（无限画布模块 `canvas_module/` 独立演进，版本号与主程序解耦；本次仍未接入主程序。）
+
+**用户原话**：「鼠标右键菜单的配色，你为什么不按照统一标准来做，又忘记 UI 设计原则了吗」。
+
+**根因不是"漏写一句 QSS"，是画布模块一直没有「配色的唯一出口」**
+
+色值散落在 `node_item.py` / `run_bar.py` / `toolbox_panel.py` / `param_widgets.py`
+各自的文件顶部，新加一个弹层时没有"唯一该抄的那一份"，于是 v0.9.35 的两个 QMenu
+**完全是裸的** —— 深色画布上弹出 Windows 默认的浅色块。
+
+主程序早就解决了（`astro_gui/theme.py::_dark_palette()` + `_apply_tooltip_style()`），
+**画布独立运行时没接这套**，所以只有画布里的原生弹层是亮的。
+
+**新增 `canvas_module/ui/theme.py` —— 配色唯一出处**
+
+- `dark_palette()`：前七项与主程序 `_dark_palette()` 逐项一致（#202020 底 /
+  #f0f0f0 字 / #2d2d2d 按钮面 / #6a6a6a 禁用）；补上主程序那份没设、但**原生菜单
+  需要**的 Highlight(#4a9eff) / HighlightedText / Link / PlaceholderText / Disabled 组。
+- `apply_dark_palette()`：装到 QApplication（幂等）+ 应用级 QToolTip 深色。**只在
+  独立运行的 `_main()` 里调** —— 集成进主程序时调色板归主程序管，不许抢。
+- `style_menu(menu)`：菜单 QSS + 透明底，并**递归**处理已经挂上去的子菜单
+  （`WA_TranslucentBackground` 是每个窗口各自的属性，不递归的话二级菜单四角露黑直角）。
+- 菜单色全部取自项目**既有**色板，不新造颜色：底 #2b2b2b（与主程序 QToolTip 同值，
+  同为浮层）/ 边 #4a4a4a（与节点边框同）/ 字 #e6e6e6（与参数文本同）/
+  悬停 rgba(255,255,255,.07)、强调 rgba(96,205,255,.22)（与工具箱同）/ #4a9eff。
+
+**为什么必须是"调色板 + QSS"两件套，缺一不可**
+
+QMenu 在 Qt 里是**原生绘制**的：勾选标记、子菜单小三角都由 QStyle 画，颜色取自
+`QPalette.WindowText`。只上 QSS 不设调色板 → 勾和三角按**浅色**调色板取到深色，
+深底上看不见（`toolbox_panel.py` 的 `::branch` 踩过一模一样的坑）。
+所以 QSS 里**故意不写** `QMenu::indicator` / `::right-arrow`，交给 QStyle + 深色
+调色板。实测勾是白色、三角是白色，都清楚。
+
+**顺手修掉两个本地 bug（只有截图比色才看得出，读代码看不出来）**
+
+1. **节点菜单顶部的标题整个不显示**：`QMenu.addSection()` 在 Qt 里造的是一个
+   `setSeparator(True)` 的 action，被 `QMenu::separator` 的 1px 细线规则接管 ——
+   文字整行消失。改用 `setEnabled(False)` 的普通 action，走 `::item:disabled`
+   的暗色，长得正是标题。
+2. **标题比正文左移 10px**：QSS 里 `:disabled` 是**独立选择器**，不继承 `QMenu::item`
+   的 padding / min-height，必须重写一遍。修后标题与正文左边界同落在 x=29。
+
+**验证**：新增 `_dev/_check_menu_theme.py` —— 不读代码猜，把菜单 `render()` 成
+QImage 逐像素比色：底色实测 #2b2b2b、四角 alpha=0（无黑角）、标题行有字且比正文暗
+（最亮 154 vs 230）、标题与正文左边界同落 x=29、勾选标记在图标列可见；另有源码级
+断言「全仓造 QMenu 的文件都必须调 `style_menu()`」，防下次再漏。
+既有 `_check_menu_v0935` 57/57、`_check_canvas_io` 280/280、`_check_canvas_p1to6` 153/153。
 
 ### 画布模块 v0.9.35 — 2026-10-22 「右键菜单：节点上四项 + 空白处两项」
 
