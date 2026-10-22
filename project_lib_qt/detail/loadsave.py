@@ -36,6 +36,12 @@ class _LoadSaveMixin:
         self._auto_tol = bool(auto_scan)
         self._fill_from_project()
         self._fill_sessions()
+        # v3.1.77：帧组卡尾部的项目信息摘要 —— 进页面就先算一遍（旧实现只在
+        # 扫描 / 合并 / 拆分之后刷新，光打开项目时永远停在上一个项目的文字上）。
+        try:
+            self._refresh_inherit_hint()
+        except Exception:
+            traceback.print_exc()
         self._goto("overview")
         self._refresh_cover_hint()
         # v3.1.27：左栏成品预览——按输出目录里的成品刷新画布与切换卡条。

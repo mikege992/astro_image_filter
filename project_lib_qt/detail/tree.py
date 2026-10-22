@@ -21,6 +21,7 @@ import project_model as pm
 from qt_ui_kit import ask
 
 from ..style import FORM_BTN_W_SCAN
+from .summary import ProjectSummaryDialog, summary_line, summary_tooltip
 
 # v3.1.42：帧数是**扫描那一刻**登记的数量，素材被移走后不会自己变。进详情页时
 # 顺手核对一遍盘面：缺帧的组在「帧数」列显示 `2191（缺 160）`，「扫描」按钮自动
@@ -596,22 +597,24 @@ class _TreeMixin:
             traceback.print_exc()
 
     def _refresh_inherit_hint(self):
-        """帧组卡「已接入亮帧组」摘要（目录级继承，v3.0.14；v3.0.27 由处理卡移来）。
+        """帧组卡尾部：**项目信息摘要**（v3.1.77 重写；此前是「已接入 N 个亮帧组目录」）。
 
-        卡尾注只有一行高度：单行省略 + 全文进 tooltip，不撑高卡片。
-        v3.1.42：有帧丢了 → 这一行先报缺帧（比目录摘要更急），
-        目录摘要退进 tooltip，不加控件、不改卡片高度。
+        用户 2026-10-22：「红圈圈出来的是不是帧组扫描的信息摘要？…我要重新调整一下
+        这些信息摘要」—— 旧文案的「目录级继承，处理按此分组」在 v3.0.24 改成后台
+        执行器之后已经不成立，目录信息在帧组表里本来就有，所以整段换成：
+
+            素材累计：5130 帧 · 85h26m ｜ 堆栈累计：2868 帧 · 47h48m ｜ 6 片天区
+            　　拍摄者：葛(832) | 等潮(704) | …
+
+        数据一律来自 `pm.project_summary()`（摘要行与「详细」窗口同一份，不各算一套）。
+
+        卡尾只有一行高度：单行省略 + 全文进 tooltip。**有帧丢了时仍然先报缺帧**
+        （v3.1.42 的口径，比累计数更急），摘要退进 tooltip。
         """
         lbl = self._w.get("inherit_hint")
         if lbl is None:
             return
-        light_dirs = []
-        for s in (self.proj or {}).get("sessions", []):
-            if s.get("kind") == "light" and (s.get("dir") or "").strip():
-                light_dirs.append(s["dir"].strip())
-        dirs = sorted(set(light_dirs))
-        summary = ("已接入 %d 个亮帧组目录（目录级继承）：\n%s"
-                   % (len(dirs), "\n".join(dirs))) if dirs else ""
+        data = self._summary_data()
         miss = getattr(self, "_miss_by_gi", None) or []
         total = sum(int(x or 0) for x in miss)
         if total:
@@ -623,17 +626,61 @@ class _TreeMixin:
                 1100)
             detail = ["各组缺口：" + "、".join(
                 "组%d 缺 %d" % (i + 1, m) for i, m in enumerate(miss) if m)]
-            if summary:
-                detail.append(summary)
+            line = summary_line(data)
+            if line:
+                detail.append(line)
+            tip = summary_tooltip(data)
+            if tip:
+                detail.append(tip)
             lbl.setToolTip("\n".join(detail))
             return
-        if dirs:
-            self._set_elided(lbl, "已接入 %d 个亮帧组目录（目录级继承，处理按此分组）：%s"
-                                  % (len(dirs), "；".join(dirs)), 1100)
-            lbl.setToolTip(summary)
+        line = summary_line(data)
+        if line:
+            self._set_elided(lbl, line, 1100)
+            lbl.setToolTip(summary_tooltip(data))
         else:
-            lbl.setText("尚未在「帧组」扫描到亮帧目录，处理暂无可继承的帧。")
+            lbl.setText("尚未在「帧组」扫描到亮帧，素材与堆栈累计暂无数据。")
             lbl.setToolTip("")
+
+    def _summary_data(self):
+        """算一次项目摘要并缓存（v3.1.77）。
+
+        缓存的意义：这个方法被 8 处调用（扫描 / 重新分组 / 合并 / 拆分 / 删组 / 保存后），
+        每次都要遍历全部帧路径去推拍摄者 —— 5000 帧约 20ms，连点几下按钮就能感到拖。
+        缓存键＝「组数 + 亮帧数 + 输出目录 mtime」：帧组变了、或跑完一键执行新出了
+        成品（目录 mtime 会变），任一变化就重算。
+        """
+        try:
+            proj = self.proj or {}
+            _out = str((proj.get("output") or {}).get("dir") or "")
+            try:
+                _omt = os.path.getmtime(_out) if _out else 0
+            except OSError:
+                _omt = 0
+            key = (len(proj.get("sessions") or []),
+                   int((proj.get("stats") or {}).get("light_frames") or 0), _omt)
+            if getattr(self, "_summary_key", None) == key and getattr(
+                    self, "_summary_cache", None) is not None:
+                return self._summary_cache
+            data = pm.project_summary(proj)
+            self._summary_key = key
+            self._summary_cache = data
+            return data
+        except Exception:
+            traceback.print_exc()
+            return {}
+
+    def _open_summary_detail(self):
+        """打开「详细」窗口（v3.1.77）—— 每个天区的素材/堆栈时长 + 拍摄者帧数。"""
+        try:
+            data = self._summary_data()
+            if not data or not int((data.get("material") or {}).get("frames") or 0):
+                self._info("暂无数据", "还没有扫描到亮帧素材。", 2500)
+                return
+            dlg = ProjectSummaryDialog(data, self.window())
+            dlg.exec()
+        except Exception:
+            traceback.print_exc()
 
     def _tree_menu(self, pos):
         """帧组树右键菜单（v3.0.59）。

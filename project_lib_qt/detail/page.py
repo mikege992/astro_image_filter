@@ -293,12 +293,15 @@ class _DetailBase(QWidget):
         QTimer.singleShot(600, self._refresh_after_run)
 
     def _refresh_after_run(self):
-        """跑完重算「哪几组有变化」并重刷行底色（v3.1.74，不重建树）。"""
+        """跑完重算「哪几组有变化」、重刷行底色、刷新项目摘要（v3.1.74 / v3.1.77）。"""
         if self.proj is None:
             return
         try:
             self._refresh_group_flags((self.proj or {}).get("sessions") or [])
             self._paint_group_flags()
+            # v3.1.77：刚出了新成品 → 摘要里的「堆栈累计」要跟着变。
+            # `_summary_data()` 的缓存键含输出目录 mtime，新文件落地后自动失效。
+            self._refresh_inherit_hint()
         except Exception:
             traceback.print_exc()
 

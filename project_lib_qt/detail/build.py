@@ -33,7 +33,8 @@ except Exception:                       # pragma: no cover - 仅包缺失时走
     PvView = None
 
 from ..style import (FORM_BTN_W_ADD, FORM_BTN_W_DEL, FORM_BTN_W_RESPLIT,
-                     FORM_BTN_W_RUN_CHANGED, FORM_BTN_W_SCAN, FORM_CTRL_H,
+                     FORM_BTN_W_RUN_CHANGED, FORM_BTN_W_SCAN,
+                     FORM_BTN_W_SUMMARY_DETAIL, FORM_CTRL_H,
                      FORM_ICON_W, FORM_LABEL_W, FORM_PATH_W, HINT_COLOR,
                      TOL_HINT_W, WARN_COLOR)
 from ..widgets import _BtnRow, _FoldBox, _icon
@@ -1181,14 +1182,30 @@ class _BuildMixin:
 
     # ---------------- 帧组：目录扫描 + 分组树（v3.0.14 重构） ---------------- #
     def _page_sessions_card(self, fg):
-        """帧组卡内容（v3.0.27）：目录行 + 分组树整行铺满，尾部接继承摘要。"""
+        """帧组卡内容（v3.0.27 / v3.1.77）：目录行 + 分组树整行铺满，尾部接项目摘要。"""
         fg.full(self._page_sessions())
-        # 已接入亮帧组（来自帧组卡目录级继承）的只读摘要——从处理卡移来，
-        # 与「帧组」语义就近（v3.0.27）
-        self._w["inherit_hint"] = Lbl(CaptionLabel, "尚未在「帧组」扫描到亮帧目录，"
-                                                     "处理暂无可继承的帧。", self)
+        # v3.1.77：卡尾从「已接入 N 个亮帧组目录（目录级继承）」换成**项目信息摘要**
+        # （用户：「我想这个位置提供用户一段项目信息摘要：素材累计…堆栈累计…拍摄者」
+        # ——旧文案里的「目录级继承，处理按此分组」v3.0.24 之后已经不成立，且目录
+        # 在帧组表里本来就有）。摘要文字 + 右侧一个「详细」按钮。
+        # ⚠️ 用 `full()` 而不是 `caption()`：caption 会把行高压到 18px，28px 的按钮放不进。
+        box = QWidget(self)
+        lay = QHBoxLayout(box)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(M.GAP_SM)
+        self._w["inherit_hint"] = CaptionLabel("尚未扫描到亮帧，素材与堆栈累计暂无数据。", self)
         self._w["inherit_hint"].setWordWrap(False)
-        fg.caption(self._w["inherit_hint"])
+        lay.addWidget(self._w["inherit_hint"], 1)
+        # ⚠️ `PBtn(text, icon, primary, parent)` —— 第三个位置参数是 primary，
+        # 传 box 会把 QWidget 当成 True 塞进去，parent 必须用关键字。
+        b_detail = PBtn("详细", _icon("INFO"), parent=box)
+        b_detail.setObjectName("btnSummaryDetail")
+        b_detail.setFixedWidth(FORM_BTN_W_SUMMARY_DETAIL)
+        b_detail.setToolTip("按天区看素材与堆栈时长、按拍摄者看帧数")
+        b_detail.clicked.connect(lambda: self._open_summary_detail())
+        self._w["btn_summary_detail"] = b_detail
+        lay.addWidget(b_detail, 0)
+        fg.full(box)
 
     def _apply_tree_theme(self):
         """帧组列表背景 / 表头 / 文字强制深色（v3.0.21）。

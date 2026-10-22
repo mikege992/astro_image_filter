@@ -5,11 +5,12 @@
 """
 import json
 import os
+import re
 import time
 
 from .frames import (_detect_filter, _num, cached_size, read_fits_cards,
                      remember_size, size_from_cards)
-from .paths import process_dir_of
+from .paths import NAME_SUFFIXES, process_dir_of
 
 STACK_RESULT_NAME = "stack_result.json"
 STACK_RESULT_VERSION = 1
@@ -289,3 +290,288 @@ def new_material_frames(proj, result=None):
             if _frame_key(f["path"]) not in done:
                 out.append(str(f["path"]))
     return out
+
+# --------------------------------------------------------------------------- #
+# 项目信息摘要（v3.1.77）：素材累计 / 堆栈累计 / 拍摄者 / 每片明细
+#
+# 用户 2026-10-22：「我想这个位置提供用户一段项目信息摘要：素材累计：帧数 X 曝光时间
+# ｜ 堆栈累计：帧数 X 曝光时间 ｜ 几组天区    拍摄者：***（帧数）…」
+#
+# 三个数据源，按可信度依次退：
+#   ① 输出目录里的成品文件（读头 NCOMBINE / EXPTIME / REFFRAME）—— 能分组、最准；
+#   ② 过程目录的 `stack_result.json`（frame_count / stack_seconds）—— 只有项目级总账，
+#      成品被删掉之后仍然能报历史成绩；
+#   ③ 都没有 → 0。
+# ⚠️ 别拿日志文本去解析：那里只有「第N片 完成：OK x / BAD y」，OK 帧数 ≠ 堆进成品的
+#    帧数（`seg=只堆最大段` 时差得远），而且格式随时会变。
+# --------------------------------------------------------------------------- #
+_PRODUCT_GROUP_RE = re.compile(r"_g(\d+)(?:_seg\d+)?_")
+_PRODUCT_TS_RE = re.compile(r"_(\d{8})_(\d{6})")
+_PRODUCT_NF_RE = re.compile(r"_(\d+)f_")
+_SERIAL_RE = re.compile(r"^\s*\d+\s*[.、,，_\-]?\s*")
+# 一眼就不是拍摄者的目录名（缓存 / 系统默认名）
+_NOT_A_NAME = frozenset(("cache", "caches", "缓存", "临时", "tmp", "temp",
+                         "新建文件夹", "new folder", "output", "out"))
+_PRODUCT_CACHE = {}          # 成品路径(规范化) -> (mtime, info)
+
+
+def _product_base(name):
+    """同一份成品写出的 `.fits` / `_16bit.fits` / `.png` 归成同一个 base。"""
+    s = os.path.splitext(os.path.basename(str(name or "")))[0]
+    if s.lower().endswith("_16bit"):
+        s = s[:-6]
+    return s
+
+
+def _read_product(path):
+    """读一份成品的头 → 帧数 / 单帧曝光 / 参考帧 / 画幅；读不出来返回 None。
+
+    带 mtime 缓存：界面每次刷新摘要都会走这条路，几十份成品不该每次都读盘。
+    """
+    key = os.path.normcase(os.path.abspath(path))
+    try:
+        mt = os.path.getmtime(path)
+    except OSError:
+        return None
+    hit = _PRODUCT_CACHE.get(key)
+    if hit and hit[0] == mt:
+        return hit[1]
+    try:
+        cards = read_fits_cards(path)
+    except Exception:
+        return None
+    frames = int(_num(cards, "NCOMBINE", "STACKCNT", "NFRAMES") or 0)
+    exptime = float(_num(cards, "EXPTIME", "EXPOSURE", "EXP_TIME") or 0.0)
+    ref = ""
+    for k in ("REFFRAME", "REFFRAME1", "REFNAME"):
+        v = str(cards.get(k) or "").strip().strip("'").strip()
+        if v and v.upper() not in ("NONE", "NULL"):
+            ref = v
+            break
+    info = {"frames": frames, "exptime": exptime,
+            "ref": os.path.basename(ref) if ref else "",
+            "w": int(_num(cards, "NAXIS1") or 0),
+            "h": int(_num(cards, "NAXIS2") or 0)}
+    _PRODUCT_CACHE[key] = (mt, info)
+    return info
+
+
+def scan_stack_products(proj, out_dir=None):
+    """扫输出目录里的成品 → 每个天区（`_g<N>`）只留**最新**一份。
+
+    Args:
+        proj: 项目 dict。
+        out_dir: 覆盖输出目录（不给则取项目的 `output.dir`）。
+
+    Returns:
+        (products, total_frames, total_seconds)。products 每项::
+
+            {"tag": "g1", "path": "...", "frames": 475, "exptime": 60.0,
+             "seconds": 28500.0, "ts": "20261019_212402", "ref": "L_00656.fit"}
+
+    Raises:
+        不抛：目录不存在 / 无权限一律返回空清单。
+    """
+    from .cover import is_stack_product_file, stack_product_dir
+
+    d = str(out_dir or "").strip() or stack_product_dir(proj)
+    if not d or not os.path.isdir(d):
+        return [], 0, 0.0
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return [], 0, 0.0
+
+    # 1) 按 base 归并（.fits / _16bit.fits / .png 是同一次输出）
+    groups = {}
+    for nm in names:
+        if not is_stack_product_file(nm):
+            continue
+        base = _product_base(nm)
+        mts = _PRODUCT_TS_RE.search(nm)
+        ts = ("%s_%s" % (mts.group(1), mts.group(2))) if mts else ""
+        slot = groups.setdefault(base, {"ts": ts, "fits": "", "any": ""})
+        slot["any"] = slot["any"] or os.path.join(d, nm)
+        if slot["ts"] < ts:
+            slot["ts"], slot["fits"] = ts, ""
+        if os.path.splitext(nm)[1].lower() in (".fits", ".fit", ".fts"):
+            slot["fits"] = os.path.join(d, nm)
+
+    # 2) 同一 `_g<N>` 取时间戳最新的那一份
+    per_tag = {}
+    _em = None                      # 曝光兜底表：只在真的缺 EXPTIME 时才建一次
+    for base, slot in groups.items():
+        path = slot["fits"] or slot["any"]
+        info = _read_product(path) if slot["fits"] else None
+        mts = _PRODUCT_NF_RE.search(os.path.basename(path))
+        nf = int(mts.group(1)) if mts else 0
+        frames = int((info or {}).get("frames") or nf or 0)
+        exptime = float((info or {}).get("exptime") or 0.0)
+        if not exptime:
+            # 成品头没有 EXPTIME 时，用同一批帧在帧组里记的曝光兜底
+            if _em is None:
+                _em = frame_exposure_map(proj)
+            vals = [v for v in _em.values() if v > 0]
+            exptime = (sum(vals) / len(vals)) if vals else 0.0
+        tag_m = _PRODUCT_GROUP_RE.search(base)
+        tag = ("g" + tag_m.group(1)) if tag_m else base
+        rec = {"tag": tag, "path": path, "frames": frames, "exptime": exptime,
+               "seconds": round(frames * exptime, 1), "ts": slot["ts"],
+               "ref": str((info or {}).get("ref") or "")}
+        old = per_tag.get(tag)
+        if old is None or old["ts"] < rec["ts"]:
+            per_tag[tag] = rec
+
+    products = sorted(per_tag.values(), key=lambda r: r["ts"])
+    return (products,
+            sum(int(p["frames"]) for p in products),
+            round(sum(float(p["seconds"]) for p in products), 1))
+
+
+def contributor_of(path, root=""):
+    """从素材路径推「拍摄者」→ 名字串（推不出返回 ""）（v3.1.77）。
+
+    用户口径：「根据素材放置的文件夹名推断，序号排除，中文名和英文字母代号就是
+    拍摄者的名字，没有名称就留空」。
+
+    规则：取**相对素材根目录的第一级文件夹**，去掉开头的序号，再取第一段。
+      `1 葛` → `葛`；`1 葛 SH2-103` → `葛`；`10 Cinnamoroll` → `Cinnamoroll`；
+      `3 波粒二象性` → `波粒二象性`；`3`、`新建文件夹` → `""`。
+    """
+    p = str(path or "")
+    if not p:
+        return ""
+    try:
+        r = str(root or "")
+        rel = os.path.relpath(p, r) if r else p
+        if rel.startswith(".."):
+            rel = p
+    except (ValueError, OSError):
+        rel = p
+    parts = [x for x in re.split(r"[\\/]+", rel) if x]
+    if len(parts) < 2:                 # 没有子文件夹 → 不知道是谁拍的
+        return ""
+    raw = parts[0]
+    # ① 名字以 `_sub` / `_lights` / `_raw` 结尾 → 这是**下载目录**（`IC 1318B_sub`、
+    #    `Sadr_sub`、`hudie2-1_sub`），里面装的是某一夜/某个目标的素材，不是某个人。
+    #    少了这条，蝴蝶星云那种项目会被报成「拍摄者：IC | GAIA | Sadr」。
+    if raw.lower().endswith(("_sub", "_subs", "_lights", "_light", "_raw", "_raws",
+                             "_frames", "_frame")):
+        return ""
+    if raw.lower() in _NOT_A_NAME:
+        return ""
+    first = _SERIAL_RE.sub("", raw).strip()
+    name = first.split()[0] if first.split() else ""
+    name = name.strip(" .。、,，;；:：")
+    if not name or name.isdigit() or name.lower() in _NOT_A_NAME:
+        return ""
+    # ② 第一级目录要是 `lights` / `subs` / `raw` 这类**帧类型名**（素材直接摊在 lights
+    # 下、根本没人名可推，如 `J:/.../IC 1396_sub/lights/...`）→ 按「没有名称」留空。
+    # 复用 `NAME_SUFFIXES`：它本来就是「帧类型 / 处理状态后缀」集合，口径一致。
+    if name.lower() in NAME_SUFFIXES:
+        return ""
+    return name
+
+
+def project_summary(proj, out_dir=None):
+    """项目信息摘要（v3.1.77）—— 摘要行与「详细」窗口共用这一份结果。
+
+    Args:
+        proj: 项目 dict。
+        out_dir: 覆盖输出目录。
+
+    Returns:
+        dict::
+
+            {"material": {"frames": int, "seconds": float},
+             "stack":    {"frames": int, "seconds": float, "source": "products|record|none",
+                          "products": [...]},
+             "groups":   int,
+             "contributors": [{"name": str, "frames": int, "seconds": float}, ...],
+             "per_group": [{"idx": 1, "frames": int, "seconds": float,
+                            "filter": str, "date": str, "dir": str,
+                            "stack_frames": int, "stack_seconds": float,
+                            "product": ""|tag}, ...]}
+
+    Raises:
+        不抛：任何单项算不出来就留 0 / 空。
+    """
+    from .paths import first_frame_dir
+
+    ss = [s for s in ((proj or {}).get("sessions") or [])
+          if isinstance(s, dict) and s.get("kind") == "light"]
+    root = (str((proj or {}).get("raw_dir") or "").strip()
+            or first_frame_dir(proj or {}) or "")
+
+    material = {"frames": 0, "seconds": 0.0}
+    contrib = {}                       # 名字 -> [帧数, 秒数]
+    per = []
+    for i, s in enumerate(ss):
+        try:
+            n = int(float(s.get("count") or 0))
+            exp = float(s.get("exposure") or 0.0)
+        except (TypeError, ValueError):
+            n, exp = 0, 0.0
+        if not n:
+            n = len(s.get("frames") or [])
+        sec = n * exp
+        material["frames"] += n
+        material["seconds"] += sec
+        per.append({"idx": i + 1, "frames": n, "seconds": round(sec, 1),
+                    "filter": str(s.get("filter") or ""),
+                    "date": str(s.get("date") or ""),
+                    "dir": str(s.get("dir") or ""),
+                    "stack_frames": 0, "stack_seconds": 0.0, "product": ""})
+        for f in (s.get("frames") or []):
+            if not isinstance(f, dict):
+                continue
+            nm = contributor_of(f.get("path"), root)
+            if not nm:
+                continue
+            slot = contrib.setdefault(nm, [0, 0.0])
+            slot[0] += 1
+            try:
+                slot[1] += float(f.get("exposure") or 0.0)
+            except (TypeError, ValueError):
+                pass
+
+    products, sf, ssec = scan_stack_products(proj, out_dir)
+    source = "products" if products else "none"
+    if not products:
+        rec = load_stack_result(proj)
+        if rec:
+            sf = int(rec.get("frame_count") or len(rec.get("frames") or []) or 0)
+            ssec = float(rec.get("stack_seconds") or 0.0)
+            if sf and not ssec:
+                ssec = stack_integration_seconds(rec.get("frames") or [], proj)
+            source = "record" if (sf or ssec) else "none"
+
+    # 成品 → 当前分组：靠参考帧文件名反查（`_g<N>` 是历史序号，不等于当前第几片）
+    if products:
+        for p in products:
+            ref = p.get("ref")
+            if not ref:
+                continue
+            for row, s in zip(per, ss):
+                names = {os.path.basename(str(f.get("path") or ""))
+                         for f in (s.get("frames") or []) if isinstance(f, dict)}
+                if ref in names:
+                    row["stack_frames"] += int(p["frames"])
+                    row["stack_seconds"] = round(row["stack_seconds"]
+                                                 + float(p["seconds"]), 1)
+                    row["product"] = ", ".join(
+                        x for x in (row["product"], str(p["tag"])) if x)
+                    break
+
+    contributors = sorted(
+        ({"name": k, "frames": v[0], "seconds": round(v[1], 1)}
+         for k, v in contrib.items()),
+        key=lambda r: (-r["frames"], r["name"]))
+
+    return {"material": {"frames": material["frames"],
+                         "seconds": round(material["seconds"], 1)},
+            "stack": {"frames": sf, "seconds": round(float(ssec), 1),
+                      "source": source, "products": products},
+            "groups": len(ss),
+            "contributors": contributors,
+            "per_group": per}

@@ -25,6 +25,7 @@ FORM_CELL_MIN_W = 96     # 数值参数格最小宽（保证 200.0 / 21.375 不�
 FORM_CELL_LABEL_W = 44   # 数值参数行小标签宽（v3.0.32 起 param 改用 FORM_LABEL_W，仅存档）
 FORM_BTN_W_ADD = 76      # 「添加」（滤镜）
 FORM_BTN_W_SCAN = 84     # 「扫描」
+FORM_BTN_W_SUMMARY_DETAIL = 72   # 「详细」（帧组卡尾部，v3.1.77；8pt 栅格 9×8）
 FORM_BTN_W_DEL = 108     # 「移除分组」（v3.0.58 前叫「删除选中」）
                          #     v3.0.95：104 → 108。四字 + 16px 图标实测需
                          #     106px（QFontMetrics），104 时右缘被切 2px。

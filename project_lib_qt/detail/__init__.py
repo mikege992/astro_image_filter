@@ -11,14 +11,15 @@
   · `scan.py`     目录扫描、三级分组、按天区拆分
   · `tree.py`     帧组树：填充、右键菜单、交互
   · `loadsave.py` 载入 / 收集 / 保存 / 脏标记 / 离开确认
+  · `summary.py`  帧组卡尾部的项目信息摘要 + 「详细」窗口（v3.1.77）
 
 ⚠️ 与其它包同样的语义变化：子模块里的名字在**各子模块内部**绑定。若要「替换
    类/函数」式打桩，必须打到使用它所在的子模块（如 `pl.detail.tree.pm`），
    写在包上不会回灌到子模块内已 `from ... import` 过去的那份绑定。
 """
-from . import build, loadsave, page, scan, tree  # noqa: F401
+from . import build, loadsave, page, scan, summary, tree  # noqa: F401
 
-_SUBMODULES = (build, scan, tree, loadsave, page)
+_SUBMODULES = (build, scan, tree, loadsave, page, summary)
 
 __all__ = []
 for _m in _SUBMODULES:
