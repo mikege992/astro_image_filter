@@ -506,7 +506,7 @@ class MainWindow(FluentWindow):
         except Exception:
             traceback.print_exc()
 
-    def run_project_from_library(self, proj):
+    def run_project_from_library(self, proj, mode=None, only=None):
         """v3.0.24：一键执行本项目 → 后台队列执行（不跳页、不占页面 worker）。
 
         v3.0.16～v3.0.23 是「页面驱动」：把参数写进筛选/堆栈页、跳页、串联
@@ -516,6 +516,11 @@ class MainWindow(FluentWindow):
 
         筛选输入目录只认帧组页「原始素材目录」（raw_dir，用户输入的最顶层
         地址；子文件夹递归由引擎处理，GUI 不做目录推断）。
+
+        Args（v3.1.74 新增）:
+            mode: `"all"`（默认，全部重做）/ `"changed"`（只做有变化的）/
+                `"only"`（只做 `only` 里那几个组号）。
+            only: mode="only" 时要跑的组号集合（帧组表所在组的 `seq`）。
         """
         if not isinstance(proj, dict):
             return
@@ -547,13 +552,16 @@ class MainWindow(FluentWindow):
             if not hasattr(self, "_toast_outdir_cache"):
                 self._toast_outdir_cache = {}
             self._toast_outdir_cache[str(proj.get("id"))] = _od
-        pos = self.pipeline_queue.enqueue(proj)
+        pos = self.pipeline_queue.enqueue(proj, mode=(mode or "all"), only=only)
         self.pipeline_card.reset_progress()
         self.pipeline_card.show_card()
+        _mode_txt = {"changed": "只做有变化的天区",
+                     "only": "只做选中的天区"}.get(str(mode or "all"), "全部天区")
         try:
             if pos <= 1:
                 InfoBar.info("开始执行",
-                             "「%s」已开始自动处理：筛选识别 → 对齐 → 堆栈" % name,
+                             "「%s」已开始自动处理（%s）：筛选识别 → 对齐 → 堆栈"
+                             % (name, _mode_txt),
                              duration=2600, position=InfoBarPosition.TOP, parent=self)
             else:
                 InfoBar.info("已加入队列",

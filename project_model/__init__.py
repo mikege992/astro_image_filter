@@ -366,11 +366,11 @@ v3.0.11 2026-09-30  首次加入：项目库（管理多个深空拍摄项目及
 # 调用方无需任何改动——`import project_model as pm` / `pm.xxx` /
 # `from project_model import xxx` 一律照旧可用（含下划线开头的内部名）。
 # ---------------------------------------------------------------------------
-from . import (cache, cover, datadir, frames, grouping, model,  # noqa: F401
-               paths, screen, stackresult)
+from . import (cache, cover, datadir, frames, grouping, groupruns,  # noqa: F401
+               model, paths, screen, stackresult)
 
 _SUBMODULES = (paths, screen, model, frames, grouping, cover, stackresult, cache,
-               datadir)
+               datadir, groupruns)
 
 __all__ = []
 

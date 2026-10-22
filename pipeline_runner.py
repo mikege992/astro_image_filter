@@ -441,6 +441,74 @@ def _groups_of_sessions(proj, sess, manual=False):
     return groups
 
 
+# --------------------------------------------------------------------------- #
+# 运行计划：这一组要不要跑（v3.1.74）
+# --------------------------------------------------------------------------- #
+# 三种运行模式（详情页两个入口 + 队列）：
+#   · RUN_MODE_ALL     —— 全部重做（「一键执行本项目」按钮，老行为一字不变）
+#   · RUN_MODE_CHANGED —— 只做有变化的（「只做有变化的」按钮）
+#   · RUN_MODE_ONLY    —— 只做指定的几组（帧组表右键「执行这一组」）
+RUN_MODE_ALL = "all"
+RUN_MODE_CHANGED = "changed"
+RUN_MODE_ONLY = "only"
+
+
+def plan_groups(proj, mode=RUN_MODE_ALL, only=None):
+    """算出「每组跑不跑、为什么」—— 界面着色与后台跳过共用这一份判断。
+
+    返回 dict：
+      · `groups` ／ `plan`：plan 与 groups 等长，每项
+        `{"group", "rec", "changed", "why"}`（rec 是台账记录副本，带 `_key`）；
+      · `params` / `sp_base` / `filter_key` / `stack_key` / `runs`：后面直接复用，
+        免得同一套参数在「判断」和「执行」两处各算一遍、算出两个指纹。
+
+    为什么判断与执行必须是同一个函数：界面把某组标成淡红（有新素材），用户按下
+    「只做有变化的」，后台必须正好跑那几组 —— 两处各写一套判据迟早对不上，
+    用户就会看到「标红了却没跑」或者「没标红却跑了」。
+
+    ⚠️ 没有分组（单片天区 / 未扫描）→ 返回空 plan，调用方走「整目录单次堆栈」，
+       那条路不分组、也就没有「只做变化的」可言（行为与改造前一致）。
+    """
+    groups = stackable_groups(proj)
+    if not groups:
+        return {"groups": [], "plan": [], "params": None, "sp_base": None,
+                "filter_key": "", "stack_key": "", "runs": {"version": 1,
+                                                             "groups": {}}}
+    runs = pm.load_group_runs(proj)
+    recs = pm.match_entries(runs, groups)
+    params = pm.filter_params_for_project(proj.get("process"))
+    sp_base = stack_params_for_project(proj)
+    fkey = _params_key(params)
+    skey = _params_key(sp_base)
+    # ★ v3.1.74：老项目兜底 —— 升级前（没有按组台账）跑过的项目，用**项目级**台账
+    # `stack_result["frames"]` 反推「每组哪些帧已经跑过」。没有这一步，每一组都会被
+    # 判成「没有运行记录」→ 整片标红、第一次点「只做有变化的」等于全量重跑一遍。
+    # 反推之后：跑过的帧算「已有」，之后再加的帧照样能被认出来（正是用户要的）。
+    try:
+        _old = pm.load_stack_result(proj) or {}
+    except Exception:
+        _old = {}
+    done_keys = {pm._frame_key(p) for p in (_old.get("frames") or []) if p}
+    plan = []
+    for g, rec in zip(groups, recs):
+        legacy = False
+        if rec is None and done_keys:
+            hit = [p for p in (g.get("frames") or [])
+                   if pm._frame_key(p) in done_keys]
+            if hit:
+                # 参数指纹按当前值填：老记录的参数已经查不到了，硬比只会得出
+                # 「参数改了」→ 又变成全量重跑。宁可认为「参数没变」。
+                rec = {"frames": hit, "filter_key": fkey, "stack_key": skey,
+                       "outs": [], "_key": "", "_legacy": True}
+                legacy = True
+        changed, why = pm.group_changed(rec, g.get("frames") or [], fkey, skey,
+                                        check_outs=not legacy)
+        plan.append({"group": g, "rec": rec, "changed": bool(changed),
+                     "why": why, "legacy": legacy})
+    return {"groups": groups, "plan": plan, "params": params, "sp_base": sp_base,
+            "filter_key": fkey, "stack_key": skey, "runs": runs}
+
+
 def pan_core_dir(paths):
     """取一组帧所在的主文件夹（给人看的概览，可能是「xx 等 N 个文件夹」）。"""
     dirs = []
@@ -604,9 +672,14 @@ class _ProjectWorker(QThread):
     # 卡片上只显示项目名，看不出在跑哪一片）。
     sig_group = Signal(object)
 
-    def __init__(self, proj, parent=None):
+    def __init__(self, proj, parent=None, mode=RUN_MODE_ALL, only=None):
         super().__init__(parent)
         self._proj = proj
+        self._mode = mode if mode in (RUN_MODE_ALL, RUN_MODE_CHANGED,
+                                      RUN_MODE_ONLY) else RUN_MODE_ALL
+        # RUN_MODE_ONLY 时的组号集合（`groups` 里的 seq，从 1 起）；None=不限
+        self._only = set(int(x) for x in (only or []) if str(x).isdigit()) \
+            if only else None
         self._stop = False
         self._runlog = None        # v3.0.70：本次运行的流水文件（applog.RunLog）
         self._failed = False       # 供收尾判定 ok（_stop 为真也算失败/中止）
@@ -709,9 +782,15 @@ class _ProjectWorker(QThread):
             if ast is None:
                 raise RuntimeError("堆栈引擎 astro_stack 不可用")
 
-            params = pm.filter_params_for_project(proj.get("process"))
-            sp_base = stack_params_for_project(proj)
-            groups = stackable_groups(proj)
+            # v3.1.74：走「运行计划」——判断与执行共用 `plan_groups()` 这一份结果，
+            # 界面把哪组标红（有新素材），这里就正好跑哪组。
+            _pack = plan_groups(proj, self._mode, self._only)
+            params = _pack["params"]
+            sp_base = _pack["sp_base"]
+            groups = _pack["groups"]
+            _plan = _pack["plan"]
+            _runs = _pack["runs"]
+            _fkey, _skey = _pack["filter_key"], _pack["stack_key"]
             if self._runlog:
                 # 参数快照：出问题时第一个要问的就是「当时是怎么设的」
                 for tag, d in (("筛选参数", params), ("堆栈参数", sp_base)):
@@ -728,12 +807,48 @@ class _ProjectWorker(QThread):
             # 切碎（C27：155 帧只差 0.02°/0.09°，却出了 4 张）。
             # 只有 1 片 / 读不到坐标时 groups 为空 → 保持原整目录单次堆栈。
             if groups:
-                self.sig_log.emit("检测到 %d 片天区，分别处理（各出一张成品）"
-                                  % len(groups))
+                # ★ v3.1.74：先算出「本次要跑哪几组」——三种模式共用一套判断，
+                # 界面表里标红的正是 `changed=True` 的那几组（见 `plan_groups`）。
+                if self._mode == RUN_MODE_CHANGED:
+                    todo = [it for it in _plan if it["changed"]]
+                    skipped = [it for it in _plan if not it["changed"]]
+                elif self._mode == RUN_MODE_ONLY and self._only:
+                    todo = [it for it in _plan
+                            if int(it["group"].get("seq") or 0) in self._only]
+                    skipped = []
+                else:
+                    todo, skipped = list(_plan), []
+                if skipped:
+                    self.sig_log.emit("已是最新、本次跳过 %d 组：%s"
+                                      % (len(skipped), "、".join(
+                                          "%s（%s）" % (it["group"]["label"], it["why"])
+                                          for it in skipped[:8])))
+                if not todo:
+                    msg = "没有需要重做的天区：%d 组都已是最新" % len(_plan)
+                    self._last_msg = msg
+                    self.sig_log.emit(msg)
+                    self.sig_done.emit({"ok": True, "stopped": False,
+                                        "n_ok": 0, "n_bad": 0, "results": [],
+                                        "groups": 0, "failed_groups": [],
+                                        "skipped": len(skipped), "msg": msg})
+                    return
+                if self._mode != RUN_MODE_ALL:
+                    if self._mode == RUN_MODE_ONLY:
+                        self.sig_log.emit("本次只处理选中的 %d 组（共 %d 组）"
+                                          % (len(todo), len(_plan)))
+                    else:
+                        self.sig_log.emit("本次只处理有变化的 %d 组（共 %d 组，"
+                                          "跳过 %d 组）"
+                                          % (len(todo), len(_plan), len(skipped)))
+                else:
+                    self.sig_log.emit("检测到 %d 片天区，分别处理（各出一张成品）"
+                                      % len(groups))
                 all_results, all_ok = [], []
                 total_ok = total_bad = 0
                 group_fail = []          # v3.0.69：失败的天区记下来，结尾一并说清楚
-                for g in groups:
+                for it in todo:
+                    g = it["group"]
+                    rec = it["rec"]
                     if self._stop:
                         break
                     frames = [f for f in g["frames"] if os.path.isfile(f)]
@@ -744,6 +859,8 @@ class _ProjectWorker(QThread):
                     self.sig_log.emit("— %s：%d 帧，开始筛选对齐 —"
                                       % (g["label"], len(frames)))
                     # v3.0.72：告诉进度卡片「现在是第几片 / 共几片 / 本片多少帧」
+                    # （v3.1.74：只跑部分组时 seq 仍是全局组号、total 仍是总组数，
+                    #  卡片上「第 3 片 / 共 5 片」不会因为跳过而变成「第 3 片 / 共 1 片」）
                     self.sig_group.emit({"seq": int(g.get("seq") or 0),
                                          "total": len(groups),
                                          "frames": len(frames)})
@@ -781,14 +898,36 @@ class _ProjectWorker(QThread):
                         extra = {"reg_csv": reg_csv} if reg_csv else None
                         pm.merge_stack_result(proj, ok_f, outs, extra)
                     except Exception:
-                        pass
+                        outs, reg_csv = [], ""
+                        traceback.print_exc()
+                    # ★ v3.1.74：按组记一笔台账 + 把上一版成品挪进「旧成品」。
+                    # 顺序是「先跑完再挪」——跑失败时旧成品原地不动，用户不会
+                    # 突然发现图没了；台账也只在这组真的出过图后才更新。
+                    try:
+                        if outs:
+                            moved = pm.archive_old_outputs(proj, rec, keep=outs)
+                            if moved:
+                                self.sig_log.emit(
+                                    "%s：上一版成品已移到「旧成品」（%d 个）"
+                                    % (g["label"], len(moved)))
+                        _key = (rec or {}).get("_key") or pm.new_key(_runs)
+                        pm.update_entry(_runs, _key, g.get("frames") or [],
+                                        _fkey, _skey, outs, reg_csv,
+                                        ts=time.strftime("%Y-%m-%d %H:%M"))
+                        pm.save_group_runs(proj, _runs)
+                    except Exception:
+                        traceback.print_exc()
 
                 if not all_results:
                     detail = ("；".join(group_fail[:4]) if group_fail
                               else "请检查素材与筛选阈值")
                     raise RuntimeError("所有天区都没有产出：%s" % detail)
                 msg = ("完成：%d 片天区，OK %d / BAD %d"
-                       % (len(groups), total_ok, total_bad))
+                       % (len(todo), total_ok, total_bad))
+                # v3.1.74：只有「只做有变化的」才有「其余组已是最新」这层意思；
+                # 「执行选中的组」没跑的组只是没选中，说成「已是最新」是撒谎。
+                if self._mode == RUN_MODE_CHANGED and len(todo) != len(groups):
+                    msg += "（另 %d 组已是最新，未重做）" % (len(groups) - len(todo))
                 if group_fail:
                     msg += "；%d 片失败（%s）" % (len(group_fail),
                                                  "、".join(group_fail[:3]))
@@ -797,7 +936,7 @@ class _ProjectWorker(QThread):
                 self.sig_done.emit({"ok": True, "stopped": False,
                                     "n_ok": total_ok, "n_bad": total_bad,
                                     "results": all_results,
-                                    "groups": len(groups),
+                                    "groups": len(todo),
                                     "failed_groups": group_fail,
                                     "msg": msg})
                 return
@@ -930,9 +1069,20 @@ class ProjectPipelineQueue(QObject):
         self._t_start = {}
 
     # ------------------------------------------------------------------ #
-    def enqueue(self, proj):
-        """项目快照入队（深拷贝，执行期间用户改配置不影响本次运行）。"""
+    def enqueue(self, proj, mode=RUN_MODE_ALL, only=None):
+        """项目快照入队（深拷贝，执行期间用户改配置不影响本次运行）。
+
+        Args:
+            mode: 运行模式（见 `RUN_MODE_*`）。
+            only: `RUN_MODE_ONLY` 时要跑的组号集合（`groups` 的 seq）。
+        """
         snap = copy.deepcopy(proj)
+        # v3.1.74：模式跟着这一项排队 —— 同一项目可以「先排一个只做变化的、
+        # 再排一个全部重做」，两个模式不能互相覆盖，所以存在快照上、开跑时摘掉。
+        if mode and mode != RUN_MODE_ALL:
+            snap["_run_mode"] = str(mode)
+        if only:
+            snap["_run_only"] = list(only)
         self._pending.append(snap)
         # v3.0.99：记入队时刻（耗时从入队算起，含排队等待）
         if snap.get("id"):
@@ -1001,10 +1151,14 @@ class ProjectPipelineQueue(QObject):
             return
         self._current = self._pending.pop(0)
         pid = self._current.get("id")
+        # v3.1.74：把排队时带上的运行模式摘出来交给 worker —— 留在 proj 里会跟着
+        # 快照流进每一步（引擎参数、台账），没必要。
+        _mode = self._current.pop("_run_mode", RUN_MODE_ALL)
+        _only = self._current.pop("_run_only", None)
         # v3.0.99：记开跑时刻（参考用；对外报的耗时以入队时刻为准）
         if pid:
             self._t_start[str(pid)] = time.time()
-        w = _ProjectWorker(self._current, self)
+        w = _ProjectWorker(self._current, self, mode=_mode, only=_only)
         w.sig_stage.connect(
             lambda s, i, t, _pid=pid: self.sig_stage.emit(_pid, s, i, t))
         w.sig_log.connect(lambda line, _pid=pid: self.sig_log.emit(_pid, line))

@@ -27,6 +27,10 @@ from ..style import FORM_BTN_W_SCAN
 # 变成「重新扫描」，卡尾也报一句。
 _MISS_COLOR = "#e5a14a"      # 缺帧提示（深色主题下的暖橙，不与选中蓝撞色）
 _SCAN_W_ALERT = 96           # 「重新扫描」四字要的宽度（8pt 栅格 12×8）
+# v3.1.74：「这一组有变化、下次只做有变化的会被重做」—— 整行淡红底（用户
+# 2026-10-22 定：「整行改个颜色最醒目，比如淡红色」）。深色主题下的淡红：
+# 比页面底 #202020 亮一档、明显偏红，又不至于压掉文字（文字仍是常规亮灰）。
+_NEW_MAT_BG = "#3a2224"
 
 
 class _MissReader(QObject):
@@ -103,6 +107,9 @@ class _TreeMixin:
         if not key or key[0] != id(sessions) or key[1] != len(sessions):
             self._miss_by_gi = []
         self.tree.clear()
+        # v3.1.74：先算出「哪几组有变化」再逐行画 —— 标红与「只做有变化的」
+        # 按钮读的是同一份判断（`pipeline_runner.plan_groups`）。
+        self._refresh_group_flags(sessions)
         for gi, s in enumerate(sessions):
             top = QTreeWidgetItem(self.tree)
             self._set_group_item(top, s, gi)
@@ -251,6 +258,42 @@ class _TreeMixin:
             return "%d 种尺寸" % len(sizes)
         return ""
 
+    def _refresh_group_flags(self, sessions=None):
+        """算出每行「有没有变化」→ `{行下标: (True/False, 原因)}`（v3.1.74）。
+
+        判断本身在 `pipeline_runner.plan_groups()` 里 —— 与底部「只做有变化的」
+        按钮、右键「执行这一组」用的是**同一个函数**。两处各写一套判据迟早对不上，
+        用户就会看到「标红了却没跑」或者「没标红却跑了」。
+
+        对不上的行（没参与分组的组、`_nc` 未分组…）不标红，也不报错。
+        """
+        flags = {}
+        self._group_flags = flags
+        self._group_seq = {}            # 行下标 → 一键执行里的组号（seq）
+        try:
+            import pipeline_runner as plr
+            pack = plr.plan_groups(self.proj or {})
+        except Exception:
+            # 只影响「标红」这个提示，不该连带把树建不起来
+            traceback.print_exc()
+            return
+        by_sig = {}
+        for it in (pack.get("plan") or []):
+            g = it.get("group") or {}
+            sig = frozenset(pm._frame_key(p) for p in (g.get("frames") or []))
+            if sig:
+                by_sig[sig] = (bool(it.get("changed")), it.get("why") or "",
+                               int(g.get("seq") or 0))
+        for gi, s in enumerate(sessions or []):
+            sig = frozenset(
+                pm._frame_key(f.get("path") if isinstance(f, dict) else f)
+                for f in (s.get("frames") or []))
+            got = by_sig.get(sig)
+            if got:
+                flags[gi] = (got[0], got[1])
+                if got[2]:
+                    self._group_seq[gi] = got[2]
+
     def _set_group_item(self, item, s, gi=None):
         item.setText(0, pm.FRAME_KINDS.get(s.get("kind"), s.get("kind") or "light"))
         # v3.1.0：第 1 列「画幅」= 三级分组的**第一级**。分组行直接取
@@ -286,6 +329,35 @@ class _TreeMixin:
         item.setText(8, shown)
         item.setText(9, str(s.get("note") or ""))
         item.setData(0, Qt.UserRole, dict(s))
+        # v3.1.74：这一组有变化（新增/减少帧、参数改了、成品不在了）→ 整行淡红。
+        self._paint_row(item, gi)
+
+    def _paint_row(self, item, gi):
+        """给一行上 / 清「有变化」底色（v3.1.74）。
+
+        每列都要单独设：QTreeWidgetItem 没有「整行背景」这种 API，只设第 0 列
+        会变成「只有第一格红」。子行（日期×文件夹）不上色，免得看着是一整块。
+        """
+        flag = (getattr(self, "_group_flags", None) or {}).get(gi)
+        on = bool(flag and flag[0])
+        br = QBrush(QColor(_NEW_MAT_BG)) if on else QBrush()
+        for c in range(self.tree.columnCount()):
+            item.setBackground(c, br)
+        if on:
+            item.setToolTip(9, "这一组有变化：%s\n点底部「只做有变化的」会重做它，"
+                               "或在右键菜单里「执行这一组」。"
+                            % (flag[1] or "内容变了"))
+        else:
+            item.setToolTip(9, str(
+                (item.data(0, Qt.UserRole) or {}).get("note") or ""))
+
+    def _paint_group_flags(self):
+        """跑完之后按新的 `_group_flags` 重刷顶层行底色（不重建树，v3.1.74）。"""
+        n = self.tree.topLevelItemCount()
+        for gi in range(n):
+            it = self.tree.topLevelItem(gi)
+            if it is not None:
+                self._paint_row(it, gi)
 
     def _miss_of(self, gi):
         """分组下标 → 该组缺帧数（核对结果还没到 / 下标越界 → 0）。"""
@@ -573,7 +645,10 @@ class _TreeMixin:
         item = self.tree.itemAt(pos)
         if item is None:
             return
-        self.tree.setCurrentItem(item)
+        # v3.1.74：多选后右键**不要**把选中改成一行 —— `setCurrentItem()` 会清掉
+        # 其余选中项，那样「执行选中的 N 组」永远只能拿到 1 组。
+        if item not in self.tree.selectedItems():
+            self.tree.setCurrentItem(item)
         s = item.data(0, Qt.UserRole) or {}
         # v3.1.9：文件夹子行 → 菜单只留「打开文件夹」，定位到该文件夹本身
         #（「按坐标拆分」对单个文件夹没有意义，不给入口）。
@@ -596,6 +671,25 @@ class _TreeMixin:
             # 目录列显示的是短写法，反查完整路径仍以数据里的 dir 为准
             return
         menu = RoundMenu(parent=self)
+        # v3.1.74：执行这一组 / 执行选中的 N 组 —— **无条件执行**（不看有没有变化），
+        # 用户点了就是想做。组号取自 `_group_seq`（`_refresh_group_flags` 里记的），
+        # 与「只做有变化的」「表里标红」同一份来源。
+        try:
+            rows = self._selected_group_rows()
+            seqs = [self._group_seq.get(gi) for gi in rows]
+            seqs = [int(x) for x in seqs if x]
+            if seqs:
+                _txt = ("执行选中的 %d 组（筛选→对齐→堆栈）" % len(seqs)
+                        if len(seqs) > 1 else "执行这一组（筛选→对齐→堆栈）")
+                menu.addAction(Action(
+                    _txt, triggered=lambda _s=list(seqs): self._run_groups_only(_s)))
+            else:
+                menu.addAction(Action(
+                    "执行这一组（筛选→对齐→堆栈）",
+                    triggered=self._hint_need_scan))
+            menu.addSeparator()
+        except Exception:
+            traceback.print_exc()
         menu.addAction(Action("打开文件夹",
                               triggered=lambda: self._open_folder(folder)))
         # v3.0.61：右键「按坐标拆分到文件夹」——只在真的会分成多组时给入口，
@@ -618,6 +712,38 @@ class _TreeMixin:
                     triggered=lambda: self._split_on_disk(s)))
         try:
             menu.exec(self.tree.viewport().mapToGlobal(pos))
+        except Exception:
+            traceback.print_exc()
+
+    def _selected_group_rows(self):
+        """当前选中的**顶层分组行**下标（子行折算成它的父行）→ 升序列表（v3.1.74）。"""
+        rows = set()
+        try:
+            for it in self.tree.selectedItems():
+                s = it.data(0, Qt.UserRole) or {}
+                if isinstance(s, dict) and s.get("_child_dir"):
+                    it = it.parent() or it
+                idx = self.tree.indexOfTopLevelItem(it)
+                if idx >= 0:
+                    rows.add(idx)
+        except Exception:
+            traceback.print_exc()
+        return sorted(rows)
+
+    def _hint_need_scan(self):
+        """这行还没参与分组（没扫过 / 只有一片天区）→ 单独执行给不出组号。"""
+        try:
+            InfoBar.info("还不能单独执行",
+                         "这一组还没有参与分组。先点「扫描」让程序按坐标分好片，"
+                         "之后就能在这里单独执行。",
+                         duration=4000, position=InfoBarPosition.TOP, parent=self)
+        except Exception:
+            pass
+
+    def _run_groups_only(self, seqs):
+        """右键菜单「执行这一组」的落点（v3.1.74）—— 走和「一键执行」同一条队列。"""
+        try:
+            self._run_project(mode="only", only=list(seqs))
         except Exception:
             traceback.print_exc()
 

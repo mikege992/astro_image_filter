@@ -13,7 +13,7 @@
 """
 import traceback
 
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtWidgets import QFileDialog, QGridLayout, QVBoxLayout, QWidget
 from qfluentwidgets import (CardWidget, ComboBox, DoubleSpinBox, InfoBar,
                             InfoBarPosition, SpinBox, StrongBodyLabel, SwitchButton)
@@ -98,12 +98,17 @@ class _DetailBase(QWidget):
             pass
 
 
-    def _run_project(self):
+    def _run_project(self, mode="all", only=None):
         """v3.0.16：保存当前编辑并把本项目提交主程序串联运行。
 
         先 collect_to_project 把界面值写回 self.proj（含 raw_dir / 帧组 / 筛选三档 /
         对齐堆栈参数 / 输出目录），再交给主窗口 run_project_from_library 串联
         筛选→对齐→堆栈。
+
+        Args（v3.1.74 新增）:
+            mode: `"all"` 全部重做（默认）/ `"changed"` 只做有变化的天区 /
+                `"only"` 只做 `only` 里那几个组号。
+            only: 组号集合（`stackable_groups` 的 seq，从 1 起）。
         """
         if self.proj is None:
             return
@@ -127,7 +132,7 @@ class _DetailBase(QWidget):
             self._reset_run_view()
         except Exception:
             traceback.print_exc()
-        app.run_project_from_library(self.proj)
+        app.run_project_from_library(self.proj, mode=mode, only=only)
 
     # ---------------- 运行进度卡（v3.1.28） ---------------- #
     #
@@ -281,6 +286,19 @@ class _DetailBase(QWidget):
         # 跑完自动刷新左栏成品预览 —— 新出的图立刻出现在切换卡条里，不必手动翻页
         try:
             self.refresh_preview()
+        except Exception:
+            traceback.print_exc()
+        # v3.1.74：刚跑完的这几组已经不是「有新素材」了 → 重算标记、把红底清掉。
+        # 延后 600ms 让完成提示先出来；千帧项目这一步要几百毫秒（要重新聚一次组）。
+        QTimer.singleShot(600, self._refresh_after_run)
+
+    def _refresh_after_run(self):
+        """跑完重算「哪几组有变化」并重刷行底色（v3.1.74，不重建树）。"""
+        if self.proj is None:
+            return
+        try:
+            self._refresh_group_flags((self.proj or {}).get("sessions") or [])
+            self._paint_group_flags()
         except Exception:
             traceback.print_exc()
 

@@ -608,6 +608,17 @@ v3.0.67 2026-10-05  统一滚动条样式：项目页此前用 Qt 原生 QScroll
      `self._msgbox(...)`（ProjectLibraryPage 与 ProjectDetailView 各一个转发方法）。
   3. 新增 `_selftest_3067_consistency.py` 静态把关：以后谁再裸写 QScrollArea /
      MessageBox / 自带滚轮实现，一律报红。
+v3.1.74 2026-10-22  一键执行支持「只做有变化的天区」与「单独执行某一组」（用户：马赛克项目里
+  只有个别组进了新素材，不想全部重跑）：
+  · `detail/build.py`：底栏加「只做有变化的」（secondary），`一键执行本项目` 的 clicked
+    改走 lambda —— 直连 `_run_project` 会把 clicked 的 bool 塞进新的 mode 参数；
+  · `detail/page.py::_run_project(mode, only)` 转发给主窗口；跑完 600ms 后重算标红
+    （`_refresh_after_run`），刚跑过的组红底自动清掉；
+  · `detail/tree.py`：`_refresh_group_flags`（与后台共用 `plan_groups` 判断）/
+    `_paint_row`（**逐列**设底色，QTreeWidgetItem 没有整行 API）/ 右键「执行这一组、
+    执行选中的 N 组」（`_selected_group_rows` 把子行折成父行；多选右键不再被
+    `setCurrentItem` 清掉）；
+  · `style.py`：`FORM_BTN_W_RUN_CHANGED = 132`（六字 + 图标，按四字 108 的实测口径推）。
 v3.1.73 2026-10-22  建议值跟着算法版本走（用户：「重新打开、重新扫描了，建议值还是没变」）：
   项目多存 `pointing_tol_suggest_algo`，与 `pm.SUGGEST_ALGO` 不等就后台重算一次
   （`detail/scan.py::_SuggestWorker` + `_kick_suggest_if_stale`，不卡界面、算完自动写库）。
@@ -1287,7 +1298,7 @@ v3.0.12 2026-09-30  修详情页「配置分组」左栏配色（用户反馈：
   Fluent 深色导航面板一致；右侧表单翻页逻辑不变。
 v3.0.11 2026-09-30  首次加入：项目库 Cover Flow 浏览 + 项目详情配置。
 """
-__version__ = "3.1.73"
+__version__ = "3.1.74"
 
 # ---------------------------------------------------------------------------
 # 对外接口：把各子模块的全部名字再导出到包命名空间。

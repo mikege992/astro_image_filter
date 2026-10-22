@@ -33,8 +33,9 @@ except Exception:                       # pragma: no cover - 仅包缺失时走
     PvView = None
 
 from ..style import (FORM_BTN_W_ADD, FORM_BTN_W_DEL, FORM_BTN_W_RESPLIT,
-                     FORM_BTN_W_SCAN, FORM_CTRL_H, FORM_ICON_W, FORM_LABEL_W,
-                     FORM_PATH_W, HINT_COLOR, TOL_HINT_W, WARN_COLOR)
+                     FORM_BTN_W_RUN_CHANGED, FORM_BTN_W_SCAN, FORM_CTRL_H,
+                     FORM_ICON_W, FORM_LABEL_W, FORM_PATH_W, HINT_COLOR,
+                     TOL_HINT_W, WARN_COLOR)
 from ..widgets import _BtnRow, _FoldBox, _icon
 
 # 预览框最小高度（8pt 栅格）：左栏不能比右栏两卡矮太多，否则预览只剩一条缝
@@ -439,14 +440,29 @@ class _BuildMixin:
         b_save.setToolTip("保存配置（离开详情页时会再问一次）")
         b_save.clicked.connect(self.save)
         fl2.addWidget(b_save)
+        # v3.1.74：只做有变化的天区（马赛克项目常见：5 组里只有 2 组进了新素材）。
+        # 判断与「帧组表标红」「右键执行这一组」同一个函数（`plan_groups`），
+        # 所以按下它跑的正好是表里标红的那几组。
+        b_run_changed = PBtn("只做有变化的", _icon("SYNC") or _icon("UPDATE"),
+                             parent=self)
+        b_run_changed.setObjectName("btnRunChanged")    # v3.1.74：供自检/定位
+        b_run_changed.setFixedHeight(28)
+        b_run_changed.setMinimumWidth(FORM_BTN_W_RUN_CHANGED)   # 六字不被裁（见 style）
+        b_run_changed.setToolTip("只重做有新素材 / 参数改了的天区，其余跳过\n"
+                                 "（帧组表里标成淡红的那些就是会跑的天区）")
+        b_run_changed.clicked.connect(lambda: self._run_project(mode="changed"))
+        fl2.addWidget(b_run_changed)
         b_run = PBtn("一键执行本项目", _icon("PLAY"), primary=True, parent=self)
         b_run.setObjectName("btnRunProject")            # v3.0.16：供自检/定位
         b_run.setFixedHeight(28)
         b_run.setToolTip("保存配置后提交后台处理队列：筛选识别 → 对齐 → 堆栈，"
                          "不占用页面，可继续配置其他项目排队执行")
-        b_run.clicked.connect(self._run_project)
+        # v3.1.74：必须用 lambda —— 直接连 `_run_project` 的话，Qt 会把
+        # clicked 的 bool 当作第一个位置参数塞进 mode，变成 mode=False。
+        b_run.clicked.connect(lambda: self._run_project())
         fl2.addWidget(b_run)
         self.b_save = b_save
+        self.b_run_changed = b_run_changed
         self.b_run = b_run
         root.addWidget(foot)
 
