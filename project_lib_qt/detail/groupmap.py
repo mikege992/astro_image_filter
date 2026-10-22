@@ -123,6 +123,16 @@ def _filter_color_map(names):
     return out
 
 
+def _canvas_label(mode):
+    """读数里的画幅短标签。
+
+    重心档的框和最小化**重合**（引擎保证它不会更大），只写「重心」会让人以为
+    下拉没生效，所以补一句「≤最小化」。
+    """
+    nm = pm.CANVAS_VALUES.get(mode, mode).split("：")[0]
+    return (nm + "≤最小化") if mode == "cog" else nm
+
+
 def _canvas_extent(mode, span_x, span_y, fx, fy):
     """该组按「画幅」档折算出的成品画幅大小（度）。
 
@@ -136,8 +146,14 @@ def _canvas_extent(mode, span_x, span_y, fx, fy):
     """
     if mode == "min":                       # 最小化：全体帧公共交集
         return max(fx - span_x, 0.0), max(fy - span_y, 0.0)
-    if mode == "cog":                       # 重心：避开未覆盖角（介于交集与并集之间）
-        return max(fx - span_x / 2.0, 0.0), max(fy - span_y / 2.0, 0.0)
+    if mode == "cog":
+        # 重心：引擎是「在公共交集**里面**找最大的、每个像素都被全体帧覆盖的矩形」
+        # —— 帧间有旋转 / 边缘不齐时，交集框的四角并没有被全部帧盖满，重心档就是
+        # 把那几个角避开。所以它的面积只会 **≤ 最小化**。
+        # v3.1.75 之前这里按「跨度的一半」折算，画出来比最小化还大 —— 方向是反的
+        # （用户 2026-10-22 对照三种画幅的漂移图时发现）。具体小多少要跑完对齐才
+        # 知道，预览只能保证「不超过最小化」，所以直接取最小化的框。
+        return max(fx - span_x, 0.0), max(fy - span_y, 0.0)
     return fx + span_x, fy + span_y         # 最大化：全体帧并集
 
 
@@ -559,8 +575,7 @@ class GroupMapView(QWidget):
                "｜ %d 帧 / %d 夜" % (
                    self._tol_pct, self._fx, self._fy, len(self._gboxes),
                    max(1, len(self._filters)),
-                   pm.CANVAS_VALUES.get(self._canvas_mode,
-                                        self._canvas_mode).split("：")[0],
+                   _canvas_label(self._canvas_mode),
                    len(self._pts), len(self._nights)))
         p.drawText(QRectF(8, h - 22, w - 16, 16), Qt.AlignRight | Qt.AlignVCenter, txt)
 

@@ -531,7 +531,31 @@
        红线：只改**额度算法**，切分结果仍只影响带数/并发带数，像素数值与成品
        逐位不变；`frac=0.40` 的老机器行为与改动前一致（只多减了 2GB 预留）。
        注：进程数（`resolve_parallel_workers`）**故意不动** —— 实测本机 12 进程
-       比 6 进程慢 8%（内存带宽饱和），加进程不等于更快。"""
+       比 6 进程慢 8%（内存带宽饱和），加进程不等于更快。
+
+    1.31.8 2026-10-22  「最大化」画幅真的扩到全体帧并集（第 18 次破例）
+       背景：用户实测「选最大化，最终成品尺寸和原始帧的画幅一模一样」（IC 1396
+       571 帧，成品 2156×3836，源帧 2160×3840）。查下来不是档位没生效（文件头
+       `CANVASM='max'`），而是**覆盖图固定开在源帧的 W×H 网格上** —— 并集被这块
+       网格框死，网格外的数据根本没进统计。于是「最大化」的真实含义只是「不裁到
+       公共交集」，上限恰好等于一帧（再扣残差场四边各 2px 的保守内缩）。
+       改法（只动 max 这一档，min / cog 输出与 v1.31.7 逐位一致）：
+       ① 新增 `union_bbox_of()`：把每帧源图 4 个角按对齐矩阵投到目标平面取极值，
+          得到并集外框（源帧坐标系，可为负）。纯解析，571 帧几毫秒，不 warp 图像；
+       ② `valid_mask_for(M, out_hw, off=)` 新增画布原点偏移，覆盖图 / keep_mask
+          改在「并集外框」这块画布上算，`x0/y0` 允许为负、`cw/ch` 允许大于源帧；
+       ③ 贴图侧本来就支持任意画布 —— `warp_band()` 的 (ox, oy) 一直是全局画布
+          坐标，`valid_cols_in_band()` 也按任意输出窗口解析。**一行没改**；
+       ④ 修掉一处同源的错位：`_put_frame()` 里逐帧有效区拿 `arange(cw)` 的**局部**
+          列号去比 `valid_cols_in_band()` 返回的**全局**列号，等于整体错位 x0 列
+          （x0=2 时左缘两列被误判无效；扩画幅后 x0 可能为负 → 退化成「全列有效」
+          → 低覆盖边缘重新变暗）。改成全局列号；
+       ⑤ FITS 头新增 `CANVORG`（画布原点，可负），与 CROPX/CROPY 合起来可还原
+          成品像素 ↔ 源帧位置的对应。
+       代价：成品缓冲按画幅面积等比涨（IC 1396 组 1 从 2156×3836 → 约 2209×3866，
+       +2%）；`min_cover` 语义不变（1 = 保留全部并集，>1 时按覆盖帧数再收边）。
+       ⚠️ 老成品尺寸不同，画幅口径变了要重跑才有新画幅。
+       """
 
 
 from __future__ import annotations
@@ -559,7 +583,7 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.31.7"
+__version__ = "1.31.8"
 
 
 # --------------------------------------------------------------------------- #
@@ -2571,14 +2595,54 @@ def split_segments(star_pts, smalls, p, log=None, W=0, H=0, on_step=None,
 # --------------------------------------------------------------------------- #
 
 
-def valid_mask_for(M, out_hw):
+def valid_mask_for(M, out_hw, off=(0, 0)):
+    """本帧落在输出画幅内的有效区（True=被本帧覆盖）。
+
+    v1.31.8：新增 `off=(dy, dx)` —— 画幅原点在**源帧坐标系**里的偏移（可能是负值）。
+    「最大化」把画布扩到全体帧并集后，画布不再等于源帧网格，掩码必须按画布自身的
+    原点上账；`off` 就是那笔平移（把全局目标坐标换算到画布局部坐标）。
+    """
+    M2 = M
+    if off[0] or off[1]:
+        M2 = np.array(M, np.float64, copy=True)
+        M2[0, 2] -= off[1]
+        M2[1, 2] -= off[0]
     ones = np.ones((out_hw[0], out_hw[1], 1), np.float32)
-    warped = cv2.warpAffine(ones, M, (out_hw[1], out_hw[0]),
+    warped = cv2.warpAffine(ones, M2, (out_hw[1], out_hw[0]),
                             flags=cv2.INTER_NEAREST, borderMode=cv2.BORDER_CONSTANT,
                             borderValue=0.0)
     if warped.ndim == 3:
         warped = warped[:, :, 0]
     return warped > 0.999
+
+
+def union_bbox_of(aligns, W, H, pad=0):
+    """全体帧并集的轴对齐外框，返 `(x0, y0, x1, y1)`（源帧坐标系，可为负）。
+
+    v1.31.8：只把每帧源图的 4 个角按对齐矩阵投到目标平面取极值 —— 纯解析，不 warp
+    任何图像。571 帧实测几毫秒，而逐帧 warp 一张全幅掩码要 0.2~0.5ms/帧。
+
+    `pad` 是四边安全余量（像素）：残差场局部修正会把实际采样位置再推最多
+    `local_max_px` 像素，外框不预先放宽的话，那一圈真实采到的数据会被当成越界丢掉。
+    """
+    if not aligns:
+        return 0, 0, W, H
+    # 取像素边界（±0.5）而不是像素中心：warpAffine 以中心为锚，边界略宽一点更稳
+    cx = np.array([-0.5, W - 0.5, -0.5, W - 0.5], np.float64)
+    cy = np.array([-0.5, -0.5, H - 0.5, H - 0.5], np.float64)
+    xmin = ymin = np.inf
+    xmax = ymax = -np.inf
+    for _fi, M in aligns:
+        a, b, tx = float(M[0][0]), float(M[0][1]), float(M[0][2])
+        c, d, ty = float(M[1][0]), float(M[1][1]), float(M[1][2])
+        xs = a * cx + b * cy + tx
+        ys = c * cx + d * cy + ty
+        xmin = min(xmin, float(xs.min()))
+        xmax = max(xmax, float(xs.max()))
+        ymin = min(ymin, float(ys.min()))
+        ymax = max(ymax, float(ys.max()))
+    return (int(np.floor(xmin)) - pad, int(np.floor(ymin)) - pad,
+            int(np.ceil(xmax)) + pad, int(np.ceil(ymax)) + pad)
 
 
 # --------------------------------------------------------------------------- #
@@ -4787,15 +4851,34 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
         min_cover = max(1, int(p["min_cover"]))
         keep_mask = None
         x0, y0, x1, y1 = 0, 0, W, H
+        # v1.31.8：画布原点在**源帧坐标系**里的偏移 —— 覆盖图与 keep_mask 的局部坐标
+        # 0 对应全局的 (cx_org, cy_org)。min / cog 恒为 (0,0)，覆盖图仍是 W×H。
+        cx_org, cy_org = 0, 0
+        cov_w, cov_h = W, H
         _t_canvas_calc = None
         if p["crop"]:
             cover = None
             _t_canvas_calc = time.time()
             _n_al = len(aligns)
             _cov_tick = max(1, _n_al // 10)
-            _log("画幅计算：逐帧累加覆盖图（%d 帧，原图 %dx%d）" % (_n_al, W, H))
+            # ★ v1.31.8：最大化先把画布扩到「全体帧并集」的外框。
+            #   原来覆盖图固定开在源帧的 W×H 网格上，并集被这块网格框死 —— 落在网格
+            #   外的数据根本没进统计，于是「最大化」的上限恰好等于一帧（v1.31.5 实测
+            #   571 帧出 2156×3836，源帧 2160×3840）。用户 2026-10-22 反馈「选最大化，
+            #   成品尺寸和原始帧的画幅一样」，这里如实扩画布。
+            #   min / cog 不进这条分支：它们本来就装在一帧里面，输出与 v1.31.5 逐位一致。
+            #   贴图侧无需改动 —— `warp_band()` 的 (ox, oy) 本来就允许负值、允许超出
+            #   源帧边界，逐帧有效区 `valid_cols_in_band()` 也按任意输出窗口解。
+            if canvas == "max":
+                _pad = 3 if (p.get("local_warp") and local_of) else 1
+                cx_org, cy_org, _gx1, _gy1 = union_bbox_of(aligns, W, H, pad=_pad)
+                cov_w = max(1, int(_gx1) - cx_org)
+                cov_h = max(1, int(_gy1) - cy_org)
+                _log("画幅计算：%d 帧并集外框 %dx%d @(%d,%d)（源帧 %dx%d）"
+                     % (_n_al, cov_w, cov_h, cx_org, cy_org, W, H))
+            _log("画幅计算：逐帧累加覆盖图（%d 帧，画布 %dx%d）" % (_n_al, cov_w, cov_h))
             for _k, (_fi, M) in enumerate(aligns):
-                vm = valid_mask_for(M, (H, W))
+                vm = valid_mask_for(M, (cov_h, cov_w), off=(cy_org, cx_org))
                 cover = vm.astype(np.int16) if cover is None else (cover + vm)
                 if (_k + 1) % _cov_tick == 0 or (_k + 1) == _n_al:
                     _log("画幅计算：覆盖图 %d%%（%d/%d 帧，已用 %.1fs）"
@@ -4806,8 +4889,8 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                 keep_mask = cover >= need
                 if keep_mask.any():
                     ys, xs = np.where(keep_mask)
-                    x0, x1 = int(xs.min()), int(xs.max()) + 1
-                    y0, y1 = int(ys.min()), int(ys.max()) + 1
+                    x0, x1 = cx_org + int(xs.min()), cx_org + int(xs.max()) + 1
+                    y0, y1 = cy_org + int(ys.min()), cy_org + int(ys.max()) + 1
                     # v1.31.4：残差场局部修正开启时，覆盖图按全局 M 计算，而实际
                     # 采样位置带 ±3px 局部残差 —— 边缘可能「算作覆盖、实际没采到」。
                     # 四边内缩 2px 保守处理（残差上限 3px，留 1px 余量）。
@@ -4892,8 +4975,9 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
         if _t_canvas_calc is not None:
             _log("画幅计算完成：耗时 %.1fs" % (time.time() - _t_canvas_calc))
         cw, ch = x1 - x0, y1 - y0
-        _log("输出画幅：%dx%d（原图 %dx%d，裁边 %s）"
-             % (cw, ch, W, H, "开" if p["crop"] else "关"))
+        _log("输出画幅：%dx%d（原图 %dx%d，裁边 %s%s）"
+             % (cw, ch, W, H, "开" if p["crop"] else "关",
+                "" if (cw <= W and ch <= H) else "，已扩到并集外框"))
 
         # v1.31.2：对齐阶段到此结束，对齐小图就地放掉 —— 分带阶段一点用不到，留着只会
         # 和分带缓冲抢内存（内存档下这是整批常驻的那笔账；磁盘档只是清掉几张缓存）
@@ -4978,8 +5062,11 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                 keep_bands.append(None)
             else:
                 yy0 = bi * bh
+                # v1.31.8：keep_mask 用的是**画布局部坐标**，全局 (x0, y0) 要先减掉
+                # 画布原点 (cx_org, cy_org) 才能对齐下标（min/cog 时原点恒为 0）。
                 keep_bands.append(np.ascontiguousarray(
-                    keep_mask[y0 + yy0:y0 + min(ch, yy0 + bh), x0:x1]))
+                    keep_mask[y0 + yy0 - cy_org:y0 + min(ch, yy0 + bh) - cy_org,
+                              x0 - cx_org:x1 - cx_org]))
         band_buf = np.empty((len(aligns), bh, cw, C), np.float32)
         # v1.24.0：进度改「真帧数」口径。原来「已完成 %d/%d 帧」的分子、分母都是
         # 「帧 × 带」（每处理完一条带就把全部参与帧再记一遍），226 帧 / 16 带时会显示
@@ -4999,7 +5086,12 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                   "参与叠加 %d 帧 ｜ 内存分带 %d/%d ｜ 本带已完成 %d/%d 帧"
                   % (n_frames, bi + 1, total_bands, k, n_frames))
 
-        _vm_xx = np.arange(cw, dtype=np.float64)[None, :] if canvas == "max" else None
+        # v1.31.8：列号必须是**画布全局**列号 —— `valid_cols_in_band()` 返回的
+        # [xl, xr] 是全局的（已按 ox = x0 钳过），原来这里用 arange(cw) 的局部列号
+        # 与之比较，等于整体错位 x0 列（x0=2 时左缘两列被误判无效；扩画幅后 x0 可能
+        # 为负，会退化成「全部列都算有效」→ 边缘低覆盖区重新变暗）。
+        _vm_xx = (np.arange(cw, dtype=np.float64) + float(x0))[None, :] \
+            if canvas == "max" else None
         # v1.30.0：逐通道合成按列分块的块宽（见 combine_chunk_cols 的说明）
         _cc = combine_chunk_cols(len(aligns), bh)
 
@@ -5164,6 +5256,9 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
             "SEGMODE": "off" if no_seg else "largest",
             "ORIGW": W, "ORIGH": H, "CROPX": x0, "CROPY": y0,
             "CANVASM": p["canvas_mode"], "MINCOV": int(p["min_cover"]),
+            # v1.31.8：画布原点在源帧坐标系里的偏移（最大化扩画幅后会 <0），
+            # 与 CROPX/CROPY 合起来可还原「成品每个像素对应源帧的哪个位置」。
+            "CANVORG": "%d,%d" % (cx_org, cy_org),
             "SEGMINF": 0.0 if no_seg else float(p["seg_min_frac"]),
             "NCHAN": n_chan, "DEBAYER": int(bool(bayer_pat)),
             "BAYPAT": bayer_pat or "NONE",

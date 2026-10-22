@@ -479,7 +479,15 @@ def plan_groups(proj, mode=RUN_MODE_ALL, only=None):
     params = pm.filter_params_for_project(proj.get("process"))
     sp_base = stack_params_for_project(proj)
     fkey = _params_key(params)
-    skey = _params_key(sp_base)
+    # ★ v3.1.75：把「画幅口径」版本混进堆栈指纹，只对**最大化**生效。
+    #   引擎 v1.31.8 起 `max` 真的把画布扩到全体帧并集，同一组帧重跑会得到更大的
+    #   画幅 —— 但项目参数一个字没变，不混版本戳的话升级后点「只做有变化的」会得到
+    #   「已是最新」，用户永远看不到新画幅（2026-10-22 反馈正是这个链条）。
+    #   min / cog 的像素输出逐位未变，不混戳、不假报「有变化」。
+    _sp_key = sp_base
+    if str(sp_base.get("canvas_mode") or "") == "max":
+        _sp_key = {**sp_base, "_canvas_algo": pm.CANVAS_ALGO}
+    skey = _params_key(_sp_key)
     # ★ v3.1.74：老项目兜底 —— 升级前（没有按组台账）跑过的项目，用**项目级**台账
     # `stack_result["frames"]` 反推「每组哪些帧已经跑过」。没有这一步，每一组都会被
     # 判成「没有运行记录」→ 整片标红、第一次点「只做有变化的」等于全量重跑一遍。
