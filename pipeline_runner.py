@@ -493,9 +493,16 @@ def plan_groups(proj, mode=RUN_MODE_ALL, only=None):
     #   画幅 —— 但项目参数一个字没变，不混版本戳的话升级后点「只做有变化的」会得到
     #   「已是最新」，用户永远看不到新画幅（2026-10-22 反馈正是这个链条）。
     #   min / cog 的像素输出逐位未变，不混戳、不假报「有变化」。
+    # ★ v3.1.88：重心口径也重写了（交集内接 → 并集内大、居中、无黑边），
+    #   同一组帧重跑画幅会大很多，不混戳同样会「已是最新」看不到新画幅。
+    #   用**独立**的 `_cog_algo`，不与 CANVAS_ALGO 共用 —— 那个戳一动，所有
+    #   最大化项目（含 7898 帧那个）都会被判「有变化」整体重算。
     _sp_key = sp_base
-    if str(sp_base.get("canvas_mode") or "") == "max":
+    _cm = str(sp_base.get("canvas_mode") or "")
+    if _cm == "max":
         _sp_key = {**sp_base, "_canvas_algo": pm.CANVAS_ALGO}
+    elif _cm == "cog":
+        _sp_key = {**sp_base, "_cog_algo": pm.COG_ALGO}
     skey = _params_key(_sp_key)
     # ★ v3.1.74：老项目兜底 —— 升级前（没有按组台账）跑过的项目，用**项目级**台账
     # `stack_result["frames"]` 反推「每组哪些帧已经跑过」。没有这一步，每一组都会被

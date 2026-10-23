@@ -612,7 +612,7 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.31.9"
+__version__ = "1.31.10"
 
 
 # --------------------------------------------------------------------------- #
@@ -707,7 +707,8 @@ DEFAULTS = {
     "crop": True,                 # 自动裁掉对齐后无共同数据的边缘
     "canvas_mode": "min",         # 画幅策略：min=全体帧公共交集（默认，每像素都用满全部帧）；
                                   #          max=全体帧并集（画幅最大，边缘按实际覆盖到的帧合成）；
-                                  #          cog=重心（尺寸取最大全覆盖矩形，位置对准全体帧有效区重心）
+                                  #          cog=重心（v1.31.10 起＝并集区域内、以全体帧有效区
+                                  #              重心为严格中心、无黑边的最大内接矩形；≈一整帧）
     "min_cover": 1,               # canvas_mode=max 时，覆盖帧数低于此值的边缘不输出（1=保留全部并集）
     "seg_min_frac": 0.8,          # 分段判据：加入新帧后段内公共交集（宽或高）低于原图的此比例即切段；
                                   # 0=关闭该约束（退化为只判相邻帧能否对齐）
@@ -4996,10 +4997,19 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                             y0 += _sh
                             y1 -= _sh
                     if canvas == "cog":
-                        # 重心策略：以「全体帧有效区重心」为锚点，取不超过公共交集、且每
-                        # 个像素都被全部帧覆盖的**面积最大**矩形 —— 交集框（bbox）在帧间
-                        # 存在旋转 / 边缘不齐时四角并未被全部帧覆盖（min 会在角上留未覆盖
-                        # 像素），重心裁剪既避开这些未覆盖角，又把画幅对准数据重心。
+                        # ★ v1.31.10 重写（用户 2026-10-23 定）。
+                        #   旧口径＝「公共交集**内部**最大的无洞矩形」——交集本来就小，
+                        #   再往里缩一圈，画幅被压得很惨（NGC7000 实测：交集
+                        #   1452x3393 → 输出 1323x3198，只占最大化的 45%）。
+                        #   用户描述要的是（原话）：「三帧素材，这三帧的中心组成一个
+                        #   三角形，以这个三角形的中心点为中心截出**没有黑边**的最大画幅」。
+                        #   即：
+                        #     ① 中心 ＝ 全体帧有效区的重心（三帧互成三角形时就是三角形中心）
+                        #     ② 框**严格以该点为中心**（不往边上挪，保证四周对称）
+                        #     ③ 约束 ＝ 框内没有黑边（每个像素至少被 1 帧覆盖）
+                        #     ④ 目标 ＝ 满足 ②③ 的面积最大矩形
+                        #   几何上＝「并集区域内、居中、无黑边的最大内接矩形」。
+                        #   与三档的关系：min 是交集外接、max 是并集外接，本档是并集内接。
                         cxs, cys = [], []
                         _t_cog = time.time()
                         _log("画幅计算：统计每帧有效区重心（%d 帧）" % _n_al)
@@ -5018,46 +5028,64 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                         else:
                             cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
 
-                        # 未覆盖像素的积分图：候选框是否全覆盖 O(1) 判定
+                        # 「黑边」＝ 该像素一帧都没覆盖（cover <= 0）。
+                        # 积分图让「框内有没有黑边」变成 O(1)。
                         _bad = np.zeros((H + 1, W + 1), np.int64)
-                        _bad[1:, 1:] = (~keep_mask).astype(np.int64).cumsum(0).cumsum(1)
+                        _bad[1:, 1:] = (cover <= 0).astype(np.int64).cumsum(0).cumsum(1)
 
                         def _cog_unc(_bx, _by, _w, _h):
                             return int(_bad[_by + _h, _bx + _w] - _bad[_by, _bx + _w]
                                        - _bad[_by + _h, _bx] + _bad[_by, _bx])
 
-                        def _cog_place(_w, _h):
-                            """把 _w x _h 的框以重心为中心放置，并约束在交集框内。"""
-                            _bx = max(x0, min(int(round(cx - _w / 2.0)), x1 - _w))
-                            _by = max(y0, min(int(round(cy - _h / 2.0)), y1 - _h))
-                            return _bx, _by
-
                         ok_cog = False
                         bx0, by0, bw, bh = x0, y0, x1 - x0, y1 - y0
                         _best = 0
-                        for _w in range(max(16, int((x1 - x0) * 0.3)), (x1 - x0) + 1, 4):
-                            _lo, _hi = 16, y1 - y0
-                            while _lo < _hi:                 # 二分该宽度下可行最大高度
+                        _log("画幅计算：搜索居中无黑边矩形（中心 %.1f,%.1f）" % (cx, cy))
+                        # 宽从 16 扫到整幅，每个宽度在「严格居中」约束下二分最大高度。
+                        # 步长 2px：2160 宽 ≈ 1073 个宽度 × 约 12 次二分，全走积分图，
+                        # 毫秒级。居中后越界的宽度直接跳过（不可能装下）。
+                        for _w in range(16, W + 1, 2):
+                            _bx = int(round(cx - _w / 2.0))
+                            if _bx < 0 or _bx + _w > W:
+                                continue
+                            _lo, _hi = 16, H
+                            while _lo < _hi:
                                 _mid = (_lo + _hi + 1) // 2
-                                _mx, _my = _cog_place(_w, _mid)
-                                if _cog_unc(_mx, _my, _w, _mid) == 0:
+                                _by = int(round(cy - _mid / 2.0))
+                                if (_by >= 0 and _by + _mid <= H
+                                        and _cog_unc(_bx, _by, _w, _mid) == 0):
                                     _lo = _mid
                                 else:
                                     _hi = _mid - 1
-                            _bx, _by = _cog_place(_w, _lo)
-                            if _cog_unc(_bx, _by, _w, _lo) == 0 and _w * _lo > _best:
+                            _by = int(round(cy - _lo / 2.0))
+                            if (_by < 0 or _by + _lo > H
+                                    or _cog_unc(_bx, _by, _w, _lo) != 0):
+                                continue
+                            if _w * _lo > _best:
                                 _best = _w * _lo
                                 ok_cog = True
                                 bx0, by0, bw, bh = _bx, _by, _w, _lo
                         if ok_cog:
-                            _log("画幅策略：重心（公共交集 %dx%d@%d,%d → 全覆盖 %dx%d@%d,%d，"
-                                 "对准全体帧有效区重心 %.0f,%.0f，平移 %+d,%+d）"
-                                 % (x1 - x0, y1 - y0, x0, y0, bw, bh, bx0, by0,
-                                    cx, cy, bx0 - x0, by0 - y0))
+                            # 与 min/max 同一条保守处理：残差场局部修正开启时，覆盖图
+                            # 按全局 M 算，实际采样点还带 ±3px 残差 → 四边内缩 2px，
+                            # 否则最外一两行可能出现「算覆盖、实际没采到」的黑边。
+                            if p.get("local_warp") and local_of:
+                                _sh = 2
+                                if bw > 2 * _sh + 16 and bh > 2 * _sh + 16:
+                                    bx0 += _sh
+                                    by0 += _sh
+                                    bw -= 2 * _sh
+                                    bh -= 2 * _sh
+                            _log("画幅策略：重心（无黑边内接 %dx%d@%d,%d，中心＝全体帧"
+                                 "有效区重心 %.0f,%.0f；公共交集 %dx%d，占比 %.0f%%）"
+                                 % (bw, bh, bx0, by0, cx, cy, x1 - x0, y1 - y0,
+                                    100.0 * bw * bh / max(1.0, (x1 - x0) * (y1 - y0))))
                             x0, y0, x1, y1 = bx0, by0, bx0 + bw, by0 + bh
+                            # 框内每像素都 ≥1 帧覆盖（无黑边）→ 不再需要 NaN 掩码
+                            keep_mask = None
                         else:
-                            _log("画幅策略：重心回退为公共交集（%dx%d，未找到更优全覆盖区域）"
-                                 % (x1 - x0, y1 - y0))
+                            _log("画幅策略：重心回退为公共交集（%dx%d，未找到可用的"
+                                 "无黑边矩形）" % (x1 - x0, y1 - y0))
                     else:
                         _log("画幅策略：%s（%s）"
                              % ("最小化 / 公共交集" if canvas == "min"
