@@ -171,6 +171,8 @@ class MainWindow(FluentWindow):
 
         self.filter_page = FilterPageQt(self)
         self.filter_page.setObjectName("filterPageQt")
+        # v3.1.86：手动筛选写回项目后，通知详情页重算「哪几组有变化」
+        self.filter_page._screen_written_hook = self._on_manual_screen_written
         self.addSubInterface(self.filter_page, FluentIcon.SEARCH, "② 筛选识别")
 
         self.stack_page = None
@@ -741,6 +743,61 @@ class MainWindow(FluentWindow):
         self._sync_nav_highlight(key)
         # v3.0.11：记住当前页，下次启动回到这里
         self._last_page = key
+
+    def open_manual_screen(self, files, label="", proj=None, groups=None):
+        """帧组右键「手动筛选」的统一入口（v3.1.86）。
+
+        把一组的素材清单交给「② 筛选识别」页并切过去。**不自动开始识别** ——
+        由用户在那一页确认档位、看总帧数之后再点「开始」（2026-10-23 定的 B 案）。
+
+        Args:
+            files: 帧文件完整路径列表。
+            label: 摘要文案（「项目名 · 第5片 · 74 帧」），显示在筛选页占位与状态栏。
+            proj : 归属项目 dict；筛选页跑完后据此把结论合并写回。
+            groups: 归属组号（只用于提示）。
+
+        Returns:
+            收下的文件数；筛选页缺席 / 正在跑 / 切页被「是否保存」取消 → 0。
+
+        ⚠️ 先切页、再填素材：`_switch_page()` 里会问「详情页有改动是否保存」，
+        用户点了取消就不该把素材灌进去（否则他被留在详情页，素材却已经换了）。
+        """
+        fp = getattr(self, "filter_page", None)
+        if fp is None:
+            return 0
+        try:
+            self.nav_seg.setCurrentItem("filter")
+        except Exception:
+            pass
+        self._switch_page("filter")
+        try:
+            if self.stackedWidget.currentWidget() is not fp:
+                return 0                 # 切页被取消（用户选了「取消」）
+        except Exception:
+            traceback.print_exc()
+        try:
+            return fp.set_file_list(files, label, proj=proj, groups=groups)
+        except Exception:
+            traceback.print_exc()
+            return 0
+
+    def _on_manual_screen_written(self, proj, n_frames):
+        """手动筛选写回项目后：让详情页重算「哪几组有变化」并刷新摘要（v3.1.86）。
+
+        筛选页只认「路径集合变了」，不会自己动 `proj`；但结论变了 → 帧组表里的
+        「待处理 / 已处理」标记、项目摘要的可用帧数都可能要变，所以在这里补一手。
+        `proj` 用 `is` 比对：详情页开着的是同一个 dict 对象才刷（别的项目不碰）。
+        """
+        lp = getattr(self, "library_page", None)
+        dt = getattr(lp, "detail", None) if lp is not None else None
+        if dt is None or getattr(dt, "proj", None) is not proj:
+            return
+        fn = getattr(dt, "_refresh_after_run", None)
+        if callable(fn):
+            try:
+                fn()
+            except Exception:
+                traceback.print_exc()
 
     def _sync_nav_highlight(self, key):
         """把「当前在哪一页」同步到顶部两段导航的高亮上（v3.0.82）。

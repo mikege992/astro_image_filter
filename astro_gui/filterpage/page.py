@@ -12,6 +12,7 @@
 （自 `astro_gui/filterpage.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
 from PySide6.QtWidgets import QVBoxLayout, QWidget
+import traceback
 from qfluentwidgets import CardWidget, StrongBodyLabel
 from qt_ui_kit import (Lbl, accent_text_color, apply_splitter_style,
                        ask as ask_box, err as err_box, info as info_box,
@@ -70,6 +71,15 @@ class _FilterPageBase(QWidget):
         self._specs = (dict((s[0], s) for s in pm.SCREEN_PARAM_SPECS)
                        if pm is not None else {})
         self._filling = False             # 回填期间置位：别让 textChanged 白刷标记
+        # v3.1.86：来自「项目 → 帧组 → 右键 手动筛选」的素材清单。
+        #   非 None 时本页**不走目录扫描**，直接用这份文件列表（一个帧组的素材
+        #   常常横跨好几个文件夹，填目录根本表达不了）；跑完把结论合并写回项目。
+        self._list_files = None           # None / [路径…]
+        self._list_label = ""             # 摘要文案（状态栏与输入框占位用）
+        self._list_proj = None            # 归属项目（写回筛选缓存用）
+        self._list_groups = []            # 归属组号（写回后给用户的提示用）
+        self._list_missing = 0            # 清单里有几个文件已不在盘上
+        self._batch_params = None         # 本批真正用的筛选参数（写回算指纹用）
         self._build()
 
     # ---- 主题相关刷新（v3.0.1） ---- #
@@ -86,6 +96,89 @@ class _FilterPageBase(QWidget):
             self.view.update()
         except Exception:
             pass
+
+    # ---- 素材清单（v3.1.86：项目 → 帧组 → 右键「手动筛选」） ---- #
+    def set_file_list(self, paths, label="", proj=None, groups=None):
+        """把一份**指定文件清单**交给本页识别（不再按目录扫描）。
+
+        Args:
+            paths: 帧文件的完整路径列表（一个帧组的全部素材）。
+            label: 摘要文案，例如「NGC7000 MOSCI · 第5片 · 74 帧」。
+            proj : 归属项目 dict；跑完把结论合并写回它的筛选缓存。
+            groups: 归属组号列表（只用于写回后的提示文案）。
+
+        Returns:
+            真正收下的文件数；`paths` 为空 / 本页正在跑 → 返回 0（不做任何改动）。
+
+        为什么要单开一个入口：帧组的素材常常横跨多个文件夹（NGC 7000 就分在
+        「1 葛 / 2 波粒二象性 / 3 等潮 / 4 肌肉教授」里），而输入框只认「一个
+        目录」或「一张图」，填目录表达不了「只要这一组」。
+        """
+        if self.running:
+            return 0
+        files = [str(p) for p in (paths or []) if p]
+        if not files:
+            self.clear_file_list()
+            return 0
+        self._list_files = files
+        self._list_label = str(label or "")
+        self._list_proj = proj if isinstance(proj, dict) else None
+        self._list_groups = [int(g) for g in (groups or []) if g]
+        # 把项目记录的筛选口径（档位 + 微调）搬上本页：写回缓存时两边的「参数
+        # 指纹」必须逐键相同，否则别的组的结论会被判成「参数变了」而作废。
+        if self._list_proj is not None:
+            try:
+                self.apply_project_screen_params(
+                    self._list_proj.get("process") or {})
+            except Exception:
+                traceback.print_exc()
+        # 输入框留空、改由占位文字说明来源：文本一旦非空就会被 `input_path()`
+        # 当成真路径（日志落点、流水头都读它），一串 74 个路径会写出畸形目录。
+        try:
+            self._filling = True
+            self.input_edit.clear()
+            self.input_edit.setReadOnly(True)
+            self.input_edit.setPlaceholderText(
+                "来自帧组：%s —— 共 %d 个文件（点「浏览」改回按目录扫描）"
+                % (self._list_label or "未命名", len(files)))
+        except Exception:
+            traceback.print_exc()
+        finally:
+            self._filling = False
+        # 上一批的结果不能留着，否则会跟这批混在一起看
+        try:
+            self.table.setRowCount(0)
+        except Exception:
+            pass
+        try:
+            self.rows = []
+            self.files = []
+            self.progress.setRange(0, max(1, len(files)))
+            self.progress.setValue(0)
+            self.stat_lb.setText("已载入 %d 个文件，点「开始识别」即可筛选" % len(files))
+            self.status_lb.setText("素材来源：%s" % (self._list_label or ""))
+        except Exception:
+            pass
+        return len(files)
+
+    def clear_file_list(self):
+        """丢掉素材清单，退回「按输入框里的目录 / 文件扫描」的常规行为。"""
+        had = self._list_files is not None
+        self._list_files = None
+        self._list_label = ""
+        self._list_proj = None
+        self._list_groups = []
+        self._list_missing = 0
+        try:
+            self.input_edit.setReadOnly(False)
+            self.input_edit.setPlaceholderText("选择亮场目录，或单张图片")
+        except Exception:
+            pass
+        return had
+
+    def has_file_list(self):
+        """本页当前是否由「帧组素材清单」驱动。"""
+        return self._list_files is not None
 
     def _card(self, parent, title):
         """参数卡容器：PAD_CARD 内边距 + ROW_GAP 行距。

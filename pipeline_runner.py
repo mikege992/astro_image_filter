@@ -544,13 +544,13 @@ def pan_core_dir(paths):
 # 中间数据复用（v3.0.60）
 # --------------------------------------------------------------------------- #
 def _params_key(params):
-    """把筛选参数折成一个短字符串（当缓存的「参数指纹」）。"""
-    try:
-        blob = json.dumps(params or {}, sort_keys=True, ensure_ascii=False,
-                          default=str)
-    except (TypeError, ValueError):
-        blob = repr(params)
-    return hashlib.sha1(blob.encode("utf-8", "replace")).hexdigest()[:16]
+    """把筛选参数折成一个短字符串（当缓存的「参数指纹」）。
+
+    v3.1.86：实现搬到数据层 `pm.screen_params_key()` —— 手动筛选页写回缓存时
+    也要算这个键，两处必须是**同一个算法**，否则写回的结论会被这里判成「参数
+    变了」而整份作废。这里保留函数名做转发（调用点不动）。
+    """
+    return pm.screen_params_key(params)
 
 
 def _screen_with_cache(proj, files, params, worker):

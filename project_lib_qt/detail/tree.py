@@ -743,6 +743,36 @@ class _TreeMixin:
             menu.addSeparator()
         except Exception:
             traceback.print_exc()
+        # v3.1.86：手动筛选 —— 把这一组（或选中的几组合并）的素材送到
+        # 「② 筛选识别」页，由用户自己在那一页看指标 / 看大图 / 人工判 OK·BAD。
+        # 只负责**送素材并把页面切过去**，不自动开跑（用户 2026-10-23 定的 B 案）；
+        # 跑完由筛选页把结论**合并**写回项目（只改这批帧，别的组不动）。
+        try:
+            _rows = self._selected_group_rows()
+            _fr, _seen = [], set()
+            _sess = (self.proj or {}).get("sessions") or []
+            for _gi in _rows:
+                if not (0 <= _gi < len(_sess)):
+                    continue
+                for _f in (_sess[_gi].get("frames") or []):
+                    _p = _f.get("path") if isinstance(_f, dict) else _f
+                    if _p and _p not in _seen:
+                        _seen.add(_p)
+                        _fr.append(_p)
+            if _fr:
+                _name = str((self.proj or {}).get("name") or "").strip()
+                if len(_rows) > 1:
+                    _where = "选中的 %d 组" % len(_rows)
+                else:
+                    _seq = self._group_seq.get(_rows[0]) if _rows else None
+                    _where = ("第%d片" % _seq) if _seq else "该组"
+                _label = "%s · %s · %d 帧" % (_name or "当前项目", _where, len(_fr))
+                menu.addAction(Action(
+                    "手动筛选（%d 帧 → 筛选识别页）" % len(_fr),
+                    triggered=lambda _c=False, _f=list(_fr), _l=_label,
+                    _g=list(_rows): self._manual_screen(_f, _l, _g)))
+        except Exception:
+            traceback.print_exc()
         menu.addAction(Action("打开文件夹",
                               triggered=lambda: self._open_folder(folder)))
         # v3.0.61：右键「按坐标拆分到文件夹」——只在真的会分成多组时给入口，
@@ -782,6 +812,49 @@ class _TreeMixin:
         except Exception:
             traceback.print_exc()
         return sorted(rows)
+
+    def _manual_screen(self, files, label, groups):
+        """右键「手动筛选」的落点（v3.1.86）。
+
+        Args:
+            files : 该组（或多组合并后）的帧文件完整路径列表。
+            label : 摘要文案，由右键菜单按「项目名 · 第N片 · M 帧」拼好。
+            groups: 归属组号，仅用于筛选页写回后的提示。
+
+        只做三件事：交给主窗口 → 主窗口把素材填进筛选页 → 切到那一页。
+        **不自动开始识别**，用户自己确认档位后点「开始」。
+        写回项目由筛选页在跑完后做（`pm.merge_screen_cache`，只动这批帧）。
+        """
+        try:
+            # 与 v3.1.84 同一个坑：Qt 的 triggered 会把勾选位当第一个位置参数塞进来
+            if isinstance(files, bool) or not isinstance(files, (list, tuple)):
+                return
+            paths = [str(p) for p in files if p]
+            if not paths:
+                return
+            win = self.window()
+            fn = getattr(win, "open_manual_screen", None)
+            if not callable(fn):
+                InfoBar.warning(
+                    "打不开筛选页",
+                    "当前窗口没有「筛选识别」页（可能被裁掉了）。",
+                    duration=4000, position=InfoBarPosition.TOP, parent=self)
+                return
+            n = fn(paths, label, proj=self.proj, groups=list(groups or []))
+            if not n:
+                InfoBar.warning(
+                    "筛选页正在跑",
+                    "识别任务还没结束，等这一批跑完再点「手动筛选」。",
+                    duration=4000, position=InfoBarPosition.TOP, parent=self)
+        except Exception:
+            traceback.print_exc()
+            try:
+                InfoBar.error("无法打开手动筛选",
+                              "把素材送进筛选页时出错了，详情见日志文件",
+                              duration=4000, position=InfoBarPosition.TOP,
+                              parent=self)
+            except Exception:
+                pass
 
     def _hint_need_scan(self):
         """这行还没参与分组（没扫过 / 只有一片天区）→ 单独执行给不出组号。"""

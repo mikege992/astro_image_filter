@@ -98,6 +98,34 @@ class _LevelMixin:
         self._save_config()
         self.status_lb.setText("已切到「%s」档" % pm.SCREEN_LEVELS[new])
 
+    def apply_project_screen_params(self, proc):
+        """把项目记录的筛选口径搬上本页（v3.1.86，帧组「手动筛选」用）。
+
+        Args:
+            proc: 项目的 `process` 段（`proj["process"]`）。
+
+        Returns:
+            True = 已按项目口径设置；False = 数据层缺席或档位非法（维持原样）。
+
+        为什么必须搬：一键执行用的是
+        `pm.filter_params_for_project(proj["process"])`
+        → `filter_params_for_screen(process.screen, process.screen_overlay)`。
+        手动页若停在别的档位（或带着自己的微调），算出来的**参数指纹**就跟
+        项目缓存里的那个不一样 —— 写回时会被判成「参数变了」，别的组的结论
+        整份作废。搬过来之后两边字典逐键相同，合并写才安全。
+        """
+        if pm is None:
+            return False
+        proc = proc if isinstance(proc, dict) else {}
+        lvl = str(proc.get("screen") or "balanced")
+        if lvl not in pm.SCREEN_LEVELS:
+            lvl = "balanced"
+        ov = proc.get("screen_overlay")
+        self._screen_level = lvl
+        self._screen_overlay = dict(ov) if isinstance(ov, dict) else {}
+        self._reload_from_level()
+        return True
+
     def _reload_from_level(self):
         """用「当前档全局值 + 已有微调」整片回填界面。
 

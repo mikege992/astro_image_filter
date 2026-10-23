@@ -3,6 +3,7 @@
 
 （自原单文件 `project_model.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
+import hashlib
 import json
 import os
 import time
@@ -94,3 +95,100 @@ def save_screen_cache(proj, params_key, rows, path_of=None):
     except (OSError, TypeError, ValueError):
         return ""
     return path
+
+
+# --------------------------------------------------------------------------- #
+# v3.1.86：手动筛选「只改这一组、别的组原样保留」
+# --------------------------------------------------------------------------- #
+def screen_params_key(params):
+    """把一份筛选参数折成「参数指纹」短串（缓存靠它判新旧）。
+
+    与 `save_screen_cache(params_key=…)` 写入的那个键同一口径。原先这段逻辑
+    是 `pipeline_runner._params_key()` 的私有实现，v3.1.86 提到数据层 ——
+    「一键执行」和「手动筛选写回」必须用同一个算法，否则两边算出的键对不上，
+    写回的结论会被下次一键执行当成「参数变了」整份作废。
+    """
+    try:
+        blob = json.dumps(params or {}, sort_keys=True, ensure_ascii=False,
+                          default=str)
+    except (TypeError, ValueError):
+        blob = repr(params)
+    return hashlib.sha1(blob.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def _read_screen_cache_raw(proj):
+    """读缓存原始 dict，**不按 params_key 过滤**（合并写要保住别的帧）。
+
+    与 `load_screen_cache()` 的区别：后者参数指纹不符就返回 `{}`，那是给「读来
+    复用」用的；合并写需要先拿到盘上现有的全部条目，所以这里只校验版本与结构。
+    """
+    path = screen_cache_path(proj)
+    if not path or not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    if int(data.get("version") or 0) != SCREEN_CACHE_VERSION:
+        return {}
+    if not isinstance(data.get("frames"), dict):
+        return {}
+    return data
+
+
+def merge_screen_cache(proj, params_key, rows, path_of=None):
+    """把一批筛选结论**合并**进缓存：只覆盖这批帧，其余帧原样保留（v3.1.86）。
+
+    为什么需要它：手动筛选页一次只跑一个帧组（几十帧），而缓存里躺着整个项目
+    （这次 NGC 7000 是 1382 帧）。若照 `save_screen_cache()` 那样整份重写，
+    没参与本次筛选的 1300 多帧结论会全部丢失，下次一键执行就得从头重算。
+
+    合并规则：
+      · 盘上参数指纹与 `params_key` **一致** → 按键合并（本次的帧覆盖旧的，
+        别的帧原样留着）；
+      · 盘上指纹**不一致**（含没有缓存文件）→ 退回整份写入。此时旧结论本来就
+        不可信（筛选阈值变了），留着只会串味。
+
+    返回写入路径；无过程目录 / 写失败返回 ""。
+    """
+    key_of = path_of or _frame_key
+    path = screen_cache_path(proj)
+    if not path:
+        return ""
+    old = _read_screen_cache_raw(proj)
+    frames = {}
+    if old and str(old.get("params_key") or "") == str(params_key or ""):
+        frames = dict(old.get("frames") or {})
+    added = 0
+    for r in (rows or []):
+        if not isinstance(r, dict):
+            continue
+        p = r.get("path")
+        if not p:
+            continue
+        sig = _stat_sig(p)
+        if sig is None:
+            continue
+        frames[key_of(p)] = {"size": sig[0], "mtime": sig[1], "row": r}
+        added += 1
+    if not added:
+        return ""
+    data = {"version": SCREEN_CACHE_VERSION,
+            "params_key": str(params_key or ""),
+            "saved": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "frames": frames}
+    try:
+        d = os.path.dirname(path)
+        if d:
+            os.makedirs(d, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except (OSError, TypeError, ValueError):
+        return ""
+    return path
+

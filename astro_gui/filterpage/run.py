@@ -33,9 +33,26 @@ class _RunMixin:
             self.status_lb.setText("输入：%s" % path)
 
     def input_path(self):
+        """本次识别的「输入路径」。
+
+        v3.1.86：由帧组素材清单驱动时，输入框是空的（文本会被当成真路径），
+        这里返回那份文件的**公共父目录** —— 只用于日志落点（`process_files`）
+        与状态栏显示，不参与取文件（取文件见 `collect_files`）。
+        跨盘 / 跨根时 `os.path.commonpath` 会抛异常，退回第一个文件的目录。
+        """
+        if self.has_file_list():
+            files = list(self._list_files or [])
+            if not files:
+                return ""
+            try:
+                return os.path.commonpath([os.path.dirname(f) for f in files])
+            except (ValueError, OSError):
+                return os.path.dirname(files[0])
         return self.input_edit.text().strip()
 
     def browse_input(self):
+        # v3.1.86：手动挑目录 = 明确不要帧组清单了。但只在**真的选到东西**之后
+        # 才退出清单模式 —— 用户点开对话框又取消，原来的 74 帧不能就这么没了。
         start = self.input_path() or ""
         path = QFileDialog.getExistingDirectory(self, "选择亮场目录", start)
         if not path:
@@ -44,6 +61,7 @@ class _RunMixin:
                 "天文图像 (*.fit *.fits *.fts *.tif *.tiff *.png *.jpg *.cr2 *.nef "
                 "*.arw *.dng);;所有文件 (*.*)")
         if path:
+            self.clear_file_list()
             self.input_edit.setText(path)
 
     # ------------------------------------------------------------------ #
@@ -98,6 +116,35 @@ class _RunMixin:
         return os.path.basename(str(path or "")).upper().startswith("STACK_")
 
     def collect_files(self, quiet=False):
+        # v3.1.86：由帧组素材清单驱动时，**不扫目录**，直接用那份列表。
+        # 扫描规则（忽略后期工作目录 / png-jpg / 尺寸不合）在这里不适用：这份
+        # 清单就是项目「帧组」里登记的真实素材，来源已经过同一套口径筛过了。
+        # 只保留「跳过已堆栈成品」开关 —— 它是用户显式勾的意愿，且判据与项目
+        # 扫素材同一条（`_is_stacked_file`）。
+        if self.has_file_list():
+            files = [f for f in (self._list_files or []) if os.path.isfile(f)]
+            missing = len(self._list_files or []) - len(files)
+            self._skipped_stacked = []
+            if self.skip_stack_sw.isChecked():
+                kept = []
+                for f in files:
+                    if self._is_stacked_file(f):
+                        self._skipped_stacked.append(f)
+                    else:
+                        kept.append(f)
+                files = kept
+            if self._test_limit > 0:
+                files = files[:self._test_limit]
+            if not files:
+                if not quiet:
+                    self._warn("提示",
+                               "这一组的素材一个都读不到（可能被移动 / 清理过）。\n"
+                               "缺失 %d 个文件。" % max(0, missing))
+                return None
+            if missing and not quiet:
+                # 不弹窗打断（用户已经看到这一组了），记进这次运行的流水头
+                self._list_missing = int(missing)
+            return files
         inp = self.input_path()
         if not inp:
             if not quiet:
@@ -151,6 +198,9 @@ class _RunMixin:
             return
 
         self.files = files
+        # v3.1.86：记下这一批**真正用的参数** —— 写回筛选缓存时算参数指纹要用它，
+        # 不能等跑完再从界面现读（跑完再改参数格会把结论挂到错误的键上）。
+        self._batch_params = params
         self.rows = []
         # v3.0.77：本页的值 = 全局该档 + 微调。只有勾了「一并保存到全局」才把微调
         # 写回该档；默认不写回 —— 识别页里的临时实验不该悄悄改变一键执行的结果
@@ -211,8 +261,14 @@ class _RunMixin:
             _in = self.input_path()
             _proc = os.path.join(_in, "process_files") if _in else ""
             _head = ["输入：%s" % self.input_path(),
-                     "文件数：%d" % len(files),
-                     "预设档位：%s" % (pm.SCREEN_LEVELS.get(self._screen_level, "-")
+                     "文件数：%d" % len(files)]
+            if self.has_file_list():
+                # v3.1.86：这批是从项目「帧组 → 手动筛选」送过来的
+                _head.append("素材来源：帧组 %s" % (self._list_label or "（未命名）"))
+                _miss = int(getattr(self, "_list_missing", 0) or 0)
+                if _miss:
+                    _head.append("不在盘上：%d 个（已跳过）" % _miss)
+            _head += ["预设档位：%s" % (pm.SCREEN_LEVELS.get(self._screen_level, "-")
                                     if pm is not None else "（数据层不可用）"),
                      "本页微调：%s" % json.dumps(overlay, ensure_ascii=False,
                                                sort_keys=True, default=str)]
@@ -475,6 +531,67 @@ class _RunMixin:
                     fn()
                 except Exception:
                     pass
+        # v3.1.86：这批若来自「项目 → 帧组 → 手动筛选」，把结论合并写回项目。
+        # 放在最后：上面已经把完成状态写进 status_lb，这里只往尾巴上追加一句，
+        # 不会被覆盖。
+        self._write_back_screen(stopped)
+
+    def _write_back_screen(self, stopped):
+        """把本批筛选结论合并写回项目缓存（v3.1.86，帧组「手动筛选」专用）。
+
+        保护规则（用户 2026-10-23 定 B 案时确认）：
+          · **只覆盖这批帧**（`pm.merge_screen_cache` 按键合并），项目里没参与
+            本次筛选的组原样保留 —— 整份重写会把别的组几百上千帧结论全丢掉；
+          · 参数指纹取**开始识别时那一份参数**（`_batch_params`），不从界面现读 ——
+            跑完再改参数格不该影响这次写回的归属；
+          · 用户中途停止也写：已经算出来的那些行结论是有效的，不写等于白跑。
+        """
+        if not self.has_file_list() or not isinstance(self._list_proj, dict):
+            return
+        if pm is None:
+            return
+        rows = [r for r in (self.rows or [])
+                if isinstance(r, dict) and r.get("path")]
+        if not rows:
+            return
+        params = getattr(self, "_batch_params", None) or {}
+        try:
+            key = pm.screen_params_key(params)
+            # 先看盘上原来的参数指纹，用于下面判断「这次是不是换了参数」。
+            # ⚠️ 正常路径下 `set_file_list()` 已把项目口径（档位 + 微调）搬上本页，
+            #    两边指纹必然相同 → 走「按键合并、别的组原样保留」。
+            #    只有用户跑之前手动改过参数格（或项目档位是历史脏值）才会不一致，
+            #    此时 merge 按「参数变了」整份替换 —— 语义是对的（旧结论本就不可信），
+            #    但别的组下次要重算，所以下面必须把这件事明确说出来。
+            old = pm._read_screen_cache_raw(self._list_proj)
+            old_key = str((old or {}).get("params_key") or "")
+            path = pm.merge_screen_cache(self._list_proj, key, rows)
+        except Exception:
+            traceback.print_exc()
+            return
+        if not path:
+            self.status_lb.setText(
+                self.status_lb.text() + " ｜ ⚠ 写回项目失败（过程文件目录不可写）")
+            return
+        if old_key and old_key != key:
+            self.status_lb.setText(
+                self.status_lb.text()
+                + " ｜ ⚠ 本次参数与项目上次筛选不同：只写了这批 %d 帧，"
+                  "其他组的旧结论已作废、下次执行会重算" % len(rows))
+            return
+        n_ok = sum(1 for r in rows if r.get("verdict") == "OK")
+        n_bad = sum(1 for r in rows if r.get("verdict") == "BAD")
+        self._list_written = (len(rows), n_ok, n_bad)
+        self.status_lb.setText(
+            self.status_lb.text()
+            + " ｜ 已写回项目 %d 帧（OK %d / BAD %d），别的组不受影响"
+            % (len(rows), n_ok, n_bad))
+        hook = getattr(self, "_screen_written_hook", None)
+        if callable(hook):
+            try:
+                hook(self._list_proj, len(rows))
+            except Exception:
+                traceback.print_exc()
 
     # ------------------------------------------------------------------ #
     # 统计
