@@ -612,7 +612,7 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.31.11"
+__version__ = "1.31.12"
 
 
 # --------------------------------------------------------------------------- #
@@ -5288,8 +5288,15 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
         # [xl, xr] 是全局的（已按 ox = x0 钳过），原来这里用 arange(cw) 的局部列号
         # 与之比较，等于整体错位 x0 列（x0=2 时左缘两列被误判无效；扩画幅后 x0 可能
         # 为负，会退化成「全部列都算有效」→ 边缘低覆盖区重新变暗）。
+        # v1.31.12：**cog 也必须走逐帧有效区屏蔽**。v1.31.10 把「重心」改成「并集
+        #   内接、只要 ≥1 帧覆盖」之后，这个画幅就不再是「每像素被全部帧覆盖」了 ——
+        #   边缘那一圈只有少数帧真采到，其余帧 warp 出来是 0，被当成有效值进了平均的
+        #   分母，整条边就被乘上覆盖率而变暗（实测 NGC7000 第 5 片 74 帧：中心 1335，
+        #   四边四角只有 333~624，PNG 拉伸后看着就是黑边）。原先这里只对 max 开，
+        #   注释还写着「min/cog 每像素被全部帧覆盖」—— 那只是旧 cog（交集内接）的前提。
+        #   min（v1.31.11 起＝交集之内四角干净的内接）仍然要求全帧覆盖，不必开。
         _vm_xx = (np.arange(cw, dtype=np.float64) + float(x0))[None, :] \
-            if canvas == "max" else None
+            if canvas in ("max", "cog") else None
         # v1.30.0：逐通道合成按列分块的块宽（见 combine_chunk_cols 的说明）
         _cc = combine_chunk_cols(len(aligns), bh)
         # v1.31.9：合成分块丢线程池并行（合成占「第三步」整步 96%，原先是单线程，
@@ -5324,8 +5331,9 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
             # 到它 —— 不按帧屏蔽就会把越界 0 计入逐像素平均的分母，低覆盖区被整体乘上
             # 覆盖率而变暗（实测左缘亮度比 ≈ 该列覆盖率，相关系数 0.978）。此处按每帧
             # 自身有效区（valid_cols_in_band 解析区间，与 valid_mask_for 同口径）再屏蔽
-            # 一次。min/cog 画幅每个输出像素本就被全部帧覆盖，mask 恒等于 km，行为与
-            # v1.17.0 完全一致。
+            # 一次。min 画幅（v1.31.11 起＝全帧覆盖的内接）每个输出像素本就被全部帧
+            # 覆盖，mask 恒等于 km，行为与 v1.17.0 完全一致。
+            # v1.31.12：cog 也纳入（它的边缘只有少数帧真采到，不屏蔽就会变暗）。
             mask = km
             if _vm_xx is not None:
                 _xl, _xr = valid_cols_in_band(aligns[k][1], x0, y0 + yy0, cw, hh, W, H)
