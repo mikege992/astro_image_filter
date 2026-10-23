@@ -503,6 +503,10 @@ def plan_groups(proj, mode=RUN_MODE_ALL, only=None):
         _sp_key = {**sp_base, "_canvas_algo": pm.CANVAS_ALGO}
     elif _cm == "cog":
         _sp_key = {**sp_base, "_cog_algo": pm.COG_ALGO}
+    elif _cm == "min":
+        # ★ v3.1.89：最小化也从「交集外接」改成「交集之内、四角干净的最大矩形」，
+        #   画幅会小一圈。同样独立一个戳，三档互不牵连。
+        _sp_key = {**sp_base, "_min_algo": pm.MIN_ALGO}
     skey = _params_key(_sp_key)
     # ★ v3.1.74：老项目兜底 —— 升级前（没有按组台账）跑过的项目，用**项目级**台账
     # `stack_result["frames"]` 反推「每组哪些帧已经跑过」。没有这一步，每一组都会被

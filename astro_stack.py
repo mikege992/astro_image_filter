@@ -612,7 +612,7 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.31.10"
+__version__ = "1.31.11"
 
 
 # --------------------------------------------------------------------------- #
@@ -705,7 +705,8 @@ DEFAULTS = {
                                   # chain=链式：逐帧先直接匹配参考帧、失败再链式匹配
                                   #       上一成功帧，逐位与历史结果一致，只能串行
     "crop": True,                 # 自动裁掉对齐后无共同数据的边缘
-    "canvas_mode": "min",         # 画幅策略：min=全体帧公共交集（默认，每像素都用满全部帧）；
+    "canvas_mode": "min",         # 画幅策略：min=最小化（v1.31.11 起＝全体帧公共交集**之内**、
+                                  #              四边四角都盖满的最大矩形，不强制居中；默认）；
                                   #          max=全体帧并集（画幅最大，边缘按实际覆盖到的帧合成）；
                                   #          cog=重心（v1.31.10 起＝并集区域内、以全体帧有效区
                                   #              重心为严格中心、无黑边的最大内接矩形；≈一整帧）
@@ -4938,7 +4939,8 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
 
         # ---------------- ③ 有效区域（画幅策略） ---------------- #
         # cover[y, x] = 该像素被多少帧覆盖（对齐后落在画幅内的帧数）
-        #   canvas_mode="min"：只留全体帧都覆盖到的像素（交集，每像素都用满全部帧）
+        #   canvas_mode="min"：只在全体帧都覆盖到的区域里取框，且框内四边四角都盖满
+        #                      （v1.31.11 起；旧版取的是这块区域的外接矩形，四角会留暗角）
         #   canvas_mode="max"：留至少 min_cover 帧覆盖到的像素（并集，画幅最大；
         #                      边缘只有部分帧覆盖，合成时逐像素只用有效帧
         #                      —— v1.18.0 起由 _finish_band 的逐帧有效掩码落实）
@@ -5086,12 +5088,86 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                         else:
                             _log("画幅策略：重心回退为公共交集（%dx%d，未找到可用的"
                                  "无黑边矩形）" % (x1 - x0, y1 - y0))
+                    elif canvas == "min":
+                        # ★ v1.31.11（用户 2026-10-23 原话：「最小化的话，四角应该是
+                        #   没有洞的」）。
+                        #   旧口径＝取「全体帧都覆盖到的像素」的**外接矩形**：框是摆正
+                        #   的了，但四个角上那些像素并没能被全部帧覆盖到，合成出来就是
+                        #   暗角（NGC7000 48 帧实测：上边三分之一、左上角四分之一的
+                        #   格子都不满覆盖）。
+                        #   新口径＝在「全体帧都覆盖到的区域」之内，取**四边四角都盖
+                        #   满**的最大矩形。与 cog 的唯一区别是**不强制居中**：哪边能
+                        #   多留就往哪边偏。
+                        #   算法＝「最大空矩形」的分治版：每行求出可用列区间
+                        #   [L, R)，取区间最窄的那一行当锚点（任何合法矩形的宽度都
+                        #   不可能超过它），向上向下扩到装不下为止，再对左右两半递归。
+                        #   全走 numpy 切片，2000×3600 大约 0.2s。
+                        _mw, _mh = x1 - x0, y1 - y0
+                        _m = (cover[y0:y1, x0:x1] >= need)
+                        _hr = _m.any(1)
+                        _nst = (x0, y0, _mw, _mh)      # 兜底：维持旧的交集外接
+                        _narea, _nmode = 0, "回退交集外接"
+                        if _hr.any():
+                            _ra = int(np.argmax(_hr))
+                            _rb = _mh - int(np.argmax(_hr[::-1]))
+                            _mm = _m[_ra:_rb]
+                            _L = np.argmax(_mm, 1)
+                            _R = _mw - np.argmax(_mm[:, ::-1], 1)
+                            _stack = [(_ra, _rb)]
+                            _log("画幅计算：在交集区域内搜索四角干净的最大矩形"
+                                 "（可用行 %d，宽 %d）" % (_rb - _ra, _mw))
+                            while _stack:
+                                _a, _b = _stack.pop()
+                                if _b <= _a:
+                                    continue
+                                _k = _a + int(np.argmin(_R[_a:_b] - _L[_a:_b]))
+                                _l, _r = int(_L[_k]), int(_R[_k])
+                                _w = _r - _l
+                                if _w <= 0:        # 这一行整个没覆盖：矩形不可能跨过它
+                                    _stack.append((_a, _k))
+                                    _stack.append((_k + 1, _b))
+                                    continue
+                                # 向上（含锚点行）连续「装得下 [l,r)」的行数
+                                if _k > _a:
+                                    _cu = ((_L[_a:_k + 1] <= _l)
+                                           & (_R[_a:_k + 1] >= _r))[::-1]
+                                    _up = _k + 1 - int(np.cumprod(_cu).sum())
+                                else:
+                                    _up = _k
+                                # 向下（不含锚点行）同理
+                                _dn = _k + 1
+                                if _k + 1 < _b:
+                                    _cd = ((_L[_k + 1:_b] <= _l)
+                                           & (_R[_k + 1:_b] >= _r))
+                                    _dn = _k + 1 + int(np.cumprod(_cd).sum())
+                                if _w * (_dn - _up) > _narea:
+                                    _narea = _w * (_dn - _up)
+                                    _nst = (x0 + _l, y0 + _ra + _up,
+                                            _w, _dn - _up)
+                                _stack.append((_a, _k))
+                                _stack.append((_k + 1, _b))
+                        _nbad = 0
+                        if _narea > 0:
+                            # 复核：像素化后个别行可能被切成两段（交集是凸四边形，
+                            # 正常不会），真出现就用积分口径再确认一遍，不干净则回退。
+                            _cx, _cy, _cw, _ch = _nst
+                            _nbad = int((cover[_cy:_cy + _ch,
+                                               _cx:_cx + _cw] < need).sum())
+                        if _narea > 0 and _nbad == 0:
+                            x0, y0, x1, y1 = (_nst[0], _nst[1],
+                                              _nst[0] + _nst[2], _nst[1] + _nst[3])
+                            _log("画幅策略：最小化（四角干净的内接 %dx%d@%d,%d，"
+                                 "交集外接 %dx%d，占外接 %.0f%%）"
+                                 % (_nst[2], _nst[3], _nst[0], _nst[1], _mw, _mh,
+                                    100.0 * _nst[2] * _nst[3] / max(1.0, _mw * _mh)))
+                            # 框内每个像素都被全部 %d 帧覆盖 → 不会有 NaN
+                            keep_mask = None
+                        else:
+                            _log("画幅策略：最小化（未找到四角干净的矩形，回退交集"
+                                 "外接 %dx%d@%d,%d；不干净像素 %d）"
+                                 % (_mw, _mh, x0, y0, _nbad))
                     else:
-                        _log("画幅策略：%s（%s）"
-                             % ("最小化 / 公共交集" if canvas == "min"
-                                else "最大化 / 并集",
-                                ("%d 帧全覆盖" % len(aligns)) if canvas == "min"
-                                else ("最低覆盖 %d 帧" % min_cover)))
+                        _log("画幅策略：最大化 / 并集（最低覆盖 %d 帧）" % min_cover)
                 else:
                     keep_mask = None
         if _t_canvas_calc is not None:
