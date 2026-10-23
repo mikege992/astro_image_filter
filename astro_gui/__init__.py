@@ -20,6 +20,14 @@ AstroImageFilter GUI（Qt / WinUI-Fluent 版）—— 天文摄影照片识别�
 
 界面修订记录
 ------------
+v3.1.84 2026-10-23  修帧组表右键「执行这一组」点了没反应（用户：「鼠标点击右键选择只执行
+                    这一组自动对齐堆栈，程序没有反应，日志栏里也没有信息」）。根因：菜单项写
+                    `triggered=lambda _s=list(seqs):`，而 `QAction.triggered(bool)` 会把勾选
+                    状态当第一个位置参数塞进来 → `_s` 变成 False → `list(False)` 抛 TypeError，
+                    被 `_run_groups_only` 的 except 静默吞掉（pythonw 下 stdout 不可见）。
+                    改为 `lambda _checked=False, _s=list(seqs):`（勾选位显式接住）；`_run_groups_only`
+                    只接受 list/tuple/set、bool 直接退回、出错改弹 `InfoBar.error`；
+                    `_hint_need_scan` 补一句「刚升级版本先点『重新分组』」。只动 `detail/tree.py`。
 v3.1.83 2026-10-23  天区门槛改「中心点直线距离」（用户：「由于原始帧的长宽比，漂移百分比对
                     纵横两个方向的移动判断不合理，应该改成中心点的直线移动距离」）。
                     ① `cluster_by_pointing` 由「X / Y 各判一次（与关系）」改为

@@ -727,8 +727,15 @@ class _TreeMixin:
             if seqs:
                 _txt = ("执行选中的 %d 组（筛选→对齐→堆栈）" % len(seqs)
                         if len(seqs) > 1 else "执行这一组（筛选→对齐→堆栈）")
+                # ⚠️ v3.1.84 修：原来写的是 `lambda _s=list(seqs): ...` —— Qt 的
+                # `triggered(bool)` 会把**勾选状态当第一个位置参数**塞进来，`_s`
+                # 变成 False → `list(False)` 抛 TypeError → 被外层 except 吞掉
+                # （pythonw 下 stdout 看不见），于是「点了没反应、日志也没信息」。
+                # 勾选位必须显式接成 `_checked`，真正的组号走 `_s` 默认值。
                 menu.addAction(Action(
-                    _txt, triggered=lambda _s=list(seqs): self._run_groups_only(_s)))
+                    _txt,
+                    triggered=lambda _checked=False, _s=list(seqs):
+                    self._run_groups_only(_s)))
             else:
                 menu.addAction(Action(
                     "执行这一组（筛选→对齐→堆栈）",
@@ -781,17 +788,34 @@ class _TreeMixin:
         try:
             InfoBar.info("还不能单独执行",
                          "这一组还没有参与分组。先点「扫描」让程序按坐标分好片，"
-                         "之后就能在这里单独执行。",
-                         duration=4000, position=InfoBarPosition.TOP, parent=self)
+                         "之后就能在这里单独执行。\n"
+                         "（如果刚升级过版本，先点一次「重新分组」，让分组按新规则算一遍）",
+                         duration=4500, position=InfoBarPosition.TOP, parent=self)
         except Exception:
             pass
 
     def _run_groups_only(self, seqs):
-        """右键菜单「执行这一组」的落点（v3.1.74）—— 走和「一键执行」同一条队列。"""
+        """右键菜单「执行这一组」的落点（v3.1.74）—— 走和「一键执行」同一条队列。
+
+        v3.1.84 加固：① 只接受真正的组号序列（万一又被信号参数顶掉，退回空表而不是
+        抛 TypeError）；② 出错不再只 print —— 弹 InfoBar 说清楚，别再让用户看到
+        「点了没反应」。
+        """
         try:
-            self._run_project(mode="only", only=list(seqs))
+            if isinstance(seqs, bool) or not isinstance(seqs, (list, tuple, set)):
+                return
+            only = [int(x) for x in seqs if x]
+            if not only:
+                return
+            self._run_project(mode="only", only=only)
         except Exception:
             traceback.print_exc()
+            try:
+                InfoBar.error("无法单独执行",
+                              "把这一组提交到后台队列时出错了，详情见日志文件",
+                              duration=4000, position=InfoBarPosition.TOP, parent=self)
+            except Exception:
+                pass
 
     def _open_folder(self, folder):
         """用系统文件管理器打开目录（v3.0.59）。目录不存在时给人话提示。"""

@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.83**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.8；无限画布模块 `canvas_module/` 至 v0.9.37；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.84**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.8；无限画布模块 `canvas_module/` 至 v0.9.37；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -38,6 +38,39 @@ AIGC:
 ## 1. v3.x —— Qt（WinUI-Fluent）界面期
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
+
+### GUI v3.1.84 — 2026-10-23 修「帧组表右键 → 执行这一组」点了没反应
+
+<!-- whatnew -->
+- 修复：帧组表右键「执行这一组（筛选→对齐→堆栈）」以前点了**完全没反应**，
+  日志栏里也没有任何信息 —— 现在会正常进队列，左下角浮层卡能看到进度
+- 原因不神秘：菜单点击时 Qt 会先塞一个「是否勾选」的布尔值，把组号列表顶掉了，
+  程序内部报错又被静默吞掉（打包/无控制台运行时看不到）
+- 以后真出错会**弹提示**，不再什么也不说；没分组或刚升级版本时，会提示先「扫描」或
+  「重新分组」再单独执行
+<!-- /whatnew -->
+
+**用户原话**：「在帧组里，鼠标点击右键选择只执行这一组自动对齐堆栈，程序没有反应，
+日志栏里也没有信息」。
+
+**实测复现**：
+
+```
+菜单项 triggered(lambda _s=list(seqs)) 点击后 _s 实际拿到: [False]
+list(_s)  ->  TypeError: 'bool' object is not iterable
+```
+
+`QAction.triggered(bool checked)` 会把勾选状态当**第一个位置参数**传进来，正好坐进
+`_s` 的位置；`list(False)` 抛 TypeError，`_run_groups_only` 的 `except` 只
+`traceback.print_exc()`（pythonw 起进程时 stdout 不可见）→ 既不执行、也不留日志。
+
+**改动落点**（`project_lib_qt/detail/tree.py`）：
+
+| 位置 | 改了什么 |
+|---|---|
+| 右键菜单项 | `lambda _checked=False, _s=list(seqs):` —— 勾选位显式接住，组号走默认值（「执行选中的 N 组」同一条） |
+| `_run_groups_only` | 只接受 list/tuple/set，bool 直接退回；出错时 `InfoBar.error` 弹提示，不再静默 |
+| `_hint_need_scan` | 补一句「刚升级过版本 → 先点一次『重新分组』」 |
 
 ### GUI v3.1.83 — 2026-10-23 天区门槛改「中心点直线距离」（按短边视场）
 
