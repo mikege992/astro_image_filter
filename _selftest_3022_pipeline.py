@@ -68,10 +68,11 @@ chk("5 堆栈参数 kappa 浮点 3.0", sp["kappa"] == 3.0, sp["kappa"])
 chk("6 默认 seg=不分段 → segment off", sp["segment_mode"] == "off",
     sp["segment_mode"])
 proj["process"]["seg"] = pm.SEG_TEXTS[0]
-chk("6b 选「只堆最大段」→ segment largest",
-    plr.stack_params_for_project(proj)["segment_mode"] == "largest")
+chk("6b v3.1.87 分段已下线：历史值「只堆最大段」也一律下发 off",
+    plr.stack_params_for_project(proj)["segment_mode"] == "off")
 proj["process"]["seg"] = pm.SEG_TEXTS[1]
-chk("7 逐段全部输出识别", plr.is_seg_all(proj) is True, proj["process"]["seg"])
+chk("7 v3.1.87 逐段全部输出分支恒关（is_seg_all 恒 False）",
+    plr.is_seg_all(proj) is False, proj["process"]["seg"])
 proj["process"]["seg"] = pm.SEG_TEXTS[-1]   # v3.0.51：不分段（末项，不再依赖硬编码索引 3）
 sp2 = plr.stack_params_for_project(proj)
 chk("8 不分段 → segment off + seg_min_frac 0",

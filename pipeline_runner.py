@@ -152,15 +152,16 @@ def stack_params_for_project(proj):
     p["ref_mode"] = pr.get("ref") or "best"
     p["ref_frame"] = (pr.get("ref_frame") or "").strip()
 
-    # v3.0.57：缺省兜底同步改为「不分段」（与新建项目默认一致）
-    seg = pr.get("seg") or pm.SEG_TEXTS[-1]
-    if seg == pm.SEG_TEXTS[-1]:                   # 不分段：全部帧一起叠加（列表末项）
-        p["segment_mode"] = "off"
-        p["seg_index"] = 0
-    else:                                         # 只堆最大段 / 逐段全部输出
-        # v3.0.51：「指定段号」策略已移除，段号一律交给引擎自行决定
-        p["segment_mode"] = "largest"
-        p["seg_index"] = 0
+    # ★★ v3.1.87：分段策略与段内交集门限**已下线**（用户 2026-10-23 决定）。
+    #   素材在上一版已按漂移拆成互不重叠的片天区（每片单独出图），组内跨度被
+    #   「短边视场 × 门槛%」卡住；引擎再切一道段只会把同一片天区的帧悄悄丢一部分
+    #   （「只堆最大段」会整段扔掉）。所以这里不再读项目里的 seg / seg_min_frac，
+    #   一律告诉引擎「不分段、门限归零」。
+    #   ⚠️ 引擎（冻结）的 DEFAULTS 是 `segment_mode="largest"`，**必须显式传 off**，
+    #     漏传就等于悄悄回到「只堆最大段」。
+    p["segment_mode"] = "off"
+    p["seg_index"] = 0
+    p["seg_min_frac"] = 0.0
 
     p["canvas_mode"] = {v: k for k, v in pm.CANVAS_VALUES.items()}.get(
         pr.get("canvas"), "min")
@@ -168,13 +169,6 @@ def stack_params_for_project(proj):
         p["min_cover"] = max(1, int(float(pr.get("min_cover") or 1)))
     except (TypeError, ValueError):
         p["min_cover"] = 1
-    if p["segment_mode"] == "off":
-        p["seg_min_frac"] = 0.0
-    else:
-        try:
-            p["seg_min_frac"] = float(pr.get("seg_min_frac") or 0.80)
-        except (TypeError, ValueError):
-            p["seg_min_frac"] = 0.80
 
     od = (out.get("dir") or "").strip() or (pr.get("out_dir") or "").strip()
     p["out_dir"] = od
@@ -288,8 +282,14 @@ def _apply_sky_auto(proj, rows, sp, log=None):
 
 
 def is_seg_all(proj):
-    """分段策略是否为「逐段全部输出」（对应引擎 run_stack_all_segments）。"""
-    return ((proj.get("process") or {}).get("seg") or pm.SEG_TEXTS[-1]) == pm.SEG_TEXTS[1]
+    """分段策略是否为「逐段全部输出」（对应引擎 run_stack_all_segments）。
+
+    ★★ v3.1.87：分段策略已下线，**恒返回 False** —— 这条「逐段分别出图」的分支
+    永远走不到了（一键执行一律走单次 `run_stack`，按片天区各出一张）。
+    保留函数本体只为不让 `_selftest_3022_pipeline` 等既有引用报错；
+    真删的话调用点也要一起清，收益为零。
+    """
+    return False
 
 
 # --------------------------------------------------------------------------- #

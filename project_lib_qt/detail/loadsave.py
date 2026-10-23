@@ -309,9 +309,7 @@ class _LoadSaveMixin:
         w["ref_frame"].setText(pr.get("ref_frame") or "")
         w["kappa"].setText(pm.norm_kappa(pr.get("kappa")))          # v3.0.23
         w["kappa_iters"].setText(pm.norm_kappa(pr.get("kappa_iters")))
-        # v3.0.57：缺省兜底同步改为「不分段」（与新建默认一致）
-        w["seg"].setCurrentText(pr.get("seg") or pm.SEG_TEXTS[-1])
-        w["seg_min_frac"].setCurrentText(str(pr.get("seg_min_frac") or "0.80"))
+        # v3.1.87：分段策略 / 交集门限已下线，本页不再有这两个控件（见 pm.SEG_TEXTS）
         cv = pr.get("canvas")
         w["canvas"].setCurrentText(cv if cv in pm.CANVAS_VALUES.values()
                                    else pm.CANVAS_VALUES["min"])
@@ -401,8 +399,8 @@ class _LoadSaveMixin:
         pr["ref_frame"] = w["ref_frame"].text().strip()
         pr["kappa"] = pm.norm_kappa(w["kappa"].text())              # v3.0.23
         pr["kappa_iters"] = pm.norm_kappa(w["kappa_iters"].text())
-        pr["seg"] = w["seg"].currentText()
-        pr["seg_min_frac"] = w["seg_min_frac"].currentText()
+        # v3.1.87：`seg` / `seg_min_frac` 不再由本页写回 —— 两个控件已下线；
+        # `pm.normalize_project()` 会把历史值统一归一到「不分段」。
         cv = w["canvas"].currentText()
         pr["canvas"] = cv if cv in pm.CANVAS_VALUES.values() else pm.CANVAS_VALUES["min"]
         pr["min_cover"] = w["min_cover"].text().strip()

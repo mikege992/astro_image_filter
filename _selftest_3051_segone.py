@@ -81,14 +81,15 @@ old = pm.default_project("旧项目选过指定段号")
 old["process"]["seg"] = "指定段号"
 old["process"]["seg_no"] = 7
 pm.normalize_project(old)
-chk("7 旧值「指定段号」回退为 SEG_TEXTS[0]",
-    old["process"]["seg"] == pm.SEG_TEXTS[0], old["process"]["seg"])
+chk("7 v3.1.87 分段下线：旧值「指定段号」也归一到末项（不分段）",
+    old["process"]["seg"] == pm.SEG_TEXTS[-1], old["process"]["seg"])
 chk("8 旧 seg_no 字段保留不动（不清理用户数据）",
     old["process"].get("seg_no") == 7, old["process"].get("seg_no"))
 
 print("== 4 执行层：不再下发自定义段号 ==")
 sp0 = plr.stack_params_for_project(old)
-chk("9 回退后 segment_mode=largest", sp0.get("segment_mode") == "largest", sp0)
+chk("9 v3.1.87 分段下线：不论项目存什么，segment_mode 恒 off",
+    sp0.get("segment_mode") == "off", sp0)
 chk("10 回退后 seg_index=0（不再读 seg_no=7）", sp0.get("seg_index") == 0, sp0)
 p_off = pm.default_project("不分段")
 p_off["process"]["seg"] = pm.SEG_TEXTS[-1]
@@ -96,8 +97,8 @@ sp_off = plr.stack_params_for_project(p_off)
 chk("11 不分段 → segment_mode=off", sp_off.get("segment_mode") == "off", sp_off)
 p_all = pm.default_project("逐段")
 p_all["process"]["seg"] = pm.SEG_TEXTS[1]
-chk("12 逐段全部输出仍被 is_seg_all 识别", plr.is_seg_all(p_all) is True,
-    p_all["process"]["seg"])
+chk("12 v3.1.87 分段下线：is_seg_all 恒 False（逐段分支走不到）",
+    plr.is_seg_all(p_all) is False, p_all["process"]["seg"])
 chk("13 不分段不被 is_seg_all 误判", plr.is_seg_all(p_off) is False,
     p_off["process"]["seg"])
 sp_all = plr.stack_params_for_project(p_all)
@@ -126,8 +127,8 @@ chk("25 数据层默认模板不再有 seg_no: 1", '"seg_no": 1,' not in s_model
 print("== 6 引擎未动 / 版本与索引 ==")
 s_engine = src("astro_stack.py")
 chk("26 引擎仍支持 seg_index（冻结未改）", "seg_index" in s_engine)
-chk("27 执行层不分段改用末项判定（不再写死索引 3）",
-    "pm.SEG_TEXTS[-1]" in s_run and "pm.SEG_TEXTS[3]" not in s_run)
+chk("27 v3.1.87 执行层恒下发 segment_mode=off（不再按项目值分档）",
+    'p["segment_mode"] = "off"' in s_run and "pm.SEG_TEXTS[3]" not in s_run)
 chk("28 3022 自检的索引已同步修复",
     "pm.SEG_TEXTS[3]" not in src("_selftest_3022_pipeline.py"))
 # v3.0.52 起改为「不低于」式：后续版本继续升号不应把本护栏判红

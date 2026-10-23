@@ -151,8 +151,9 @@ def default_project(name="新建项目"):
             "robust_sigma": False,
             # v3.0.57：默认改为**不分段：全部帧一起叠加**（用户要求）。
             # 判定「不分段」一律用末项 SEG_TEXTS[-1]（v3.0.51 起索引含义已变）。
+            # v3.1.87：分段策略下线，永远是不分段；`seg_min_frac` 同步落到 0。
             "seg": SEG_TEXTS[-1],
-            "seg_min_frac": "0.80",
+            "seg_min_frac": "0",
             "canvas": CANVAS_VALUES["max"],   # v3.0.15：画幅默认最大化
             "min_cover": "1",                  # v3.0.15：最小覆盖帧数（整数；引擎语义，非百分比）
             # v3.1.11：并行档位 / GPU 已改为**全局设置**（`settings.json` 的 perf 段，
@@ -278,10 +279,14 @@ def normalize_project(proj):
         pr["parallel"] = "balanced"
     if pr.get("gpu") not in GPU_VALUES:
         pr["gpu"] = "auto"
-    # v3.0.57：非法值回退仍是 SEG_TEXTS[0]——**只改新建默认、不改既有数据**：
-    # normalize 只在读到非法值（如旧版「指定段号」）时才动它，合法取值一律保留。
-    if pr.get("seg") not in SEG_TEXTS:
-        pr["seg"] = SEG_TEXTS[0]
+    # ★★ v3.1.87：分段策略已下线（界面无入口，见 `SEG_TEXTS` 上方说明）。
+    #   这里把**所有**历史值（含「只堆最大段」「逐段全部输出」）一律归一到末项
+    #   （不分段）—— 已经不是「只修非法值」了，是「这档参数不再存在」。
+    #   老项目照着旧值重跑会被判「参数有变化」，属预期：原来只堆最大段会丢帧。
+    if pr.get("seg") != SEG_TEXTS[-1]:
+        pr["seg"] = SEG_TEXTS[-1]
+    if str(pr.get("seg_min_frac") or "").strip() not in ("", "0", "0.0"):
+        pr["seg_min_frac"] = "0"
     if pr.get("src_mode") not in SRC_TEXTS:
         pr["src_mode"] = SRC_TEXTS[2]
     if pr.get("screen") not in SCREEN_LEVELS:

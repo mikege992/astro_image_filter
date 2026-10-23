@@ -23,8 +23,8 @@ import ui_metrics as M
 from ._optional import ast, pm
 from .const import (
     ALIGN_ITEM, ALIGN_ITEM_R, ALIGN_STRGY_ITEM_R, CANVAS_ITEM, CANVAS_ITEM_R,
-    GPU_ITEM, GPU_ITEM_R, PAR_ITEM, PAR_ITEM_R, REF_ITEM, REF_ITEM_R, SEG_OFF,
-    SEG_VALUES, SKY_LEVEL_ITEM, SKY_LEVEL_ITEM_R, SKY_MODE_ITEM, SKY_MODE_ITEM_R,
+    GPU_ITEM, GPU_ITEM_R, PAR_ITEM, PAR_ITEM_R, REF_ITEM, REF_ITEM_R,
+    SKY_LEVEL_ITEM, SKY_LEVEL_ITEM_R, SKY_MODE_ITEM, SKY_MODE_ITEM_R,
     SKY_ORDER_ITEM, SKY_ORDER_ITEM_R, SRC_OK, SRC_VALUES, STACK_ITEM,
     STACK_ITEM_R, TIP_ALIGN_STRGY, TIP_PARALLEL, TIP_ROBUST_SIGMA, TIP_SKY_NORM,
 )
@@ -165,7 +165,6 @@ class _BuildMixin:
 
         # 状态联动初值
         self._sync_src_state()
-        self._sync_seg_state()
         self._sync_ref_state()
         self._sync_canvas_state()
         self._sync_out_state()
@@ -377,10 +376,11 @@ class _BuildMixin:
         parent.addWidget(card)
 
     # ------------------------------------------------------------------ #
-    # ③ 叠加策略（分段 / 画幅 / 对齐档位 / 性能）
+    # ③ 叠加策略（画幅 / 对齐档位 / 性能）
     # ------------------------------------------------------------------ #
     def _build_group3(self, parent):
-        card, v = self._card("③ 叠加策略（分段 / 画幅）")
+        # v3.1.87：标题里的「分段」去掉 —— 分段策略已下线，本卡只剩画幅与对齐。
+        card, v = self._card("③ 叠加策略（画幅 / 对齐）")
 
         # v3.0.5：逐行排查越界——删除全部 setMinimumWidth(180~300) 硬下限（左栏被拖窄
         # 时它们会顶破左栏、遮挡内容）；控件宽度一律由宽度策略按字体与左栏可用宽度推算。
@@ -396,14 +396,9 @@ class _BuildMixin:
             v.addLayout(r)
             return r
 
-        self.seg_box = ComboBox()
-        self.seg_box.addItems(SEG_VALUES)
-        # v3.0.57：默认改为「不分段：全部帧一起叠加」（与项目详情页新建项目一致）
-        self.seg_box.setCurrentText(SEG_OFF)
-        self.seg_box.currentTextChanged.connect(lambda _t: self._sync_seg_state())
-        self._bind_tip(self.seg_box, SEG_VALUES)
-        _row("分段方式", self.seg_box, texts=SEG_VALUES, ratio=0.85)
-
+        # ★★ v3.1.87：「分段方式」下拉已下线 —— 永远不分段（见 pm.SEG_TEXTS 说明）。
+        #   素材在上一版起已按漂移拆成互不重叠的片天区、每片单独出图，引擎再切段
+        #   只会把同一片天区的帧悄悄丢掉一部分。
         self.ref_box = ComboBox()
         self.ref_box.addItems(list(REF_ITEM.keys()))
         self.ref_box.setCurrentText(REF_ITEM_R["best"])
@@ -427,25 +422,8 @@ class _BuildMixin:
         row.addStretch(1)
         v.addLayout(row)
 
-        # v3.0.51：左栏「段号」输入框随「指定段号」策略一并移除
-
-        # v3.0.5：原「段号 + 段内交集门限 + ×原图」一行控件总宽超出左栏，拆为两行
-        self.segminf_box = EditableComboBox()
-        # v3.0.98：默认值 0.5 -> 0.80，与项目默认 / 引擎 DEFAULTS / CLI 统一；
-        # 预设里补进 0.8（原先没有，用户改过再切回来对不上默认值）
-        self.segminf_box.addItems(["0", "0.35", "0.5", "0.7", "0.8", "0.9"])
-        self.segminf_box.setCurrentText("0.8")
-        row = QHBoxLayout()
-        row.setContentsMargins(0, 0, 0, 0)
-        row.setSpacing(CTRL_GAP)
-        lb = self._lbl("段内交集门限")
-        hint = self._hint("×原图")
-        row.addWidget(lb, 0)
-        row.addWidget(self._fit(self.segminf_box, chars=6, ratio=0.6, label=lb,
-                                reserve=[hint]), 0)
-        row.addWidget(hint, 0)
-        row.addStretch(1)
-        v.addLayout(row)
+        # ★★ v3.1.87：「段号」输入框（v3.0.51 删）与「段内交集门限」输入框（本次删）
+        #   都不在了 —— 分段策略整体下线，引擎永远收 `segment_mode="off"`。
 
         self.canvas_box = ComboBox()
         self.canvas_box.addItems([CANVAS_ITEM_R["min"], CANVAS_ITEM_R["cog"],
@@ -789,14 +767,12 @@ class _BuildMixin:
             self._warn("参数错误", "参考帧选了「手动指定」，请填整批序号（如 37）或文件名片段。")
             return None
 
-        seg = self.seg_box.currentText()
-        if seg == SEG_OFF:
-            p["segment_mode"] = "off"
-            p["seg_index"] = 0
-        else:
-            # v3.0.51：只剩「只堆最大段 / 逐段全部输出」，段号一律由引擎自行决定
-            p["seg_index"] = 0
-            p["segment_mode"] = "largest"
+        # ★★ v3.1.87：分段策略已下线 —— 永远「不分段」，不再读界面控件。
+        #   ⚠️ 引擎 DEFAULTS 是 `segment_mode="largest"`，必须显式传 off，
+        #     漏传就等于悄悄回到「只堆最大段」（会整段丢帧）。
+        p["segment_mode"] = "off"
+        p["seg_index"] = 0
+        p["seg_min_frac"] = 0.0
 
         p["canvas_mode"] = CANVAS_ITEM.get(self.canvas_box.currentText(), "min")
         try:
@@ -804,17 +780,6 @@ class _BuildMixin:
         except ValueError:
             self.mincover_edit.setText("1")
             p["min_cover"] = 1
-        if seg == SEG_OFF:
-            p["seg_min_frac"] = 0.0
-        else:
-            try:
-                frac = float(self.segminf_box.currentText())
-                if not (0.0 <= frac <= 0.95):
-                    raise ValueError
-                p["seg_min_frac"] = frac
-            except ValueError:
-                self._warn("参数错误", "段内交集门限需填 0~0.95 之间的数字（0 = 关闭该约束）。")
-                return None
 
         if self.out_custom_sw.isChecked():
             d = self.out_dir_edit.text().strip()

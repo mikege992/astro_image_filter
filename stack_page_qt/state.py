@@ -14,7 +14,7 @@ from qfluentwidgets import isDarkTheme
 
 from ._optional import af, ast, pm
 from .const import (
-    CANVAS_ITEM, EXTS, REF_ITEM, REF_ITEM_R, SEG_OFF, SRC_ALL, SRC_DIR, SRC_OK,
+    CANVAS_ITEM, EXTS, REF_ITEM, REF_ITEM_R, SRC_ALL, SRC_DIR, SRC_OK,
 )
 from .layout import LEFT_CONTENT_PAD, VIEW_CONTENT_PAD, _left_min_panel_width
 from .utils import fold_filename
@@ -64,10 +64,8 @@ class _StateMixin:
         self.src_dir_edit.setEnabled(need)
         self.btn_src_dir.setEnabled(need)
 
-    def _sync_seg_state(self):
-        # v3.0.51：段号输入框已移除，只剩「交集门限」的启用联动
-        val = self.seg_box.currentText()
-        self.segminf_box.setEnabled(val != SEG_OFF)
+    # ★★ v3.1.87：`_sync_seg_state()` 随「分段方式 / 段内交集门限」两个控件一起删除
+    #   —— 分段策略已下线，界面永远不分段，没有需要联动的门限输入框了。
 
     def _sync_ref_state(self):
         manual = REF_ITEM.get(self.ref_box.currentText(), "best") == "manual"

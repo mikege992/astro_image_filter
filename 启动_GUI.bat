@@ -2,10 +2,10 @@
 setlocal
 cd /d "%~dp0"
 chcp 936 >nul 2>nul
-title AstroImageFilter v3.1.86
+title AstroImageFilter v3.1.87
 
 echo ==================================================
-echo    AstroImageFilter v3.1.86   ������Ƭ��֡ɸѡ / �����ջ
+echo    AstroImageFilter v3.1.87   ������Ƭ��֡ɸѡ / �����ջ
 echo    ��Qt �°���棺PySide6 + qfluentwidgets��
 echo ==================================================
 echo.

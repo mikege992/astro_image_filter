@@ -12,7 +12,7 @@ import project_model as pm
 from .const import (
     ALIGN_ITEM, ALIGN_ITEM_R, ALIGN_STRGY_ITEM_R, CANVAS_ITEM, GPU_ITEM,
     GPU_ITEM_R,
-    PAR_ITEM, PAR_ITEM_R, REF_ITEM, REF_ITEM_R, SEG_VALUES, SKY_LEVEL_ITEM,
+    PAR_ITEM, PAR_ITEM_R, REF_ITEM, REF_ITEM_R, SKY_LEVEL_ITEM,
     SKY_LEVEL_ITEM_R,
     SKY_MODE_ITEM, SKY_MODE_ITEM_R, SKY_ORDER_ITEM, SKY_ORDER_ITEM_R,
     SRC_VALUES, STACK_ITEM, STACK_ITEM_R,
@@ -57,8 +57,7 @@ class _CfgMixin:
             "kappa_low": self.klo_edit.text().strip(),
             "kappa_high": self.khi_edit.text().strip(),
             "robust_sigma": bool(self.robust_sw.isChecked()),   # v1.21：只增键，旧配置兼容
-            "seg": self.seg_box.currentText(),
-            "seg_min_frac": self.segminf_box.currentText().strip(),
+            # v3.1.87：`seg` / `seg_min_frac` 不再落盘 —— 分段策略已下线，永远不分段。
             "canvas": self.canvas_box.currentText(),
             "min_cover": self.mincover_edit.text().strip(),
             "parallel": PAR_ITEM.get(self.par_box.currentText(), "balanced"),
@@ -130,24 +129,8 @@ class _CfgMixin:
             v = d.get("robust_sigma")               # v1.21：旧配置无此键 -> 保持默认关
             if isinstance(v, bool):
                 self.robust_sw.setChecked(v)
-            v = d.get("seg")
-            if v in SEG_VALUES:
-                self.seg_box.setCurrentText(v)
-            v = d.get("seg_min_frac")
-            if isinstance(v, str) and v.strip():
-                try:
-                    # v3.0.98：EditableComboBox 是**字符串精确匹配**，项目里存的 "0.80"
-                    # 与预设项 "0.8" 对不上会静默回落到第 0 项（=0），用户看到的默认值
-                    # 一直是错的。这里改成「先按数值规格化为 %g 再填」，兼容 0.8 / 0.80 /
-                    # 0.800 等历史写法；规格化后仍不在预设里才追加进去（保留自定义值）。
-                    fv = float(v)
-                    if 0.0 <= fv <= 0.95:
-                        s = "%g" % fv
-                        if self.segminf_box.findText(s) < 0:
-                            self.segminf_box.addItem(s)
-                        self.segminf_box.setCurrentText(s)
-                except ValueError:
-                    pass
+            # v3.1.87：`seg` / `seg_min_frac` 两个控件已删除，旧配置文件里的值直接忽略
+            #   （行为恒为「不分段」，见 pm.SEG_TEXTS 上方说明）。
             v = d.get("canvas")
             if v in CANVAS_ITEM:
                 self.canvas_box.setCurrentText(v)
@@ -224,7 +207,6 @@ class _CfgMixin:
         except Exception:
             traceback.print_exc()
         self._sync_src_state()
-        self._sync_seg_state()
         self._sync_ref_state()
         self._sync_canvas_state()
         self._sync_out_state()

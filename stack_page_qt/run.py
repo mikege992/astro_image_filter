@@ -18,7 +18,7 @@ from qt_ui_kit import ask as ask_box, err as err_box, warn as warn_box
 import applog
 
 from ._optional import ast, pm
-from .const import ALIGN_STRGY_ITEM, REF_ITEM_R, SEG_ALL
+from .const import ALIGN_STRGY_ITEM, REF_ITEM_R
 from .worker import _StackWorker
 
 
@@ -181,7 +181,10 @@ class _RunMixin:
         self._status("堆栈中…")
         self._save_config()
 
-        seg_all = (self.seg_box.currentText() == SEG_ALL)
+        # ★★ v3.1.87：分段策略已下线 → 「逐段全部输出」这条分支永远走不到，
+        #   一律交给单次 run_stack（seg_all=False）。`_StackWorker` 的该开关保留，
+        #   只是不再有界面能把它打开。
+        seg_all = False
         self._worker = _StackWorker(files, p, seg_all, lambda: self._stop, self)
         self._worker.sig_log.connect(self._append_log)
         if self._runlog:           # 引擎的逐行日志同时进流水文件
