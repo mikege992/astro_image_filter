@@ -555,6 +555,34 @@
        代价：成品缓冲按画幅面积等比涨（IC 1396 组 1 从 2156×3836 → 约 2209×3866，
        +2%）；`min_cover` 语义不变（1 = 保留全部并集，>1 时按覆盖帧数再收边）。
        ⚠️ 老成品尺寸不同，画幅口径变了要重跑才有新画幅。
+
+    1.31.9 2026-10-23  合成阶段提速：合并临时数组 + 分块并行（第 20 次破例）
+       背景：用户报「叠加输出时内存用量没有跑满」。实测（NGC 7000 63 帧、画幅
+       2906×4312）发现内存不是瓶颈 —— 「第三步 分带堆栈」289s 里 **96% 是合成**：
+       单带 warp 只 0.116s/帧（63 帧 ÷ 11 进程 ≈ 6s），单带合成却要 16.6s，
+       而合成一直是主进程**单线程**做的，11 个 warp 进程在合成期间全部空转。
+       ⚠️ 同时否掉了一个想当然的方向：「少切几带、加大单带」对总时长**没有帮助**
+       —— warp 与合成的工作量都与像素总数成正比，9 带还是 5 带总账一样，只省几个
+       带间开销。带高切分逻辑本次**一行未改**。
+       改法（只动「怎么算」，不动「算什么」）：
+       ① `combine_band` 默认档（kappa 非稳健 / mean）改成显式求和：原实现里
+          `np.nanmean` 内部会先复制一份「NaN 补 0」的整块数组，`np.where(keep,
+          data, nan)` 又造一份 —— 逐带 1GB 级临时数组反复开，纯内存带宽在跑。
+          现在「补 0 副本」只造一次（`d0`）反复用、计数单独取、保留位用 `d0×keep`；
+          求和仍是 float32 / 沿帧轴 / 同一顺序，成品与 1.31.8 **逐位一致**
+          （已用「含全 NaN 像素 / σ=0 / 只 1 帧有效」的样本逐块 array_equal 核对）。
+          实测单带合成 16.6s → 6.6s（纯单线程）；
+       ② `_finish_band()` 的分块合成丢进线程池（`combine_thread_count()` 定线程数，
+          上限 4：实测 4 线程 1.94x、6 线程 2.06x，已撞内存带宽）；块与块各管一段列、
+          写入互不重叠，成品逐位一致。合计单带合成 ≈ 2.5x~6x；
+       ③ `masked = where(finite, data, nan)` 只在稳健档（`robust_sigma`）才建，
+          默认档不再白开一份整带副本；
+       ④ 星点缓存签名不再跟 `__version__` 走，改用专用 `STAR_CACHE_ALGO` ——
+          原来引擎版本一改（哪怕只动了合成）就让**全部帧**的星点缓存失效，等于每次
+          升级都白跑一遍星点检测。检测参数本身已单独列在签名里。
+       红线：成品像素与 1.31.8 逐位一致；线程数算不下来（内存紧）自动退回 1 线程，
+       行为与 1.31.8 完全相同。
+       ⚠️ 引擎改动要**重开 GUI 进程**才生效。
        """
 
 
@@ -569,7 +597,8 @@ import re
 import shutil
 import sys
 import time
-from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures import (ProcessPoolExecutor, ThreadPoolExecutor,
+                                as_completed)
 
 import numpy as np
 import cv2
@@ -583,7 +612,7 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.31.8"
+__version__ = "1.31.9"
 
 
 # --------------------------------------------------------------------------- #
@@ -2719,7 +2748,16 @@ def combine_band(data, mode, kappa, iters, kappa_low=None, kappa_high=None,
     finite = np.isfinite(data)
     any_valid = finite.any(axis=0)
     if mode == "mean":
-        out = np.nanmean(data, axis=0, dtype=np.float32)
+        # v1.31.9：手写「无效位补 0 求和 ÷ 有效帧数」，与 np.nanmean(masked) 逐位一致，
+        # 但不再让 nanmean 在内部再复制一份「补 0」的整块数组（整带 1GB 级）。
+        # ⚠️ 掩码口径与各档原实现严格一致：`mean` 档原来是裸 `np.nanmean(data)`，
+        # 只把 **NaN** 当无效（±Inf 照样进和 → 结果 Inf）；`kappa` 档用的是
+        # `masked = where(finite, data, nan)`，**±Inf 也算无效位**。两处不能混用。
+        _nan = np.isnan(data)
+        _cnt = (~_nan).sum(axis=0, dtype=np.float32)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            out = (np.where(_nan, np.float32(0), data).sum(
+                axis=0, dtype=np.float32) / _cnt)
     elif mode == "median":
         out = np.nanmedian(data, axis=0)
     else:
@@ -2728,8 +2766,10 @@ def combine_band(data, mode, kappa, iters, kappa_low=None, kappa_high=None,
             warnings.simplefilter("ignore", RuntimeWarning)   # 全 NaN 切片属正常情形
             kl = float(kappa if kappa_low is None else kappa_low)
             kh = float(kappa if kappa_high is None else kappa_high)
-            masked = np.where(finite, data, np.nan)
             if robust_sigma:
+                # v1.31.9：`masked` 只在稳健档才开 —— 默认档走下面的快路径，不需要
+                # 这份整带大小的副本（63 帧 × 512 行 × 2906 列 × 3 ≈ 1.1GB）。
+                masked = np.where(finite, data, np.nan)
                 # v1.21.0（显式开关）：起点用中位数（稳健），首轮 σ 用 1.4826×MAD
                 # 均值会被固定图案的热像素抬偏，中位数不会；MAD 对离群点不敏感
                 mu = np.asarray(np.nanmedian(masked, axis=0), np.float32)
@@ -2755,18 +2795,35 @@ def combine_band(data, mode, kappa, iters, kappa_low=None, kappa_high=None,
                     mu = np.where(good & np.isfinite(new_mu), new_mu, mu)
             else:
                 # 默认口径：与 v1.20.2 逐位一致（均值起点 + 普通 σ；阈值可分侧）
-                mu = np.nanmean(masked, axis=0, dtype=np.float32)
+                # v1.31.9：只换「怎么算」，不换「算什么」——
+                #   ① `np.nanmean(x)` 内部会先复制一份「NaN 补 0」的整块数组再求和；
+                #      这里自己补一次就反复用（`d0`），并单独拿计数，省掉那份副本；
+                #   ② `np.where(keep, data, np.nan)` 同样只是「非保留位补 0」，
+                #      直接 `d0 × keep` 即可，不用再造一个 NaN 数组；
+                #   ③ 无效位（NaN / ±Inf）在 `d0` 里为 0、在 `dev` 里也是 0，掩码 `m` 再兜一次。
+                # 求和仍是 `float32`、沿帧轴、同一顺序，故成品与 v1.31.8 **逐位一致**
+                # （已用含全 NaN 像素 / σ=0 / 单帧有效 / ±Inf / 平方溢出的样本逐块
+                # `array_equal` 核对）。
+                # 实测：NGC 7000 单带合成 16.6s → 6.6s（纯单线程，未计入线程池）。
+                d0 = np.where(finite, data, np.float32(0))
+                _cnt = finite.sum(axis=0, dtype=np.float32)
+                with np.errstate(invalid="ignore", divide="ignore"):
+                    mu = d0.sum(axis=0, dtype=np.float32) / _cnt
                 for _ in range(int(iters)):
-                    dev = data - mu
-                    var = np.nanmean(np.where(finite & np.isfinite(dev), dev * dev, np.nan),
-                                     axis=0, dtype=np.float32)
-                    sd = np.sqrt(var)
-                    with np.errstate(invalid="ignore"):
+                    dev = np.subtract(d0, np.multiply(mu, finite, dtype=np.float32))
+                    m = np.isfinite(dev)
+                    m &= finite
+                    sq = np.square(dev)
+                    sq *= m
+                    with np.errstate(invalid="ignore", divide="ignore"):
+                        sd = np.sqrt(sq.sum(axis=0, dtype=np.float32)
+                                     / m.sum(axis=0, dtype=np.float32))
                         keep = finite & (data >= mu - kl * sd) & (data <= mu + kh * sd)
-                    # 标准差为 0 或某像素全被剔除时，保留上一轮结果
-                    cnt = keep.sum(axis=0)
-                    good = cnt > 0
-                    new_mu = np.nanmean(np.where(keep, data, np.nan), axis=0, dtype=np.float32)
+                        # 标准差为 0 或某像素全被剔除时，保留上一轮结果
+                        cnt = keep.sum(axis=0)
+                        good = cnt > 0
+                        new_mu = (np.multiply(d0, keep).sum(axis=0, dtype=np.float32)
+                                  / cnt.astype(np.float32))
                     mu = np.where(good & np.isfinite(new_mu), new_mu, mu)
         out = mu
     out = np.asarray(out, np.float32)
@@ -3053,6 +3110,38 @@ def combine_chunk_cols(n_frames, band_h, chunk_mb=None):
 # （输出 + clip 临时 + 三个平面中间量 + 核卷积结果），双线性 ≈ 2 份。
 # 这里按 4 份估，偏保守：估多了只是带切得更碎，不影响任何像素数值。
 DEBAYER_PEAK_COPIES = 4.0
+
+COMBINE_THREADS_MAX = 4        # v1.31.9：合成并行的线程上限（实测 4 线程已饱和）
+
+
+def combine_thread_count(n_jobs, avail_mb=None, one_bytes=0, extra_mb=0.0,
+                         frac=None):
+    """合成阶段的并行线程数（v1.31.9）。
+
+    背景（2026-10-23 实测，NGC 7000 63 帧、画幅 2906×4312）：「第三步 分带堆栈」
+    整步 289s，其中**合成占 96%** —— 单带 warp 只 0.116s/帧（63 帧 ÷ 11 进程 ≈ 6s
+    全部），单带合成却要 16.6s，而合成一直是在主进程里**单线程**跑的，那 11 个
+    warp 进程在合成期间全部空转。合成按列分块、块与块互不重叠，故丢线程池就能
+    多核并行（每块仍走同一个 `combine_band`，成品逐位不变）。
+
+    为什么上限是 4：实测轻量版合成 4 线程 1.94x、6 线程 2.06x —— 已经撞上内存
+    带宽，再多的线程只涨内存峰值不涨速度。线程数还要按内存折一遍：额度里先扣掉
+    常驻的带缓冲（`one_bytes`）和去马赛克预留（`extra_mb`），剩下的按「每线程
+    约 `COMBINE_CHUNK_MB × 4.5`」算（块视图 + 补 0 副本 + 偏差 + 平方 + 掩码）。
+    算不下来就退回 1 线程 —— 与 v1.31.8 的行为完全一致。
+    """
+    t = min(COMBINE_THREADS_MAX, max(1, int(n_jobs)))
+    t = min(t, max(1, int(os.cpu_count() or 1) - 1))
+    if t > 1 and avail_mb and int(avail_mb) > 0 and one_bytes:
+        if frac is None:
+            f = MEM_AUTO_FRAC
+        else:
+            f = max(MEM_AUTO_FRAC_MIN, min(MEM_AUTO_FRAC_MAX, float(frac)))
+        room = (float(int(avail_mb) - MEM_RESERVE_MB) * f
+                - float(one_bytes) / 1048576.0 - float(extra_mb or 0.0))
+        per = COMBINE_CHUNK_MB * 4.5
+        t = max(1, min(t, int(room / per) if room > 0 else 1))
+    return int(t)
 
 
 def _mem_frac(p):
@@ -3357,11 +3446,16 @@ def save_png_preview(path, img8):
 # --------------------------------------------------------------------------- #
 
 STAR_CACHE_VER = "v1"
+# v1.31.9：签名改用**专用算法号**，不再跟 `__version__` 走 —— 引擎版本一改（哪怕
+# 只动了合成 / 画幅）就让**全部帧**的星点缓存失效，等于每次升级都白跑一遍星点检测。
+# 检测相关参数（σ / 面积 / 星数 / 去马赛克 / Bayer 排列）本来就已单独列在签名里，
+# 只有**检测算法口径**变了才需要手动 +1 这个号（当前口径 = v1.31.4 对齐药方）。
+STAR_CACHE_ALGO = "1.31.8"
 
 
 def _star_cache_sig(p):
     """检测参数签名：任一检测相关参数变化即整体失效（宁可重算，不用错数据）。"""
-    return "|".join([STAR_CACHE_VER, __version__,
+    return "|".join([STAR_CACHE_VER, STAR_CACHE_ALGO,
                      "%.3f" % float(p["star_sigma"]), str(int(p["star_min_area"])),
                      str(int(p["star_max_area"])), str(int(p["max_stars"])),
                      "1" if p["debayer"] else "0", str(p["bayer_pattern"])])
@@ -5094,6 +5188,15 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
             if canvas == "max" else None
         # v1.30.0：逐通道合成按列分块的块宽（见 combine_chunk_cols 的说明）
         _cc = combine_chunk_cols(len(aligns), bh)
+        # v1.31.9：合成分块丢线程池并行（合成占「第三步」整步 96%，原先是单线程，
+        # 期间 11 个 warp 进程全空闲）。块与块互不重叠、每块走同一个 combine_band，
+        # 故成品逐位不变；线程数按核数与内存折，算不下来退回 1（= 老行为）。
+        _cthreads = combine_thread_count(
+            C * int(np.ceil(cw / float(max(1, _cc)))), avail_mb=avail_mb,
+            one_bytes=one_bytes, extra_mb=_deb, frac=_frac)
+        if _cthreads > 1:
+            _log("合成并行：%d 线程 × 每带 %d 块（只改分工，成品逐位不变）"
+                 % (_cthreads, C * int(np.ceil(cw / float(max(1, _cc))))))
 
         def _band_geom(bi):
             """本带的几何（yy0 / yy1 / 带高）与全局覆盖掩码切片，每带只解一次。"""
@@ -5142,15 +5245,32 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
             band_buf[k, :hh, :, :] = sub
 
         def _finish_band(bi, yy0, yy1, hh):
-            """本带全部帧写完 → 逐通道**分块**合成（进度已由各路径 warp 时逐帧上报）。"""
-            for c in range(C):
-                for _x0 in range(0, cw, _cc):
-                    _x1 = min(cw, _x0 + _cc)
-                    stack_out[yy0:yy1, _x0:_x1, c] = combine_band(
-                        band_buf[:, :hh, _x0:_x1, c], p["stack_mode"], p["kappa"],
-                        p["kappa_iters"],
-                        p.get("kappa_low"), p.get("kappa_high"),      # v1.21：可分侧阈值
-                        bool(p.get("robust_sigma")))                  # v1.21：稳健 σ（默认关）
+            """本带全部帧写完 → 逐通道**分块**合成（进度已由各路径 warp 时逐帧上报）。
+
+            v1.31.9：块与块各管一段列、写入 `stack_out` 互不重叠，故能并行 —— 有
+            多线程额度就走线程池（`_cthreads>1`），否则与 v1.31.8 一样顺序跑。
+            两条路径调用的是同一个 `combine_band`、同一块数据，**成品逐位一致**。
+            """
+            jobs = [(c, _x0, min(cw, _x0 + _cc))
+                    for c in range(C) for _x0 in range(0, cw, _cc)]
+
+            def _one(job):
+                c, _a, _b = job
+                return c, _a, combine_band(
+                    band_buf[:, :hh, _a:_b, c], p["stack_mode"], p["kappa"],
+                    p["kappa_iters"],
+                    p.get("kappa_low"), p.get("kappa_high"),   # v1.21：可分侧阈值
+                    bool(p.get("robust_sigma")))              # v1.21：稳健 σ（默认关）
+
+            if _cthreads > 1 and len(jobs) > 1:
+                with ThreadPoolExecutor(
+                        max_workers=min(_cthreads, len(jobs))) as _ex:
+                    for c, _a, _out in _ex.map(_one, jobs):
+                        stack_out[yy0:yy1, _a:_a + _out.shape[1], c] = _out
+            else:
+                for job in jobs:
+                    c, _a, _out = _one(job)
+                    stack_out[yy0:yy1, _a:_a + _out.shape[1], c] = _out
 
         if workers <= 1:
             # 串行：调用序与 v1.15.1 完全相同（逐带逐帧 warp_band → combine_band），
