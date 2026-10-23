@@ -25,8 +25,11 @@ from ..widgets import _ScanWorker
 # 与缺帧提示同一支色（深色主题下不刺眼，但一眼能看到）。
 _COV_WARN = "#e5a14a"
 
-# 表格列（6 列）：漂移 X / Y 分开显示（用户 2026-10-17 明确要求「x y 两轴都显示」）
-_SPLIT_COLS = ("组", "帧数", "画幅 / 滤镜", "漂移 X", "漂移 Y", "组内重叠率")
+# 表格列（7 列）：漂移 X / Y 分开显示（用户 2026-10-17 明确要求「x y 两轴都显示」），
+# v3.1.83 再补一列「径向」—— 判据已改成「中心点直线距离 < 短边×门槛%」，
+# 真正拿尺量的是这一列；X / Y 两列留着给人看方向。
+_SPLIT_COLS = ("组", "帧数", "画幅 / 滤镜", "漂移 X", "漂移 Y", "径向",
+               "组内重叠率")
 
 
 class _SplitReportDialog(MessageBoxBase):
@@ -37,7 +40,7 @@ class _SplitReportDialog(MessageBoxBase):
     每组内的帧重叠率覆盖率是多少（相当于是最小画幅？）」。
 
     · 漂移用**视场百分比**（与门槛同一把尺，能直接看出这道门槛把哪几片分开了），
-      X / Y 两个方向各一列，悬停补角度；
+      X / Y 两个方向各一列 + 一列「径向」（v3.1.83 起判据就是径向）；
     · 「组内重叠率」＝组内所有帧**共同覆盖面积 / 单帧面积**，也就是按这个门槛分组后
       这一片最保守还能保住多大画幅（1 = 完全重合，越小说明帧散得越开）。
     """
@@ -82,12 +85,13 @@ class _SplitReportDialog(MessageBoxBase):
             t.setRowHeight(i, 30)
             self._fill_row(t, i, c)
         hdr = t.horizontalHeader()
-        for col, width, mode in ((0, 76, QHeaderView.Fixed),
-                                 (1, 80, QHeaderView.Fixed),
+        for col, width, mode in ((0, 62, QHeaderView.Fixed),
+                                 (1, 64, QHeaderView.Fixed),
                                  (2, 0, QHeaderView.Stretch),
-                                 (3, 92, QHeaderView.Fixed),
-                                 (4, 92, QHeaderView.Fixed),
-                                 (5, 126, QHeaderView.Fixed)):
+                                 (3, 76, QHeaderView.Fixed),
+                                 (4, 76, QHeaderView.Fixed),
+                                 (5, 76, QHeaderView.Fixed),
+                                 (6, 116, QHeaderView.Fixed)):
             hdr.setSectionResizeMode(col, mode)
             if mode == QHeaderView.Fixed:
                 t.setColumnWidth(col, width)
@@ -118,6 +122,21 @@ class _SplitReportDialog(MessageBoxBase):
             it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             it.setToolTip(tip)
             t.setItem(i, col, it)
+        # ★ v3.1.83：径向漂移 —— 判据就是它（< 门槛% 才算同一片天区）
+        rpct = c.get("drift_r_pct")
+        span_r = float(c.get("span_r") or 0.0)
+        fshort = float(c.get("fov_short") or 0.0)
+        rtxt = "—" if rpct is None else "%.1f%%" % rpct
+        if fshort > 0:
+            rtip = ("组内中心点最大距离 %.3f°（短边视场 %.2f°）\n"
+                    "判据：这个数 < 门槛 %% 才算同一片天区"
+                    % (span_r, fshort))
+        else:
+            rtip = "组内中心点最大距离 %.3f°（视场读不到）" % span_r
+        it = QTableWidgetItem(rtxt)
+        it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        it.setToolTip(rtip)
+        t.setItem(i, 5, it)
         cov = c.get("cover")
         fx = float(c.get("fov_x") or 0.0)
         fy = float(c.get("fov_y") or 0.0)
@@ -137,7 +156,7 @@ class _SplitReportDialog(MessageBoxBase):
             it.setForeground(QBrush(QColor(_COV_WARN)))
             it.setToolTip(tip + "\n低于 %.0f%%：这一组里可能塞进了两片天区"
                           % (pm.SUGGEST_COV_MIN_INSIDE * 100.0))
-        t.setItem(i, 5, it)
+        t.setItem(i, 6, it)
 
 
 class _ResplitWorker(QThread):
@@ -870,7 +889,8 @@ class _ScanMixin:
         # 组内重叠率覆盖率」）。概况仍用一句话交代总量 / 原因 / 门槛。
         summary = ("这次扫描的 %d 个帧组、共 %d 帧，按「尺寸 → 滤镜 → 位移」三级规则"
                    "会分成 %d 组（主要因为%s）。\n"
-                   "门槛：位移超过视场 %g%%（视场按%s算）—— 下表「漂移」就是拿这把尺量的；"
+                   "门槛：组内中心点距离超过短边视场的 %g%%（视场按%s算）就算另一片天区；"
+                   "下表「径向」就是拿这把尺量的，「漂移 X / Y」只作方向参考；"
                    "「组内重叠率」即这一片堆出来最保守还能保住的画幅（相对单帧）。"
                    % (n_sess, rep.get("n_total", 0), rep.get("n_clusters", 0),
                       reason_txt, rep.get("tol_pct", 0), src))

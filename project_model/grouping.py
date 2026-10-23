@@ -139,7 +139,9 @@ SUGGEST_COV_MAX_OUT = 0.92
 # 算的：是 → 后台悄悄重算一次，用户重扫 / 重开就能看到新建议。
 # 为什么要有它：建议值是落盘的、只在首扫或素材有增减时才算，否则用户会遇到
 # 「算法改了、素材没变 → 重扫一次建议还是老数字」（2026-10-22 用户实测报的情况）。
-SUGGEST_ALGO = "2026-10-22.v2"
+# 2026-10-23.v1：聚簇判据由「X / Y 各判一次」改为「中心点直线距离 < 短边×门槛%」
+# （`cluster_by_pointing`），建议区间随之变化 —— 老建议值一律重算。
+SUGGEST_ALGO = "2026-10-23.v1"
 
 
 def normalize_pointing_tol(v):
@@ -159,8 +161,8 @@ def normalize_pointing_tol(v):
 def pointing_tol_of(proj):
     """取某个项目的天区门槛 → (half_x_ratio, half_y_ratio)。
 
-    返回值是**视场的比例**（0.5 = 半个视场）——直接喂给 `cluster_by_pointing`
-    的 hx / hy 即可（那里本来就是「半视场」语义）。
+    返回值是**视场的比例**（0.5 = 短边视场的一半）——直接喂给 `cluster_by_pointing`
+    的 hx / hy 即可；v3.1.83 起那里只取 `min(hx, hy)` 当半径（短边 × 门槛%）。
     """
     pct = normalize_pointing_tol((proj or {}).get("pointing_tol_pct")
                                  if isinstance(proj, dict) else None)
@@ -374,31 +376,38 @@ def _ang_sep_signed(ra1, ra2):
     return d
 
 
-def cluster_by_pointing(points, half_fov_x, half_fov_y):
-    """按指向把帧聚簇（v3.0.61 引入；**v3.1.34 判据换成「完整链接」**）。
+def cluster_by_pointing(points, half_fov_x, half_fov_y=None):
+    """按指向把帧聚簇（v3.0.61 引入；v3.1.34 改完整链接；**v3.1.83 改圆形判据**）。
 
     points: [(ra, dec, path), ...]
-    判据：与**簇内所有成员**的 X 与 Y 方向偏移**都** < 对应半视场 → 才能归入该簇。
-    等价说法（本实现用的就是它）：**簇内坐标跨度 < hx / hy**。两个方向都要满足
-    （**与**关系）——任一方向超出半视场就说明视角移动超过半个画幅，属于不同指向。
-    用户口径：「X 方向或 Y 方向只要有一个方向位移超过一半视场」即为马赛克移动
-    （阈值由帧头光学参数现算，见 detect_pointing_split）。
+    判据（v3.1.83）：**组内任意两帧的中心直线距离 < 半径**。
+      半径 ＝ `min(half_fov_x, half_fov_y)` ＝ **短边视场 × 门槛%**
+      （传进来的两个参数本来就是「视场 × 门槛%」，故取小的那个当半径）。
+      距离按 (ΔRA·cosδ, ΔDec) 算 —— 与详情页漂移图同一口径。
 
-    ⚠️ **v3.1.34 之前是「与簇内任一成员够近即归入」的单链（连接式）聚簇**：顺着一串
-    慢慢漂移的帧，能把**头尾指向差 1° 以上**的两片串进同一簇。NGC 1499 马赛克项目
-    实测：两片相邻面板被并进同一片，成品 PNG 白茫茫、FITS 里出现**边界笔直**的大块
-    背景不均（正是「两套覆盖叠在一起」）。当时门槛已收到默认值的 1/3.5（14% vs 50%）
-    仍然串 —— 所以**不是门槛太松，是判据天生有缺陷**。换成完整链接后，同一批 6109 帧
-    的分组与「按面板切」的真值一致（见 `PROJECT_MAP.md` §8.1 / 当日日志）。
+    ⚠️ 为什么不再「X / Y 各判一次」（v3.1.82 及以前）：
+      帧是长方形（Seestar S30 Pro 实测 2160×3840 → 视场 2.24°×3.99°），按像素宽高
+      分别取半视场，50% 门槛等于「横向 1.12°、纵向 1.99°」——**同样的实际移动量，
+      纵向被放宽了 1.78 倍**。NGC 7000 马赛克实测（log_20261023_065559）：g1 里有帧
+      纵向位移 1.45°（< 1.99° 被判同组），把相邻马赛克面板并进一片，画布撑到
+      2782×5441 px、边界呈台阶、背景灰亮。用户口径（2026-10-23）：「由于原始帧的
+      长宽比，漂移百分比对纵横两个方向的移动判断不合理，应该改成中心点的直线移动
+      距离」。取**短边**做半径，保证任何方向都不会把两张几乎不相交的帧判成一片。
 
-    实现用「簇内跨度」而不是逐成员比一遍：跨度 < h 与「所有两两偏移都 < h」等价
-    （赤经按 cos δ 折算，两者只差 δ 的二阶项，量级 1e-5 相对误差），复杂度从
-    O(n × Σ组内成员) 降到 O(n × 组数)。
+    ⚠️ 完整链接的语义保留（v3.1.34 的理由仍然成立）：**v3.1.34 之前**是「与簇内任一
+    成员够近即归入」的单链聚簇，顺着一串慢慢漂移的帧能把头尾差 1° 以上的两片串进
+    同一簇（NGC 1499 实测成品白茫茫、边界笔直的大块背景不均）。本函数用「簇内
+    包围盒对角线」近似「组内最大中心距」（≥ 真实最大距，偏保守），跨度只增不减，
+    所以不会出现「慢漂移串成一长串」。
+
+    实现复杂度 O(n × 组数)：跨度 < r 与「所有两两距离都 < r」在轴向上等价，赤经按
+    cosδ 折算，两者只差 δ 的二阶项（相对误差 1e-5 量级）。
 
     返回 [[path, ...], ...]，按簇内帧数降序。
     """
     hx = max(0.02, float(half_fov_x or DEFAULT_HALF_FOV_DEG))
-    hy = max(0.02, float(half_fov_y or DEFAULT_HALF_FOV_DEG))
+    hy = max(0.02, float(half_fov_y or hx))
+    r_thr = min(hx, hy)        # ★ v3.1.83：单一半径 ＝ 短边视场 × 门槛%
     clusters = []       # 每簇: {"ra0": 参考赤经, "paths": [...],
                         #        "u_lo"/"u_hi": 相对 ra0 的赤经偏移范围,
                         #        "d_lo"/"d_hi": 赤纬范围}
@@ -412,9 +421,10 @@ def cluster_by_pointing(points, half_fov_x, half_fov_y):
             u_hi = max(c["u_hi"], u)
             d_lo = min(c["d_lo"], dec)
             d_hi = max(c["d_hi"], dec)
-            # 加进去之后这一簇的跨度（X 方向折算成弧长，口径同 _ang_offsets_deg）
+            # 加进去之后这一簇的「中心点最大跨度」（X 折算成弧长，Y 直接是度）
             span_x = (u_hi - u_lo) * math.cos(math.radians((d_lo + d_hi) / 2.0))
-            if span_x < hx and (d_hi - d_lo) < hy:
+            span_y = d_hi - d_lo
+            if math.hypot(span_x, span_y) < r_thr:
                 c["paths"].append(path)
                 c["u_lo"], c["u_hi"] = u_lo, u_hi
                 c["d_lo"], c["d_hi"] = d_lo, d_hi
@@ -438,8 +448,13 @@ def _cluster_drift(payloads, fx0=0.0, fy0=0.0):
 
     返回 dict：
       · span_x / span_y：X / Y 方向跨度（度）；
+      · **span_r（v3.1.83）**：中心点最大跨度 ＝ √(span_x²+span_y²)，
+        **这一片真正拿尺量的就是它**（判据见 `cluster_by_pointing`）；
       · fov_x / fov_y  ：该组的视场（度），取组内第一帧能算出的值，算不出用传入基准；
+      · **fov_short（v3.1.83）**：min(fov_x, fov_y) —— 门槛按短边取；
       · drift_x_pct / drift_y_pct：跨度占视场宽 / 高的百分比（视场未知 → None）；
+      · **drift_r_pct（v3.1.83）**：span_r 占**短边视场**的百分比 —— 它跟
+        `pointing_tol_pct` 直接可比（小于门槛 = 同组），x/y 两列只作方向参考；
       · cover：组内所有帧**共同覆盖的面积 / 单帧面积**
         =（1−跨度x/视场宽）×（1−跨度y/视场高），夹到 0~1。
         它就是「按这个门槛分组后，这一片堆出来最保守能用的画幅」——
@@ -463,9 +478,11 @@ def _cluster_drift(payloads, fx0=0.0, fy0=0.0):
                 fx, fy = float(p[4] or 0), float(p[5] or 0)
             except (TypeError, ValueError):
                 fx = fy = 0.0
-    out = {"span_x": 0.0, "span_y": 0.0,
+    out = {"span_x": 0.0, "span_y": 0.0, "span_r": 0.0,
            "fov_x": fx or fx0, "fov_y": fy or fy0,
-           "drift_x_pct": None, "drift_y_pct": None, "cover": None}
+           "fov_short": min(fx or fx0, fy or fy0),
+           "drift_x_pct": None, "drift_y_pct": None, "drift_r_pct": None,
+           "cover": None}
     if not pts:
         return out
     ra0 = pts[0][0]
@@ -475,10 +492,12 @@ def _cluster_drift(payloads, fx0=0.0, fy0=0.0):
     span_x = (max(us) - min(us)) * math.cos(math.radians(dec_mid))
     span_y = max(ds) - min(ds)
     out["span_x"], out["span_y"] = span_x, span_y
+    out["span_r"] = math.hypot(span_x, span_y)
     fx, fy = out["fov_x"] or 0.0, out["fov_y"] or 0.0
     if fx > 0 and fy > 0:
         out["drift_x_pct"] = span_x / fx * 100.0
         out["drift_y_pct"] = span_y / fy * 100.0
+        out["drift_r_pct"] = out["span_r"] / min(fx, fy) * 100.0
         cov = (1.0 - span_x / fx) * (1.0 - span_y / fy)
         out["cover"] = max(0.0, min(1.0, cov))
     return out
@@ -499,7 +518,7 @@ def detect_pointing_split(frames, tol_pct=None):
         滤镜不同 / 位置不同」分开的。
 
     frames: 帧 dict 列表（需含 path；用 session["frames"] 直接传即可）。
-    tol_pct: 位移门槛（视场的百分比，默认 50 = 半视场）。
+    tol_pct: 位移门槛（**短边视场**的百分比，默认 50 = 短边的一半；v3.1.83 起）。
     返回：
         {"has_split": bool,          # 是否检测到多组
          "n_clusters": int,
@@ -507,7 +526,8 @@ def detect_pointing_split(frames, tol_pct=None):
          "n_no_coord": int,          # 读不到坐标的帧数
          "n_dropped": int,           # 被「孤立尺寸」剔掉的帧数
          "n_buckets": int,           # 前两级（尺寸/滤镜）不同的桶数
-         "half_fov_x": float, "half_fov_y": float,   # 实际用的门槛（度）
+         "half_fov_x": float, "half_fov_y": float,   # 视场 × 门槛%（两轴，仅供显示）
+         "radius_deg": float,        # ★ 真正用的半径 ＝ min(两者)（度）
          "tol_pct": float,
          "fov_source": "header"|"default",
          "split_reason": "size"|"filter"|"pointing"|"",  # 主要是哪一级分开的
@@ -537,10 +557,11 @@ def detect_pointing_split(frames, tol_pct=None):
     src = "header" if fx > 0 else "default"
     hx, hy = ((fx * (tol_pct / 100.0), fy * (tol_pct / 100.0)) if fx > 0
               else (DEFAULT_HALF_FOV_DEG, DEFAULT_HALF_FOV_DEG))
+    r_deg = min(hx, hy)          # ★ v3.1.83：真正起作用的半径（短边 × 门槛%）
     if not rows:
         return {"has_split": False, "n_clusters": 0, "n_total": 0,
                 "n_no_coord": len(no_coord), "n_dropped": 0, "n_buckets": 0,
-                "half_fov_x": hx, "half_fov_y": hy,
+                "half_fov_x": hx, "half_fov_y": hy, "radius_deg": r_deg,
                 "tol_pct": tol_pct, "fov_source": src, "clusters": [],
                 "split_reason": "", "max_offset_px": 0}
 
@@ -568,9 +589,12 @@ def detect_pointing_split(frames, tol_pct=None):
                          "key": key,
                          "size_text": group_size_text(key),
                          "span_x": drift["span_x"], "span_y": drift["span_y"],
+                         "span_r": drift["span_r"],
                          "fov_x": drift["fov_x"], "fov_y": drift["fov_y"],
+                         "fov_short": drift["fov_short"],
                          "drift_x_pct": drift["drift_x_pct"],
                          "drift_y_pct": drift["drift_y_pct"],
+                         "drift_r_pct": drift["drift_r_pct"],
                          "cover": drift["cover"]})
 
     # 判定「分开的原因」：桶数 > 1 说明前两级（尺寸/滤镜）就不同了
@@ -592,7 +616,8 @@ def detect_pointing_split(frames, tol_pct=None):
     return {"has_split": has_split, "n_clusters": len(groups),
             "n_total": len(rows), "n_no_coord": no_coord_n,
             "n_dropped": n_dropped, "n_buckets": n_buckets,
-            "half_fov_x": hx, "half_fov_y": hy, "tol_pct": tol_pct,
+            "half_fov_x": hx, "half_fov_y": hy, "radius_deg": r_deg,
+            "tol_pct": tol_pct,
             "fov_source": src, "clusters": clusters,
             "split_reason": reason, "max_offset_px": max_pct}
 
@@ -1826,10 +1851,15 @@ _PT_ID_RE = re.compile(r"_pt\d+$")
 # 链接（组内跨度 < 半视场）。NGC 1499 马赛克 tol=14% 时，旧算法把跨度 1.52° 的
 # 2351 帧并成一片（成品两套覆盖叠在一起），新算法按面板正确切开。老项目一律
 # 需要重算一次 → 所以必须换号，不能沿用旧值。
+# 2026-10-23.v1：判据由「X 与 Y 各判 < 对应半视场」改为「组内中心点最大距离 <
+# **短边**视场 × 门槛%」。原因：帧是长方形（Seestar 2160×3840 → 2.24°×3.99°），
+# 旧判据在 50% 时横向只允许 1.12°、纵向却允许 1.99°（松 1.78 倍），NGC 7000
+# 马赛克因此把相邻面板（纵向差 1.45°）并进一片，成品画布 2782×5441、边界台阶、
+# 背景灰亮。老项目同样要重算 → 换号。
 # 注意：只有**真跑过 `split_sessions_by_pointing` 并落盘**的地方才写它；
 # 扫描出来的「原始批次」不算（那是没归并过的中间态）。
 # --------------------------------------------------------------------------- #
-GROUP_ALGO = "2026-10-22.v2"
+GROUP_ALGO = "2026-10-23.v1"
 
 
 def needs_regroup(proj):

@@ -15,8 +15,10 @@
   · **颜色 = 滤镜**（v3.1.41，用户 2026-10-17 定）：同一滤镜的所有框用**同一种荧光色**
     （主色荧光紫），不同滤镜换色 —— 于是「哪些片是同一个滤镜」一眼可辨，画幅框也不再
     是一律亮蓝。组框用同色淡版、画幅框用同色浓版，靠深浅区分两层语义。
-  · **尺子 = 门槛框**：灰白虚线，边长＝视场 × 门槛%，以质心为锚；门槛数字一动它就变
-    （纯内存重画，不等「重新分组」；真分组仍要点按钮）。
+  · **尺子 = 门槛圆**：灰白虚线，**直径 ＝ 短边视场 × 门槛%**，以质心为锚；门槛数字
+    一动它就变（纯内存重画，不等「重新分组」；真分组仍要点按钮）。
+    v3.1.83 起判据是「组内任意两帧中心距离 < 直径」，所以画圆；原来画矩形
+    （边长＝视场×门槛%，X/Y 各判一次）会跟新规则打架。
 
 ⚠️ 口径沿革：v3.1.37 首版画的是「每帧一个小散点」，6109 个点挤成一团、看不出取景
 范围；用户 2026-10-17 指出「按夜画的框不对，要按原始帧分布画，分组结果统一亮蓝」，
@@ -200,7 +202,8 @@ class GroupMapView(QWidget):
         self._hit = []          # [(QRectF, 组号, 帧数)] —— paint 时刷新，供命中判定用
         self._merge_block_tip = ""   # 非空 = 合并按钮置灰并显示这个原因
         self._fx = self._fy = 0.0      # 一整幅视场（逐帧框的边长）
-        self._hx = self._hy = 0.0      # 门槛框边长 ＝ 视场 × 门槛%
+        self._hx = self._hy = 0.0      # 视场 × 门槛%（只用来定可视范围）
+        self._r_thr = 0.0              # ★ v3.1.83：门槛圆的**直径** ＝ min(hx, hy)
         self._tol_pct = 0.0
         self._canvas_mode = "max"      # 画幅档：min / cog / max
         self._state = "empty"   # empty / loading / ready
@@ -342,6 +345,7 @@ class GroupMapView(QWidget):
         self._tol_pct = float(tol_pct)
         self._hx = self._fx * self._tol_pct / 100.0
         self._hy = self._fy * self._tol_pct / 100.0
+        self._r_thr = min(self._hx, self._hy)     # 门槛圆直径（短边 × 门槛%）
         self._canvas_mode = canvas_mode or "max"
         self._rebuild_boxes()
         self._hover_gi = -1
@@ -353,13 +357,14 @@ class GroupMapView(QWidget):
         self.update()
 
     def set_tol(self, tol_pct):
-        """门槛改了 → 只换门槛框尺寸并重画（纯内存，不重读素材）。"""
+        """门槛改了 → 只换门槛圆尺寸并重画（纯内存，不重读素材）。"""
         pct = float(tol_pct)
         hx, hy = self._fx * pct / 100.0, self._fy * pct / 100.0
         if (abs(hx - self._hx) < 1e-9 and abs(hy - self._hy) < 1e-9
                 and abs(pct - self._tol_pct) < 1e-12):
             return
         self._hx, self._hy = hx, hy
+        self._r_thr = min(hx, hy)
         self._tol_pct = pct
         if self._state == "ready":
             self.update()
@@ -407,9 +412,9 @@ class GroupMapView(QWidget):
             cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
             span_x, span_y = x1 - x0, y1 - y0
             # 组框：**组内帧中心的包围框**（只含跨度，不再加一整幅视场）。
-            # ★ 为什么不加视场：门槛判据就是「组内坐标跨度 < 半视场」，画中心跨度才
-            #   能直接跟门槛框比大小；加了视场后 9 个框几乎完全重合（实测重叠 87%+），
-            #   无论怎么配色都只会叠成一团（v3.1.40 首版就是这么糊的）。
+            # ★ 为什么不加视场：门槛判据就是「组内中心点距离 < 短边×门槛%」，画中心
+            #   跨度才能直接跟门槛圆比大小；加了视场后 9 个框几乎完全重合（实测重叠
+            #   87%+），无论怎么配色都只会叠成一团（v3.1.40 首版就是这么糊的）。
             # 极小尺寸兜底：跨度可能只有视场的百分之一二，给个 5% 视场的下限才看得见。
             aw = max(span_x, self._fx * 0.05)
             ah = max(span_y, self._fy * 0.05)
@@ -563,18 +568,21 @@ class GroupMapView(QWidget):
             p.setPen(QPen(QColor(_NO_GROUP_COLOR), 1.0, Qt.DashLine))
             p.drawRect(rect_of(bx, by, bw, bh))
 
-        # ③ 门槛框（尺子）：边长 ＝ 视场 × 门槛%，以质心为锚（质心在画布中心）
-        if self._hx > 0 and self._hy > 0:
+        # ③ 门槛尺子（v3.1.83 改**圆**）：直径 ＝ 短边视场 × 门槛%，以质心为锚。
+        #    判据是「组内任意两帧中心距离 < 直径」，所以画圆才对得上 —— 原来画的是
+        #    边长＝视场×门槛% 的矩形（X/Y 各判一次），规则换成圆形后矩形会骗人。
+        if self._r_thr > 0:
             p.setPen(QPen(QColor(_TOL_COLOR), 1.2, Qt.DashLine))
             p.setBrush(Qt.NoBrush)
-            p.drawRect(rect_of(0.0, 0.0, self._hx, self._hy))
+            rr = rect_of(0.0, 0.0, self._r_thr, self._r_thr)
+            p.drawEllipse(rr)
 
         # ④ 右下角：读数
         p.setPen(QPen(QColor("#cfcfcf")))
-        txt = ("门槛 %g%% ｜ 视场 %.3f° × %.3f° ｜ %d 片 / %d 滤镜（画幅%s）"
-               "｜ %d 帧 / %d 夜" % (
-                   self._tol_pct, self._fx, self._fy, len(self._gboxes),
-                   max(1, len(self._filters)),
+        txt = ("门槛 %g%%（中心距≤%.2f°）｜ 视场 %.2f°×%.2f° ｜ %d 片 / %d 滤镜"
+               "（画幅%s）｜ %d 帧 / %d 夜" % (
+                   self._tol_pct, self._r_thr, self._fx, self._fy,
+                   len(self._gboxes), max(1, len(self._filters)),
                    _canvas_label(self._canvas_mode),
                    len(self._pts), len(self._nights)))
         p.drawText(QRectF(8, h - 22, w - 16, 16), Qt.AlignRight | Qt.AlignVCenter, txt)
@@ -593,9 +601,9 @@ class GroupMapView(QWidget):
             lx += 12.0 + 11.0 * len(tag) + 14.0
         p.setPen(QPen(QColor(_TOL_COLOR), 1.0, Qt.DashLine))
         p.setBrush(Qt.NoBrush)
-        p.drawRect(QRectF(lx, ly - 8.0, 8.0, 8.0))
+        p.drawEllipse(QRectF(lx, ly - 8.0, 8.0, 8.0))
         p.setPen(QPen(QColor("#9a9a9a")))
-        p.drawText(QPointF(lx + 12.0, ly), "门槛")
+        p.drawText(QPointF(lx + 12.0, ly), "门槛圆")
 
         # ⑥ 悬停 / 点选：在框右上角标「第几片 ｜ 滤镜 ｜ 画幅 ｜ 帧数」
         # 标签跟着**鼠标**走：多选时给每个选中组都挂标签会叠成一团，只在悬停时报一个；
