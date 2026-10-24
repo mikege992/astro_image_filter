@@ -580,9 +580,9 @@ class _RunMixin:
         except Exception:
             hi = 99.0
         try:
-            k = float(d.get("png_asinh", 6.0))
+            k = float(d.get("png_asinh", 13.0))
         except Exception:
-            k = 6.0
+            k = 13.0
         self._pv_sliders["ev"].setValue(0)
         self._pv_sliders["hi"].setValue(int(round(hi * 100)))
         self._pv_sliders["asinh"].setValue(int(round(k * 10)))
