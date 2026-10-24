@@ -374,13 +374,59 @@ class GroupMapView(QWidget):
         self.btn_split.clicked.connect(self._pop_split_menu)
         # v3.1.93：成品图开关。默认开（用户 2026-10-24 选「默认开」）—— 进漂移图就能
         # 看到各片拼起来的样子；关掉回到纯线框视图。状态由外部存进项目，下次沿用。
-        self.btn_prod = PBtn("成品图", parent=self)
+        # v3.1.95：文字改成**点一下会发生什么**（用户 2026-10-24 定）：「成品图」
+        # 三个字既看不出当前状态、也看不出按了会怎样，而且在窄按钮里被挤成一团。
+        self.btn_prod = PBtn("", parent=self)
         self.btn_prod.setCheckable(True)
         self.btn_prod.setChecked(bool(self._prod_on))
-        self.btn_prod.setToolTip(
-            "把每片的成品图铺进对应的画幅框，点图可看大图（当前：开）")
         self.btn_prod.toggled.connect(self.set_products_on)
+        self._sync_prod_btn()      # 填文字（线框 / 贴图）+ tooltip + 排位
         self._sync_btns()
+
+    def _sync_prod_btn(self):
+        """成品开关的按钮文字 / 提示 / 位置（v3.1.95）。
+
+        文字写的是**按一下会做什么**，不是当前状态 —— 用户 2026-10-24 的原话是
+        「只显示线框的时候按钮应该是贴图，载入成品图的时候按钮应该显示线框」。
+        字数变了宽度就会变，所以末尾必须重排一次，否则会挤到旁边的「合并」上。
+        """
+        on = bool(self._prod_on)
+        self.btn_prod.setText("线框" if on else "贴图")
+        self.btn_prod.setToolTip(
+            "收起成品图，只看线框和分组（当前：已铺成品图，点图可看大图）" if on
+            else "把每片的成品图铺进画幅框，点图可看大图（当前：只有线框）")
+        self._place_btns()
+
+    def _place_btns(self):
+        """把三个小按钮按「成品开关 | 合并 | 拆分」贴在图的右上角。
+
+        宽度按每个按钮自己需要的来（文字宽 + 左右留白），不写死 —— v3.1.94 及
+        之前直接用 `sizeHint()`，换成比两字更长的文字时就会被挤成两行。
+        """
+        try:
+            gap = 8
+            btns = (self.btn_prod, self.btn_merge, self.btn_split)
+            h = max(b.sizeHint().height() for b in btns)
+            ws = [self._btn_w(b) for b in btns]
+            x = max(8, self.width() - 10 - ws[0] - gap - ws[1] - gap - ws[2])
+            self.btn_prod.setGeometry(x, 10, ws[0], h)
+            self.btn_merge.setGeometry(x + ws[0] + gap, 10, ws[1], h)
+            self.btn_split.setGeometry(x + ws[0] + gap + ws[1] + gap, 10, ws[2], h)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _btn_w(btn):
+        """按钮宽度：文字宽 + 左右留白，且不小于 sizeHint（qfw 自带内边距）。
+
+        写死数字会在换字体 / 换缩放的机器上被挤；这里只兜一个下限，
+        多出来的部分由 sizeHint 决定，视觉上和别的按钮一致。
+        """
+        try:
+            need = btn.fontMetrics().horizontalAdvance(btn.text()) + 26
+        except Exception:
+            need = 0
+        return max(int(btn.sizeHint().width()), int(need))
 
     def _sync_btns(self):
         n = len(self._sel_gis)
@@ -420,21 +466,11 @@ class GroupMapView(QWidget):
 
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
-        # 右上角三个按钮：距右 / 上各 10px，并排（成品图 | 合并 | 拆分）。
+        # 右上角三个按钮：距右 / 上各 10px，并排（成品开关 | 合并 | 拆分）。
         # v3.1.93：原先只有「合并」「拆分」两个；成品图开关也贴在图里，理由同上 ——
         # 它作用的对象就是图里的画幅框，眼睛不用在图和卡头之间来回找。
-        try:
-            gap = 8
-            h = self.btn_split.sizeHint().height()
-            w0 = self.btn_prod.sizeHint().width()
-            w1 = self.btn_merge.sizeHint().width()
-            w2 = self.btn_split.sizeHint().width()
-            x = max(8, self.width() - 10 - w0 - gap - w1 - gap - w2)
-            self.btn_prod.setGeometry(x, 10, w0, h)
-            self.btn_merge.setGeometry(x + w0 + gap, 10, w1, h)
-            self.btn_split.setGeometry(x + w0 + gap + w1 + gap, 10, w2, h)
-        except Exception:
-            pass
+        # v3.1.95：几何算法收进 `_place_btns()`，换文字后那边也能重排。
+        self._place_btns()
         # v3.1.93：框尺寸**实质**变了（>24px）才作废成品位图 —— 只是抖几个像素
         # 就别清了，否则拖窗口时每一帧都在重载 22 张图。
         wh = (self.width(), self.height())
@@ -619,12 +655,9 @@ class GroupMapView(QWidget):
             self.btn_prod.blockSignals(True)
             self.btn_prod.setChecked(on)
             self.btn_prod.blockSignals(False)
-        # 文字即状态：qfw 的 PushButton 勾选态只在悬停 / 按下时换底，常态几乎看不出来，
-        # 单靠 checked 判断不了「现在是开还是关」。所以让文字自己说话。
-        self.btn_prod.setText("成品图" if on else "线框")
-        self.btn_prod.setToolTip(
-            "把每片的成品图铺进对应的画幅框，点图可看大图（当前：开）" if on
-            else "当前关：只画线框（点一下铺上成品图）")
+        # 文字即动作：写「按一下会变成什么」。按钮的勾选态只在悬停 / 按下时换底，
+        # 常态几乎看不出来，单靠 checked 判断不了「现在开还是关」，所以让文字自己说话。
+        self._sync_prod_btn()
         self.update()
 
     def products_on(self):
