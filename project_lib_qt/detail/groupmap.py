@@ -63,7 +63,10 @@ _CACHE_NAME = "group_map.json"
 # v3.1.41：点从 (x, y, 夜, 组号) 变 (x, y, 夜, 组号, 滤镜序号) —— 旧缓存没有滤镜，版本 +1
 # v3.1.44：多存一列「每点的路径短键」，于是**重新分组后不用重读帧头**：
 #          帧集合没变就按路径把旧坐标配上新组号（用户 2026-10-17：重组后视框要实时更新）。
-_CACHE_V = 4
+# v3.1.103：每点多存「该帧视场宽/高」两列 —— 大框（画幅三档）要按组算，不能再吃
+#           全项目众数（混整幅/半幅时半幅组会被画成整幅大小）。旧缓存没有这两列，
+#           版本 +1 让它重算一次。
+_CACHE_V = 5
 # 滤镜色：**一个滤镜一个荧光色**（用户 2026-10-17 定：「不同滤镜用不同的颜色，不要统一
 # 用亮蓝的，可以用荧光紫」）。已知滤镜名固定映射 —— 同一个滤镜在哪个项目里都是同一个
 # 颜色；没登记的滤镜按出现顺序从后备色板取，同一个项目内保持稳定。
@@ -153,7 +156,9 @@ def _canvas_extent(mode, span_x, span_y, fx, fy):
     Args:
         mode: `min` / `cog` / `max`，对应处理卡里的画幅下拉。
         span_x, span_y: 该组内帧指向的跨度（度）。
-        fx, fy: 一整幅视场（度）。
+        fx, fy: **该组自己的**一整幅视场（度）。v3.1.103 起由调用方按组传入 ——
+            项目里混着整幅（2160×3840）与半幅（1080×1920）的组时，用全项目统一值
+            会把半幅组画大一倍。
 
     Returns:
         (宽, 高)：该组出片时的画幅在角度上的边长；`min` 档可能压到 0。
@@ -363,8 +368,13 @@ class GroupMapView(QWidget):
         self._nights = []       # ["2026-09-12", ...]
         self._filters = []      # ["LP", "IRCUT", ...]（按名字排序，序号即下标）
         self._fcolor = {}       # 滤镜名 → 荧光色
-        self._areas = []        # [(cx, cy, 宽, 高, 组号, 帧数, 滤镜序号)]
-        self._gboxes = []       # [(cx, cy, 宽, 高, 组号, 帧数, 滤镜序号)] —— 成品画幅框
+        self._areas = []        # [(cx, cy, 宽, 高, 组号, 帧数, 滤镜序号)] —— 小框（漂移范围）
+        self._gboxes = []       # [(cx, cy, 宽, 高, 组号, 帧数, 滤镜序号)] —— 大框（画幅三档）
+        # ★★ v3.1.103：大框和成品图是**两个框**，各用各的参数 ——
+        #    大框永远按「项目当前」的帧、分组、画幅档算；成品图按它**堆栈时**自己的
+        #    参数（成品头里的中心与边长）算一个属于它自己的框，贴图时缩放到那个框里。
+        #    两边参数一致 → 两个框重合，看上去就是图正好盖满大框。
+        self._pboxes = []       # 成品图自己的框（只含"有成品"的组）
         self._below = None      # 未分组帧的覆盖框 (cx, cy, 宽, 高)，没有就是 None
         # 交互（提示词第二档）：默认整体压暗，鼠标所在组提亮，点击锁定。
         # 没有这两步的话，十几个框仍是「一样重」的，眼睛不知道先看哪儿。
@@ -553,6 +563,7 @@ class GroupMapView(QWidget):
         self._filters = []
         self._areas = []
         self._gboxes = []
+        self._pboxes = []
         self._below = None
         self._hover_gi = -1
         self._sel_gis = set()
@@ -568,6 +579,7 @@ class GroupMapView(QWidget):
         self._filters = []
         self._areas = []
         self._gboxes = []
+        self._pboxes = []
         self._below = None
         self._hover_gi = -1
         self._sel_gis = set()
@@ -578,10 +590,15 @@ class GroupMapView(QWidget):
 
     def set_points(self, pts, nights, fx, fy, tol_pct=0.0, canvas_mode="max",
                    filters=None):
-        """灌入投影后的点。`pts` ＝ [(x_deg, y_deg, 夜序号, 组号, 滤镜序号)]，已相对质心。
+        """灌入投影后的点。`pts` ＝ [(x_deg, y_deg, 夜序号, 组号, 滤镜序号,
+        该帧视场宽, 该帧视场高)]，已相对质心。
 
-        `fx` / `fy` 是**一整幅视场**（度）—— 画幅框由它 + 组内跨度派生；门槛框由它乘
-        门槛% 派生，所以改门槛时只调 `set_tol` 就够，不必重灌数据。
+        v3.1.103：点末尾可带**这一帧自己的视场**（度）。大框（画幅三档）按组取它算，
+        不再用下面那两个全项目统一的 `fx/fy` —— 项目里混着整幅与半幅的组时，
+        统一值会让半幅组被画成整幅大小。老数据短元组也认（退回统一值）。
+
+        `fx` / `fy` 是**全项目通用的一整幅视场**（度）—— 门槛圆由它乘门槛% 派生，
+        所以改门槛时只调 `set_tol` 就够，不必重灌数据。
         `filters` 是滤镜名列表（序号对应 `pts` 第 5 位），决定画幅框的颜色。
         """
         self._pts = list(pts)
@@ -776,14 +793,26 @@ class GroupMapView(QWidget):
 
         · **组框**（`_areas`）＝ 该组所有帧指向的包围框（只算跨度、不加视场），
           表达「这一组拍在哪儿、内部漂了多远」；
-        · **画幅框**（`_gboxes`）＝ 按画幅档折算的成品大小（`min` 交集 / `cog` 重心 /
-          `max` 并集）。v3.1.41 起**每个组都画**，供用户直接观察画幅档的效果。
+        · **大框**（`_gboxes`）＝ 按画幅档折算**堆栈会得到的画幅大小**（`min` 交集 /
+          `cog` 重心 / `max` 并集）。★ v3.1.103 起**永远**用项目当前的分组与画幅档算，
+          不再被成品头真值顶掉；视场用**这一组自己的**，不用全项目统一值。
+        · **成品框**（`_pboxes`）＝ 成品图**堆栈时**那套参数算出来的框（成品头里的
+          中心与边长）。贴图时成品图缩放到这个框里 —— 与大框各画各的，两边参数
+          一致时自然重合。
         · 未分组帧（组号 < 0）只出一个灰色虚线的组框（`_below`）。
 
         两个框都带**滤镜序号** —— 颜色按滤镜取，不再按组号循环（见模块 docstring）。
         """
         acc = {}
-        for x, y, _ni, gi, fi in self._pts:
+        gfov = {}                    # 组号 → 该组自己的视场（取组内最大的一幅）
+        for pt in self._pts:
+            x, y, _ni, gi, fi = pt[0], pt[1], pt[2], pt[3], pt[4]
+            if len(pt) > 6:
+                _pfx, _pfy = float(pt[5] or 0.0), float(pt[6] or 0.0)
+                if _pfx > 0.0 and _pfy > 0.0:
+                    _o = gfov.get(gi)
+                    gfov[gi] = ((_pfx, _pfy) if _o is None
+                                else (max(_o[0], _pfx), max(_o[1], _pfy)))
             a = acc.get(gi)
             if a is None:
                 acc[gi] = [x, x, y, y, 1, fi]
@@ -797,7 +826,7 @@ class GroupMapView(QWidget):
                     a[2] = y
                 elif y > a[3]:
                     a[3] = y
-        boxes, areas, below = [], [], None
+        boxes, areas, below, pboxes = [], [], None, []
         for gi in sorted(acc):
             x0, x1, y0, y1, n, fi = acc[gi]
             cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
@@ -819,25 +848,32 @@ class GroupMapView(QWidget):
             ddx = float(rec.get("ddx") or 0.0)
             ddy = float(rec.get("ddy") or 0.0)
             areas.append((cx + ddx, cy + ddy, aw, ah, gi, n, fi))
-            # ★★ v3.1.94：**有成品就以成品头里的画布真值为准**（中心 + 边长），
-            #    估算只留给「还没堆出来」的那几片。用户 2026-10-24 指出三处同一团
-            #    暗星云出现在三个位置 —— 估出来的中心/尺寸差 1~390 px、7~54%。
-            rec = self._prod.get(gi) or {}
+            # ★★ v3.1.103：**成品图自己的框** —— 用它堆栈时那套参数（成品头里记下的
+            #    中心与边长）算，和大框各画各的。贴图时成品图缩放到这个框里，
+            #    所以「当前设置 == 堆栈时设置」时，它和大框天然重合。
+            #    `rec` 里的 x/y 已在 `groupmap_products()` 换到与本控件同原点的坐标系，
+            #    这里直接取用，不能再叠一次 `ddx/ddy`（那是给帧头小框的修正量）。
             if "x" in rec:
-                boxes.append((float(rec["x"]), float(rec["y"]),
-                              float(rec["w"]), float(rec["h"]), gi, n, fi))
-                continue
-            bw, bh = _canvas_extent(self._canvas_mode, span_x, span_y,
-                                    self._fx, self._fy)
-            if bw <= 0 or bh <= 0:          # 最小化档被压没了：这一组画不出画幅
-                continue
+                pboxes.append((float(rec["x"]), float(rec["y"]),
+                               float(rec["w"]), float(rec["h"]), gi, n, fi))
+            # ★★ v3.1.103：大框**一律由画幅三档算出来**，不再被成品头真值顶掉。
+            #    用户 2026-10-24 定调：「漂移预览是前置工作，框是主、图是客」——
+            #    大框 = 这一组按当前画幅档出片时的画幅大小，用来表达组与组的
+            #    位置关系。以前有成品就换成成品头真值（v3.1.94），于是切画幅档
+            #    对已有成品的那些组毫无反应，大框也就不是「画幅」了。
+            bfx, bfy = gfov.get(gi) or (self._fx, self._fy)
+            bw, bh = _canvas_extent(self._canvas_mode, span_x, span_y, bfx, bfy)
+            if bw <= 0 or bh <= 0:          # 最小化档被压没了：这一组画不出大框
+                continue                    # 但成品框已经进了 `pboxes`，贴图照旧
             boxes.append((cx, cy, bw, bh, gi, n, fi))
         # 提示词第一档：**大框先画、小框后画**（面积降序）—— 小框压在大框上，
         # 否则小框的边会被大框的半透明填充盖住，看着发灰。
         areas.sort(key=lambda b: b[2] * b[3], reverse=True)
         boxes.sort(key=lambda b: b[2] * b[3], reverse=True)
+        pboxes.sort(key=lambda b: b[2] * b[3], reverse=True)
         self._areas = areas
         self._gboxes = boxes
+        self._pboxes = pboxes
         self._below = below
 
     # ---------------- 绘制 ---------------- #
@@ -884,7 +920,9 @@ class GroupMapView(QWidget):
         max_y = max([abs(cy) + bh / 2.0
                      for _cx, cy, _bw, bh, _g, _n, _f in self._areas]
                     + [self._hy / 2.0, self._fy / 2.0, 1e-6])
-        for gx, gy, bw, bh, _g, _n, _f in self._gboxes:
+        # v3.1.103：成品框（堆栈时的参数）与项目当前设置不一致时可能伸到外面，
+        # 可视范围要把它一起算进来，否则图会被画布裁掉一半。
+        for gx, gy, bw, bh, _g, _n, _f in list(self._gboxes) + list(self._pboxes):
             max_x = max(max_x, abs(gx) + bw / 2.0)
             max_y = max(max_y, abs(gy) + bh / 2.0)
         if self._below is not None:
@@ -910,7 +948,16 @@ class GroupMapView(QWidget):
         if self._prod_on and self._prod:
             want = []
             p.setRenderHint(QPainter.SmoothPixmapTransform, True)
-            for gx, gy, bw, bh, gi, _n, _fi in self._gboxes:
+            # ★★ v3.1.103：成品图贴**它自己那个框**（`_pboxes`，成品头里堆栈时的
+            #    中心与边长），不是大框。大框跟项目当前设置走，成品图跟它自己
+            #    堆栈时的设置走 —— 两边一致时两者重合，改了画幅档/分组时才分开，
+            #    而且分开是**对的**：图本来就不是按现在这套参数堆出来的。
+            #    老成品头没有几何的组退回它的「估出来」的大框（`_gboxes`），
+            #    总比不显示强。
+            _pgeo = {b[4]: b for b in self._pboxes}
+            _order = list(self._pboxes) + [b for b in self._gboxes
+                                           if b[4] not in _pgeo]
+            for gx, gy, bw, bh, gi, _n, _fi in _order:
                 path = self._prod_path(self._prod.get(gi))
                 if not path:
                     continue
@@ -1257,9 +1304,13 @@ class _GroupMapMixin:
                 or not isinstance(filters, list)):
             return None
         try:
-            pts = [(float(a), float(b), int(c), int(g), int(f))
-                   for a, b, c, g, f in pts]
-        except (TypeError, ValueError):
+            pts = []
+            for _p in pts:
+                pts.append((float(_p[0]), float(_p[1]), int(_p[2]), int(_p[3]),
+                            int(_p[4]),
+                            float(_p[5]) if len(_p) > 5 else 0.0,
+                            float(_p[6]) if len(_p) > 6 else 0.0))
+        except (TypeError, ValueError, IndexError):
             return None
         return {"pts": pts, "nights": [str(x) for x in nights],
                 "filters": [str(x) for x in filters],
@@ -1272,12 +1323,16 @@ class _GroupMapMixin:
         try:
             os.makedirs(os.path.dirname(p), exist_ok=True)
             tmp = p + ".tmp"
+            _pp = []
+            for _p in pts:                 # v3.1.103：连每帧视场一起落盘
+                _pp.append([round(float(_p[0]), 5), round(float(_p[1]), 5),
+                            int(_p[2]), int(_p[3]), int(_p[4]),
+                            round(float(_p[5]) if len(_p) > 5 else 0.0, 5),
+                            round(float(_p[6]) if len(_p) > 6 else 0.0, 5)])
             with open(tmp, "w", encoding="utf-8") as fh:
                 json.dump({"v": _CACHE_V, "fp": fp, "fx": fx, "fy": fy,
                            "nights": nights, "filters": filters,
-                           "keys": list(keys or []),
-                           "pts": [[round(a, 5), round(b, 5), c, g, f]
-                                   for a, b, c, g, f in pts]},
+                           "keys": list(keys or []), "pts": _pp},
                           fh)
             os.replace(tmp, p)          # 先 .tmp 再替换（与 pm.save_stack_result 同规矩）
         except Exception:
@@ -1321,7 +1376,9 @@ class _GroupMapMixin:
         table = {}
         try:
             for k, pt in zip(keys, pts):
-                table[str(k)] = (float(pt[0]), float(pt[1]), int(pt[2]), int(pt[4]))
+                table[str(k)] = (float(pt[0]), float(pt[1]), int(pt[2]), int(pt[4]),
+                                 float(pt[5]) if len(pt) > 5 else 0.0,
+                                 float(pt[6]) if len(pt) > 6 else 0.0)
         except (TypeError, ValueError, IndexError):
             return None
         nights = sorted({r[1] for r in rows})
@@ -1335,10 +1392,11 @@ class _GroupMapMixin:
             if hit is None:              # 这帧上次就读不到头（或新加的）→ 跳过
                 miss += 1
                 continue
-            x, y, oni, ofi = hit
+            x, y, oni, ofi, pfx, pfy = hit
             onight = old_nights[oni] if 0 <= oni < len(old_nights) else ""
             ofilt = old_filters[ofi] if 0 <= ofi < len(old_filters) else ""
-            out.append((x, y, ni.get(onight, 0), int(gi), fi.get(ofilt, 0)))
+            out.append((x, y, ni.get(onight, 0), int(gi), fi.get(ofilt, 0),
+                        pfx, pfy))
         # 缺得太多（> 2% 且 > 5 帧）说明素材真的变了，别拿旧坐标凑
         if not out or miss > max(5, len(rows) * 0.02):
             return None
@@ -1855,7 +1913,9 @@ class _GroupMapMixin:
 def _project_points(raw):
     """[(ra,dec,night,fx,fy,组号,滤镜)] → (pts, 夜名, 滤镜名, fx, fy)，以质心为原点。
 
-    `pts` 的每项是 `(x, y, 夜序号, 组号, 滤镜序号)`。
+    `pts` 的每项是 `(x, y, 夜序号, 组号, 滤镜序号, 该帧视场宽, 该帧视场高)`。
+    v3.1.103 起末尾多带**这一帧自己的视场**（度）—— 大框（画幅三档）按组取它，
+    不再用全项目众数（混整幅/半幅时会把半幅组画成整幅大小）。
     投影用 (dRA·cosδ, dDec)（度）—— 与 `pm._ang_offsets_deg` 同一口径，
     但要**带符号**（那个函数返回 abs，画图会丢方向）。夜名 / 滤镜名都排序，
     序号才稳定（缓存与配色都依赖它）。
@@ -1878,10 +1938,17 @@ def _project_points(raw):
     dec0 = sum(r[1] for r in raw) / len(raw)
     cosd = math.cos(math.radians(dec0))
     pts = []
-    for ra, dec, night, _fx, _fy, gi, ft in raw:
+    for ra, dec, night, pfx, pfy, gi, ft in raw:
         x = pm._ang_sep_signed(ra, ra0) * cosd
         y = dec - dec0
-        pts.append((x, y, ni[night], int(gi), fi[ft]))
+        # ★★ v3.1.103：**每帧自己的视场跟着点一起走**。
+        #   大框（画幅三档）必须按「这一组自己的视场」算 —— 一个项目里可能同时有
+        #   整幅 2160×3840（2.2431°×3.99°）和半幅 1080×1920（约 1.12°×1.99°）的
+        #   组，以前 `_rebuild_boxes` 只拿到全项目那个众数视场，于是半幅组的大框
+        #   被画成整幅大小（尺寸差整整一倍）。用户 2026-10-24 指出的「大框大小不对」
+        #   就是这一条。
+        pts.append((x, y, ni[night], int(gi), fi[ft],
+                    float(pfx or 0.0), float(pfy or 0.0)))
     # 视场取「非零值的众数」—— 同批帧通常同尺寸，个别缺字段的帧不该拉偏门槛
     fx = _mode_fov([r[3] for r in raw])
     fy = _mode_fov([r[4] for r in raw])
