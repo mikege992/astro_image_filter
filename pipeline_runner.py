@@ -497,16 +497,22 @@ def plan_groups(proj, mode=RUN_MODE_ALL, only=None):
     #   同一组帧重跑画幅会大很多，不混戳同样会「已是最新」看不到新画幅。
     #   用**独立**的 `_cog_algo`，不与 CANVAS_ALGO 共用 —— 那个戳一动，所有
     #   最大化项目（含 7898 帧那个）都会被判「有变化」整体重算。
-    _sp_key = sp_base
+    # ★ v3.1.91：**显示参数不进堆栈指纹**。png_* 只影响最后一步「拉伸成 PNG / 预览」，
+    #   FITS 里的像素一个都不变；混进指纹的话，改一次 asinh / 黑点就会让每一组都判
+    #   「有变化」，点「只做有变化的」等于把整片重算一遍（几十分钟纯白跑）。
+    #   老成品要换新显示效果，直接拿已写出的 FITS 重渲 PNG 就行，不必重算堆栈。
+    _show_keys = ("png_asinh", "png_lo_mode", "png_lo_sigma", "png_lo_pct",
+                  "png_hi_pct", "png_neutralize", "png_gain")
+    _sp_key = {k: v for k, v in sp_base.items() if k not in _show_keys}
     _cm = str(sp_base.get("canvas_mode") or "")
     if _cm == "max":
-        _sp_key = {**sp_base, "_canvas_algo": pm.CANVAS_ALGO}
+        _sp_key = {**_sp_key, "_canvas_algo": pm.CANVAS_ALGO}
     elif _cm == "cog":
-        _sp_key = {**sp_base, "_cog_algo": pm.COG_ALGO}
+        _sp_key = {**_sp_key, "_cog_algo": pm.COG_ALGO}
     elif _cm == "min":
         # ★ v3.1.89：最小化也从「交集外接」改成「交集之内、四角干净的最大矩形」，
         #   画幅会小一圈。同样独立一个戳，三档互不牵连。
-        _sp_key = {**sp_base, "_min_algo": pm.MIN_ALGO}
+        _sp_key = {**_sp_key, "_min_algo": pm.MIN_ALGO}
     skey = _params_key(_sp_key)
     # ★ v3.1.74：老项目兜底 —— 升级前（没有按组台账）跑过的项目，用**项目级**台账
     # `stack_result["frames"]` 反推「每组哪些帧已经跑过」。没有这一步，每一组都会被

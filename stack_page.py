@@ -251,7 +251,7 @@ class StackPage(object):
         self.pv_val_lb = {}            # key -> (标签控件, 格式化函数)
         self._pv_ev_var = tk.DoubleVar(value=0.0)       # 亮度 EV（gain = 2^EV）
         self._pv_hi_var = tk.DoubleVar(value=99.0)      # 白点分位 %（v2.10.0 方案 D）
-        self._pv_asinh_var = tk.DoubleVar(value=10.0)   # asinh 强度
+        self._pv_asinh_var = tk.DoubleVar(value=6.0)    # asinh 强度
         self._preview_mode = "stack"   # "stack"=看成品 / "frame"=看单帧
         self._list_files = []          # 帧列表当前帧（顺序＝引擎整批 1-based 序号）
         self._photo = None             # 防 GC
@@ -744,15 +744,15 @@ class StackPage(object):
 
     def _auto_pv_sliders(self):
         """「自动」：一键回到方案 D 默认口径（黑点自动中位-2.8σ / 白点 99.0% /
-        asinh 10 / 亮度 0EV），随后按该口径重拉伸一次。"""
+        asinh 6 / 亮度 0EV），随后按该口径重拉伸一次。"""
         d = ast.DEFAULTS if ast is not None else {}
         self._pv_ev_var.set(0.0)
         try:
             self._pv_hi_var.set(float(d.get("png_hi_pct", 99.0)))
-            self._pv_asinh_var.set(float(d.get("png_asinh", 10.0)))
+            self._pv_asinh_var.set(float(d.get("png_asinh", 6.0)))
         except Exception:
             self._pv_hi_var.set(99.0)
-            self._pv_asinh_var.set(10.0)
+            self._pv_asinh_var.set(6.0)
         for key in ("ev", "hi", "asinh"):
             self._on_pv_slider(key)
         self._pv_schedule()

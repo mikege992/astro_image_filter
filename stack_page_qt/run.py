@@ -580,9 +580,9 @@ class _RunMixin:
         except Exception:
             hi = 99.0
         try:
-            k = float(d.get("png_asinh", 10.0))
+            k = float(d.get("png_asinh", 6.0))
         except Exception:
-            k = 10.0
+            k = 6.0
         self._pv_sliders["ev"].setValue(0)
         self._pv_sliders["hi"].setValue(int(round(hi * 100)))
         self._pv_sliders["asinh"].setValue(int(round(k * 10)))
@@ -670,7 +670,7 @@ class _RunMixin:
             self.btn_back_stack.setEnabled(False)
 
     def _auto_pv_sliders(self):
-        """「自动」：一键回到方案 D 默认口径（黑点自动 / 白点 99.0% / asinh 10 / 0EV）。"""
+        """「自动」：一键回到方案 D 默认口径（黑点自动 / 白点 99.0% / asinh 6 / 0EV）。"""
         self._set_pv_defaults()
         self._pv_schedule()
 

@@ -582,6 +582,17 @@
           升级都白跑一遍星点检测。检测参数本身已单独列在签名里。
        红线：成品像素与 1.31.8 逐位一致；线程数算不下来（内存紧）自动退回 1 线程，
        行为与 1.31.8 完全相同。
+       v1.31.13 预览黑点加上限 + asinh 默认 6（用户 2026-10-24 原话「先看一下昨天
+       晚上跑的 ngc7000 的堆栈预览图，怎么全是发白的」）：① `auto_sigma` 黑点原来是
+       `中位 − 2.8σ`，背景在拉伸窗口里的相对位置＝ 2.8σ / ((白点−中位) + 2.8σ)；
+       帧数少的组 σ 大（5~14 帧时 55~110 ADU）、白点−中位小（220~320），位置被推到
+       38~49%，再经 asinh(10) 一抬就是 70~75% 白 —— 实测 5 帧那张 195/255、54 帧那张
+       87/255，等于**信噪比越低画面越白**，可低帧数的图恰恰最不该被拉白。
+       ② 新增 `PNG_BLACK_CAP = 0.10` 与 `_auto_black_drop()`：下探量再受
+       `0.10 × (白点−中位)` 约束，背景位置固定 ≤9%，24 张成品天空统一到 55~80。
+       ③ `png_asinh` 默认 10 → 6（黑点压低之后再用 10，暗部的灰会被抬回去）。
+       红线：FITS 像素一个都不动，只影响 PNG / 预览；`pipeline_runner` 的堆栈指纹
+       同步剔除 png_* 显示参数，免得调一次显示参数就把整片重算一遍。
        ⚠️ 引擎改动要**重开 GUI 进程**才生效。
        """
 
@@ -612,7 +623,7 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.31.12"
+__version__ = "1.31.13"
 
 
 # --------------------------------------------------------------------------- #
@@ -730,7 +741,10 @@ DEFAULTS = {
     "fits16_scale": 0.0,          # 16bit 标度：0=自动（保持源帧 ADU；峰值超 65535 才压缩）
     "save_png": True,
     "save_report": True,
-    "png_asinh": 10.0,            # 预览 asinh 拉伸强度（0=线性；越大暗部提得越猛）
+    "png_asinh": 6.0,             # 预览 asinh 拉伸强度（0=线性；越大暗部提得越猛）
+                                  # v1.31.13：10 → 6。黑点加上限后背景已落到窗口低端，
+                                  # 再用 10 会把暗部整体的灰抬到 30% 以上（实测 24 张成品
+                                  # 的天空从 55~80 抬到 100+）。6 是叠加后仍保留暗部层次的值。
     "png_lo_mode": "auto_sigma",  # 预览黑点口径（v1.15 方案 D）：auto_sigma=各通道中位-lo_sigma×σ
     "png_lo_sigma": 2.8,          # auto_sigma 口径的稳健 σ 倍数（v1.15 方案 D；越小越黑）
     "png_lo_pct": 0.25,           # pct 口径的黑点分位（历史口径，auto_sigma 时不生效）
@@ -3265,7 +3279,35 @@ def _sigma_robust(v):
     return 1.4826 * mad
 
 
-def _channel_black(hwc, lo_pct, lo_mode="pct", lo_sigma=2.8):
+# ★★ v1.31.13：auto_sigma 黑点的**相对上限**（下探量最多占「白点−背景」的这个比例）。
+#   起因（用户 2026-10-24 反馈「昨晚那批堆栈预览全是发白的」）：黑点原来是
+#   `背景 − 2.8σ`，于是背景在拉伸窗口里的相对位置＝ 2.8σ / ((白点−背景) + 2.8σ)。
+#   帧数少的组（5~14 帧）σ 高达 55~110 ADU 而白点−背景只有 220~320，
+#   位置被推到 38~49%，再经 asinh(10) 一抬就是 70~75% 白 —— **信噪比越低画面越白**，
+#   可低帧数的图恰恰最不该被拉白（实测 g22 5 帧 195/255、g5 54 帧 87/255）。
+#   加上限后背景位置固定 ≤ 0.1/1.1 ≈ 9%，24 张成品的天空就落在同一档（约 55~80）。
+PNG_BLACK_CAP = 0.10
+
+
+def _auto_black_drop(med, sig, hi_raw, lo_sigma):
+    """黑点相对背景的下探量：噪声口径，再受**相对上限**约束。
+
+    参数：
+        med: 该通道背景中位数（ADU）
+        sig: 稳健噪声 σ（1.4826×MAD）
+        hi_raw: 该通道白点分位（ADU），用于估计「白点−背景」这个信号跨度
+        lo_sigma: 噪声口径倍数（界面上的「黑点 σ」，越大越亮）
+
+    返回：下探量（≥0）。信号跨度非正（空图 / 全常数）时不做上限，退回纯噪声口径。
+    """
+    drop = max(0.0, float(lo_sigma)) * max(0.0, float(sig))
+    span = float(hi_raw) - float(med)
+    if span > 0.0:
+        drop = min(drop, PNG_BLACK_CAP * span)
+    return drop
+
+
+def _channel_black(hwc, lo_pct, lo_mode="pct", lo_sigma=2.8, hi_pct=99.0):
     """各通道背景黑点。
 
     两种口径（v1.15）：
@@ -3276,6 +3318,9 @@ def _channel_black(hwc, lo_pct, lo_mode="pct", lo_sigma=2.8):
                     全部像素（含边缘压框暗区，按要求不剔除），逐通道各算各的，
                     只去色偏、不动色比。
     天光 / LP 滤镜造成的整幅色偏就体现在这里。
+
+    v1.31.13：auto_sigma 的下探量再受 `PNG_BLACK_CAP` 限制（见 `_auto_black_drop`），
+    否则噪声大的低帧数组会被拉成一片白。因此这里需要 `hi_pct` 来估信号跨度。
     """
     auto = str(lo_mode) == "auto_sigma"
     out = []
@@ -3287,8 +3332,9 @@ def _channel_black(hwc, lo_pct, lo_mode="pct", lo_sigma=2.8):
             continue
         s = _pct_sample(v)
         if auto:
-            out.append(float(np.median(s)
-                             - float(lo_sigma) * _sigma_robust(s)))
+            med = float(np.median(s))
+            out.append(med - _auto_black_drop(
+                med, _sigma_robust(s), float(np.percentile(s, hi_pct)), lo_sigma))
         else:
             out.append(float(np.percentile(s, lo_pct)))
     return out
@@ -3318,7 +3364,7 @@ def stretch_to_8bit(hwc, lo_pct, hi_pct, asinh_k, neutralize=True, gain=1.0,
     if color and neutralize:
         d = d.copy()                                   # 不改调用方的原数组
         his = []
-        for c, lo_c in enumerate(_channel_black(d, lo_pct, lo_mode, lo_sigma)):
+        for c, lo_c in enumerate(_channel_black(d, lo_pct, lo_mode, lo_sigma, hi_pct)):
             d[:, :, c] -= lo_c
             v = d[:, :, c]
             v = v[np.isfinite(v)]
@@ -3327,12 +3373,12 @@ def stretch_to_8bit(hwc, lo_pct, hi_pct, asinh_k, neutralize=True, gain=1.0,
         hi = max(his) if his else 1.0                  # 统一白点：亮体色比不被改动
     else:
         sample = _pct_sample(d[finite])
+        hi = float(np.percentile(sample, hi_pct))
         if str(lo_mode) == "auto_sigma":
-            lo = float(np.median(sample)
-                       - float(lo_sigma) * _sigma_robust(sample))
+            _med = float(np.median(sample))
+            lo = _med - _auto_black_drop(_med, _sigma_robust(sample), hi, lo_sigma)
         else:
             lo = float(np.percentile(sample, lo_pct))
-        hi = float(np.percentile(sample, hi_pct))
     if hi <= lo:
         hi = lo + 1.0
     # 亮度增益在归一化之后、clip 之前施加：若提前乘到 d 上，百分位会跟着自适应，
