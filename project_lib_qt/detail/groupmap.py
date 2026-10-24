@@ -42,8 +42,9 @@ import threading
 import time
 import traceback
 
-from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
-from PySide6.QtGui import QBrush, QColor, QFont, QPainter, QPen
+from PySide6.QtCore import QObject, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (QBrush, QColor, QFont, QImage, QImageReader, QPainter,
+                           QPen, QPixmap)
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from qfluentwidgets import RoundMenu, Action
@@ -165,6 +166,89 @@ def _canvas_extent(mode, span_x, span_y, fx, fy):
     return fx + span_x, fy + span_y         # 最大化：全体帧并集
 
 
+# 成品图开关存哪个键（`settings.json` 的 `ui` 段，所有项目共用，v3.1.93）
+_PROD_UI_KEY = "groupmap_products"
+
+
+def _product_bitmap_index(d):
+    """输出目录 → {成品 base: 位图路径}（同一次输出只留一张图，v3.1.93）。
+
+    一次堆栈会写出同名的一串文件（`.fits` / `_16bit.fits` / `.png`），漂移图铺底
+    要的是能直接贴的位图，不是 FITS。`base` 与 `stackresult._product_base()` 同口径
+    （去掉 `_16bit` 后缀），这样拿 FITS 的文件名就能查到对应的那张图。
+    """
+    out = {}
+    if not d:
+        return out
+    try:
+        names = os.listdir(d)
+    except OSError:
+        return out
+    for fn in names:
+        b, ext = os.path.splitext(fn)
+        if ext.lower() not in pm.COVER_BITMAP_EXTS:
+            continue
+        try:
+            if not pm.is_stack_product_file(fn):
+                continue
+        except Exception:
+            continue
+        if b.lower().endswith("_16bit"):
+            b = b[:-6]
+        out[b] = os.path.join(d, fn)
+    return out
+
+
+def groupmap_products(proj):
+    """组号 → 成品位图路径（漂移图铺底用，v3.1.93）。
+
+    靠**成品头里的参考帧名**反查属于哪一片 —— `_g<N>` 是历史序号，重新分组后
+    就跟当前第几片对不上了（`project_model/__init__.py` 模块头那条警告）。
+    组号取 `sessions` 下标，与 `_groupmap_rows()` 同一口径；**不能复用
+    `project_summary()` 里那份 per_group 的下标**（它只含 light 组，会错位）。
+
+    读成品头走 `pm.scan_stack_products()` —— 它内部有 mtime 缓存，反复进页面
+    不会重复开文件。
+    """
+    out = {}
+    try:
+        products = pm.scan_stack_products(proj)[0]
+    except Exception:
+        return out
+    ss = [s for s in ((proj or {}).get("sessions") or [])
+          if isinstance(s, dict)]
+    if not products or not ss:
+        return out
+    names_of = [{os.path.basename(str(f.get("path") or ""))
+                 for f in (s.get("frames") or []) if isinstance(f, dict)}
+                for s in ss]
+    try:
+        bmp = _product_bitmap_index(pm.stack_product_dir(proj))
+    except Exception:
+        bmp = {}
+    for p in products:
+        ref = str(p.get("ref") or "")
+        if not ref:
+            continue                    # 老成品头没有 REFFRAME → 宁缺勿错
+        gi = None
+        for i, names in enumerate(names_of):
+            if ref in names:
+                gi = i
+                break
+        if gi is None:
+            continue                    # 那一片已被拆分 / 合并掉了，别再挂错位置
+        base = os.path.splitext(os.path.basename(str(p.get("path") or "")))[0]
+        # ⚠️ `scan_stack_products()` 给的 path 常常是 **`_16bit.fits`**（同 base 里
+        # 它排在后面、把 `fits` 槽占了），而位图索引的键已经去掉这个后缀 ——
+        # 不在这里也去一次，22 张成品会一张都对不上（实测就是这么 0 匹配的）。
+        if base.lower().endswith("_16bit"):
+            base = base[:-6]
+        img = bmp.get(base)
+        if img:
+            out[gi] = img
+    return out
+
+
 class GroupMapView(QWidget):
     """天区门槛漂移图：每组一个组色块（淡）+ 每个分组的成品画幅框（按**滤镜**上色）。
 
@@ -174,6 +258,13 @@ class GroupMapView(QWidget):
         `set_selected()` 回灌，回灌时**不再发信号**，避免来回打环）；
       · 右上角两个小按钮「合并」「拆分」，发 `mergeRequested` / `splitRequested`；
       · 选中组保持原亮度，**其余组整体降到 50%**（`_DIM_OTHER`）。
+
+    v3.1.93 起还有一层「成品图铺底」（用户 2026-10-24 定）：
+      · 每个画幅框的范围内铺该组的成品位图，**图在框下面**（先画图、后画框线），
+        于是图铺满框却不会把框遮住；
+      · 右上角多一个「成品图」开关（默认开），关掉就是原来的纯线框视图；
+      · 点有成品的那一片 → 发 `productClicked(组号)`，由外部跳到「成品图预览」看大图。
+        ⚠️ Ctrl / Shift 点击**只做多选**（合并 / 拆分要用），不跳页。
     """
 
     #: 选中集合变了 → 组号列表（升序）
@@ -182,6 +273,10 @@ class GroupMapView(QWidget):
     mergeRequested = Signal()
     #: 点了「拆分」并选了组数 → int
     splitRequested = Signal(int)
+    #: 点了某一片的成品图 → 组号（外部据此跳到成品预览看大图）
+    productClicked = Signal(int)
+    #: 成品图后台读完一张 → (组号, (目标宽, 目标高), 图像)。跨线程，队列连接回主线程
+    _prodReady = Signal(int, object, QImage)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -214,6 +309,20 @@ class GroupMapView(QWidget):
         self._canvas_mode = "max"      # 画幅档：min / cog / max
         self._state = "empty"   # empty / loading / ready
         self._msg = ""
+        # —— v3.1.93 成品图铺底 ——
+        self._prod = {}         # 组号 → 成品位图路径（外部算好灌进来，本控件不认路径规则）
+        self._prod_on = True    # 开关（默认开，用户 2026-10-24 选）
+        self._pm = {}           # (组号, 宽, 高) → QPixmap | None（None＝读不出来，别反复重试）
+        self._pm_req = set()    # 正在后台读的键，防同一张被重复排进队列
+        self._prod_hit = []     # [(QRectF, 组号)] —— paint 时刷新，供点击跳大图判定
+        self._prod_want = []    # 最近一次绘制缺的图，由 `_prod_timer` 统一排队
+        self._prod_wh = (0, 0)  # 上次缓存的框尺寸（用来判断「真变了」还是抖了 2px）
+        # v3.1.93：拖窗口时框尺寸连续变，每帧都会算出新的目标宽高 → 每帧排 22 张，
+        # 拖一下能排几千次。用一个单次定时器防抖：停止变化一会儿才真正去读图。
+        self._prod_timer = QTimer(self)
+        self._prod_timer.setSingleShot(True)
+        self._prod_timer.timeout.connect(self._flush_products)
+        self._prodReady.connect(self._on_prod_ready)
         self._mk_buttons()
 
     # ---------------- 右上角两个小按钮（v3.1.58） ---------------- #
@@ -229,6 +338,14 @@ class GroupMapView(QWidget):
         self.btn_split.setToolTip("把选中的那一组按坐标拆成几组")
         self.btn_merge.clicked.connect(lambda: self.mergeRequested.emit())
         self.btn_split.clicked.connect(self._pop_split_menu)
+        # v3.1.93：成品图开关。默认开（用户 2026-10-24 选「默认开」）—— 进漂移图就能
+        # 看到各片拼起来的样子；关掉回到纯线框视图。状态由外部存进项目，下次沿用。
+        self.btn_prod = PBtn("成品图", parent=self)
+        self.btn_prod.setCheckable(True)
+        self.btn_prod.setChecked(bool(self._prod_on))
+        self.btn_prod.setToolTip(
+            "把每片的成品图铺进对应的画幅框，点图可看大图（当前：开）")
+        self.btn_prod.toggled.connect(self.set_products_on)
         self._sync_btns()
 
     def _sync_btns(self):
@@ -269,17 +386,32 @@ class GroupMapView(QWidget):
 
     def resizeEvent(self, ev):
         super().resizeEvent(ev)
-        # 右上角两个按钮：距右 / 上各 10px，并排（合并在左、拆分在右）
+        # 右上角三个按钮：距右 / 上各 10px，并排（成品图 | 合并 | 拆分）。
+        # v3.1.93：原先只有「合并」「拆分」两个；成品图开关也贴在图里，理由同上 ——
+        # 它作用的对象就是图里的画幅框，眼睛不用在图和卡头之间来回找。
         try:
             gap = 8
             h = self.btn_split.sizeHint().height()
+            w0 = self.btn_prod.sizeHint().width()
             w1 = self.btn_merge.sizeHint().width()
             w2 = self.btn_split.sizeHint().width()
-            x = max(8, self.width() - 10 - w1 - gap - w2)
-            self.btn_merge.setGeometry(x, 10, w1, h)
-            self.btn_split.setGeometry(x + w1 + gap, 10, w2, h)
+            x = max(8, self.width() - 10 - w0 - gap - w1 - gap - w2)
+            self.btn_prod.setGeometry(x, 10, w0, h)
+            self.btn_merge.setGeometry(x + w0 + gap, 10, w1, h)
+            self.btn_split.setGeometry(x + w0 + gap + w1 + gap, 10, w2, h)
         except Exception:
             pass
+        # v3.1.93：框尺寸**实质**变了（>24px）才作废成品位图 —— 只是抖几个像素
+        # 就别清了，否则拖窗口时每一帧都在重载 22 张图。
+        wh = (self.width(), self.height())
+        if (abs(wh[0] - self._prod_wh[0]) > 24
+                or abs(wh[1] - self._prod_wh[1]) > 24):
+            if self._prod_wh != (0, 0):
+                self._pm.clear()
+                self._pm_req.clear()
+            self._prod_wh = wh
+        if self._prod_on and self._prod:
+            self._prod_timer.start(280)      # 拖动中一直往后延，停手才去读
 
     # ---------------- 选中态（双向同步的唯一进出口） ---------------- #
     def selected_groups(self):
@@ -384,6 +516,115 @@ class GroupMapView(QWidget):
         self._rebuild_boxes()
         if self._state == "ready":
             self.update()
+
+    # ---------------- 成品图铺底（v3.1.93） ---------------- #
+    #
+    # 用户 2026-10-24：「可不可以在漂移预览图里面把每个对应的成品预览照片放进去。
+    # 画框不动成品的预览图全部放在画框的下面，不要把画框遮住了」「加一个按钮就是让
+    # 用户可以开关成品预览」——「放在下面」指的是**图层**：图先画、框线后画，图铺满
+    # 框但框线压在上面，所以框一点没被遮住。
+    # 配套三件：右上角「成品图」开关（默认开）、点图跳大图（`productClicked`）、
+    # 后台按目标尺寸解码（成品 PNG 单张十几 MB，整张读回来再缩会把界面冻住）。
+
+    def set_products(self, mapping):
+        """灌入「组号 → 成品位图路径」。
+
+        映射由外部算（`_GroupMapMixin._groupmap_products()`）—— 本控件不认识
+        `_g<N>` 这个命名：那是历史序号，跟当前第几片对不上（见 `project_model`
+        模块头那条警告）。
+        """
+        new = {int(k): str(v) for k, v in (mapping or {}).items() if v}
+        if new == self._prod:
+            return
+        self._prod = new
+        self._pm.clear()          # 路径和框尺寸都可能变，旧位图一律作废
+        self._pm_req.clear()
+        self.update()
+
+    def set_products_on(self, on):
+        """开关成品图（按钮 toggled 走这里；外部也可以直接调，不会回发按钮信号）。"""
+        on = bool(on)
+        if on == self._prod_on:
+            return
+        self._prod_on = on
+        if self.btn_prod.isChecked() != on:
+            self.btn_prod.blockSignals(True)
+            self.btn_prod.setChecked(on)
+            self.btn_prod.blockSignals(False)
+        # 文字即状态：qfw 的 PushButton 勾选态只在悬停 / 按下时换底，常态几乎看不出来，
+        # 单靠 checked 判断不了「现在是开还是关」。所以让文字自己说话。
+        self.btn_prod.setText("成品图" if on else "线框")
+        self.btn_prod.setToolTip(
+            "把每片的成品图铺进对应的画幅框，点图可看大图（当前：开）" if on
+            else "当前关：只画线框（点一下铺上成品图）")
+        self.update()
+
+    def products_on(self):
+        return bool(self._prod_on)
+
+    def _on_prod_ready(self, gi, size, img):
+        """后台读完一张（队列连接 → 主线程执行）：转 QPixmap 缓存并重画。"""
+        try:
+            w, h = int(size[0]), int(size[1])
+        except (TypeError, IndexError, ValueError):
+            return
+        key = (int(gi), w, h)
+        self._pm_req.discard(key)
+        # QPixmap 只能在 GUI 线程建：解码放子线程（QImage），转 QPixmap 留在这里。
+        if img is None or img.isNull():
+            self._pm[key] = None          # 记成读不出来，别每次重画都再排一遍队
+        else:
+            self._pm[key] = QPixmap.fromImage(img)
+        self.update()
+
+    def _flush_products(self):
+        """防抖到点：把这一轮缺的图排进后台队列。"""
+        want = list(self._prod_want or [])
+        if want:
+            self._ensure_pixmaps(want)
+
+    def _ensure_pixmaps(self, want):
+        """缺哪张就后台读哪张。
+
+        `want` ＝ [(组号, 路径, 目标宽, 目标高)]。用 `QImageReader.setScaledSize()`
+        让 Qt **在解码阶段就缩到目标尺寸** —— 成品 PNG 动辄 2000×3700、单张十几 MB，
+        先整张读进来再缩会在主线程卡好几秒，十几张一起能把窗口冻住。
+        """
+        todo = []
+        for gi, path, w, h in want:
+            if w < 4 or h < 4:
+                continue
+            key = (int(gi), int(w), int(h))
+            if key in self._pm or key in self._pm_req:
+                continue
+            self._pm_req.add(key)
+            todo.append((int(gi), str(path), int(w), int(h)))
+        if not todo:
+            return
+
+        def _work():
+            for gi, path, w, h in todo:
+                img = QImage()
+                try:
+                    rd = QImageReader(path)
+                    rd.setAutoTransform(True)
+                    sz = rd.size()
+                    if sz.isValid() and sz.width() > 0 and sz.height() > 0:
+                        rd.setScaledSize(QSize(max(1, w), max(1, h)))
+                    img = rd.read()
+                except Exception:
+                    img = QImage()
+                try:
+                    self._prodReady.emit(gi, (w, h), img)
+                except RuntimeError:
+                    return            # 页面已销毁：静默丢弃
+
+        try:
+            threading.Thread(target=_work, name="groupmap-products",
+                             daemon=True).start()
+        except Exception:
+            for gi, _p, w, h in todo:
+                self._pm_req.discard((gi, w, h))
 
     # ---------------- 内部：分组框 ---------------- #
     def _rebuild_boxes(self):
@@ -504,6 +745,35 @@ class GroupMapView(QWidget):
             br = QPointF(cx0 + (x + bw / 2.0) * s, cy0 - (y - bh / 2.0) * s)
             return QRectF(tl, br)
 
+        # ⓿ 成品图：铺在画幅框**里面**，且画在所有框**之前**（z 序在下层）。
+        #    用户 2026-10-24：「成品的预览图全部放在画框的下面，不要把画框遮住了」。
+        #    没有成品的那一片留空、只显示框 —— 正好一眼看出「哪几片还没堆」。
+        self._prod_hit = []
+        if self._prod_on and self._prod:
+            want = []
+            p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+            for gx, gy, bw, bh, gi, _n, _fi in self._gboxes:
+                path = self._prod.get(gi)
+                if not path:
+                    continue
+                r = rect_of(gx, gy, bw, bh)
+                self._prod_hit.append((r, gi))
+                iw, ih = int(round(r.width())), int(round(r.height()))
+                if iw < 4 or ih < 4:
+                    continue
+                pmx = self._pm.get((gi, iw, ih))
+                if pmx is None:
+                    if (gi, iw, ih) not in self._pm:     # None＝确定读不出来，别再排
+                        want.append((gi, path, iw, ih))
+                    continue
+                p.drawPixmap(r, pmx, QRectF(0.0, 0.0, float(pmx.width()),
+                                            float(pmx.height())))
+            self._prod_want = want
+            if want and not self._prod_timer.isActive():
+                # 不在 paintEvent 里直接起线程（槽里 update() 等于绘制中重入），
+                # 也不立刻排队 —— 交给防抖定时器，拖窗口时才不会排几千次。
+                self._prod_timer.start(150)
+
         # ① 组框：每组一个（同色半透明填充 + 1px 同色描边），颜色＝**该组的滤镜色**。
         #    v3.1.40：原先是「每帧一个取景框」—— 5888 帧 × 4 条边 ≈ 2.3 万条线叠在
         #    同一小块区域，必然糊成彩色密网。改成并集外轮廓后线数＝组数×2。
@@ -539,6 +809,14 @@ class GroupMapView(QWidget):
         #    只描边不填色：`max` 档下这些框本身就有好几个组那么大，填色会把底下全糊掉。
         #    未锁定时全部按满强度画（不再「悬停才显示」）；悬停 / 锁定的那一组加粗。
         p.setBrush(Qt.NoBrush)
+        # v3.1.93：成品图铺底之后，框线压在**亮的星云**上会糊掉（原先只压深灰底，
+        # 205 透明度的荧光紫在亮图上几乎看不见）。先在同类矩形上垫一圈深色宽线，
+        # 再画本色细线 —— 深底 + 彩芯，深色背景和亮星云上都清楚。用户的原话是
+        # 「不要把画框遮住了」，所以框必须始终看得见，不能只做到「图层在上」。
+        if self._prod_on and self._prod_hit:
+            p.setPen(QPen(QColor(8, 8, 8, 160), _CANVAS_W + 1.6))
+            for gx, gy, bw, bh, _gi, _n, _fi in self._gboxes:
+                p.drawRect(rect_of(gx, gy, bw, bh))
         for gx, gy, bw, bh, gi, _n, fi in self._gboxes:
             dim = _DIM_IDLE if not hots else (1.0 if gi in hots else _DIM_OTHER)
             col = self._fcol(fi)
@@ -675,8 +953,20 @@ class GroupMapView(QWidget):
         `set_selected()`，**那边不发信号**，所以不会来回打环。
         """
         if ev.button() == Qt.LeftButton:
-            gi = self._group_at(ev.position())
+            pos = ev.position()
             mods = ev.modifiers()
+            # v3.1.93：成品图上的点击**也算点中该组** —— 画幅框比组框大一圈，
+            # 对着铺好的成品图点，命中点很可能落在组框外面。
+            # Ctrl / Shift 点击只做多选、不跳页（合并 / 拆分要停在图上看）。
+            prod_gi = -1
+            if self._prod_on and not (mods & (Qt.ControlModifier | Qt.ShiftModifier)):
+                for r, hgi in self._prod_hit:
+                    if r.contains(QPointF(pos)):
+                        prod_gi = hgi
+                        break
+            gi = self._group_at(pos)
+            if gi < 0 and prod_gi >= 0:
+                gi = prod_gi
             if gi < 0:
                 # 点空白：不带修饰键才清空（Ctrl / Shift 点空白保留当前选择）
                 if not (mods & (Qt.ControlModifier | Qt.ShiftModifier)):
@@ -699,6 +989,9 @@ class GroupMapView(QWidget):
             self._sync_btns()
             self.update()
             self.selectionChanged.emit(sorted(self._sel_gis))
+            if prod_gi >= 0:
+                # 选中先照常发出（表要跟上），再报「看这一片的大图」
+                self.productClicked.emit(prod_gi)
         super().mousePressEvent(ev)
 
 
@@ -866,6 +1159,7 @@ class _GroupMapMixin:
             return
         self._groupmap_wire_canvas()
         self._groupmap_wire_selection()      # v3.1.58：表 ↔ 图选中 + 合并/拆分按钮
+        self._groupmap_wire_products()       # v3.1.93：成品图开关 + 点图跳大图
         rows = self._groupmap_rows()
         if not rows:
             view.set_empty("还没有帧组 —— 先扫描素材")
@@ -1158,6 +1452,67 @@ class _GroupMapMixin:
         self._groupmap_write_cache(fp, pts, nights, filters, fx, fy, keys=keys)
         self._groupmap_show(self._groupmap_last)
 
+    # ---------------- 成品图铺底（v3.1.93） ---------------- #
+    def _groupmap_products(self):
+        """组号 → 成品位图路径（逻辑在模块级 `groupmap_products()`，便于单独验）。"""
+        return groupmap_products(self.proj)
+
+    def _groupmap_wire_products(self):
+        """成品图开关：初始状态读全局设置、切换写回；点图跳成品预览。"""
+        view = getattr(self, "gmap", None)
+        if view is None or getattr(self, "_prod_wired", False):
+            return
+        self._prod_wired = True
+        try:
+            view.set_products_on(bool(pm.get_ui_state(_PROD_UI_KEY, True)))
+        except Exception:
+            pass
+        view.btn_prod.toggled.connect(self._groupmap_save_prod)
+        view.productClicked.connect(self._groupmap_open_product)
+
+    def _groupmap_save_prod(self, on):
+        try:
+            pm.set_ui_state(_PROD_UI_KEY, bool(on))
+        except Exception:
+            pass
+
+    def _groupmap_open_product(self, gi):
+        """点某一片的成品图 → 切到「成品图预览」页并显示那一张。"""
+        view = getattr(self, "gmap", None)
+        path = (getattr(view, "_prod", {}) or {}).get(int(gi)) if view else ""
+        if not path:
+            return
+        try:
+            items = self._scan_products()      # 刚堆完的可能还没进列表
+            if items:
+                self._pv_items = items
+        except Exception:
+            pass
+        items = list(getattr(self, "_pv_items", []) or [])
+        idx = -1
+        key = os.path.normcase(os.path.abspath(path))
+        for i, it in enumerate(items):
+            try:
+                if os.path.normcase(os.path.abspath(it[0])) == key:
+                    idx = i
+                    break
+            except (TypeError, IndexError, ValueError):
+                continue
+        # 先把页签切过去 —— 顺序反了的话 show_preview 会作用在隐藏页上，
+        # 切过来还得再刷一次（用户看到的是「点了没反应」）。
+        pg = getattr(self, "_pv_page", None)
+        st = getattr(self, "_pv_stack", None)
+        if pg is not None and st is not None:
+            try:
+                st.setCurrentWidget(pg)
+            except Exception:
+                pass
+        if idx >= 0:
+            try:
+                self.show_preview(idx, reset_view=True)
+            except Exception:
+                pass
+
     def _groupmap_show(self, data):
         """把投影结果画到图上；门槛框用框里当前的值、分组框用画幅档当前的值。
 
@@ -1169,6 +1524,12 @@ class _GroupMapMixin:
         if view is None or not data:
             return
         self._groupmap_last = data
+        # 成品图要在 `set_points()` 之前灌 —— 那边末尾会 update()，先设好就能
+        # 让第一帧绘制直接带上成品图，不用等下一次重画。
+        try:
+            view.set_products(self._groupmap_products())
+        except Exception:
+            traceback.print_exc()
         fx, fy = float(data.get("fx") or 0.0), float(data.get("fy") or 0.0)
         pct = self._groupmap_tol_pct()
         view.set_points(data["pts"], data["nights"], fx, fy, pct,

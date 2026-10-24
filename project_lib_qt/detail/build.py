@@ -693,6 +693,8 @@ class _BuildMixin:
         self._pv_index = -1
         self._pv_fit = 0             # 上次布局时「这一行能摆几个」（v3.1.51）
         l2.addWidget(bar_host)
+        # v3.1.93：漂移图里点成品图要能切回这一页（`_groupmap_open_product`）
+        self._pv_page = pg_pv
         stack.addWidget(pg_pv)
 
         v.addWidget(stack, 1)
