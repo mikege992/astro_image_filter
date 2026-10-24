@@ -1003,7 +1003,10 @@ class GroupMapView(QWidget):
         # ③ 门槛尺子（v3.1.83 改**圆**）：直径 ＝ 短边视场 × 门槛%，以质心为锚。
         #    判据是「组内任意两帧中心距离 < 直径」，所以画圆才对得上 —— 原来画的是
         #    边长＝视场×门槛% 的矩形（X/Y 各判一次），规则换成圆形后矩形会骗人。
-        if self._r_thr > 0:
+        #    ★ v3.1.99：**铺着成品图时不画**（用户 2026-10-24：「贴图的时候，中间虚线
+        #    圆圈，隐藏掉」）—— 它正好压在画面正中，跟「看拼接结果」这件事没关系；
+        #    切回纯线框视图（调门槛的时候）照常显示。
+        if self._r_thr > 0 and not prod:
             p.setPen(QPen(QColor(_TOL_COLOR), 1.2, Qt.DashLine))
             p.setBrush(Qt.NoBrush)
             rr = rect_of(0.0, 0.0, self._r_thr, self._r_thr)
