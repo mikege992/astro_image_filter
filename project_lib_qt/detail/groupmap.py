@@ -94,6 +94,14 @@ _CANVAS_ALPHA = 205
 # 画幅框的边长本来就比组框大一圈，靠尺寸已经能分辨，不必再加粗。
 _CANVAS_W = 1.0
 _CANVAS_W_HOT = 1.6
+# ★★ v3.1.98：**铺着成品图时**框线一律压到 20%（用户 2026-10-24：「在贴图预览的时候，
+# 线框挡住视线了，把线框的透明度降低到 20%」）。22 个画幅框 + 组框色块叠在图上，205 的
+# 荧光紫几乎把星云盖住；框此时的职责只是「标出边界」，不该抢图。
+# 纯线框视图（没铺图）仍用原强度 —— 那时框是主角。选中 / 悬停的那一组不压，否则选不中
+# 也看不见反馈。
+_CANVAS_ALPHA_PROD = 51     # 20%
+_FILL_ALPHA_PROD = 18       # 组框填充：58 → 18（约 7%）
+_STROKE_ALPHA_PROD = 51     # 组框描边：150 → 51
 # 悬停 / 点选：其余组降透明度（默认态不压暗 —— 框数量已是「组数」量级）
 _DIM_IDLE = 1.0
 # v3.1.58：0.22 → **0.5**（用户 2026-10-18 定：「选中的组亮度不变，其他亮度降低 50%」）。
@@ -918,13 +926,18 @@ class GroupMapView(QWidget):
         if not hots and self._hover_gi >= 0:
             hots = {self._hover_gi}
         hit = []
+        # v3.1.98：铺着成品图 → 框线/色块整体压到 20%（选中 / 悬停的不压）
+        prod = bool(self._prod_on and self._prod)
+        a_fill = _FILL_ALPHA_PROD if prod else _FILL_ALPHA
+        a_stroke = _STROKE_ALPHA_PROD if prod else _STROKE_ALPHA
+        a_canvas = _CANVAS_ALPHA_PROD if prod else _CANVAS_ALPHA
         for cx, cy, bw, bh, gi, n, fi in self._areas:
             r = rect_of(cx, cy, bw, bh)
             hit.append((r, gi, n))
             dim = _DIM_IDLE if not hots else (1.0 if gi in hots else _DIM_OTHER)
             col = self._fcol(fi)
             col.setAlpha(int((_FILL_ALPHA_HOT if gi in hots
-                              else _FILL_ALPHA) * dim))
+                              else a_fill) * dim))
             p.setPen(Qt.NoPen)
             p.setBrush(QBrush(col))
             p.drawRect(r)
@@ -933,7 +946,7 @@ class GroupMapView(QWidget):
         for cx, cy, bw, bh, gi, _n, fi in self._areas:
             dim = _DIM_IDLE if not hots else (1.0 if gi in hots else _DIM_OTHER)
             col = self._fcol(fi)
-            col.setAlpha(int(_STROKE_ALPHA * dim))
+            col.setAlpha(int((_STROKE_ALPHA if gi in hots else a_stroke) * dim))
             p.setPen(QPen(col, _STROKE_W_HOT if gi in hots
                           else _STROKE_W))
             p.drawRect(rect_of(cx, cy, bw, bh))
@@ -945,18 +958,17 @@ class GroupMapView(QWidget):
         #    只描边不填色：`max` 档下这些框本身就有好几个组那么大，填色会把底下全糊掉。
         #    未锁定时全部按满强度画（不再「悬停才显示」）；悬停 / 锁定的那一组加粗。
         p.setBrush(Qt.NoBrush)
-        # v3.1.93：成品图铺底之后，框线压在**亮的星云**上会糊掉（原先只压深灰底，
-        # 205 透明度的荧光紫在亮图上几乎看不见）。先在同类矩形上垫一圈深色宽线，
-        # 再画本色细线 —— 深底 + 彩芯，深色背景和亮星云上都清楚。用户的原话是
-        # 「不要把画框遮住了」，所以框必须始终看得见，不能只做到「图层在上」。
-        if self._prod_on and self._prod_hit:
+        # v3.1.93 曾为「框线压在亮星云上看不见」在下面垫一圈深色宽线。v3.1.98 起铺图时
+        # 框线只有 20%，那圈 2.6px 的黑线反而变成最抢眼的东西（用户：「线框挡住视线了」）
+        # —— 铺图时**不垫底**；纯线框视图本来压在深灰底上，也用不着。
+        if not prod and self._prod_hit:
             p.setPen(QPen(QColor(8, 8, 8, 160), _CANVAS_W + 1.6))
             for gx, gy, bw, bh, _gi, _n, _fi in self._gboxes:
                 p.drawRect(rect_of(gx, gy, bw, bh))
         for gx, gy, bw, bh, gi, _n, fi in self._gboxes:
             dim = _DIM_IDLE if not hots else (1.0 if gi in hots else _DIM_OTHER)
             col = self._fcol(fi)
-            col.setAlpha(int(_CANVAS_ALPHA * dim))
+            col.setAlpha(int((_CANVAS_ALPHA if gi in hots else a_canvas) * dim))
             p.setPen(QPen(col, _CANVAS_W_HOT if gi in hots
                           else _CANVAS_W))
             p.drawRect(rect_of(gx, gy, bw, bh))
