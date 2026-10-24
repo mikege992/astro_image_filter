@@ -38,13 +38,17 @@ from PySide6.QtGui import QImage, QImageReader
 from project_model import config_dir
 
 # —— 匹配参数（改动请同步 `ALGO` 版本号，缓存靠它失效）——
-ALGO = "galign 2026-10-24.v3"
+ALGO = "galign 2026-10-24.v4"
 READ_SIDE = 1200          # 读图长边（星点匹配用不着全分辨率）
-MIN_VOTES = 8             # 投票峰值下限（票＝同一平移量下的星点对数）
-MIN_MATCH = 22            # 平移后重合的星点数下限
+MIN_VOTES = 5             # 投票峰值下限（票＝同一平移量下的星点对数）
+MIN_MATCH = 12            # 平移后重合的星点数下限（重叠小的马赛克片共同星本来就少）
+STRONG_MATCH = 60         # 重合这么多就不必再看分布
+SPREAD_X = 0.50           # 重合点在基准画面里的横向铺展下限（占画面宽比例）
+SPREAD_Y = 0.45           # 纵向铺展下限
+SPREAD_QUADS = 3          # 至少覆盖几个象限（假峰通常只有 1 个）
 BIN_PX = 1.5              # 投票格边长（星点图像素）——星点提取误差约 1 px
 MATCH_TOL_PX = 2.5        # 判「重合」的距离（星点图像素）
-MAX_RMS_PX = 1.5          # 重合星点的残差中位数上限（星点图像素）
+MAX_RMS_PX = 1.6          # 重合星点的残差中位数上限（星点图像素）
 SEARCH_RADIUS = 1.8       # 在先验位置周围搜索的半径（度）——实测最大偏差 1.7°
 CLOSURE_TOL = 0.04        # 闭环自检容差（度）≈ 38 px —— 超过就算这条边与整体矛盾
 STAR_SIGMA = 7.0          # 保留给旧接口（阈值现在走高通 + 逐级降档）
@@ -173,7 +177,15 @@ def _vote_shift(pa, pb, prior, radius=SEARCH_RADIUS, bin_deg=0.0015):
 
 
 def _verify(pa, pb, shift, tol):
-    """把 pb 平移 shift 后，统计与 pa 重合的星点数与残差中位数（度）。"""
+    """把 pb 平移 shift 后，统计重合星点数、残差中位数、以及这些点的**分布**。
+
+    Returns:
+        (n, rms, spread_x, spread_y, quads)：
+        `spread_*` 是重合点在基准画面里的包围盒边长（度），`quads` 是被覆盖的象限数。
+        为什么要分布：重叠区小的马赛克片，共同星本来就少（十几颗），票数天然低；
+        而**假峰只会在一小块角落凑上**（实测 NGC 7000 的假峰包围盒只有画面的
+        42%×21%、集中在一个象限，真峰则是 60%×80% 铺开三四个象限）。
+    """
     pb2 = pb + shift.astype(np.float32)
     d = np.linalg.norm(pa[:, None, :] - pb2[None, :, :], axis=2)
     j = d.argmin(1)
@@ -181,7 +193,14 @@ def _verify(pa, pb, shift, tol):
     ok = dm < tol
     n = int(ok.sum())
     rms = float(np.median(dm[ok])) if n else 9.9
-    return n, rms
+    sx = sy = 0.0
+    quads = 0
+    if n >= 3:
+        pts = pa[ok]
+        sx = float(pts[:, 0].max() - pts[:, 0].min())
+        sy = float(pts[:, 1].max() - pts[:, 1].min())
+        quads = len({(0 if q[0] < 0 else 1, 0 if q[1] < 0 else 1) for q in pts})
+    return n, rms, sx, sy, quads
 
 
 def _fit_rot(pa, pb, shift, tol):
@@ -227,12 +246,20 @@ def align_one(ref, item, stars_cap=MATCH_STARS):
     shift, votes, _pairs = _vote_shift(pa, pb, prior, bin_deg=BIN_PX * px)
     if shift is None:
         return None
-    n, rms = _verify(pa, pb, shift, tol=MATCH_TOL_PX * px)
+    n, rms, sx, sy, quads = _verify(pa, pb, shift, tol=MATCH_TOL_PX * px)
     rms_px = float(rms / px) if n else 9.9
     rot = _fit_rot(pa, pb, shift, tol=MAX_RMS_PX * 3.0 * px)
+    # 判据：重合够多 + 残差够小 + **重合点铺得开**（不是在一个角落偶然凑上的）
+    spread_ok = (n >= 3
+                 and sx >= SPREAD_X * float(ref.get("w") or 1.0)
+                 and sy >= SPREAD_Y * float(ref.get("h") or 1.0)
+                 and quads >= SPREAD_QUADS)
+    strong = n >= STRONG_MATCH          # 重合特别多时不看分布（自然够开）
+    ok = bool(votes >= MIN_VOTES and n >= MIN_MATCH and rms_px <= MAX_RMS_PX
+              and (spread_ok or strong))
     return {"dx": float(shift[0] - prior[0]), "dy": float(shift[1] - prior[1]),
             "votes": votes, "match": n, "rms_px": rms_px, "rot": rot,
-            "ok": bool(votes >= MIN_VOTES and n >= MIN_MATCH and rms_px <= MAX_RMS_PX)}
+            "spread": (sx, sy, quads), "ok": ok}
 
 
 def prepare(path, x, y, w, h, s_deg=None):

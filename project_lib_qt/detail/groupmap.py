@@ -300,6 +300,10 @@ def groupmap_products(proj, aligned=True):
             if k in out and "x" in out[k]:
                 out[k]["x"] += dx
                 out[k]["y"] += dy
+                # v3.1.101：修正量也带出去 —— 组框（`_areas`，用帧头算的包围框）要把
+                # 同一个量加上去，否则会出现「图挪对了、框还留在原处」（实测差 1.9°）。
+                out[k]["ddx"] = dx
+                out[k]["ddy"] = dy
                 out[k]["aligned"] = True
     except Exception:
         traceback.print_exc()
@@ -657,6 +661,10 @@ class GroupMapView(QWidget):
                     rec["y"] = float(v["y"])
                     rec["w"] = float(v["w"])
                     rec["h"] = float(v["h"])
+                    # v3.1.101：画面校准的修正量，组框要用（见 `_rebuild_boxes`）
+                    if v.get("ddx") is not None:
+                        rec["ddx"] = float(v["ddx"])
+                        rec["ddy"] = float(v["ddy"])
                     if rec["w"] <= 0 or rec["h"] <= 0:
                         for kk in ("x", "y", "w", "h"):
                             rec.pop(kk, None)
@@ -804,7 +812,13 @@ class GroupMapView(QWidget):
             if gi < 0:
                 below = (cx, cy, aw, ah)
                 continue
-            areas.append((cx, cy, aw, ah, gi, n, fi))
+            # ★★ v3.1.101：这一片若做过画面校准，组框要**跟着挪同一个量**。
+            #    组框本身是用帧头 RA/DEC 算的包围框 —— 帧头不准，框就跟着不准；
+            #    以前只挪了贴图和画幅框，于是「图对了、框留在原处」，实测差到 1.9°。
+            rec = self._prod.get(gi) or {}
+            ddx = float(rec.get("ddx") or 0.0)
+            ddy = float(rec.get("ddy") or 0.0)
+            areas.append((cx + ddx, cy + ddy, aw, ah, gi, n, fi))
             # ★★ v3.1.94：**有成品就以成品头里的画布真值为准**（中心 + 边长），
             #    估算只留给「还没堆出来」的那几片。用户 2026-10-24 指出三处同一团
             #    暗星云出现在三个位置 —— 估出来的中心/尺寸差 1~390 px、7~54%。
