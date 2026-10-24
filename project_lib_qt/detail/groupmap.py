@@ -200,12 +200,20 @@ def _product_bitmap_index(d):
 
 
 def groupmap_products(proj):
-    """组号 → 成品位图路径（漂移图铺底用，v3.1.93）。
+    """组号 → `{path, x, y, w, h}`（漂移图铺底用，v3.1.93 / v3.1.94）。
 
     靠**成品头里的参考帧名**反查属于哪一片 —— `_g<N>` 是历史序号，重新分组后
     就跟当前第几片对不上了（`project_model/__init__.py` 模块头那条警告）。
     组号取 `sessions` 下标，与 `_groupmap_rows()` 同一口径；**不能复用
     `project_summary()` 里那份 per_group 的下标**（它只含 light 组，会错位）。
+
+    v3.1.94：除了位图路径，还给出**画布中心与边长**（度，与本控件的点坐标同一
+    原点）。来源是成品头的 `RA/DEC` + `CROPX/CROPY` + `NAXIS1/2` + 光学参数，见
+    `pm.product_canvas()` —— 这是文件里记着的**真值**，不是按组内帧中心估算的
+    （用户 2026-10-24：「成品加载之后，漂移图显示拼接结果是不是准」，实测估算
+    中心差 1~390 px、尺寸差 7~54%）。
+
+    `x/y/w/h` 缺一项（老成品没有 `ORIGW` 之类）就不带几何，调用方退回估算。
 
     读成品头走 `pm.scan_stack_products()` —— 它内部有 mtime 缓存，反复进页面
     不会重复开文件。
@@ -222,6 +230,22 @@ def groupmap_products(proj):
     names_of = [{os.path.basename(str(f.get("path") or ""))
                  for f in (s.get("frames") or []) if isinstance(f, dict)}
                 for s in ss]
+    # 参考原点：与 `_project_points()` 同口径（全部帧 RA/DEC 的简单平均）——
+    # 两边算法一旦不同，图上的点在框里就会整体平移，且只在某些项目上看得出来。
+    ra_l, dec_l = [], []
+    for s in ss:
+        for f in (s.get("frames") or []):
+            if isinstance(f, dict) and f.get("ra") is not None:
+                try:
+                    ra_l.append(float(f["ra"]))
+                    dec_l.append(float(f["dec"]))
+                except (TypeError, ValueError):
+                    pass
+    if not ra_l:
+        return out
+    ra0 = sum(ra_l) / len(ra_l)
+    dec0 = sum(dec_l) / len(dec_l)
+    cosd = math.cos(math.radians(dec0))
     try:
         bmp = _product_bitmap_index(pm.stack_product_dir(proj))
     except Exception:
@@ -244,8 +268,18 @@ def groupmap_products(proj):
         if base.lower().endswith("_16bit"):
             base = base[:-6]
         img = bmp.get(base)
-        if img:
-            out[gi] = img
+        if not img:
+            continue
+        rec = {"path": img}
+        geo = p.get("canvas") or {}
+        try:
+            rec["x"] = ((float(geo["ra"]) - ra0) * cosd + float(geo["dx"]))
+            rec["y"] = ((float(geo["dec"]) - dec0) + float(geo["dy"]))
+            rec["w"] = float(geo["w"])
+            rec["h"] = float(geo["h"])
+        except (KeyError, TypeError, ValueError):
+            pass                        # 没有几何 → 只当位图用，位置仍按估算
+        out[gi] = rec
     return out
 
 
@@ -527,19 +561,53 @@ class GroupMapView(QWidget):
     # 后台按目标尺寸解码（成品 PNG 单张十几 MB，整张读回来再缩会把界面冻住）。
 
     def set_products(self, mapping):
-        """灌入「组号 → 成品位图路径」。
+        """灌入「组号 → 成品」—— 每项可以是位图路径，也可以是
+        `{path, x, y, w, h}`（v3.1.94：带画布真值就用真值，不带走估算）。
 
         映射由外部算（`_GroupMapMixin._groupmap_products()`）—— 本控件不认识
         `_g<N>` 这个命名：那是历史序号，跟当前第几片对不上（见 `project_model`
         模块头那条警告）。
         """
-        new = {int(k): str(v) for k, v in (mapping or {}).items() if v}
+        new = {}
+        for k, v in (mapping or {}).items():
+            if not v:
+                continue
+            try:
+                gi = int(k)
+            except (TypeError, ValueError):
+                continue
+            if isinstance(v, dict):
+                path = str(v.get("path") or "")
+                if not path:
+                    continue
+                rec = {"path": path}
+                try:
+                    rec["x"] = float(v["x"])
+                    rec["y"] = float(v["y"])
+                    rec["w"] = float(v["w"])
+                    rec["h"] = float(v["h"])
+                    if rec["w"] <= 0 or rec["h"] <= 0:
+                        for kk in ("x", "y", "w", "h"):
+                            rec.pop(kk, None)
+                except (KeyError, TypeError, ValueError):
+                    pass                # 老成品没几何 → 退回估算
+                new[gi] = rec
+            else:
+                new[gi] = {"path": str(v)}
         if new == self._prod:
             return
         self._prod = new
         self._pm.clear()          # 路径和框尺寸都可能变，旧位图一律作废
         self._pm_req.clear()
+        self._rebuild_boxes()     # 画布真值进了框尺寸 → 必须重算框
         self.update()
+
+    @staticmethod
+    def _prod_path(rec):
+        """成品记录 → 位图路径（兼容老形状：直接给字符串）。"""
+        if isinstance(rec, dict):
+            return str(rec.get("path") or "")
+        return str(rec or "")
 
     def set_products_on(self, on):
         """开关成品图（按钮 toggled 走这里；外部也可以直接调，不会回发按钮信号）。"""
@@ -669,6 +737,14 @@ class GroupMapView(QWidget):
                 below = (cx, cy, aw, ah)
                 continue
             areas.append((cx, cy, aw, ah, gi, n, fi))
+            # ★★ v3.1.94：**有成品就以成品头里的画布真值为准**（中心 + 边长），
+            #    估算只留给「还没堆出来」的那几片。用户 2026-10-24 指出三处同一团
+            #    暗星云出现在三个位置 —— 估出来的中心/尺寸差 1~390 px、7~54%。
+            rec = self._prod.get(gi) or {}
+            if "x" in rec:
+                boxes.append((float(rec["x"]), float(rec["y"]),
+                              float(rec["w"]), float(rec["h"]), gi, n, fi))
+                continue
             bw, bh = _canvas_extent(self._canvas_mode, span_x, span_y,
                                     self._fx, self._fy)
             if bw <= 0 or bh <= 0:          # 最小化档被压没了：这一组画不出画幅
@@ -753,7 +829,7 @@ class GroupMapView(QWidget):
             want = []
             p.setRenderHint(QPainter.SmoothPixmapTransform, True)
             for gx, gy, bw, bh, gi, _n, _fi in self._gboxes:
-                path = self._prod.get(gi)
+                path = self._prod_path(self._prod.get(gi))
                 if not path:
                     continue
                 r = rect_of(gx, gy, bw, bh)
@@ -1479,7 +1555,8 @@ class _GroupMapMixin:
     def _groupmap_open_product(self, gi):
         """点某一片的成品图 → 切到「成品图预览」页并显示那一张。"""
         view = getattr(self, "gmap", None)
-        path = (getattr(view, "_prod", {}) or {}).get(int(gi)) if view else ""
+        rec = (getattr(view, "_prod", {}) or {}).get(int(gi)) if view else None
+        path = GroupMapView._prod_path(rec) if view else ""
         if not path:
             return
         try:

@@ -8,8 +8,8 @@ import os
 import re
 import time
 
-from .frames import (_detect_filter, _num, cached_size, read_fits_cards,
-                     remember_size, size_from_cards)
+from .frames import (_detect_filter, _fov_from_cards, _num, cached_size,
+                     read_fits_cards, remember_size, size_from_cards)
 from .paths import NAME_SUFFIXES, process_dir_of
 
 STACK_RESULT_NAME = "stack_result.json"
@@ -354,9 +354,59 @@ def _read_product(path):
     info = {"frames": frames, "exptime": exptime,
             "ref": os.path.basename(ref) if ref else "",
             "w": int(_num(cards, "NAXIS1") or 0),
-            "h": int(_num(cards, "NAXIS2") or 0)}
+            "h": int(_num(cards, "NAXIS2") or 0),
+            "canvas": product_canvas(cards)}
     _PRODUCT_CACHE[key] = (mt, info)
     return info
+
+
+def product_canvas(cards):
+    """成品画布在天上的**位置与尺寸** —— 漂移图铺成品图靠它（v3.1.94）。
+
+    三条事实（都在成品头里，**不是估算**）：
+
+    · `CROPX` / `CROPY` ＝ 画布左上角落在**参考帧**的第几列 / 第几行（可 0，不倒负）；
+    · `NAXIS1/2` ＝ 画布像素数，`RA/DEC` ＝ 参考帧指向（＝参考帧画幅中心）；
+    · `ORIGW/ORIGH` ＝ 源帧像素数；`FOCALLEN` + `XPIXSZ` ＝ 每像素角度。
+
+    ★ 为什么不能用「组内帧中心的包围框」：一堆帧的中心跟**画布中心**根本不是一回事
+    （画幅档会裁、参考帧未必在整组正中）；实测 22 片差 1~390 px，尺寸差 7~54%
+    （半幅源帧 g9~g13 差一倍，因为视场只有 1.20°×2.13°）。用户 2026-10-24 用三处
+    同一个暗星云指出「拼接位置不对」，根子就在这。
+
+    ★ `CROP` 语义已实测确认：把参考帧按 `[CROPY:CROPY+H, CROPX:CROPX+W]` 裁出来，
+    与成品做相位相关，g1/g9/g15/g20 偏移全在 ±4 px 内（峰值 78~594 倍）。
+    `CANVORG` **不可用**（min / cog 档恒为 `0,0`）。
+
+    Args:
+        cards: 成品 FITS 头（`read_fits_cards()` 的返回）。
+
+    Returns:
+        `{"dx", "dy", "w", "h"}` —— 画布中心相对**参考帧中心**的偏移（度，x 东
+        y 北）与画布边长（度）；缺关键字算不出 → `None`（调用方退回估算）。
+    """
+    try:
+        cropx = _num(cards, "CROPX")
+        cropy = _num(cards, "CROPY")
+        w = int(_num(cards, "NAXIS1") or 0)
+        h = int(_num(cards, "NAXIS2") or 0)
+        ow = int(_num(cards, "ORIGW") or 0)
+        oh = int(_num(cards, "ORIGH") or 0)
+    except Exception:
+        return None
+    if w <= 0 or h <= 0 or ow <= 0 or oh <= 0:
+        return None
+    cw, ch = _fov_from_cards(cards, w, h)          # 画布视场（度）
+    fw, fh = _fov_from_cards(cards, ow, oh)        # 一整幅源帧视场（度）
+    if cw <= 0 or ch <= 0 or fw <= 0 or fh <= 0:
+        return None
+    # 每「源帧像素」多少度 —— 用源帧整幅视场除源帧像素数，半幅 / 不同焦距都自动适配
+    sx, sy = fw / float(ow), fh / float(oh)
+    ra = _num(cards, "RA")
+    dec = _num(cards, "DEC")
+    return {"dx": (cropx + w / 2.0 - ow / 2.0) * sx,
+            "dy": -(cropy + h / 2.0 - oh / 2.0) * sy,   # 行号向下增大 ＝ 向南
+            "w": cw, "h": ch, "ra": ra, "dec": dec}
 
 
 def scan_stack_products(proj, out_dir=None):
@@ -420,7 +470,8 @@ def scan_stack_products(proj, out_dir=None):
         tag = ("g" + tag_m.group(1)) if tag_m else base
         rec = {"tag": tag, "path": path, "frames": frames, "exptime": exptime,
                "seconds": round(frames * exptime, 1), "ts": slot["ts"],
-               "ref": str((info or {}).get("ref") or "")}
+               "ref": str((info or {}).get("ref") or ""),
+               "canvas": (info or {}).get("canvas")}
         old = per_tag.get(tag)
         if old is None or old["ts"] < rec["ts"]:
             per_tag[tag] = rec
