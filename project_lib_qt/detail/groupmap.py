@@ -52,6 +52,8 @@ from qfluentwidgets import RoundMenu, Action
 import project_model as pm
 from qt_ui_kit import PBtn, warn
 
+from . import galign
+
 # 图高下限（8pt 栅格，25 格）。v3.1.38 起漂移图**不再定死 200**：它和原始帧 /
 # 成品图并列为预览卡的一个视图，切过去就吃满整张卡（`QSizePolicy.Expanding`），
 # 这里只保一个「再挤也别小于 200」的下限。
@@ -199,7 +201,7 @@ def _product_bitmap_index(d):
     return out
 
 
-def groupmap_products(proj):
+def groupmap_products(proj, aligned=True):
     """组号 → `{path, x, y, w, h}`（漂移图铺底用，v3.1.93 / v3.1.94）。
 
     靠**成品头里的参考帧名**反查属于哪一片 —— `_g<N>` 是历史序号，重新分组后
@@ -280,7 +282,32 @@ def groupmap_products(proj):
         except (KeyError, TypeError, ValueError):
             pass                        # 没有几何 → 只当位图用，位置仍按估算
         out[gi] = rec
+    # ★★ v3.1.97：应用「按画面校准」的修正（`galign`）。
+    #    头里的 RA/DEC 与实际画面差 0.05°~1.7°（视场 2.24°×3.99°），只按头坐标摆
+    #    永远拼不齐（用户 2026-10-24 截图三次）。修正量由 `galign.compute()` 离线
+    #    算好存缓存；这里只做加法，不读图、不耗时。
+    try:
+        items = groupmap_items(proj) if aligned else []
+        for k, (dx, dy) in (galign.adjust((proj or {}).get("id"), items) or {}).items():
+            if k in out and "x" in out[k]:
+                out[k]["x"] += dx
+                out[k]["y"] += dy
+                out[k]["aligned"] = True
+    except Exception:
+        traceback.print_exc()
     return out
+
+
+def groupmap_items(proj):
+    """组号 → 只带**成品头几何**的清单（未做画面校准）。
+
+    `groupmap_products()` 应用修正时要用它算指纹，后台校准（`galign.compute`）
+    也要用同一份 —— 两边构造口径必须一致，否则指纹永远对不上、每次进页面都重算。
+    """
+    m = groupmap_products(proj, aligned=False)
+    return [{"gi": int(k), "path": v["path"], "x": float(v["x"]),
+             "y": float(v["y"]), "w": float(v["w"]), "h": float(v["h"])}
+            for k, v in sorted(m.items()) if "x" in v]
 
 
 class GroupMapView(QWidget):
@@ -1110,6 +1137,35 @@ class _MapReader(QObject):
     done = Signal(object)       # [(ra, dec, night, fx, fy, 组号, 滤镜), ...]
 
 
+class _AlignWorker(QObject):
+    """后台做「按画面校准」（v3.1.97）：读图提星点 + 两两匹配，约 7~12 秒。
+
+    用 `threading.Thread` 而不是 `QThread`：活儿纯 numpy，不碰 QWidget；
+    结果通过信号回主线程（QImageReader 在非 GUI 线程读图是安全的，QPixmap 才不行）。
+    """
+
+    done = Signal(str, object, object)      # (项目 id, items, {gi: {...}})
+
+    def __init__(self, items, pid, parent=None):
+        super().__init__(parent)
+        self._items = list(items)
+        self._pid = str(pid)
+
+    def start(self):
+        threading.Thread(target=self._run, name="galign", daemon=True).start()
+
+    def _run(self):
+        try:
+            res = galign.compute(self._items)
+        except Exception:
+            traceback.print_exc()
+            res = {}
+        try:
+            self.done.emit(self._pid, self._items, res)
+        except RuntimeError:
+            pass                # 页面已销毁：静默丢弃
+
+
 class _GroupMapMixin:
     """漂移图的数据准备：缓存读写 + 后台读帧头 + 与门槛框 / 画幅档联动。"""
 
@@ -1578,6 +1634,65 @@ class _GroupMapMixin:
             pass
         view.btn_prod.toggled.connect(self._groupmap_save_prod)
         view.productClicked.connect(self._groupmap_open_product)
+        self._galign_wire()          # v3.1.97：没有画面校准缓存就后台算一遍
+
+    # ---------------- 按画面校准（v3.1.97） ---------------- #
+    def _galign_wire(self):
+        """第一次进漂移图：缓存没有 / 过期就后台算一遍，算完自动重铺。
+
+        为什么放后台：19 片要读图提星点、两两匹配，约 7~12 秒，同步做会把界面卡住。
+        算的期间照常显示（按头坐标），算完再整体换成校准后的位置。
+        """
+        if getattr(self, "_galign_busy", False):
+            return
+        proj = self.proj
+        if not isinstance(proj, dict) or not proj.get("id"):
+            return
+        try:
+            items = groupmap_items(proj)
+        except Exception:
+            return
+        if len(items) < 2:
+            return                    # 只有一片，没什么可对
+        pid = str(proj.get("id"))
+        try:
+            if galign.cache_load(pid, items):
+                return                # 已经算过且没过期
+        except Exception:
+            pass
+        fp = galign.fingerprint(items)
+        tried = getattr(self, "_galign_tried", None)
+        if tried is None:
+            tried = set()
+            self._galign_tried = tried
+        if fp in tried:
+            return                    # 这一轮已经试过（失败的不反复重算）
+        tried.add(fp)
+        self._galign_busy = True
+        worker = _AlignWorker(items, pid)
+        worker.done.connect(self._galign_done)
+        self._galign_worker = worker          # 持引用，别让 GC 收掉
+        worker.start()
+
+    def _galign_done(self, pid, items, res):
+        """后台算完（主线程执行）：写缓存 + 重铺成品图。"""
+        self._galign_busy = False
+        try:
+            if res:
+                galign.cache_save(pid, items, res)
+        except Exception:
+            traceback.print_exc()
+        cur = (self.proj or {}).get("id") if isinstance(self.proj, dict) else None
+        if str(cur or "") != str(pid):
+            return                    # 算的过程中换了项目，结果作废
+        view = getattr(self, "gmap", None)
+        if view is None or not res:
+            return
+        try:
+            view.set_products(groupmap_products(self.proj))
+        except Exception:
+            traceback.print_exc()
+        view.update()
 
     def _groupmap_save_prod(self, on):
         try:
