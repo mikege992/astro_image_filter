@@ -1,5 +1,19 @@
 """project_lib_qt.detail.galign —— 按**画面内容**校准各片成品之间的相对位置。
 
+★★ **v3.1.102 起已停用（界面不再调用，`groupmap_products()` 默认不应用）**。
+
+停用原因（实测打脸，记清楚别再启用）：
+  · 高度重叠的马赛克片（NGC 7000：19 片挤在 2.8°×3.3° 内）星场本身高度相似，两两匹配
+    会**串到隔壁面板**，给出 1.4°~1.7° 的假位移；「重合星点多（100~280 颗）」也挡不住，
+    因为这些片本来就真的重叠。
+  · 把假位移套上去，反而把本来对得上的图拼乱：NGC 6960 校准后同一段面纱弧线出现在
+    两个位置，而按帧头坐标只有一条（覆盖式叠加下目视对比过）。
+  · 同时用 ±0.5° 小窗复测强边，头坐标的实测误差只有 **0.003°~0.26°**（3~250 px）——
+    帧头本来就够准，不需要「校准」。
+  · 结论：成品摆在哪，用帧头真值（§8.33/§8.34）+ 组框跟随即可；别再拿星点匹配去挪。
+
+保留本文件是为了留档与可能的离线研究，**不要重新接回 `_groupmap_wire_products()`**。
+
 ## 为什么需要它（用户 2026-10-24 实测）
 
 漂移图铺成品时，位置一直取成品头里的 `RA/DEC`（＝参考帧的指向）。这批 NGC 7000 的
@@ -38,7 +52,7 @@ from PySide6.QtGui import QImage, QImageReader
 from project_model import config_dir
 
 # —— 匹配参数（改动请同步 `ALGO` 版本号，缓存靠它失效）——
-ALGO = "galign 2026-10-24.v4"
+ALGO = "galign 2026-10-24.v6"
 READ_SIDE = 1200          # 读图长边（星点匹配用不着全分辨率）
 MIN_VOTES = 5             # 投票峰值下限（票＝同一平移量下的星点对数）
 MIN_MATCH = 12            # 平移后重合的星点数下限（重叠小的马赛克片共同星本来就少）
@@ -50,6 +64,15 @@ BIN_PX = 1.5              # 投票格边长（星点图像素）——星点提�
 MATCH_TOL_PX = 2.5        # 判「重合」的距离（星点图像素）
 MAX_RMS_PX = 1.6          # 重合星点的残差中位数上限（星点图像素）
 SEARCH_RADIUS = 1.8       # 在先验位置周围搜索的半径（度）——实测最大偏差 1.7°
+MAX_RESID = 0.20          # 平差后某片的边残差中位数上限（度）≈ 190 px，超了就不用它
+# ★★ v3.1.102：只采纳「强证据 + 位移显著」的匹配。
+#    NGC 7000 实测：头坐标本来就准（强边测出来只差 0.02°~0.26°），而弱边会串到隔壁
+#    面板、给出 1.4°/1.7° 的假位移 —— 照单全收反而把好好的马赛克拼坏（截图对比过：
+#    「头坐标 + 覆盖」连续，「校准 + 覆盖」中间出现一块错位暗框）。
+#    NGC 6960 反过来：位移 0.3°~1.7° 且重合 150~290 颗，是**真偏差**，必须修。
+#    两个条件一起用能把两者分开：NGC7000 一条都过不了（位移太小），NGC6960 过 6 条。
+MIN_SHIFT = 0.35          # 位移小于这个就认为「头坐标已经够准」，不动（度）≈ 340 px
+STRONG_MATCH2 = 100       # 参与定位的重合星点下限
 CLOSURE_TOL = 0.04        # 闭环自检容差（度）≈ 38 px —— 超过就算这条边与整体矛盾
 STAR_SIGMA = 7.0          # 保留给旧接口（阈值现在走高通 + 逐级降档）
 MAX_STARS = 900           # 每片最多提多少颗星（弱片要够多才能与别人对上）
@@ -320,6 +343,56 @@ def _mst_edges(nodes, edges):
     return out
 
 
+def _solve_lsq(nodes, edges, root_local, iters=3):
+    """全局最小二乘平差：求每片的「真实位置 − 头坐标」。
+
+    每条边给两个方程（x / y 各一）：
+        dx_j − dx_i = 这一对测出来的相对修正（`align_one` 返回的 dx）
+    把根的修正钉成 0（不然整体可以任意平移，方程无穷多解），再解超定方程组。
+    迭代时按残差做 Huber 重加权 —— 串片的坏边残差大，权重自动被压下去。
+
+    Args:
+        nodes: 组号列表。
+        edges: [(votes, match, i, j, rec)]，i/j 是 nodes 下标。
+        root_local: 锚点片在 nodes 里的下标。
+        iters: 重加权轮数。
+
+    Returns:
+        (u, core)：u 长度 2n（前 n 个是 dx，后 n 个是 dy）；core 是每条边的残差。
+    """
+    n = len(nodes)
+    m = len(edges)
+    if m == 0:
+        return np.zeros(2 * n, np.float32), np.zeros(0, np.float32)
+    A = np.zeros((2 * m + 2, 2 * n), np.float32)
+    b = np.zeros(2 * m + 2, np.float32)
+    for e, (_v, _mt, i, j, rec) in enumerate(edges):
+        A[2 * e, i] = -1.0
+        A[2 * e, j] = 1.0
+        b[2 * e] = float(rec["dx"])
+        A[2 * e + 1, n + i] = -1.0
+        A[2 * e + 1, n + j] = 1.0
+        b[2 * e + 1] = float(rec["dy"])
+    anchor = 1e4
+    A[2 * m, root_local] = anchor
+    A[2 * m + 1, n + root_local] = anchor
+    w = np.ones(2 * m + 2, np.float32)
+    u = np.zeros(2 * n, np.float32)
+    core = np.zeros(2 * m, np.float32)
+    for _ in range(max(1, iters)):
+        sw = np.sqrt(w)
+        u, *_ = np.linalg.lstsq(A * sw[:, None], b * sw, rcond=None)
+        r = A @ u - b
+        core = r[:2 * m]
+        sigma = 1.4826 * float(np.median(np.abs(core - np.median(core)))) + 1e-6
+        lim = 2.0 * sigma
+        w = np.ones_like(w)
+        for k in range(2 * m):
+            if abs(core[k]) > lim:
+                w[k] = lim / abs(core[k])      # Huber：残差越大权重越低
+    return u.astype(np.float32), core.astype(np.float32)
+
+
 def align_all(records, order, on_step=None):
     """所有片两两匹配，再取「票数最大的生成树」把它们串成一个整体。
 
@@ -356,62 +429,41 @@ def align_all(records, order, on_step=None):
                     on_step(done, total)
                 except Exception:
                     pass
-            if r and r.get("ok"):
-                edges.append((int(r["votes"]), int(r["match"]), idx[i], idx[j], r))
+            if r and r.get("ok") and int(r["match"]) >= STRONG_MATCH2:
+                # 位移太小 = 头坐标已经够准，别动它（见 MIN_SHIFT 那段说明）
+                if (abs(float(r["dx"])) ** 2 + abs(float(r["dy"])) ** 2) ** 0.5 >= MIN_SHIFT:
+                    edges.append((int(r["votes"]), int(r["match"]), idx[i], idx[j], r))
     if not edges:
         return {}
 
     # 根：星点最多的那一片（最亮、最容易当锚）
+    # ★★ v3.1.102：改用**全局最小二乘平差**（Huber 重加权），替掉「生成树 + BFS 传播」。
+    #    为什么换：NGC 7000 那 19 片挤在 2.8°×3.3° 内、星场高度相似，一条错误边
+    #    （匹配串到隔壁面板）就会把整条链带歪 —— 实测 g2 被挪了 1.4°/1.7°，直接窜到
+    #    别的面板上，界面上看就是「拼错」。平差让所有边一起解，单条坏边被稀释，
+    #    再用 Huber 迭代把残差大的边权重压下去；解完还能逐片看残差，残差大的片不用。
     root = max(nodes, key=lambda g: len(records[g].get("stars", ())))
-    tree = _mst_edges([idx[g] for g in nodes], edges)
-    adj = {}
-    for i, j, rec in tree:
-        # rec 的语义是「相对 i 修正 j」：j_real - i_real = (x_j - x_i) + (dx, dy)
-        gi, gj = nodes[i], nodes[j]
-        rel = (float(records[gj]["x"] - records[gi]["x"]) + rec["dx"],
-               float(records[gj]["y"] - records[gi]["y"]) + rec["dy"])
-        adj.setdefault(i, []).append((j, rel, rec))
-        adj.setdefault(j, []).append((i, (-rel[0], -rel[1]), rec))
-
-    # BFS：绝对位置以根的头坐标为 0
-    # ★ 先把「与根直接连上的片」全部按直连边定位，再向外交给 BFS。
-    #   不这么做的话，某片可能被一条更早的路径绕远 5~6 跳后才轮到自己，
-    #   误差顺着链累积（实测 g10 由直连的 +0.08° 被绕成 +1.83°）。
-    pos = {idx[root]: (0.0, 0.0)}
-    hops = {idx[root]: 0}
-    best_direct = {}
-    for votes, _match, i, j, rec in edges:
-        if i == idx[root] or j == idx[root]:
-            k = j if i == idx[root] else i
-            gi_, gj_ = nodes[i], nodes[j]
-            rel = (float(records[gj_]["x"] - records[gi_]["x"]) + rec["dx"],
-                   float(records[gj_]["y"] - records[gi_]["y"]) + rec["dy"])
-            if i != idx[root]:
-                rel = (-rel[0], -rel[1])
-            if k not in best_direct or votes > best_direct[k][0]:
-                best_direct[k] = (votes, rel)
-    for k, (_v, rel) in best_direct.items():
-        pos[k] = rel
-        hops[k] = 1
-    queue = list(pos.keys())
-    while queue:
-        cur = queue.pop(0)
-        for nxt, rel, _rec in adj.get(cur, []):
-            if nxt in pos:
-                continue
-            pos[nxt] = (pos[cur][0] + rel[0], pos[cur][1] + rel[1])
-            hops[nxt] = hops[cur] + 1
-            queue.append(nxt)
+    n_nodes = len(nodes)
+    u, core = _solve_lsq(nodes, edges, idx[root])
+    pos = {idx[g]: (float(u[idx[g]]), float(u[n_nodes + idx[g]])) for g in nodes}
+    # 每片参与的边各自的残差 —— 用于判断这一片的定位可不可信
+    resid = {}
+    for e, (_v, _m, i, j, _rec) in enumerate(edges):
+        r = max(abs(float(core[2 * e])), abs(float(core[2 * e + 1])))
+        for k in (i, j):
+            resid.setdefault(nodes[k], []).append(r)
 
     out = {}
     for gi in nodes:
         k = idx[gi]
         if k not in pos or gi == root:
             continue
-        hx = float(records[gi]["x"] - records[root]["x"])
-        hy = float(records[gi]["y"] - records[root]["y"])
-        out[int(gi)] = {"dx": pos[k][0] - hx, "dy": pos[k][1] - hy,
-                        "hops": hops[k]}
+        rs = resid.get(gi) or []
+        med = float(np.median(rs)) if rs else 9.9
+        if med > MAX_RESID:
+            continue        # 这一片自己的几条边互相矛盾 → 定位不可信，退回头坐标
+        out[int(gi)] = {"dx": float(pos[k][0]), "dy": float(pos[k][1]),
+                        "hops": 1, "resid": med}
     # 每条边自己的置信度挂回去（该片若直接参与过某条边，取票数最大的那条）
     best = {}
     for votes, match, i, j, rec in edges:
@@ -426,11 +478,6 @@ def align_all(records, order, on_step=None):
         else:
             rec.setdefault("rms_px", 9.9)
             rec.setdefault("rot", 0.0)
-    # 树传得太远（>4 条边）又没挂上一条强边的片，误差已经不可控 —— 宁可用头坐标。
-    # 反例：g10/g13 单测都对不上（票 11、残差超门槛），挂着 6~7 跳传过去 dy 偏了 1.8°。
-    for gi in [g for g, r in out.items()
-               if r.get("hops", 0) > 3 and r.get("votes", 0) < 50]:
-        out.pop(gi, None)
     return out
 
 

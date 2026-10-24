@@ -209,7 +209,7 @@ def _product_bitmap_index(d):
     return out
 
 
-def groupmap_products(proj, aligned=True):
+def groupmap_products(proj, aligned=False):
     """组号 → `{path, x, y, w, h}`（漂移图铺底用，v3.1.93 / v3.1.94）。
 
     靠**成品头里的参考帧名**反查属于哪一片 —— `_g<N>` 是历史序号，重新分组后
@@ -1663,7 +1663,13 @@ class _GroupMapMixin:
             pass
         view.btn_prod.toggled.connect(self._groupmap_save_prod)
         view.productClicked.connect(self._groupmap_open_product)
-        self._galign_wire()          # v3.1.97：没有画面校准缓存就后台算一遍
+        # ★★ v3.1.102：**停用**画面校准（`galign`）。
+        #    实测它会把高度重叠的马赛克片「串」到隔壁面板上，给出 1.4°~1.7° 的假位移，
+        #    反而把本来对得上的图拼乱（NGC 6960 校准后同一段面纱弧线出现在两个位置，
+        #    头坐标版只有一条）。根因：这类片的星场本身高度相似，「重合星点多」证明不了
+        #    匹配对——头坐标本来就是准的（强边实测只差 0.003°~0.26°）。
+        #    `galign.py` 保留作研究代码，但界面不再调用、`groupmap_products()` 默认不应用。
+        # 原调用：self._galign_wire()
 
     # ---------------- 按画面校准（v3.1.97） ---------------- #
     def _galign_wire(self):
