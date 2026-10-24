@@ -1247,10 +1247,15 @@ class _GroupMapMixin:
 
     # ---------------- 帧清单 / 缓存 ---------------- #
     def _groupmap_rows(self):
-        """项目里所有可用帧 → [(path, 夜标签, 组号, 滤镜)]。
+        """项目里所有可用帧 → [(path, 夜标签, 组号, 滤镜, ra, dec, fov_x, fov_y)]。
 
         夜标签取所属拍摄批次的日期；组号＝`sessions` 的下标（分组结果就是它）；
         滤镜＝该组的 `filter` 字段（三级分组保证同组内一致，v3.1.41 用它定框色）。
+
+        ★★ v3.1.104：后四位是**扫描时已经存进帧记录**的指向与视场。以前只传前四位，
+          漂移图拿到路径后又逐帧开了一遍文件 —— 2372 帧要等十几秒，其实纯属白读
+          （用户 2026-10-24：「每次进项目漂移框里都要全部读一遍原始帧吗？」）。
+          帧记录缺 `fov_x` 的老项目退回该组的 `fov_x`，再缺就留 0（走读文件的兜底）。
         """
         rows = []
         for gi, s in enumerate(((self.proj or {}).get("sessions") or [])):
@@ -1258,17 +1263,26 @@ class _GroupMapMixin:
                 continue
             night = str(s.get("date") or "")
             filt = str(s.get("filter") or "")
+            s_fx = s.get("fov_x") or 0.0
+            s_fy = s.get("fov_y") or 0.0
             for f in (s.get("frames") or []):
-                p = f.get("path") if isinstance(f, dict) else None
-                if p:
-                    rows.append((p, night, gi, filt))
+                if not isinstance(f, dict):
+                    continue
+                p = f.get("path")
+                if not p:
+                    continue
+                rows.append((p, night, gi, filt,
+                             f.get("ra"), f.get("dec"),
+                             f.get("fov_x") or s_fx or 0.0,
+                             f.get("fov_y") or s_fy or 0.0))
         return rows
 
     @staticmethod
     def _groupmap_fp(rows):
         """帧清单指纹 —— 素材增删 / 换夜 / **重新分组** / **换滤镜** 即失效。"""
         h = hashlib.md5()
-        for p, n, gi, ft in rows:
+        for r in rows:
+            p, n, gi, ft = r[0], r[1], r[2], r[3]
             h.update(p.encode("utf-8", "ignore"))
             h.update(b"\0")
             h.update((n or "").encode("utf-8", "ignore"))
@@ -1387,7 +1401,8 @@ class _GroupMapMixin:
         fi = {n: i for i, n in enumerate(filters)}
         out = []
         miss = 0
-        for path, _night, gi, _ft in rows:
+        for r in rows:
+            path, gi = r[0], r[2]
             hit = table.get(self._gmap_key(path))
             if hit is None:              # 这帧上次就读不到头（或新加的）→ 跳过
                 miss += 1
@@ -1429,8 +1444,47 @@ class _GroupMapMixin:
                                        reuse["filters"], reuse["fx"], reuse["fy"],
                                        keys=[self._gmap_key(r[0]) for r in rows])
             return
+        # ★★ v3.1.104：帧记录里**坐标和视场都齐**就直接用，一次都不碰磁盘。
+        #    以前这里必走 `_groupmap_read_async` 逐帧开文件 —— 2372 帧要等十几秒，
+        #    而那些数在扫描素材时早就读进项目里了。
+        if self._groupmap_all_ready(rows):
+            self._groupmap_on_read(self._groupmap_build(rows), fp)
+            return
         view.set_loading("正在读取帧头…（约 %d 帧）" % len(rows))
         self._groupmap_read_async(rows, fp)
+
+    @staticmethod
+    def _groupmap_all_ready(rows):
+        """每一帧的 ra / dec / fov 都在帧记录里？（缺一个就走读文件的兜底）"""
+        if not rows:
+            return False
+        for r in rows:
+            try:
+                if r[4] is None or r[5] is None:
+                    return False
+                if len(r) < 8 or float(r[6] or 0.0) <= 0 or float(r[7] or 0.0) <= 0:
+                    return False
+            except (TypeError, ValueError, IndexError):
+                return False
+        return True
+
+    def _groupmap_build(self, rows):
+        """行 → `_groupmap_on_read` 要的 `(raw, keys)`（纯内存，不开文件）。
+
+        口径与 `_groupmap_read_async._work()` 完全一致，区别只是数据来源从「读帧头」
+        换成「帧记录里已经存好的那份」。两者一旦不一致，图的点位就会跟读文件时对不上。
+        """
+        out, keys = [], []
+        for r in rows:
+            night, gi, ft = r[1], r[2], r[3]
+            try:
+                ra, dec = float(r[4]), float(r[5])
+                fx, fy = float(r[6] or 0.0), float(r[7] or 0.0)
+            except (TypeError, ValueError, IndexError):
+                continue
+            out.append((ra, dec, night, fx, fy, gi, ft))
+            keys.append(self._gmap_key(r[0]))
+        return (out, keys)
 
     # ---------------- 帧组表 ↔ 漂移图：双向选中 + 合并/拆分（v3.1.58） ---------------- #
     #
@@ -1658,19 +1712,27 @@ class _GroupMapMixin:
 
         def _work():
             out, keys = [], []
-            for path, night, gi, ft in rows:
-                try:
-                    ra, dec, fx, fy = pm.frame_pointing(path)
-                except Exception:
-                    continue
-                if ra is None or dec is None:
-                    continue
-                # v3.1.61：读到的坐标顺手登记进 pm 的坐标记忆 —— 之后点「重新分组」
-                # 直接复用，不必再逐帧开文件（用户实测：7898 帧重读帧头 78 秒）。
-                try:
-                    pm.cache_pointing(path, ra, dec, fx, fy)
-                except Exception:
-                    pass
+            for r in rows:
+                path, night, gi, ft = r[0], r[1], r[2], r[3]
+                # v3.1.104：帧记录里已有坐标就用它，只有缺的才开文件 —— 这样即使
+                # 个别老帧缺字段，也不会把整个项目都重读一遍。
+                ra = r[4] if len(r) > 4 else None
+                dec = r[5] if len(r) > 5 else None
+                fx = r[6] if len(r) > 6 else 0.0
+                fy = r[7] if len(r) > 7 else 0.0
+                if ra is None or dec is None or not fx or not fy:
+                    try:
+                        ra, dec, fx, fy = pm.frame_pointing(path)
+                    except Exception:
+                        continue
+                    if ra is None or dec is None:
+                        continue
+                    # v3.1.61：读到的坐标顺手登记进 pm 的坐标记忆 —— 之后点「重新分组」
+                    # 直接复用，不必再逐帧开文件（用户实测：7898 帧重读帧头 78 秒）。
+                    try:
+                        pm.cache_pointing(path, ra, dec, fx, fy)
+                    except Exception:
+                        pass
                 out.append((float(ra), float(dec), night,
                             float(fx or 0.0), float(fy or 0.0), gi, ft))
                 keys.append(self._gmap_key(path))     # v3.1.44：坐标↔帧的对应表
