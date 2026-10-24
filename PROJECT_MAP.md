@@ -1399,7 +1399,9 @@ if _vm_xx is not None:
 逐张出现（1.1s 时已有 8 张）、命中缓存重绘 **0.014s**。
 
 **交互**：普通点击＝选中该组 + **跳大图**（`productClicked` → `_groupmap_open_product()` →
-`_pv_stack.setCurrentWidget(_pv_page)` + `show_preview(idx)`；**先切页再 show**，顺序反了
+**`_pv_switch("product")`** + `show_preview(idx)`；v3.1.96 起跳转必须走 `_pv_switch`，只
+`setCurrentWidget` 会漏掉 `_pv_head` 与卡片头重建 → 页头还亮「漂移图预览」；**先切页再 show**，
+顺序反了
 `show_preview` 会作用在隐藏页上，用户看到「点了没反应」）。**Ctrl / Shift 点击只做多选、
 不跳页**，否则合并 / 拆分没法在图上连续选。
 

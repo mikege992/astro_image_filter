@@ -1608,13 +1608,23 @@ class _GroupMapMixin:
                     break
             except (TypeError, IndexError, ValueError):
                 continue
-        # 先把页签切过去 —— 顺序反了的话 show_preview 会作用在隐藏页上，
-        # 切过来还得再刷一次（用户看到的是「点了没反应」）。
+        # 先切到「成品图预览」页，再 show —— 顺序反了的话 show_preview 会作用在
+        # 隐藏页上，切过来还得再刷一次（用户看到的是「点了没反应」）。
+        # v3.1.96：必须走 `_pv_switch("product")`，不能只 `setCurrentWidget` ——
+        # 那样只换了页，卡片头（`_pv_head`）还停在「漂移图预览」，用户看到的
+        # 是「图已经是成品了，头顶上还亮着漂移图」（2026-10-24 报）。
         pg = getattr(self, "_pv_page", None)
         st = getattr(self, "_pv_stack", None)
-        if pg is not None and st is not None:
+        switched = False
+        if st is not None:
             try:
-                st.setCurrentWidget(pg)
+                self._pv_switch("product")     # 换页 + 重建卡片头，一次做完
+                switched = True
+            except Exception:
+                traceback.print_exc()
+        if not switched and pg is not None and st is not None:
+            try:
+                st.setCurrentWidget(pg)        # 兜底：老路径，头可能不同步
             except Exception:
                 pass
         if idx >= 0:

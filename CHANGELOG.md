@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.95**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.14；无限画布模块 `canvas_module/` 至 v0.9.37；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.96**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.14；无限画布模块 `canvas_module/` 至 v0.9.37；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -38,6 +38,23 @@ AIGC:
 ## 1. v3.x —— Qt（WinUI-Fluent）界面期
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
+
+### GUI v3.1.96 — 2026-10-24 漂移图点成品跳过去，页头也跟着亮「成品图预览」
+
+<!-- whatnew -->
+- **修「跳过去了但页头没变」**：在漂移图里点某一片的成品图，内容确实换成了成品大图，可上面三个胶囊还亮着「漂移图预览」（用户 2026-10-24 截图报）
+- **原因**：跳转只换了内容页，没告诉页头「现在看的是成品」；页头的高亮是照这个变量画的
+- **现在跳转和页头走同一个入口**，点哪片都同步；点回「漂移图预览」也照常切回去
+
+<!-- /whatnew -->
+
+**用户原话**：「在贴图状态时，点击贴图之后，跳转到成品预览卡片了，但是页头没有变化，卡片头还是显示着漂移图预览」。
+
+**根因**：`_groupmap_open_product()` 里只做了 `_pv_stack.setCurrentWidget(_pv_page)` —— 换了页，但**没改 `_pv_head`、没重建卡片头**。页头那排胶囊的高亮由 `_pv_head` 决定（`_rebuild_pv_heads()` 里 `primary=(key == cur)`），于是变量还是 `"map"`，头就一直亮着「漂移图预览」。
+
+**改法**（`project_lib_qt/detail/groupmap.py`）：跳转改走统一入口 `_pv_switch("product")` —— 它一次做完「设 `_pv_head` → 重建卡片头 → `setCurrentIndex`」，和用户手动点头是同一套逻辑；`setCurrentWidget` 只留作异常兜底。顺序仍是**先切页再 `show_preview`**（反过来 `show_preview` 会作用在隐藏页上）。
+
+**实测**（离屏起真详情页）：先停在漂移图（`head=map`、页号 1）→ 调 `_groupmap_open_product(0)` → `head=product`、页号 2、`show_preview(0, reset_view=True)` 被调；再点回漂移图 → `head=map`、页号 1。页头与内容三态一致。
 
 ### GUI v3.1.95 — 2026-10-24 漂移图的成品开关改成「按一下会怎样」：线框 / 贴图
 
