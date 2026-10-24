@@ -1318,13 +1318,17 @@ class _GroupMapMixin:
                 or not isinstance(filters, list)):
             return None
         try:
-            pts = []
-            for _p in pts:
-                pts.append((float(_p[0]), float(_p[1]), int(_p[2]), int(_p[3]),
-                            int(_p[4]),
-                            float(_p[5]) if len(_p) > 5 else 0.0,
-                            float(_p[6]) if len(_p) > 6 else 0.0))
+            # ⚠️ v3.1.105：这里**不能**先写 `pts = []` 再 `for _p in pts` ——
+            #    那样遍历的是刚清空的列表，缓存明明有几千个点，读出来永远是 0 个，
+            #    漂移图于是显示「还没有帧组 —— 先扫描素材」，重扫也没用（只要指纹
+            #    对得上就一直命中这个空结果）。v3.1.103 就是这么写坏了的。
+            pts = [(float(p[0]), float(p[1]), int(p[2]), int(p[3]), int(p[4]),
+                    float(p[5]) if len(p) > 5 else 0.0,
+                    float(p[6]) if len(p) > 6 else 0.0)
+                   for p in pts]
         except (TypeError, ValueError, IndexError):
+            return None
+        if not pts:                      # 空缓存 = 坏缓存，当作没有，让上层重算
             return None
         return {"pts": pts, "nights": [str(x) for x in nights],
                 "filters": [str(x) for x in filters],

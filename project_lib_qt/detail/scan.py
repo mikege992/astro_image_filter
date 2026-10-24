@@ -659,12 +659,24 @@ class _ScanMixin:
         本来就没有分组问题；上一次的观测值仍比空白有用，抹掉反而像是坏了。
         """
         d = pm.normalize_pointing_suggest(sug)
+        old = pm.normalize_pointing_suggest(
+            (self.proj or {}).get("pointing_tol_suggest"))
         if d:
             self.proj["pointing_tol_suggest"] = d
-        # v3.1.73：不管算没算出建议，都记下「按哪一版算法算过」。这一笔是给
-        # `pm.suggest_stale()` 用的 —— 没有它，「算不出建议」的项目每次扫描都会
-        # 白算一遍 5.8 秒。
-        self.proj["pointing_tol_suggest_algo"] = pm.SUGGEST_ALGO
+            # v3.1.73：算出了就记下「按哪一版算法算过」，`pm.suggest_stale()` 靠它
+            # 判断要不要重算。
+            self.proj["pointing_tol_suggest_algo"] = pm.SUGGEST_ALGO
+        elif not old:
+            # ★★ v3.1.105：算不出、项目里也**从来没有**建议值 → **不要**记算法版本号。
+            #    记了就等于告诉 `pm.suggest_stale()`「这版已经算过」，从此永不再算；
+            #    而显示那边是「没建议就整条隐藏」 → 那行黄字永久消失，怎么重扫都不回来
+            #    （用户 2026-10-24：「门槛建议的黄色提示文字也不见」）。
+            #    不记 → 下次扫描 / 载入项目会再算一次（代价几秒，只落在这种项目上）。
+            self.proj["pointing_tol_suggest_algo"] = ""
+        else:
+            # 算不出但项目里**有旧建议**：保留旧值（比空白有用），并记下版本号，
+            # 免得每次扫描都白算一遍。
+            self.proj["pointing_tol_suggest_algo"] = pm.SUGGEST_ALGO
         self._refresh_tol_hint()
 
     def _kick_suggest_if_stale(self, sessions=None):
@@ -762,7 +774,14 @@ class _ScanMixin:
         d = pm.normalize_pointing_suggest(
             (self.proj or {}).get("pointing_tol_suggest"))
         if not d:
-            h.apply("")
+            # ★ v3.1.105：算不出建议时不再「整条隐藏」—— 以前隐藏了，用户只会觉得
+            #   功能丢了（「门槛建议的黄色提示文字也不见」），而且配上一个 bug 之后
+            #   重扫也永远不回来。这里给一句灰字说明，**不可点**（点了没东西可填）。
+            h.apply("没算出建议区间（素材过于分散）",
+                    warn=False, clickable=False,
+                    tip="这个项目里各片天区有的几乎重合、有的又散得很开，找不到一个"
+                        "既能把同一天区归拢、又不会把相邻天区并到一起的门槛，所以不给建议。"
+                        "可以先试一个值，对照漂移图上各组的相对位置看。")
             return
         txt = pm.format_pointing_tol_range(d)
         try:
