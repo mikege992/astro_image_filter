@@ -6,7 +6,8 @@
     param_widgets.py    参数控件工厂：ParamSpec 声明 → 能点的控件 + 读值
     image_preview.py    缩略图显示：自动拉伸 + 等比缩放 + 角标
     histogram_widget.py 直方图（阶段七）
-    curve_editor.py     曲线编辑器（后续阶段）
+    curve_editor.py     曲线编辑器（v0.9.38）
+    template_dialog.py  流程模板的三个小弹框：起名 / 重命名 / 删除确认（v0.9.39）
 
 约定
 ----

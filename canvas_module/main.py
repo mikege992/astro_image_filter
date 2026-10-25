@@ -513,7 +513,7 @@ from canvas_module.ui.run_bar import RunBar                              # noqa:
 from canvas_module.ui.toolbox_panel import ToolboxPanel                  # noqa: E402
 
 # 模块版本（与主程序版本号解耦：本模块独立演进，接入主程序时再统一）
-__version__ = "0.9.38"
+__version__ = "0.9.39"
 
 # 页面底色（与画布 `canvas_scene.BG_COLOR` 同值）。
 # ⚠️ **必须有**：三个子控件各自铺自己的矩形，但布局缝（spacing / 状态栏上方）
@@ -567,6 +567,13 @@ class CanvasPage(QWidget):
         # 用信号而不是让工具箱直接持有画布，是为了两边可以各自单独测。
         self.toolbox.spec_dropped.connect(self.view.handle_spec_drop)
 
+        # 工具箱 → 页面：流程模板三件事（v0.9.39）。
+        # 存盘/套用都要读画布，所以落点在页面；工具箱只管弹框、列表、发信号。
+        self.toolbox.template_save_requested.connect(self._on_save_template)
+        self.toolbox.template_apply_requested.connect(self._on_apply_template)
+        self.toolbox.notice.connect(
+            lambda text, kind: self.run_bar.set_summary(text, kind))
+
         # 画布右键的「跑一次」动作（v0.9.35）：视图只报"用户想在哪个节点上跑"，
         # 具体怎么跑（整段上游 / 只跑自己）由本页面决定。
         self.view.run_node_requested.connect(self.run_single_node)
@@ -591,6 +598,53 @@ class CanvasPage(QWidget):
         # 阶段三起画布默认是空的——节点由用户从工具箱拖进来。
         # 这里只把视角对准原点，保证第一个拖进来的节点落在视野中央附近。
         self.view.center_on_origin()
+
+    # ---------------- 流程模板（v0.9.39）---------------- #
+    def _on_save_template(self, name, note):
+        """工具箱发来「存为模板」→ 读画布、存盘、刷新列表。
+
+        为什么在这里而不在工具箱里：存盘要读**画布上的节点**，而工具箱
+        从头到尾不认识画布（与 `spec_dropped` 同一纪律）。
+        """
+        from canvas_module.data import workflow_serializer as ws
+        path, err = ws.save_template(self.view.scene(), name, note)
+        if err:
+            self.run_bar.set_summary(err, "err")
+            return
+        self.toolbox.refresh_templates()
+        self.run_bar.set_summary("已存为模板：%s" % name, "ok")
+
+    def _on_apply_template(self, data):
+        """工具箱发来「套用模板」→ 铺到画布上。
+
+        口径（用户 2026-10-25 定）：**追加，不清空画布上已有的节点**。
+        模板内部相对摆布原样保留，整块平移到不压住现有内容的地方。
+        """
+        from canvas_module.data import workflow_serializer as ws
+        scene = self.view.scene()
+        was_empty = (scene.node_count() == 0)
+        res = ws.apply_template(scene, data)
+        if res.get("error"):
+            self.run_bar.set_summary(res["error"], "err")
+            return
+
+        # 视角怎么跟：空画布 → 适应视图（模板是唯一内容，一上来就全看见）；
+        # 已有内容 → **保持当前缩放**，只把新铺的这块挪到屏幕中央。
+        # 不跟着适应视图：用户可能已经把画布缩放到适合自己流程的比例，
+        # 为一小块新内容把整幅图缩小会很烦。
+        rect = res.get("rect")
+        if was_empty:
+            self.view.fit_view()
+        elif rect is not None and not rect.isNull():
+            self.view.centerOn(rect.center())
+
+        skipped = res.get("skipped") or []
+        msg = "已套用模板：%d 个节点、%d 根连线" % (res.get("added", 0),
+                                                 res.get("edges", 0))
+        if skipped:
+            msg += "（%d 个节点用不上：%s）" % (
+                len(skipped), "、".join(skipped[:3]))
+        self.run_bar.set_summary(msg, "err" if skipped else "ok")
 
     # ---------------- 执行引擎接线 ---------------- #
     def _wire_engine(self):

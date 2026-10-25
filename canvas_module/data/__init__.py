@@ -5,7 +5,7 @@
 
     temp_manager.py        临时文件统一管理（阶段七：执行引擎落盘中间结果）
     thumbnail_cache.py     缩略图缓存：生成一次、落盘一份、之后直接读
-    workflow_serializer.py 工作流存盘 / 读盘（json）
+    workflow_serializer.py 工作流模板存盘 / 读盘（json，v0.9.39 起启用）
 
 约定
 ----
@@ -19,5 +19,6 @@
 
 from . import temp_manager
 from . import thumbnail_cache
+from . import workflow_serializer
 
-__all__ = ["thumbnail_cache", "temp_manager"]
+__all__ = ["thumbnail_cache", "temp_manager", "workflow_serializer"]
