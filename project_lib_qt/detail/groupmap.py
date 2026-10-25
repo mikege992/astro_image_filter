@@ -27,6 +27,12 @@ v3.1.39 改成「每帧一个取景框」；随即用户反馈**眼花缭乱**�
 低饱和 4 色循环、只填色不画满边、默认安静 + 悬停聚焦。v3.1.41：用户要求**成品画幅框
 全部显示**、且**颜色按滤镜分**（主色荧光紫）—— 于是颜色语义从「组号」换成「滤镜」。
 
+v3.1.109 起多一层「拼接模式」（用户 2026-10-25 定，放弃算法定位后改为人工拼接）：
+成品图按**成品文件头里的坐标**平铺（不再与跨度中点同心），打开拼接开关后半透明、
+可拖动、方向键微调、右键重置 —— 用户直接拿画面内容把马赛克拼齐。手动偏移落
+`process_files/mosaic_manual.json`（数据层 `pm.load/save_mosaic_manual`），
+随拖随存、重扫不碰；**不进可视范围计算**，否则一拖全图缩放就抖。
+
 数据来源与成本：每帧的中心坐标只能**读帧头**得到（`pm.frame_pointing`）。NGC 1499
 马赛克 6109 帧实测约 2.9s（J 盘）→ 必须**后台线程**读，读完**落盘缓存**
 （`<过程文件目录>/group_map.json`，只存坐标，约 250KB）；素材与分组没变就直接用缓存，
@@ -115,6 +121,17 @@ _STROKE_W = 1.0            # 统一 1px（Qt 逻辑坐标已含设备像素比�
 _STROKE_W_HOT = 2.6        # 悬停：+1.6px
 # 门槛框：灰白虚线（用户 2026-10-17 定：原方案的「白／灰门槛框」，不用黄）
 _TOL_COLOR = "#d8d8d8"
+# —— v3.1.109 拼接模式（人工拼马赛克） ——
+# 开关存哪个键（`settings.json` 的 `ui` 段，与成品图开关同款，所有项目共用）
+_MOSAIC_UI_KEY = "groupmap_mosaic"
+# 贴图三档透明度：常态半透明（看得见底下的帧点和组框）、选中那片不透明、
+# 有选中时其余压暗 —— 「选中高亮」与帧组表选组的联动共用同一套 `hots`。
+_MOSAIC_OP_IDLE = 0.45
+_MOSAIC_OP_HOT = 1.0
+_MOSAIC_OP_OTHER = 0.25
+_MOSAIC_HOT_W = 3.0        # 选中片描边宽（px，滤镜色）
+# 挪过这么多像素才算「拖动」；没超过就是点击（点击在拼接模式下只选中、不跳大图）
+_MOSAIC_DRAG_PX = 4
 
 
 def _filter_color_map(names):
@@ -285,7 +302,9 @@ def groupmap_products(proj, aligned=False):
         img = bmp.get(base)
         if not img:
             continue
-        rec = {"path": img}
+        # v3.1.109：`base`（成品位图基名）是手拼偏移的键，`ref`（参考帧名）供
+        # 重跑堆栈后文件名变了时继承旧偏移 —— 两者都从这里带出去。
+        rec = {"path": img, "base": base, "ref": ref}
         geo = p.get("canvas") or {}
         try:
             rec["x"] = ((float(geo["ra"]) - ra0) * cosd + float(geo["dx"]))
@@ -343,6 +362,16 @@ class GroupMapView(QWidget):
       · 右上角多一个「成品图」开关（默认开），关掉就是原来的纯线框视图；
       · 点有成品的那一片 → 发 `productClicked(组号)`，由外部跳到「成品图预览」看大图。
         ⚠️ Ctrl / Shift 点击**只做多选**（合并 / 拆分要用），不跳页。
+
+    v3.1.109 起还有「拼接模式」（用户 2026-10-25 定）：
+      · 成品图改按**成品文件头里的坐标**平铺（不再与跨度中点同心）；
+      · 右上角多一个「拼接」开关：贴图半透明 45%，选中那片不透明 + 滤镜色粗边，
+        其余压暗；帧组表选组 → 同组贴图高亮（复用已有的选中联动）；
+      · 贴图可拖动（挪过 4px 才算拖），方向键微调（1px / Shift 10px），
+        点贴图只选中、**不跳大图**；每只角上标「第N片」；右键「重置这一片 /
+        重置全部」；
+      · 手动偏移不进可视范围计算（否则一拖全图缩放就抖），由外部写进
+        `process_files/mosaic_manual.json`。
     """
 
     #: 选中集合变了 → 组号列表（升序）
@@ -353,6 +382,10 @@ class GroupMapView(QWidget):
     splitRequested = Signal(int)
     #: 点了某一片的成品图 → 组号（外部据此跳到成品预览看大图）
     productClicked = Signal(int)
+    #: v3.1.109：某片的手动偏移变了（拖动 / 方向键）→ (组号, dx, dy)（度）。外部写盘
+    mosaicAdjusted = Signal(int, float, float)
+    #: v3.1.109：右键重置了哪几片 → 组号列表（外部据此删盘上记录；视图内部已清零）
+    mosaicReset = Signal(list)
     #: 成品图后台读完一张 → (组号, (目标宽, 目标高), 图像)。跨线程，队列连接回主线程
     _prodReady = Signal(int, object, QImage)
 
@@ -407,6 +440,17 @@ class GroupMapView(QWidget):
         self._prod_timer.setSingleShot(True)
         self._prod_timer.timeout.connect(self._flush_products)
         self._prodReady.connect(self._on_prod_ready)
+        # —— v3.1.109 拼接模式（人工拼马赛克） ——
+        self._mosaic_on = False        # 开关（默认关，状态存全局设置）
+        self._pbox_base = {}           # 组号 → 成品图**布局中心**（不含手动偏移）——
+                                        # 可视范围用它算，拖动时才不会全图抖动
+        self._s = 1.0                  # 当前缩放（度→px），拖动 / 微调换算用
+        self._drag_gi = -1             # 正在拖的片（-1 = 没拖）
+        self._drag_pos = None          # 按下时的屏幕位置（QPointF）
+        self._drag_mx = self._drag_my = 0.0   # 按下时该片已有的偏移（度）
+        self._moved = False            # 这次按压是否已变成拖动
+        # 方向键微调要先能拿到键盘焦点（QWidget 默认不收焦点）
+        self.setFocusPolicy(Qt.StrongFocus)
         self._mk_buttons()
 
     # ---------------- 右上角两个小按钮（v3.1.58） ---------------- #
@@ -431,7 +475,46 @@ class GroupMapView(QWidget):
         self.btn_prod.setChecked(bool(self._prod_on))
         self.btn_prod.toggled.connect(self.set_products_on)
         self._sync_prod_btn()      # 填文字（线框 / 贴图）+ tooltip + 排位
+        # v3.1.109：拼接模式开关。默认关（用户 2026-10-25 选「默认关」）——
+        # 进漂移图看到的行为跟以前完全一样；要人工拼马赛克时才打开。
+        self.btn_mosaic = PBtn("", parent=self)
+        self.btn_mosaic.setCheckable(True)
+        self.btn_mosaic.setChecked(bool(self._mosaic_on))
+        self.btn_mosaic.toggled.connect(self.set_mosaic_on)
+        self._sync_mosaic_btn()    # 填文字（拼接 / 完成）+ tooltip + 排位
         self._sync_btns()
+
+    def _sync_mosaic_btn(self):
+        """拼接开关的按钮文字 / 提示（v3.1.109；文案口径同 `_sync_prod_btn`：
+        写的是**按一下会发生什么**）。"""
+        on = bool(self._mosaic_on)
+        self.btn_mosaic.setText("完成" if on else "拼接")
+        self.btn_mosaic.setToolTip(
+            "退出拼接模式（当前：贴图半透明，选中后拖动 / 方向键微调 / 右键重置）"
+            if on else
+            "进入拼接模式：成品图半透明铺开，选中某一片后按住拖动，或按方向键微调"
+            "（Shift 加大步长），右键可重置；挪动不影响画面缩放")
+        self._place_btns()
+
+    def set_mosaic_on(self, on):
+        """开关拼接模式（按钮 toggled 走这里；外部直接调不会回发按钮信号）。"""
+        on = bool(on)
+        if on == self._mosaic_on:
+            return
+        self._mosaic_on = on
+        if on and not self._prod_on:
+            # 拼接离不开成品图：连带铺上。**不写全局状态** —— 退出拼接不收回，
+            # 下次进项目仍按成品图开关自己的记录恢复。
+            self.set_products_on(True)
+        if self.btn_mosaic.isChecked() != on:
+            self.btn_mosaic.blockSignals(True)
+            self.btn_mosaic.setChecked(on)
+            self.btn_mosaic.blockSignals(False)
+        self._sync_mosaic_btn()
+        self.update()
+
+    def mosaic_on(self):
+        return bool(self._mosaic_on)
 
     def _sync_prod_btn(self):
         """成品开关的按钮文字 / 提示 / 位置（v3.1.95）。
@@ -448,20 +531,21 @@ class GroupMapView(QWidget):
         self._place_btns()
 
     def _place_btns(self):
-        """把三个小按钮按「成品开关 | 合并 | 拆分」贴在图的右上角。
+        """把四个小按钮按「成品开关 | 拼接 | 合并 | 拆分」贴在图的右上角。
 
         宽度按每个按钮自己需要的来（文字宽 + 左右留白），不写死 —— v3.1.94 及
         之前直接用 `sizeHint()`，换成比两字更长的文字时就会被挤成两行。
+        v3.1.109：加了「拼接」，仍按各自 sizeHint 横排，窄了整体左移。
         """
         try:
             gap = 8
-            btns = (self.btn_prod, self.btn_merge, self.btn_split)
+            btns = (self.btn_prod, self.btn_mosaic, self.btn_merge, self.btn_split)
             h = max(b.sizeHint().height() for b in btns)
             ws = [self._btn_w(b) for b in btns]
-            x = max(8, self.width() - 10 - ws[0] - gap - ws[1] - gap - ws[2])
-            self.btn_prod.setGeometry(x, 10, ws[0], h)
-            self.btn_merge.setGeometry(x + ws[0] + gap, 10, ws[1], h)
-            self.btn_split.setGeometry(x + ws[0] + gap + ws[1] + gap, 10, ws[2], h)
+            x = max(8, self.width() - 10 - sum(ws) - gap * 3)
+            for i, b in enumerate(btns):
+                b.setGeometry(x, 10, ws[i], h)
+                x += ws[i] + gap
         except Exception:
             pass
 
@@ -565,10 +649,13 @@ class GroupMapView(QWidget):
         self._areas = []
         self._gboxes = []
         self._pboxes = []
+        self._pbox_base = {}
         self._below = None
         self._hover_gi = -1
         self._sel_gis = set()
         self._anchor_gi = None
+        self._drag_gi = -1
+        self._moved = False
         self._sync_btns()
         self._hit = []
         self.update()
@@ -581,10 +668,13 @@ class GroupMapView(QWidget):
         self._areas = []
         self._gboxes = []
         self._pboxes = []
+        self._pbox_base = {}
         self._below = None
         self._hover_gi = -1
         self._sel_gis = set()
         self._anchor_gi = None
+        self._drag_gi = -1
+        self._moved = False
         self._sync_btns()
         self._hit = []
         self.update()
@@ -683,6 +773,11 @@ class GroupMapView(QWidget):
                     if v.get("ddx") is not None:
                         rec["ddx"] = float(v["ddx"])
                         rec["ddy"] = float(v["ddy"])
+                    # v3.1.109：手拼偏移（度）—— 摆放＝成品头坐标 + 它
+                    if v.get("mdx") is not None:
+                        rec["mdx"] = float(v["mdx"])
+                    if v.get("mdy") is not None:
+                        rec["mdy"] = float(v["mdy"])
                     if rec["w"] <= 0 or rec["h"] <= 0:
                         for kk in ("x", "y", "w", "h"):
                             rec.pop(kk, None)
@@ -797,9 +892,13 @@ class GroupMapView(QWidget):
         · **大框**（`_gboxes`）＝ 按画幅档折算**堆栈会得到的画幅大小**（`min` 交集 /
           `cog` 重心 / `max` 并集）。★ v3.1.103 起**永远**用项目当前的分组与画幅档算，
           不再被成品头真值顶掉；视场用**这一组自己的**，不用全项目统一值。
-        · **成品框**（`_pboxes`）＝ 成品图的摆放框：**中心取这一片的漂移中点**
-          （＝大框中心），**边长取成品文件里的真实画幅**。这样成品图与大小框同心，
-          而参考帧选哪一帧都不影响显示（v3.1.106，用户 2026-10-25 定「甲」）。
+        · **成品框**（`_pboxes`）＝ 成品图的摆放框。★★ v3.1.109（用户 2026-10-25
+          拍板改「乙」）：**中心取成品文件头里的原始坐标**（`groupmap_products()`
+          算好的 `rec["x"]/["y"]`）**加手动偏移**，**边长仍取成品文件里的真实
+          画幅**。为什么不再用跨度中点：原始帧坐标算不准是共识，成品头坐标是
+          引擎堆栈时按参考帧写下的**同一套口径**，至少各片之间彼此一致；剩下拼不齐
+          的零头由「拼接模式」让用户拿画面内容手工调（偏移存盘、不进可视范围）。
+          手动偏移只挪图、不挪组框 —— 框表达的还是帧头的指向。
         · 未分组帧（组号 < 0）只出一个灰色虚线的组框（`_below`）。
 
         两个框都带**滤镜序号** —— 颜色按滤镜取，不再按组号循环（见模块 docstring）。
@@ -828,6 +927,7 @@ class GroupMapView(QWidget):
                 elif y > a[3]:
                     a[3] = y
         boxes, areas, below, pboxes = [], [], None, []
+        pbase = {}                   # 组号 → 成品图布局中心（不含手动偏移，v3.1.109）
         for gi in sorted(acc):
             x0, x1, y0, y1, n, fi = acc[gi]
             cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
@@ -849,18 +949,20 @@ class GroupMapView(QWidget):
             ddx = float(rec.get("ddx") or 0.0)
             ddy = float(rec.get("ddy") or 0.0)
             areas.append((cx + ddx, cy + ddy, aw, ah, gi, n, fi))
-            # ★★ v3.1.106（用户 2026-10-25 拍板「甲」）：成品图**位置取这一片的
-            #    漂移中点**（＝小框 / 大框中心），**尺寸仍用成品文件里的真实画幅**。
-            #    为什么不再用成品头算出的中心：那个中心 = 参考帧报数 + 裁切偏移，
-            #    而参考帧默认取「星点最多的那一帧」（`ref_mode="best"`），跟位置毫无
-            #    关系 —— 实测它与漂移中点差中位 0.06°、最大 0.40°，等于每一片的位置
-            #    都带一次独立抽签。现在一片的位置只由「这一片拍在哪儿」决定，三个
-            #    中心（小框 / 大框 / 成品）自然同心，参考帧选谁都不影响显示。
-            #    ⚠️ 不动堆栈与参考帧选择（归处理卡控件管）；`rec["x"]/["y"]` 仍保留，
-            #    给成品预览/校准指纹用，只是不再参与漂移图的摆放。
+            # ★★ v3.1.109（用户 2026-10-25 拍板「乙」）：成品图位置＝**成品文件头
+            #    里的原始坐标**（`groupmap_products()` 算好的 `rec["x"]/["y"]`，
+            #    不套坐标共模修正）**加手动偏移**（拼接模式拖出来的，`mdx/mdy`）。
+            #    边长仍用成品文件里的真实画幅。布局中心另存 `_pbox_base` ——
+            #    可视范围只认它，于是拖动贴图不会让全图缩放抖动。
+            #    ⚠️ 不动堆栈与参考帧选择（归处理卡控件管）；`rec["x"]/["y"]` 同时
+            #    仍供成品预览与校准指纹使用。
             if "x" in rec:
-                pboxes.append((cx + ddx, cy + ddy,
+                bx, by = float(rec["x"]), float(rec["y"])
+                mx = float(rec.get("mdx") or 0.0)
+                my = float(rec.get("mdy") or 0.0)
+                pboxes.append((bx + mx, by + my,
                                float(rec["w"]), float(rec["h"]), gi, n, fi))
+                pbase[gi] = (bx, by)
             # ★★ v3.1.103：大框**一律由画幅三档算出来**，不再被成品头真值顶掉。
             #    用户 2026-10-24 定调：「漂移预览是前置工作，框是主、图是客」——
             #    大框 = 这一组按当前画幅档出片时的画幅大小，用来表达组与组的
@@ -879,6 +981,7 @@ class GroupMapView(QWidget):
         self._areas = areas
         self._gboxes = boxes
         self._pboxes = pboxes
+        self._pbox_base = pbase
         self._below = below
 
     # ---------------- 绘制 ---------------- #
@@ -917,6 +1020,12 @@ class GroupMapView(QWidget):
                                      else "还没有帧组 —— 先扫描素材"))
             return
 
+        # 选中集合：贴图层也要用（拼接模式的透明度/高亮），提前算好。
+        # 表→图联动走 `set_selected()`， hover 只作无选中时的临时提示。
+        hots = set(self._sel_gis)
+        if not hots and self._hover_gi >= 0:
+            hots = {self._hover_gi}
+
         # 可视范围：至少要容得下一整幅视场 —— 成品画幅框就是「视场 + 跨度」，
         # 若只按组中心框取范围，那些框会一路超出画布被裁掉。
         max_x = max([abs(cx) + bw / 2.0
@@ -927,7 +1036,16 @@ class GroupMapView(QWidget):
                     + [self._hy / 2.0, self._fy / 2.0, 1e-6])
         # v3.1.103：成品框（堆栈时的参数）与项目当前设置不一致时可能伸到外面，
         # 可视范围要把它一起算进来，否则图会被画布裁掉一半。
-        for gx, gy, bw, bh, _g, _n, _f in list(self._gboxes) + list(self._pboxes):
+        for gx, gy, bw, bh, _g, _n, _f in self._gboxes:
+            max_x = max(max_x, abs(gx) + bw / 2.0)
+            max_y = max(max_y, abs(gy) + bh / 2.0)
+        # ★★ v3.1.109：成品图算可视范围只用**布局中心**（`_pbox_base`，不含手动
+        #    偏移）—— 否则拼接模式里拖一下贴图，范围就变、缩放 s 就变，整张图
+        #    跟着抖，根本没法精细对位。
+        for gx, gy, bw, bh, gi, _n, _f in self._pboxes:
+            b = self._pbox_base.get(gi)
+            if b is not None:
+                gx, gy = b
             max_x = max(max_x, abs(gx) + bw / 2.0)
             max_y = max(max_y, abs(gy) + bh / 2.0)
         if self._below is not None:
@@ -938,6 +1056,8 @@ class GroupMapView(QWidget):
         # 每方向留 12% 余量，框不至于贴着边框
         s = min((w - 2 * pad) / (2.0 * max_x * 1.12),
                 (h - 2 * pad) / (2.0 * max_y * 1.12))
+        # v3.1.109：记下当前缩放 —— 拖动 / 方向键微调要把「像素」换算成「度」
+        self._s = s if s > 1e-6 else 1.0
         cx0, cy0 = w / 2.0, h / 2.0
 
         def rect_of(x, y, bw, bh):
@@ -976,8 +1096,36 @@ class GroupMapView(QWidget):
                     if (gi, iw, ih) not in self._pm:     # None＝确定读不出来，别再排
                         want.append((gi, path, iw, ih))
                     continue
+                # ★★ v3.1.109 拼接模式：三档透明度（常态 45% / 选中 100% /
+                #    有选中时其余 25%）。非拼接模式照旧不透明。
+                op = 1.0
+                if self._mosaic_on:
+                    if gi in hots:
+                        op = _MOSAIC_OP_HOT
+                    elif hots:
+                        op = _MOSAIC_OP_OTHER
+                    else:
+                        op = _MOSAIC_OP_IDLE
+                if op < 0.999:
+                    p.setOpacity(op)
                 p.drawPixmap(r, pmx, QRectF(0.0, 0.0, float(pmx.width()),
                                             float(pmx.height())))
+                if op < 0.999:
+                    p.setOpacity(1.0)
+                # 选中那片：滤镜色粗边 —— 拼接时「哪片是当前选中的」要一眼看出
+                if self._mosaic_on and gi in hots:
+                    col = self._fcol(_fi)
+                    col.setAlpha(235)
+                    p.setPen(QPen(col, _MOSAIC_HOT_W))
+                    p.setBrush(Qt.NoBrush)
+                    p.drawRect(r)
+                # 每只角上标「第N片」（拼接时框线不画了，图自己就是框，
+                # 编号跟着图走；太小的一片不写，写了也是糊成一团）
+                if self._mosaic_on and r.width() > 46.0 and r.height() > 26.0:
+                    p.setPen(QPen(QColor(255, 255, 255, 215)))
+                    p.setBrush(Qt.NoBrush)
+                    p.drawText(QRectF(r.left() + 5.0, r.top() + 3.0, 56.0, 13.0),
+                               Qt.AlignLeft | Qt.AlignVCenter, "第%d片" % (gi + 1))
             self._prod_want = want
             if want and not self._prod_timer.isActive():
                 # 不在 paintEvent 里直接起线程（槽里 update() 等于绘制中重入），
@@ -988,9 +1136,7 @@ class GroupMapView(QWidget):
         #    v3.1.40：原先是「每帧一个取景框」—— 5888 帧 × 4 条边 ≈ 2.3 万条线叠在
         #    同一小块区域，必然糊成彩色密网。改成并集外轮廓后线数＝组数×2。
         # v3.1.58：选中是**集合**；没选中时退化成「鼠标所在的那一组」（悬停仍作临时提示）
-        hots = set(self._sel_gis)
-        if not hots and self._hover_gi >= 0:
-            hots = {self._hover_gi}
+        # （`hots` 在绘制开头算好，贴图层也要用）
         hit = []
         # v3.1.98：铺着成品图 → 框线/色块整体压到 20%（选中 / 悬停的不压）
         prod = bool(self._prod_on and self._prod)
@@ -1023,21 +1169,24 @@ class GroupMapView(QWidget):
         #    切一档画幅就能直接看到「这一片最终出片多大」。
         #    只描边不填色：`max` 档下这些框本身就有好几个组那么大，填色会把底下全糊掉。
         #    未锁定时全部按满强度画（不再「悬停才显示」）；悬停 / 锁定的那一组加粗。
+        # ★★ v3.1.109：拼接模式**不画成品框描边**（用户定「图即框」）—— 半透明的
+        #    图上再压一圈荧光边只会干扰对位；要看画幅档关系就退出拼接。
         p.setBrush(Qt.NoBrush)
         # v3.1.93 曾为「框线压在亮星云上看不见」在下面垫一圈深色宽线。v3.1.98 起铺图时
         # 框线只有 20%，那圈 2.6px 的黑线反而变成最抢眼的东西（用户：「线框挡住视线了」）
         # —— 铺图时**不垫底**；纯线框视图本来压在深灰底上，也用不着。
-        if not prod and self._prod_hit:
-            p.setPen(QPen(QColor(8, 8, 8, 160), _CANVAS_W + 1.6))
-            for gx, gy, bw, bh, _gi, _n, _fi in self._gboxes:
+        if not (self._mosaic_on and self._prod_on):
+            if not prod and self._prod_hit:
+                p.setPen(QPen(QColor(8, 8, 8, 160), _CANVAS_W + 1.6))
+                for gx, gy, bw, bh, _gi, _n, _fi in self._gboxes:
+                    p.drawRect(rect_of(gx, gy, bw, bh))
+            for gx, gy, bw, bh, gi, _n, fi in self._gboxes:
+                dim = _DIM_IDLE if not hots else (1.0 if gi in hots else _DIM_OTHER)
+                col = self._fcol(fi)
+                col.setAlpha(int((_CANVAS_ALPHA if gi in hots else a_canvas) * dim))
+                p.setPen(QPen(col, _CANVAS_W_HOT if gi in hots
+                              else _CANVAS_W))
                 p.drawRect(rect_of(gx, gy, bw, bh))
-        for gx, gy, bw, bh, gi, _n, fi in self._gboxes:
-            dim = _DIM_IDLE if not hots else (1.0 if gi in hots else _DIM_OTHER)
-            col = self._fcol(fi)
-            col.setAlpha(int((_CANVAS_ALPHA if gi in hots else a_canvas) * dim))
-            p.setPen(QPen(col, _CANVAS_W_HOT if gi in hots
-                          else _CANVAS_W))
-            p.drawRect(rect_of(gx, gy, bw, bh))
 
         # ②b 组号：小框**左上角**写数字（原先写正中 —— 几组几乎同一位置时数字会
         #     叠成乱码）。框小于 12px 不写；两个号会互相压住时，后画的那个跳过
@@ -1065,6 +1214,18 @@ class GroupMapView(QWidget):
             bx, by, bw, bh = self._below
             p.setPen(QPen(QColor(_NO_GROUP_COLOR), 1.0, Qt.DashLine))
             p.drawRect(rect_of(bx, by, bw, bh))
+
+        # ②c v3.1.109：拼接模式顶部提示条（左上角，避开右上的按钮排）。
+        #    玩法就三句，写在图上比藏在 tooltip 里好找。
+        if self._mosaic_on and self._prod_on:
+            tip = "拼接模式：按住拖动调位置 ｜ 选中后方向键微调（Shift 加大）｜ 右键重置"
+            tw = p.fontMetrics().horizontalAdvance(tip)
+            tx = 8.0
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(QColor(18, 18, 18, 205)))
+            p.drawRoundedRect(QRectF(tx, 6.0, tw + 14.0, 20.0), 4.0, 4.0)
+            p.setPen(QPen(QColor(232, 232, 232)))
+            p.drawText(QPointF(tx + 7.0, 20.0), tip)
 
         # ③ 门槛尺子（v3.1.83 改**圆**）：直径 ＝ 短边视场 × 门槛%，以质心为锚。
         #    判据是「组内任意两帧中心距离 < 直径」，所以画圆才对得上 —— 原来画的是
@@ -1149,17 +1310,50 @@ class GroupMapView(QWidget):
                 best, best_a = gi, a
         return best
 
+    def _prod_at(self, pos):
+        """屏幕坐标命中的成品图组号（拼接模式的拖动/微调都从它开始）。"""
+        for r, hgi in self._prod_hit:
+            if r.contains(QPointF(pos)):
+                return hgi
+        return -1
+
     def mouseMoveEvent(self, ev):
-        gi = self._group_at(ev.position())
+        pos = ev.position()
+        # v3.1.109：拼接模式拖动中 —— 只挪这一片，不动别的（可视范围不含偏移，
+        # 缩放 s 稳定，所以拖多少是多少，不会越拖越缩放）。
+        if self._drag_gi >= 0:
+            if not self._moved:
+                d = pos - self._drag_pos
+                if abs(d.x()) > _MOSAIC_DRAG_PX or abs(d.y()) > _MOSAIC_DRAG_PX:
+                    self._moved = True
+                    self.setCursor(Qt.ClosedHandCursor)
+            if self._moved:
+                d = pos - self._drag_pos
+                s = self._s if self._s > 1e-6 else 1.0
+                rec = self._prod.get(self._drag_gi)
+                if rec is not None:
+                    # 屏幕 x 向东为正、y 向北为正；屏幕坐标 y 向下，取反
+                    rec["mdx"] = self._drag_mx + d.x() / s
+                    rec["mdy"] = self._drag_my - d.y() / s
+                    self._rebuild_boxes()
+                    self.update()
+            return
+        gi = self._group_at(pos)
         if gi != self._hover_gi:
             self._hover_gi = gi
             self.update()
+        # 拼接模式：手放在贴图上换「抓手」光标，提示这里可以拖
+        if self._mosaic_on and self._prod_on:
+            self.setCursor(Qt.OpenHandCursor if self._prod_at(pos) >= 0
+                           else Qt.ArrowCursor)
         super().mouseMoveEvent(ev)
 
     def leaveEvent(self, ev):
         if self._hover_gi != -1:
             self._hover_gi = -1
             self.update()
+        if self._mosaic_on and self._prod_on:
+            self.unsetCursor()
         super().leaveEvent(ev)
 
     def mousePressEvent(self, ev):
@@ -1168,6 +1362,9 @@ class GroupMapView(QWidget):
         操作习惯与帧组表（ExtendedSelection）保持一致 —— 用户在表上怎么选，在图上
         就怎么选。选中变化后发 `selectionChanged` 让表跟上；反方向是外部调
         `set_selected()`，**那边不发信号**，所以不会来回打环。
+
+        v3.1.109 拼接模式：点贴图**只选中、不起跳**（挪图时顺手点一下不该把页面
+        切走），同时记住「从哪片开始拖」；Ctrl / Shift 仍走多选语义。
         """
         if ev.button() == Qt.LeftButton:
             pos = ev.position()
@@ -1175,12 +1372,11 @@ class GroupMapView(QWidget):
             # v3.1.93：成品图上的点击**也算点中该组** —— 画幅框比组框大一圈，
             # 对着铺好的成品图点，命中点很可能落在组框外面。
             # Ctrl / Shift 点击只做多选、不跳页（合并 / 拆分要停在图上看）。
+            # v3.1.109：拼接模式下任何修饰键都认贴图命中（要起拖），只是不跳页。
             prod_gi = -1
-            if self._prod_on and not (mods & (Qt.ControlModifier | Qt.ShiftModifier)):
-                for r, hgi in self._prod_hit:
-                    if r.contains(QPointF(pos)):
-                        prod_gi = hgi
-                        break
+            if self._prod_on and (self._mosaic_on
+                                  or not (mods & (Qt.ControlModifier | Qt.ShiftModifier))):
+                prod_gi = self._prod_at(pos)
             gi = self._group_at(pos)
             if gi < 0 and prod_gi >= 0:
                 gi = prod_gi
@@ -1206,10 +1402,115 @@ class GroupMapView(QWidget):
             self._sync_btns()
             self.update()
             self.selectionChanged.emit(sorted(self._sel_gis))
-            if prod_gi >= 0:
+            if prod_gi >= 0 and not self._mosaic_on:
                 # 选中先照常发出（表要跟上），再报「看这一片的大图」
                 self.productClicked.emit(prod_gi)
+            if prod_gi >= 0 and self._mosaic_on:
+                # 记住拖动起点（含该片已有偏移）；挪过 4px 才算拖（见 mouseMoveEvent）
+                self._drag_gi = prod_gi
+                self._drag_pos = pos
+                rec = self._prod.get(prod_gi) or {}
+                self._drag_mx = float(rec.get("mdx") or 0.0)
+                self._drag_my = float(rec.get("mdy") or 0.0)
+                self._moved = False
+                self.setFocus()      # 方向键微调要作用于刚选中的这片
         super().mousePressEvent(ev)
+
+    def mouseReleaseEvent(self, ev):
+        """v3.1.109：松手收尾 —— 真拖过的才报偏移（点击在 press 里已处理完）。"""
+        if self._drag_gi >= 0 and ev.button() == Qt.LeftButton:
+            gi, moved = self._drag_gi, self._moved
+            self._drag_gi = -1
+            self._moved = False
+            self.unsetCursor()
+            if moved:
+                rec = self._prod.get(gi) or {}
+                try:
+                    self.mosaicAdjusted.emit(
+                        gi, float(rec.get("mdx") or 0.0),
+                        float(rec.get("mdy") or 0.0))
+                except (TypeError, ValueError):
+                    pass
+            return
+        super().mouseReleaseEvent(ev)
+
+    def keyPressEvent(self, ev):
+        """v3.1.109：拼接模式 + 只选中一片 → 方向键微调（1px，Shift 10px）。"""
+        if self._mosaic_on and len(self._sel_gis) == 1:
+            step = 10 if (ev.modifiers() & Qt.ShiftModifier) else 1
+            dx = dy = 0
+            if ev.key() == Qt.Key_Left:
+                dx = -step
+            elif ev.key() == Qt.Key_Right:
+                dx = step
+            elif ev.key() == Qt.Key_Up:
+                dy = step              # 屏幕 y 向下，图坐标 y 向北
+            elif ev.key() == Qt.Key_Down:
+                dy = -step
+            else:
+                super().keyPressEvent(ev)
+                return
+            ev.accept()
+            gi = next(iter(self._sel_gis))
+            rec = self._prod.get(gi)
+            if rec is None:
+                return
+            s = self._s if self._s > 1e-6 else 1.0
+            rec["mdx"] = float(rec.get("mdx") or 0.0) + dx / s
+            rec["mdy"] = float(rec.get("mdy") or 0.0) + dy / s
+            self._rebuild_boxes()
+            self.update()
+            try:
+                self.mosaicAdjusted.emit(gi, float(rec.get("mdx") or 0.0),
+                                         float(rec.get("mdy") or 0.0))
+            except (TypeError, ValueError):
+                pass
+            return
+        super().keyPressEvent(ev)
+
+    def contextMenuEvent(self, ev):
+        """v3.1.109：拼接模式右键贴图 → 「重置这一片 / 重置全部」。
+
+        重置＝把手动偏移清零，回到成品头坐标平铺的位置；盘上的记录由外部删
+        （`mosaicReset`）。
+        """
+        if not (self._mosaic_on and self._prod_on):
+            super().contextMenuEvent(ev)
+            return
+        gi = self._prod_at(ev.position())
+        if gi < 0:
+            super().contextMenuEvent(ev)
+            return
+        menu = RoundMenu(parent=self)
+        act1 = Action("重置这一片", parent=menu)
+        act1.triggered.connect(lambda _c=False, g=gi: self._mosaic_reset([g]))
+        act2 = Action("重置全部", parent=menu)
+        act2.triggered.connect(lambda _c=False: self._mosaic_reset(None))
+        menu.addAction(act1)
+        menu.addAction(act2)
+        try:
+            menu.exec(ev.globalPos())
+        except Exception:
+            pass
+
+    def _mosaic_reset(self, gis):
+        """清零偏移（`gis=None` 表示全部）→ 重算框 + 报外部写盘。"""
+        if gis is None:
+            touched = [int(g) for g in self._prod]
+        else:
+            touched = [int(g) for g in gis]
+        for g in touched:
+            rec = self._prod.get(g)
+            if rec is not None:
+                rec.pop("mdx", None)
+                rec.pop("mdy", None)
+        self._rebuild_boxes()
+        self.update()
+        if touched:
+            try:
+                self.mosaicReset.emit(sorted(set(touched)))
+            except (TypeError, ValueError):
+                pass
 
 
 class _MapReader(QObject):
@@ -1801,11 +2102,124 @@ class _GroupMapMixin:
 
     # ---------------- 成品图铺底（v3.1.93） ---------------- #
     def _groupmap_products(self):
-        """组号 → 成品位图路径（逻辑在模块级 `groupmap_products()`，便于单独验）。"""
-        return groupmap_products(self.proj)
+        """组号 → 成品位图记录（逻辑在模块级 `groupmap_products()`，便于单独验）。
+
+        v3.1.109：在这里把**手动拼接偏移**叠上去（`process_files/mosaic_manual.json`）。
+        键＝成品位图基名；键不见了但**参考帧名**对得上（重跑堆栈后文件名变了），
+        旧偏移继承到新键上，并把盘上的旧键删掉 —— 用户拼好的位置不白丢。
+        """
+        prods = groupmap_products(self.proj)
+        if not prods:
+            return prods
+        try:
+            data = pm.load_mosaic_manual(self.proj)
+        except Exception:
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+        by_ref = {}
+        for k, v in data.items():
+            r = str((v or {}).get("ref") or "")
+            if r and r not in by_ref:
+                by_ref[r] = str(k)
+        keys, refs, changed = {}, {}, False
+        for gi, rec in prods.items():
+            key = str(rec.get("base") or "")
+            ref = str(rec.get("ref") or "")
+            if not key:
+                continue
+            keys[gi] = key
+            if ref:
+                refs[gi] = ref
+            it = data.get(key)
+            if it is None and ref:
+                # 重跑堆栈 / 重新分组后文件名变了：按参考帧继承，顺手把旧键挪成新键
+                src_k = by_ref.get(ref)
+                if src_k and src_k != key:
+                    src = data.get(src_k) or {}
+                    try:
+                        it = {"dx": float(src.get("dx") or 0.0),
+                              "dy": float(src.get("dy") or 0.0), "ref": ref}
+                    except (TypeError, ValueError):
+                        it = None
+                    if it is not None:
+                        data.pop(src_k, None)
+                        data[key] = it
+                        changed = True
+            if it:
+                try:
+                    rec["mdx"] = float(it.get("dx") or 0.0)
+                    rec["mdy"] = float(it.get("dy") or 0.0)
+                except (TypeError, ValueError):
+                    pass
+        self._mosaic_manual = data
+        self._mosaic_keys = keys
+        self._mosaic_refs = refs
+        if changed:
+            try:
+                pm.save_mosaic_manual(self.proj, data)
+            except Exception:
+                pass
+        return prods
+
+    def _mosaic_touch(self, gi, dx, dy):
+        """某片偏移变了（拖动 / 方向键）→ 立刻写小文件（崩了不丢，不等项目保存）。"""
+        try:
+            gi = int(gi)
+        except (TypeError, ValueError):
+            return
+        key = (getattr(self, "_mosaic_keys", None) or {}).get(gi)
+        if not key:
+            return
+        data = getattr(self, "_mosaic_manual", None)
+        if not isinstance(data, dict):
+            data = {}
+        try:
+            item = {"dx": round(float(dx), 6), "dy": round(float(dy), 6),
+                    "ref": str((getattr(self, "_mosaic_refs", None) or {}).get(gi) or "")}
+        except (TypeError, ValueError):
+            return
+        data[key] = item
+        self._mosaic_manual = data
+        try:
+            pm.save_mosaic_manual(self.proj, data)
+        except Exception:
+            pass
+
+    def _mosaic_reset_keys(self, gis):
+        """右键重置：删掉这几片在盘上的偏移记录（视图内部已清零、已重画）。"""
+        keys = getattr(self, "_mosaic_keys", None) or {}
+        data = getattr(self, "_mosaic_manual", None)
+        if not isinstance(data, dict):
+            data = {}
+        hit = False
+        for g in (gis or []):
+            try:
+                k = keys.get(int(g))
+            except (TypeError, ValueError):
+                k = None
+            if k and k in data:
+                data.pop(k, None)
+                hit = True
+        self._mosaic_manual = data
+        if hit:
+            try:
+                pm.save_mosaic_manual(self.proj, data)
+            except Exception:
+                pass
+
+    def _groupmap_save_mosaic(self, on):
+        """拼接开关的状态存全局设置（与成品图开关同款，所有项目共用）。"""
+        try:
+            pm.set_ui_state(_MOSAIC_UI_KEY, bool(on))
+        except Exception:
+            pass
 
     def _groupmap_wire_products(self):
-        """成品图开关：初始状态读全局设置、切换写回；点图跳成品预览。"""
+        """成品图开关：初始状态读全局设置、切换写回；点图跳成品预览。
+
+        v3.1.109 起同时接「拼接模式」：开关初始态 / 状态写回 / 偏移写盘 / 重置删记录。
+        """
         view = getattr(self, "gmap", None)
         if view is None or getattr(self, "_prod_wired", False):
             return
@@ -1816,6 +2230,14 @@ class _GroupMapMixin:
             pass
         view.btn_prod.toggled.connect(self._groupmap_save_prod)
         view.productClicked.connect(self._groupmap_open_product)
+        # —— v3.1.109 拼接模式 ——
+        try:
+            view.set_mosaic_on(bool(pm.get_ui_state(_MOSAIC_UI_KEY, False)))
+        except Exception:
+            pass
+        view.btn_mosaic.toggled.connect(self._groupmap_save_mosaic)
+        view.mosaicAdjusted.connect(self._mosaic_touch)
+        view.mosaicReset.connect(self._mosaic_reset_keys)
         # ★★ v3.1.102：**停用**画面校准（`galign`）。
         #    实测它会把高度重叠的马赛克片「串」到隔壁面板上，给出 1.4°~1.7° 的假位移，
         #    反而把本来对得上的图拼乱（NGC 6960 校准后同一段面纱弧线出现在两个位置，

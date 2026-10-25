@@ -14,6 +14,81 @@ from .stackresult import _frame_key
 SCREEN_CACHE_NAME = "screen_cache.json"
 SCREEN_CACHE_VERSION = 1
 
+# v3.1.109：漂移图「拼接模式」的手动偏移（每片挪了多少，单位度）。
+# 为什么不进 projects.json：偏移是**随拖随存**的，而 projects.json 全文几 MB、
+# 只在离开详情页时才问保存；手拼数据必须崩了不丢，所以学 screen_cache 落
+# 过程文件目录的小 JSON（先 .tmp 再 os.replace）。
+MOSAIC_MANUAL_NAME = "mosaic_manual.json"
+MOSAIC_MANUAL_VERSION = 1
+
+
+def mosaic_manual_path(proj):
+    """手拼偏移文件路径 = {过程文件目录}/mosaic_manual.json。
+
+    无过程目录返回 ""（与 `screen_cache_path` 同一口径）。
+    """
+    d = process_dir_of(proj)
+    return os.path.join(d, MOSAIC_MANUAL_NAME) if d else ""
+
+
+def load_mosaic_manual(proj):
+    """读手拼偏移 → {成品 base: {"dx", "dy", "ref"}}（度）；无 / 坏 / 版本不符 → {}。
+
+    `ref` 是那一片的参考帧名 —— 重跑堆栈后成品文件名可能变（重新分组会改
+    `_g<N>` 序号），界面据此把老偏移**继承**到新文件名上。
+    """
+    path = mosaic_manual_path(proj)
+    if not path or not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    if int(data.get("version") or 0) != MOSAIC_MANUAL_VERSION:
+        return {}
+    items = data.get("items")
+    if not isinstance(items, dict):
+        return {}
+    out = {}
+    for k, v in items.items():
+        if not isinstance(v, dict):
+            continue
+        try:
+            out[str(k)] = {"dx": float(v.get("dx") or 0.0),
+                           "dy": float(v.get("dy") or 0.0),
+                           "ref": str(v.get("ref") or "")}
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def save_mosaic_manual(proj, items):
+    """写手拼偏移（先写 .tmp 再 os.replace，跟堆栈结果同一套做法）。
+
+    items：`load_mosaic_manual()` 返回的同形状 dict。返回写入路径；失败返回 ""。
+    """
+    path = mosaic_manual_path(proj)
+    if not path:
+        return ""
+    data = {"version": MOSAIC_MANUAL_VERSION,
+            "saved": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "items": {str(k): dict(v) for k, v in (items or {}).items()
+                      if isinstance(v, dict)}}
+    try:
+        d = os.path.dirname(path)
+        if d:
+            os.makedirs(d, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    except (OSError, TypeError, ValueError):
+        return ""
+    return path
+
 
 def screen_cache_path(proj):
     """筛选缓存路径 = {过程文件目录}/screen_cache.json（v3.0.81 前在输出目录）。
