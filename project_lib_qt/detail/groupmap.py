@@ -1284,7 +1284,14 @@ class _GroupMapMixin:
 
     @staticmethod
     def _groupmap_fp(rows):
-        """帧清单指纹 —— 素材增删 / 换夜 / **重新分组** / **换滤镜** 即失效。"""
+        """帧清单指纹 —— 素材增删 / 换夜 / **重新分组** / **换滤镜** / **坐标或视场变了** 即失效。
+
+        ★★ v3.1.108：后四位（ra / dec / fov_x / fov_y）也必须进指纹。
+        以前只认「路径 + 夜 + 组号 + 滤镜」，于是「坐标被共模偏移修正过」
+        （v3.1.107 的 `coord_fix`）与「坐标没变」会算出**同一个指纹** ——
+        漂移图继续命中老缓存，用户重新扫描一遍，图上纹丝不动，完全看不出为什么
+        （2026-10-25 用户实测报的就是这个）。
+        """
         h = hashlib.md5()
         for r in rows:
             p, n, gi, ft = r[0], r[1], r[2], r[3]
@@ -1296,6 +1303,16 @@ class _GroupMapMixin:
             h.update(b"\2")
             h.update((ft or "").encode("utf-8", "ignore"))
             h.update(b"\3")
+            # 坐标 / 视场：None 与脏值都要有稳定表示（否则同一份数据两次算出
+            # 不同指纹，缓存永远命不中，白算一遍）
+            for i, sep in ((4, b"\4"), (5, b"\5"), (6, b"\6"), (7, b"\7")):
+                v = r[i] if len(r) > i else None
+                try:
+                    t = "" if v is None else repr(float(v))
+                except (TypeError, ValueError):
+                    t = ""
+                h.update(t.encode("ascii", "ignore"))
+                h.update(sep)
         return h.hexdigest()
 
     def _groupmap_cache_path(self):
@@ -1370,7 +1387,7 @@ class _GroupMapMixin:
             return ""
         return hashlib.md5(k).hexdigest()[:12]
 
-    def _groupmap_reuse(self, rows):
+    def _groupmap_reuse(self, rows, fp=None):
         """分组变了但**帧没变** → 用旧坐标配新组号，不读盘（v3.1.44）。
 
         用户 2026-10-17：重新分组后漂移图的视框要「实时更新」。重读 8822 个帧头
@@ -1379,6 +1396,9 @@ class _GroupMapMixin:
         滤镜序号，实测 200ms 内出新图。
 
         只在**帧集合完全一致**时复用；扫描增删了帧就返回 None，老老实实重读。
+
+        v3.1.108：加 `fp` 参数（帧清单指纹）。指纹不符 → 说明坐标/视场也变了
+        （典型：项目设了共模偏移修正后重新扫描），此时旧坐标不能再复用。
         """
         p = self._groupmap_cache_path()
         if not p or not os.path.isfile(p):
@@ -1389,6 +1409,10 @@ class _GroupMapMixin:
         except Exception:
             return None
         if not isinstance(d, dict) or d.get("v") != _CACHE_V:
+            return None
+        # v3.1.108：缓存必须还是**这一份坐标**存的。坐标被修正过（coord_fix）
+        # 时指纹会变，这里直接退回重算 —— 否则复用出去的还是老坐标的点。
+        if fp is not None and d.get("fp") != fp:
             return None
         keys, pts = d.get("keys"), d.get("pts")
         if (not isinstance(keys, list) or not isinstance(pts, list)
@@ -1446,7 +1470,7 @@ class _GroupMapMixin:
             self._groupmap_show(cached)
             return
         # v3.1.44：分组变了但帧没变 → 复用旧坐标（200ms 出新图，不读 8822 个帧头）
-        reuse = self._groupmap_reuse(rows)
+        reuse = self._groupmap_reuse(rows, fp)
         if reuse:
             self._groupmap_show(reuse)
             self._groupmap_write_cache(fp, reuse["pts"], reuse["nights"],
