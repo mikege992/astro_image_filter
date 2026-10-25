@@ -37,7 +37,7 @@
 """
 
 from .base_node import (CAT_ENHANCE, CAT_GRAXPERT, CAT_STAR,
-                        CAT_STRETCH, CATEGORIES, NodeSpec)
+                        CATEGORIES, NodeSpec)
 
 # --------------------------------------------------------------------------- #
 # 真节点（每个节点一个文件，见 nodes/<分类>/）
@@ -57,12 +57,17 @@ from .background.setiastro_dbe import SetiAstroDBENode
 from .background.manual_dbe import ManualDBENode
 from .background.mgc import MGCNode
 from .background.background_neutralize import BackgroundNeutralizeNode
-# 星点处理
-from .star.plate_solve import PlateSolveNode
 # 通道处理
 from .channel.extract_ha_oiii import ExtractHaOIIINode
 from .channel.compose_color import ComposeColorNode
 from .channel.extract_luminance import ExtractLuminanceNode
+# 拉伸处理（v0.9.38 起有了真节点，同分类的灰占位全部撤掉）
+from .stretch.asinh import AsinhStretchNode
+from .stretch.curve import CurveStretchNode
+from .stretch.mtf import MtfStretchNode
+from .stretch.ght import GhtStretchNode
+# 星点处理
+from .star.plate_solve import PlateSolveNode
 
 # 全部节点类，**按工具箱里希望出现的顺序**排（同一分类内就是拖动顺序）
 NODE_CLASSES = [
@@ -85,6 +90,11 @@ NODE_CLASSES = [
     ExtractHaOIIINode,
     ComposeColorNode,
     ExtractLuminanceNode,
+    # 拉伸处理（顺序对应用户点的四个模块：反双曲正弦 / 曲线 / 直方图 / 广义双曲）
+    AsinhStretchNode,
+    CurveStretchNode,
+    MtfStretchNode,
+    GhtStretchNode,
     # 星点处理
     PlateSolveNode,
 ]
@@ -97,12 +107,9 @@ for _cls in NODE_CLASSES:
 # --------------------------------------------------------------------------- #
 # 占位分类：分类下暂时还没有任何真节点时，给个占位撑住树的外形
 # --------------------------------------------------------------------------- #
-# 已经落了真节点的分类（文件输入输出 / 裁剪 / 背景 / 通道）**不再需要**占位；
-# 剩下的分类（拉伸、星点、增强、GraXpert）留给后续阶段。
+# 已经落了真节点的分类（文件输入输出 / 裁剪 / 背景 / 通道 / 拉伸）
+# **不再需要**占位；剩下的分类（星点、增强、GraXpert）留给后续阶段。
 _PLACEHOLDER_PLAN = [
-    # 通道处理：v0.9.29 起有了真节点「提取 Ha / OIII」，占位全部撤掉。
-    # 同一个分类下同时摆真节点和灰占位，用户会以为"还有三个没做"。
-    (CAT_STRETCH, ["自动拉伸", "直方图拉伸", "曲线调整"]),
     # 星点处理：v0.9.6 起「星点检测」升级成真节点并改名「星点解析」
     # （它做的就是解算星场、得出天球坐标，叫"检测"容易和"找星点位置"混淆），
     # 所以这里不再给它留占位；剩两个等后续阶段实现。

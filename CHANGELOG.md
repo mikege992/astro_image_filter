@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.108**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.14；无限画布模块 `canvas_module/` 至 v0.9.37；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.108**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.14；无限画布模块 `canvas_module/` 至 v0.9.38；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -5996,6 +5996,46 @@ v3.0.58 已归档的两处历史遗留（3031 / 3035）外全绿。
 **两处历史遗留失败与本轮无关**（已用「还原改动后再跑」法逐一排除）：
 `_selftest_3031` 的「开关右缘 == 输入控件右缘」13/14、
 `_selftest_3035` 的「封面流内找到正圆」32/33 —— 还原本轮改动后跑，结果完全相同。
+
+### 画布模块 v0.9.38 — 2026-10-25 「新：四个拉伸节点（反双曲正弦 / 曲线 / 直方图 / 广义双曲），数学层逐行移植 Siril」
+
+（无限画布模块 `canvas_module/` 独立演进，版本号与主程序解耦；本次仍未接入主程序。）
+
+**用户原话**（附 8 张 Siril 截图）：「参考截图，搜索 github 搜索相关像素学相关论文，
+拉伸处理的四个节点模块，1 反双曲正弦变换 2 曲线变换 3 直方图变换 4 广义双曲拉伸变换」。
+
+**四个新节点**（全部本地 Python 运算，不起 siril 进程，参数一改立刻能重算）：
+
+| 节点 | 数学层 | 覆盖口径 |
+|---|---|---|
+| 反双曲正弦拉伸 | `asinh_math.py` | β 拉伸系数 / 黑点偏移 / 关联或不关联三通道；Siril 的 even 权重取 **0.3333**（ght 用 1/3，两处不同，均按实测） |
+| 曲线变换 | `curve_math.py` + `widgets/curve_editor.py` | 画布内嵌曲线编辑器：linear / 自然三次样条 / Akima 三种插值，逐通道锚点，65536 点 LUT |
+| 直方图变换 | `mtf_math.py` | 中色调 MTF + 自动估算（median + MAD）：`c0=median−2.80σ`、`midtones=MTF(median−c0, 0.25)`、`highlights=1` |
+| 广义双曲拉伸 | `ght_math.py` | 五种内核全做：PAYNE_NORMAL / PAYNE_INVERSE / ASINH / INVASINH / LINEAR；D 内部值 = expm1(用户值)；B 分四族；亮度路径四种裁剪（CLIP / RGBBLEND / RESCALE / RESCALEGLOBAL）+ HSL 饱和度路径 |
+
+**与 Siril 的一致性**（自检 `_dev/_check_stretch_v0938.py`，82 项通过 0 失败 1 跳过）：
+
+- 逐元素比对 siril-cli 1.4.4：asinh / mtf / ght 全部口径最大偏差 ≤ 6 LSB，其中除亮度
+  路径外都在 1 LSB 内（纯 16 位舍入差）。
+- ght 标量求值与 LUT 两条路互证（4096 点最大差 0.002 LSB）。
+- 曲线三种插值的 LUT 单调性、恒等锚点回归。
+- 960 组合（5 内核 × 4 B 族 × 4 D × 3 SP × 4 参数）全有限、值域 [0,1]。
+
+**顺手修掉的三个真 bug**（自检踩出来的，不是猜的）：
+
+- GHT 除零崩节点：`invght` + D=8 + B=0 时 `exp(-D*(HP-SP))` 下溢成 0，Python 的
+  `1.0/0` 抛 `ZeroDivisionError`（C 得 inf 不抛）。全模块除法改走 `_cdiv()`，
+  出口 `_sanitize()` 把 NaN→0、inf→边界——有限值区间与 siril 逐元素一致。
+- FITS 中文备注炸 `process()`：astropy 的 FITS 头只认打印 ASCII，中文备注直接抛
+  `ValueError`。现在 HISTORY 只写 ASCII，中文备注照丢。
+- 循环导入链：`ui/__init__.py` 原来 re-export 了工具箱面板，绕一圈把半初始化的
+  `param_widgets` 导进来。改回纯 docstring。
+
+**已知差异（有意为之，已写进 `ght_math` 模块 docstring 第 7 条）**：siril 对 16 位彩图
++ 人眼亮度走 WORD 路径（fbar 量化到 16 位 → WORD LUT → `sfbar/fbar`），SP 拐点附近
+斜率 ≈17，量化误差被放大，实测 D=3 时最大 10.5 LSB、D=5 时最坏 38 LSB。本模块按
+siril 的浮点路径算（数学等价）；WORD 路径仿真与 siril 逐像素 diff=0，证明是 siril
+自身量化而非移植错误。32 位浮点输入下 siril 自己也走浮点路径，与本模块完全一致。
 
 ### 画布模块 v0.9.37 — 2026-10-22 「修：单独运行某节点时，上游明明跑过还被要求全部重跑」
 

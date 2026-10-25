@@ -33,6 +33,9 @@
     "text"    单行文本（值存字符串）
     "file"    「选择文件」按钮 + 选择摘要 + **首帧预览（居中）+ 放大按钮**
               值存**换行分隔的完整路径列表**（单帧就是一行）。
+    "curve"   画布内嵌曲线编辑器（R/G/B 三条「输入→输出」曲线，
+              左键加锚点 / 拖动 / 右键删）。值存一段 JSON 文本
+              `{"R":[[x,y],...],"G":[...],"B":[...]}`（见 `curve_editor.py`）。
 
 `"file"` 为什么值存"换行分隔的路径列表"
 ----------------------------------------
@@ -59,6 +62,8 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog
                                QSizePolicy, QSlider, QSpinBox, QVBoxLayout,
                                QWidget)
 
+from .curve_editor import CURVE_H, CurveEditor
+
 # --------------------------------------------------------------------------- #
 # 尺寸（8pt 栅格：行高 24、控件高 24、行距 6、标签宽 76）
 # --------------------------------------------------------------------------- #
@@ -81,6 +86,17 @@ DIM_COLOR = "#9a9a9a"
 EDIT_BG = "#2f2f2f"
 EDIT_BORDER = "#3f3f3f"
 ACCENT = "#4a9eff"
+
+# 上面四个色值的**唯一出处**是 `ui/theme.py`（曲线编辑器也要用同一套）。
+# 这里保留旧名字做别名，文件内与外部 `param_widgets.TEXT_COLOR` 之类的
+# 引用都不用动。
+from ..ui import theme as _theme  # noqa: E402
+
+TEXT_COLOR = _theme.PARAM_TEXT
+DIM_COLOR = _theme.PARAM_DIM
+EDIT_BG = _theme.PARAM_EDIT_BG
+EDIT_BORDER = _theme.PARAM_EDIT_BORDER
+ACCENT = _theme.ACCENT
 
 # 统一 QSS：**只作用于本文件造出来的原生控件**（挂在自己的 objectName 上），
 # 绝不 setStyleSheet 到 qfluentwidgets 的控件上（AGENTS.md 铁律）。
@@ -111,6 +127,14 @@ QPushButton#paramFileBtn {
 }
 QPushButton#paramFileBtn:hover { border: 1px solid %(ac)s; }
 QPushButton#paramFileBtn:pressed { background: #262626; }
+/* 曲线编辑器的通道按钮（R/G/B/复位）：选中态用强调色描边，不加底色 ——
+   底色会把按钮上的文字对比压掉，而这里的"选中"是常驻状态、需要一直可读。 */
+QPushButton#paramCurveChan {
+    background: %(bg)s; color: %(text)s; border: 1px solid %(bd)s;
+    border-radius: 4px; padding: 0;
+}
+QPushButton#paramCurveChan:hover { border: 1px solid %(ac)s; }
+QPushButton#paramCurveChan:checked { border: 1px solid %(ac)s; color: %(ac)s; }
 QLabel#paramFileSummary { color: %(dim)s; }
 /* 放大镜浮层：**背景全透明**，圆的底与镜圈都由 `_ZoomBadge.paintEvent` 自绘 */
 QPushButton#paramFileZoom {
@@ -144,9 +168,12 @@ class ParamSpec(object):
         """
         Args:
             name: 参数名（存盘用的键，也显示在左侧）。
-            ptype: 取 slider / int / float / combo / check / text / file / coord。
+            ptype: 取 slider / int / float / combo / check / text / file /
+                coord / curve。
                 `coord` = 一个参数、**上下两行**显示（赤经 / 赤纬），
                 值仍是空格分隔的一串文本（v0.9.17，见 `_make_coord()`）。
+                `curve` = 画布内嵌曲线编辑器，值是一段 JSON 文本
+                （v0.9.38，见 `_make_curve()` / `curve_editor.py`）。
             default: 默认值。
             minimum / maximum: 数值型范围。
             step: 步进（int / float 用）。
@@ -194,6 +221,11 @@ class ParamSpec(object):
                 return s
             if self.ptype == "text":
                 return str(value)
+            if self.ptype == "curve":
+                # JSON 文本**原样透传**：脏数据的清洗在 `curve_editor._loads()`
+                # 与节点侧的 `parse_curve()` 各做一次（都退回恒等线），
+                # 这里再夹一层反而会把"用户刚拖到一半"的中间态改坏。
+                return str(value or "")
             if self.ptype == "coord":
                 # 归一成"两段、单个空格分隔"（与传给 siril 的写法一致）。
                 # 只有一段时也算合法 —— 用户可以只填赤经，另一段留空，
@@ -378,6 +410,24 @@ def _make_text(spec, on_change):
                  "set": lambda v: box.setText(str(spec.clamp(v))),
                  "hint": box.setHint,
                  "widget": box}
+
+
+def _make_curve(spec, on_change):
+    """画布内嵌曲线编辑器（v0.9.38，「曲线变换」节点用）。
+
+    它**就是一个普通参数**：值是一段 JSON 文本，`get()` 拿出去给节点解析、
+    `set()` 由存盘回填——所以序列化、校验、显隐（`show_when`）这些机制
+    一行都不用改，全按字符串走。
+
+    行高由 `curve_editor.CURVE_H` 单点定义（`row_height()` 也读它），
+    「算出来的高」与「摆出来的高」不会对不上。
+    """
+    ed = CurveEditor()
+    ed.value_changed.connect(lambda t: on_change(spec.name, t))
+    ed.set_text(spec.clamp(spec.default))
+    return ed, {"get": ed.get,
+                "set": lambda v: ed.set_text(spec.clamp(v)),
+                "widget": ed}
 
 
 # --------------------------------------------------------------------------- #
@@ -980,6 +1030,8 @@ def build_widget(spec, on_change, on_toggle=None):
         inner, handle = _make_file(spec, on_change, on_toggle)
     elif spec.ptype == "coord":
         inner, handle = _make_coord(spec, on_change)
+    elif spec.ptype == "curve":
+        inner, handle = _make_curve(spec, on_change)
     else:
         inner, handle = _make_text(spec, on_change)
     # 兜底：控件容器**不许因为内容长而要求更宽**（v0.9.4）。
@@ -1011,6 +1063,10 @@ def row_height(spec):
         # ⚠️ 与 `_make_coord()` 里摆出来的必须一模一样：两行各 `ROW_H`、
         # `lay.setSpacing(COORD_GAP)`。
         return ROW_H * 2 + COORD_GAP
+    if spec.ptype == "curve":
+        # 整块高度由 `curve_editor.CURVE_H` 单点定义（v0.9.38）——
+        # 「算出来的高」与「摆出来的高」读同一个常量，不会对不上。
+        return CURVE_H
     return ROW_H
 
 

@@ -62,6 +62,15 @@ MENU_PRESSED = "rgba(96, 205, 255, 0.22)"    # 按下/强调：与 toolbox.TREE_
 ACCENT = "#4a9eff"        # 强调（勾、高亮兜底）：全项目同一个蓝
 WHITE = "#ffffff"
 
+# --------------------------------------------------------------------------- #
+# 参数控件色 —— `widgets/param_widgets.py` 与 `widgets/curve_editor.py` 共用
+# （原先两处各写一份，现在收到这里；改色只改这一块）
+# --------------------------------------------------------------------------- #
+PARAM_TEXT = "#e6e6e6"         # 参数值文字
+PARAM_DIM = "#9a9a9a"          # 参数标签 / 次要文字
+PARAM_EDIT_BG = "#2f2f2f"      # 输入控件底
+PARAM_EDIT_BORDER = "#3f3f3f"  # 输入控件边框
+
 # 8pt 栅格口径（与 run_bar 的 GAP_* / param_widgets 的 ROW_H 同源）
 MENU_RADIUS = 4           # 圆角：与控件同口径（节点是 8，浮层用小一号）
 MENU_PAD = 4              # 菜单内边距
