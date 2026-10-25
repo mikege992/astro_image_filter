@@ -33,6 +33,12 @@ v3.1.109 起多一层「拼接模式」（用户 2026-10-25 定，放弃算法�
 `process_files/mosaic_manual.json`（数据层 `pm.load/save_mosaic_manual`），
 随拖随存、重扫不碰；**不进可视范围计算**，否则一拖全图缩放就抖。
 
+★ v3.1.112：**画布 x 轴方向掉过来了**（屏幕左 = 东，原来右 = 东）。原因是坐标 x 是
+东向、而图像内容是「东在左」，两者对着干 → 贴图铺上去一直左右镜像（用户 2026-10-25
+第一轮就报了「贴图和线框镜像了」，当时只改了 dx 符号，没找到这一层）。
+细节见 `rect_of()` 的 docstring。副作用是整幅图（含散点 / 组框 / 门槛圆）左右镜像，
+但方向从此与天图一致；用户已存的手拼偏移不用改，整体镜像一次正好翻正。
+
 数据来源与成本：每帧的中心坐标只能**读帧头**得到（`pm.frame_pointing`）。NGC 1499
 马赛克 6109 帧实测约 2.9s（J 盘）→ 必须**后台线程**读，读完**落盘缓存**
 （`<过程文件目录>/group_map.json`，只存坐标，约 250KB）；素材与分组没变就直接用缓存，
@@ -1061,10 +1067,22 @@ class GroupMapView(QWidget):
         cx0, cy0 = w / 2.0, h / 2.0
 
         def rect_of(x, y, bw, bh):
-            """(中心, 宽, 高) → 屏幕矩形。屏幕 y 向下，故上下取反。"""
-            tl = QPointF(cx0 + (x - bw / 2.0) * s, cy0 - (y + bh / 2.0) * s)
-            br = QPointF(cx0 + (x + bw / 2.0) * s, cy0 - (y - bh / 2.0) * s)
-            return QRectF(tl, br)
+            """(中心, 宽, 高) → 屏幕矩形。
+
+            ★★ v3.1.112：**屏幕 x 向西为正**（原来向东为正）。
+            坐标 x 是**东向**（`rec["x"]＝(ra−ra0)·cosδ + dx`，RA 大 = 东 = x 大），
+            图像内容却是「北在上、东在左」（FITS 列号增大 = 赤经减小，
+            CD1_1<0 在 98/98 个解算帧上实测成立）。两者原本对着干 —— 贴图铺上去
+            就是左右镜像的。这里把 x 反过来，于是屏幕左 = 东，与图像内容一致；
+            贴图不用翻转、`dx` 的负号也保持（两者配套才对得齐）。
+            顺带：屏幕左 = 东、上 = 北，正好是天图的标准朝向。
+            屏幕 y 向下，故上下取反。
+            """
+            x1, x2 = cx0 - (x + bw / 2.0) * s, cx0 - (x - bw / 2.0) * s
+            y1, y2 = cy0 - (y + bh / 2.0) * s, cy0 - (y - bh / 2.0) * s
+            # 取 min/max 兜住方向反转后 x1 > x2 的情况（QRectF 负宽会画不出来）
+            return QRectF(QPointF(min(x1, x2), min(y1, y2)),
+                          QPointF(max(x1, x2), max(y1, y2)))
 
         # ⓿ 成品图：铺在画幅框**里面**，且画在所有框**之前**（z 序在下层）。
         #    用户 2026-10-24：「成品的预览图全部放在画框的下面，不要把画框遮住了」。
@@ -1333,7 +1351,8 @@ class GroupMapView(QWidget):
                 rec = self._prod.get(self._drag_gi)
                 if rec is not None:
                     # 屏幕 x 向东为正、y 向北为正；屏幕坐标 y 向下，取反
-                    rec["mdx"] = self._drag_mx + d.x() / s
+                    # ★ v3.1.112：屏幕 **x 向西**为正了（见 `rect_of`），故 x 也取反
+                    rec["mdx"] = self._drag_mx - d.x() / s
                     rec["mdy"] = self._drag_my - d.y() / s
                     self._rebuild_boxes()
                     self.update()
@@ -1439,10 +1458,11 @@ class GroupMapView(QWidget):
         if self._mosaic_on and len(self._sel_gis) == 1:
             step = 10 if (ev.modifiers() & Qt.ShiftModifier) else 1
             dx = dy = 0
+            # ★ v3.1.112：屏幕 x 向西为正（`rect_of`），左键＝屏幕左＝东＝x 增大
             if ev.key() == Qt.Key_Left:
-                dx = -step
-            elif ev.key() == Qt.Key_Right:
                 dx = step
+            elif ev.key() == Qt.Key_Right:
+                dx = -step
             elif ev.key() == Qt.Key_Up:
                 dy = step              # 屏幕 y 向下，图坐标 y 向北
             elif ev.key() == Qt.Key_Down:
