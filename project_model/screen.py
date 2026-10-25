@@ -43,9 +43,12 @@ def base_filter_params():
     ⚠️ 改 PARAM_GROUPS 默认值时必须同步本函数（_selftest_3024 有一致性断言）。
     enable_* 判据开关默认全开，与筛选页初始状态一致。
     """
+    # v3.1.110：star_sigma / star_percentile 的默认值跟着「检测基础三项全局单值」
+    # 一起改（灵敏度 5.0 → 1.3，背景分位 99 → 85）。这两项不再按档位区分，见
+    # SCREEN_GLOBAL_DEFAULTS。
     return {
         "min_stars": 30, "fwhm_min": 1.5, "fwhm_max": 6.0,
-        "star_sigma": 5.0, "star_percentile": 99.0,
+        "star_sigma": 1.3, "star_percentile": 85.0,
         "min_star_area": 6, "max_star_area": 2000,
         "sat_level": 0.95, "max_sat_ratio": 0.0005,
         "elongated_ratio": 2.2, "small_elongated_ratio": 1.6,
@@ -85,7 +88,7 @@ def screen_params_merged(level, overlay=None):
     merged = dict(screen_params(level))
     if isinstance(overlay, dict):
         for k, v in overlay.items():
-            if k in SCREEN_PARAM_KEYS:
+            if k in SCREEN_PARAM_KEYS and k not in SCREEN_GLOBAL_KEYS:
                 merged[k] = v
     return merged
 
@@ -157,7 +160,7 @@ def merge_screen_overlay_into_preset(level, overlay):
     if level not in SCREEN_LEVELS:
         return False, "未知档位：%s" % level
     items = dict((k, v) for k, v in (overlay or {}).items()
-                 if k in SCREEN_PARAM_KEYS)
+                 if k in SCREEN_PARAM_KEYS and k not in SCREEN_GLOBAL_KEYS)
     if not items:
         return False, "没有需要保存的微调"
     eff = screen_presets_effective()
@@ -284,21 +287,21 @@ SCREEN_LEVELS = {"strict": "严格", "balanced": "适中", "coarse": "粗略"}
 # 坡度是主判据（修不了），水位是兜底（归一化能修，故门槛宽）、方向性只联合坡度用。
 _SCREEN_TIER_BASE = {
     "strict":   {"min_stars": 80, "fwhm_min": 1.8, "fwhm_max": 3.5,
-                 "star_sigma": 6.0, "sat_level": 0.90, "max_sat_ratio": 0.02,
+                 "sat_level": 0.90, "max_sat_ratio": 0.02,
                  "elong": True, "elongated_ratio": 1.8,
                  "small_elongated_ratio": 1.4, "max_elongated_ratio": 0.02,
                  "trail": True, "trail_sig_frac": 0.60,
                  "max_water": 1.50, "max_grad": 1.30, "max_lin": 0.20,
                  "enable_fwhm_max": True},
     "balanced": {"min_stars": 50, "fwhm_min": 1.2, "fwhm_max": 5.0,
-                 "star_sigma": 5.0, "sat_level": 0.95, "max_sat_ratio": 0.05,
+                 "sat_level": 0.95, "max_sat_ratio": 0.05,
                  "elong": True, "elongated_ratio": 2.2,
                  "small_elongated_ratio": 1.6, "max_elongated_ratio": 0.05,
                  "trail": True, "trail_sig_frac": 0.50,
                  "max_water": 1.65, "max_grad": 1.50, "max_lin": 0.22,
                  "enable_fwhm_max": True},
     "coarse":   {"min_stars": 20, "fwhm_min": 0.5, "fwhm_max": None,
-                 "star_sigma": 4.0, "sat_level": 0.98, "max_sat_ratio": 0.15,
+                 "sat_level": 0.98, "max_sat_ratio": 0.15,
                  "elong": False, "elongated_ratio": 2.8,
                  "small_elongated_ratio": 2.0, "max_elongated_ratio": 0.12,
                  "trail": False, "trail_sig_frac": 0.35,
@@ -309,7 +312,6 @@ _SCREEN_TIER_BASE = {
 # v3.0.76 新增项：三档同值（＝识别引擎基准值）。想让三档真正拉开差距，由用户在
 # 全局设置页里按档改；内置默认不替用户做这个决定，免得悄悄改变已有项目的筛选结果。
 _SCREEN_EXTRA_COMMON = {
-    "star_percentile": 99.0, "min_star_area": 6, "max_star_area": 2000,
     "trail_pix_sigma": 2.5, "trail_min_line_frac": 0.35, "trail_sig_mean": 1.2,
     "trail_downsample": 2, "trail_votes": 100, "trail_max_gap": 60,
     "max_sky_bg": 0.30,
@@ -317,6 +319,28 @@ _SCREEN_EXTRA_COMMON = {
     "enable_sat": True, "enable_sky": True,
     "enable_water": True, "enable_grad": True, "enable_lin": True,
 }
+
+# v3.1.110：**检测基础三项不再分档**（用户拍板「三档合并、只留一个位置」）。
+# 这几项定的是「怎么数星」而不是「判不判」，本来就与严格/适中/粗略无关（改前
+# 三档同值即是证据）；分三份只会让人不知道该改哪一格，且切档位会把改动冲掉。
+# 因此从三档表里整卡搬出来，落 `screen_presets.json` 的 `global` 段，三档共用。
+#
+# 灵敏度为什么能到 1.3：引擎的检出阈值是
+#     thr = max(noise * star_sigma, percentile(sub, star_percentile))
+# 背景分位若留在 99（实测 ≈3.79σ），灵敏度调到 3.79 以下就完全失效——
+# 用户把三档都改成 1.3 后毫无变化，就是这个原因（2026-10-25 实测）。
+# 分位降到 85（实测 ≈1.14σ，两帧一致）后 1.3 才真正生效，同时保留一道
+# 「噪声估计崩坏时」的绝对保底线。
+SCREEN_GLOBAL_DEFAULTS = {
+    "star_sigma": 1.3,
+    "star_percentile": 85.0,
+    "min_star_area": 6,
+    "max_star_area": 2000,
+}
+#: 三档共用（不分档）的参数键。overlay / 档位表 / 保存一律按它剔除。
+SCREEN_GLOBAL_KEYS = frozenset(SCREEN_GLOBAL_DEFAULTS)
+#: 配置文件里放它们的那一段（不是档位名，别与 SCREEN_LEVELS 混用）。
+SCREEN_GLOBAL_SECTION = "global"
 
 SCREEN_PRESETS = dict(
     (lv, dict(base, **_SCREEN_EXTRA_COMMON))
@@ -545,24 +569,38 @@ def _coerce_screen_value(key, value):
 
 
 def clean_screen_overrides(raw):
-    """清洗「用户自定义值」结构，只留合法项：{level: {key: value}}。
+    """清洗「用户自定义值」结构，只留合法项：{档位或 global: {key: value}}。
 
     - 非 dict / 未知档位 / 未知参数键 → 丢弃；
     - 非法值 → 丢弃（回退内置默认）；
     - 交叉校验：合并后 fwhm_min > fwhm_max 时，把该档上下限的覆盖**一起退回**
       默认（只丢上限没用：冲突也可能来自「只改下限」+「默认上限」）。
+
+    v3.1.110：允许 `global` 段（三档共用的检测基础三项），其余档位段里若还残留
+    这几个键（旧版本写下的），一律**丢弃**——它们的唯一出处已改成 global 段，
+    留着会让「同一个键两处生效」的歧义重现。
     """
     out = {}
     if not isinstance(raw, dict):
         return out
     for level, items in raw.items():
-        if level not in SCREEN_LEVELS or not isinstance(items, dict):
+        if level != SCREEN_GLOBAL_SECTION and level not in SCREEN_LEVELS:
+            continue
+        if not isinstance(items, dict):
             continue
         clean = {}
         for k, v in items.items():
+            if level != SCREEN_GLOBAL_SECTION and k in SCREEN_GLOBAL_KEYS:
+                continue                     # 旧格式残留：改由 global 段唯一持有
             got = _coerce_screen_value(k, v)
             if got is not _SCREEN_DROP:
                 clean[k] = got
+        if level == SCREEN_GLOBAL_SECTION:
+            clean = dict((k, v) for k, v in clean.items()
+                         if k in SCREEN_GLOBAL_KEYS)
+            if clean:
+                out[SCREEN_GLOBAL_SECTION] = clean
+            continue
         # 交叉校验要拿「合并后的有效值」比，否则默认的 fwhm_max 可能漏检：
         # 只改下限、与**默认上限**冲突时，只丢上限覆盖是没用的（clean 里本来
         # 就没有上限），合并后依然 min > max。所以冲突时把这一对的上下限覆盖
@@ -596,15 +634,59 @@ def screen_presets():
         return {}
 
 
+def screen_globals():
+    """三档共用的「检测基础」参数（v3.1.110）：内置默认 ← 用户全局段。
+
+    迁移：旧版把这几项**存在每个档位里**（三档同值）。文件里没有 `global` 段时，
+    按「适中 → 严格 → 粗略」的顺序取第一份找到的值——用户当初三档都改成了 1.3，
+    这样升级后立刻沿用，不用他再填一遍。取到就当已迁移，写回由下一次保存完成。
+    """
+    out = dict(SCREEN_GLOBAL_DEFAULTS)
+    data = screen_presets()
+    g = data.get(SCREEN_GLOBAL_SECTION)
+    if isinstance(g, dict):
+        out.update(dict((k, v) for k, v in g.items() if k in SCREEN_GLOBAL_KEYS))
+        return out
+    for lv in ("balanced", "strict", "coarse"):
+        items = data.get(lv) or {}
+        picked = dict((k, v) for k, v in items.items() if k in SCREEN_GLOBAL_KEYS)
+        if picked:
+            out.update(picked)
+            break
+    return out
+
+
+def set_screen_global(key, value):
+    """改一项全局检测参数并落盘（v3.1.110，筛选页直接改就用它）。
+
+    只接受 `SCREEN_GLOBAL_KEYS` 里的键；非法值 / 越界值一律不写，返回 False。
+    与 `save_screen_presets` 共用同一套清洗与原子写，不另造一条落盘路径。
+    """
+    if key not in SCREEN_GLOBAL_KEYS:
+        return False
+    got = _coerce_screen_value(key, value)
+    if got is _SCREEN_DROP:
+        return False
+    cur = screen_globals()
+    cur[key] = got
+    data = dict((lv, dict(screen_params(lv))) for lv in SCREEN_LEVELS)
+    data[SCREEN_GLOBAL_SECTION] = cur
+    return save_screen_presets(data)
+
+
 def screen_params(level):
-    """返回某档位的**生效**筛选参数（内置默认 ← 用户自定义覆盖）。
+    """返回某档位的**生效**筛选参数（内置默认 ← 用户自定义覆盖 ← 全局检测项）。
 
     缺省/未知档位回退适中。这是引擎侧唯一入口——`filter_params_for_project`
     通过它拿值，所以用户在齿轮弹框里改完立刻生效，无需改流水线代码。
+
+    v3.1.110：最后再叠一层 `screen_globals()`——检测基础三项（灵敏度 / 背景分位 /
+    面积上下限）不属于任何档位，三档拿到的是同一份值。
     """
     base = dict(SCREEN_PRESETS_DEFAULT.get(level)
                 or SCREEN_PRESETS_DEFAULT["balanced"])
     base.update(screen_presets().get(level, {}))
+    base.update(screen_globals())
     return base
 
 
@@ -628,7 +710,8 @@ def save_screen_presets(data):
         clean = clean_screen_overrides(data)
         diff = {}
         for level, items in clean.items():
-            default = SCREEN_PRESETS_DEFAULT.get(level, {})
+            default = (SCREEN_GLOBAL_DEFAULTS if level == SCREEN_GLOBAL_SECTION
+                       else SCREEN_PRESETS_DEFAULT.get(level, {}))
             d = dict((k, v) for k, v in items.items() if default.get(k) != v)
             if d:
                 diff[level] = d

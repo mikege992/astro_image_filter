@@ -457,9 +457,11 @@ class ScreenPresetCard(QWidget):
             card = ScreenJudgeCard(
                 title,
                 "这些是决定「怎么算」的检测阈值（数出多少颗星、背景取到哪一档），"
-                "不决定「判不判」，所以不受判据开关控制，始终可改。", parent)
+                "不决定「判不判」，所以不受判据开关控制，始终可改。"
+                "v3.1.110 起这四项**不分档位**：三档共用一个值，改一次全档生效。",
+                parent)
             self._heads.append(card.head_label)
-            card.sum_label.setText("始终可调")
+            card.sum_label.setText("三档共用")
             card.sum_label.setStyleSheet("color:%s;" % _DIM)
             for key in keys:
                 self._add_param_row(card, key)
@@ -490,17 +492,39 @@ class ScreenPresetCard(QWidget):
             card.grid.addWidget(self._mk_switch(card, key, lv), r, i + 1)
 
     def _add_param_row(self, card, key):
-        """数值行：标签 + 三档输入框。"""
+        """数值行：标签 + 三档输入框。
+
+        v3.1.110：**三档共用**的检测基础项（`pm.SCREEN_GLOBAL_KEYS`）只画**一个**
+        输入框，横跨原来三列的位置——用户口径「只留一个位置设置值」。它不是
+        「三份同值」，而是数据里真的只有一份（配置文件的 `global` 段），所以填哪
+        都不会出现「改了严格档、适中档没变」这种困惑。
+        """
         _k, name, kind, allow_blank = self._SPEC_BY_KEY[key]
+        lv_list = self._lv_list_of(key)
+        if len(lv_list) < len(self._levels):
+            name = name + "（共用）"
         lb = Lbl(BodyLabel, name, card)
         lb.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         lb.setFixedSize(self.LABEL_W, M.CTRL_H)
+        if len(lv_list) < len(self._levels):
+            lb.setToolTip("这一项不分档位：三档用同一个值，改一次即对全部生效")
         card.grid.addWidget(lb, card.take_row(), 0)
 
         r = card.row - 1
-        for i, lv in enumerate(self._levels):
+        if len(lv_list) < len(self._levels):
+            card.grid.addWidget(self._mk_cell(card, key, lv_list[0], kind,
+                                              allow_blank),
+                                r, 1, 1, len(self._levels))
+            return
+        for i, lv in enumerate(lv_list):
             card.grid.addWidget(self._mk_cell(card, key, lv, kind, allow_blank),
                                 r, i + 1)
+
+    def _lv_list_of(self, key):
+        """某个参数键在界面上的「列」：全局键只有一列（global 段）。"""
+        if pm is not None and key in getattr(pm, "SCREEN_GLOBAL_KEYS", ()):
+            return [pm.SCREEN_GLOBAL_SECTION]
+        return self._levels
 
     def _mk_switch(self, parent, key, lv):
         """判据开关格：与上下行的输入框同列宽，开关居中。
@@ -648,8 +672,14 @@ class ScreenPresetCard(QWidget):
 
     # ---------------- 取值 / 回填 ---------------- #
     def reload(self):
-        """从配置目录重新读一份生效值填进格子（切页 / 保存后调用）。"""
-        self._fill(pm.screen_presets_effective())
+        """从配置目录重新读一份生效值填进格子（切页 / 保存后调用）。
+
+        v3.1.110：三档共用项（global 段）一并带上——`screen_presets_effective()`
+        只给三档，全局段要单独取。
+        """
+        data = dict(pm.screen_presets_effective())
+        data[pm.SCREEN_GLOBAL_SECTION] = pm.screen_globals()
+        self._fill(data)
 
     def _fill(self, data):
         """把一份 {level: {key: value}} 写进所有格子（None → 空文本）。
@@ -670,7 +700,9 @@ class ScreenPresetCard(QWidget):
 
     def _restore(self):
         """恢复默认：只改格子里的值，不落盘（仍需点保存）。"""
-        self._fill(pm.SCREEN_PRESETS_DEFAULT)
+        data = dict(pm.SCREEN_PRESETS_DEFAULT)
+        data[pm.SCREEN_GLOBAL_SECTION] = dict(pm.SCREEN_GLOBAL_DEFAULTS)
+        self._fill(data)
         self._say("已填回内置默认值，点「保存」后生效", ok=True)
 
     def _say(self, text, ok=False):
@@ -685,10 +717,13 @@ class ScreenPresetCard(QWidget):
         变灰的格子照样读——值一直是有效的，关掉判据不等于清空取值。
         """
         out = {}
-        for lv in self._levels:
-            name_lv = pm.SCREEN_LEVELS[lv]
+        for lv in list(self._levels) + [pm.SCREEN_GLOBAL_SECTION]:
+            name_lv = (pm.SCREEN_LEVELS[lv] if lv in pm.SCREEN_LEVELS
+                       else "三档共用")
             one = {}
             for key, name, kind, allow_blank in pm.SCREEN_PARAM_SPECS:
+                if lv not in self._lv_list_of(key):
+                    continue
                 if kind == "bool":
                     one[key] = bool(self._switches[(key, lv)].isChecked())
                     continue

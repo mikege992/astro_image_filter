@@ -318,6 +318,13 @@ class _BuildMixin:
                     if blank_ok:
                         var.setPlaceholderText("留空＝不判")
                     var.textChanged.connect(lambda _t: self._on_param_edited())
+                    # v3.1.110：三档共用项（灵敏度 / 背景分位 / 面积上下限）
+                    # 改完即写全局 —— 它们不参与「本次微调」，也不会被切档位冲掉。
+                    if pm is not None and pk in getattr(pm, "SCREEN_GLOBAL_KEYS", ()):
+                        var.editingFinished.connect(self._commit_global_params)
+                        lbl.setToolTip(
+                            "三档共用（不分档位）：改这里对所有档位、所有项目生效，"
+                            "不是本次识别的微调")
                     fl.addWidget(var, 0)
                     self.params_vars[pk] = var
                     ent = var

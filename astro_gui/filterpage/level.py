@@ -148,6 +148,44 @@ class _LevelMixin:
         self._apply_fold()
         self._refresh_overlay_marks()
 
+    def _commit_global_params(self):
+        """把界面上的「三档共用」检测项写回全局（v3.1.110）。
+
+        这几项（灵敏度 / 背景分位 / 面积上下限）**不是微调**：改了就是改全局，
+        所有档位、所有项目一起变，所以不能像其它项那样等「勾选存回全局」。
+        写盘走 `pm.set_screen_global`（与全局设置页同一条清洗 + 原子写）。
+        非法 / 越界 / 未改动 → 什么都不做，交给 get_params 的报错路径。
+        """
+        if pm is None or self._filling:
+            return
+        keys = getattr(pm, "SCREEN_GLOBAL_KEYS", ())
+        changed = []
+        try:
+            cur = pm.screen_globals()
+        except Exception:
+            return
+        for key in keys:
+            w = self.params_vars.get(key)
+            if w is None:
+                continue
+            txt = w.text().strip()
+            if not txt:
+                continue
+            spec = self._specs.get(key)
+            kind = spec[2] if spec else "float"
+            try:
+                val = int(float(txt)) if kind == "int" else float(txt)
+            except ValueError:
+                continue
+            if kind == "int" and float(txt) != int(float(txt)):
+                continue                    # 面积写 6.5 这种：交给 get_params 报错
+            if cur.get(key) == val:
+                continue
+            if pm.set_screen_global(key, val):
+                changed.append(key)
+        if changed:
+            self.status_lb.setText("检测基础参数已存为全局（三档共用）")
+
     def _on_param_edited(self):
         """数值格被改动：刷新微调标记与摘要（回填过程中跳过，免得白刷二十多行）。"""
         if self._filling or pm is None:
@@ -165,6 +203,10 @@ class _LevelMixin:
         既是取本次运行参数的入口（get_params 用），也是「哪些行算微调」的判定。
         留空：只有参数表登记过允许留空的项（FWHM 上限 / 拉线占比上限）留空 = None
         （＝不判），其余项留空或非法一律进 bad。
+
+        v3.1.110：**三档共用的检测基础项不算微调**（`pm.SCREEN_GLOBAL_KEYS`）——
+        它们改成「改一次全档生效」，进 overlay 就会被「切档位清空微调」冲掉，
+        也写不进项目 cfg（那里存的是「相对某一档的偏移」）。
         """
         base = pm.screen_params(self._screen_level)
         overlay = {}
@@ -179,6 +221,8 @@ class _LevelMixin:
                 except ValueError:
                     bad.append(key)
                     continue
+            if key in pm.SCREEN_GLOBAL_KEYS:
+                continue
             if base.get(key) != val:            # 50 == 50.0，不会误判成微调
                 overlay[key] = val
         for judge, sw in self.judge_switches.items():
@@ -195,6 +239,8 @@ class _LevelMixin:
         base = pm.screen_params(self._screen_level)
         keys = set()
         for key, w in self.params_vars.items():
+            if key in pm.SCREEN_GLOBAL_KEYS:
+                continue                    # 三档共用项永不标「微调」（v3.1.110）
             txt = w.text().strip()
             try:
                 val = None if (not txt and key in pm.SCREEN_BLANK_KEYS) else float(txt)

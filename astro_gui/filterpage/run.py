@@ -98,6 +98,9 @@ class _RunMixin:
                 for k in bad)
             self._err("参数错误", "以下参数不是有效数字：\n" + detail)
             return None
+        # v3.1.110：三档共用项先落全局再取参数 —— 用户改完直接点开始识别时，
+        # 失焦事件未必先到，这里兜一次（已写过则不重复写）。
+        self._commit_global_params()
         return pm.filter_params_for_screen(self._screen_level, overlay)
 
     @staticmethod

@@ -35,10 +35,12 @@ PARAM_GROUPS = [
              label="FWHM 下限 (px)", default=1.5),
         dict(judge="fwhm_max", switch=True, pkey="fwhm_max",
              label="FWHM 上限 (px)", default=6.0),
-        dict(pkey="star_sigma", label="检出灵敏度 (σ)", default=5.0),
-        dict(pkey="star_percentile", label="背景百分位", default=99.0),
-        dict(pkey="min_star_area", label="最小面积", default=6),
-        dict(pkey="max_star_area", label="最大面积", default=2000),
+        # v3.1.110：这几项的默认值与「三档共用」口径见 pm.SCREEN_GLOBAL_DEFAULTS
+        # （灵敏度 1.3 / 背景分位 85）。它们不分档位，改一次就对所有档位生效。
+        dict(pkey="star_sigma", label="检出灵敏度 (σ)", default=1.3, global_=True),
+        dict(pkey="star_percentile", label="背景百分位", default=85.0, global_=True),
+        dict(pkey="min_star_area", label="最小面积", default=6, global_=True),
+        dict(pkey="max_star_area", label="最大面积", default=2000, global_=True),
     ]),
     ("曝光与拉线", [
         dict(pkey="sat_level", label="饱和判定线", default=0.95),

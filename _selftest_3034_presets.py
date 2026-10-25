@@ -98,14 +98,22 @@ def main():
         set(k for _g, _ks in pm.SCREEN_PARAM_GROUPS for k in _ks)
         == set(s[0] for s in pm.SCREEN_PARAM_SPECS))
     _base = pm.base_filter_params()
-    chk("新增项内置默认 == 引擎基准值（扩表本身不改任何档位的行为）",
+    chk("三档同值项内置默认 == 引擎基准值（扩表本身不改任何档位的行为）",
         all(pm.SCREEN_PRESETS_DEFAULT[lv][k] == _base[k]
             for lv in pm.SCREEN_LEVELS
-            for k in ("star_percentile", "min_star_area", "max_star_area",
-                      "trail_pix_sigma", "trail_min_line_frac", "trail_sig_mean",
+            for k in ("trail_pix_sigma", "trail_min_line_frac", "trail_sig_mean",
                       "trail_downsample", "trail_votes", "trail_max_gap",
                       "max_sky_bg", "enable_min_stars", "enable_fwhm_min",
                       "enable_sat", "enable_sky")))
+    # v3.1.110：检测基础四项不再分档 —— 默认值单列一份，同样要与引擎基准一致
+    chk("三档共用项（检测基础）默认 == 引擎基准值",
+        all(pm.SCREEN_GLOBAL_DEFAULTS[k] == _base[k]
+            for k in pm.SCREEN_GLOBAL_KEYS),
+        "实测 %r" % {k: (pm.SCREEN_GLOBAL_DEFAULTS[k], _base[k])
+                     for k in pm.SCREEN_GLOBAL_KEYS})
+    chk("三档表里不含共用项（唯一出处 = global 段）",
+        all(k not in pm.SCREEN_PRESETS_DEFAULT[lv]
+            for lv in pm.SCREEN_LEVELS for k in pm.SCREEN_GLOBAL_KEYS))
     # v3.0.77：三档与识别页的判据开关一一对应（7 个），且「FWHM 上限 · 启用」
     # 必须与该项的值同步 —— 粗略档 fwhm_max 留空，开关就得是关的，不许自相矛盾。
     chk("三档各含 10 个判据开关（与识别页一一对应）",
@@ -118,8 +126,8 @@ def main():
             == (not pm.SCREEN_PRESETS_DEFAULT[lv]["enable_fwhm_max"])
             for lv in pm.SCREEN_LEVELS))
     keys = [s[0] for s in pm.SCREEN_PARAM_SPECS]
-    chk("参数表键名与内置默认逐项对应",
-        all(set(pm.SCREEN_PRESETS_DEFAULT[lv]) == set(keys)
+    chk("参数表键名与内置默认逐项对应（共用项由 global 段承担）",
+        all(set(pm.SCREEN_PRESETS_DEFAULT[lv]) == set(keys) - pm.SCREEN_GLOBAL_KEYS
             for lv in pm.SCREEN_LEVELS),
         "默认键 %r" % sorted(pm.SCREEN_PRESETS_DEFAULT["strict"]))
     blanks = [s[0] for s in pm.SCREEN_PARAM_SPECS if s[3]]
@@ -138,10 +146,12 @@ def main():
         and pm.SCREEN_PRESETS_DEFAULT["balanced"]["max_elongated_ratio"] == 0.05)
     chk("粗略档拉线检出默认关闭（与 trail 的档位语义一致）",
         pm.SCREEN_PRESETS_DEFAULT["coarse"]["elong"] is False)
-    chk("未自定义时 screen_params == 内置默认",
-        pm.screen_params("strict") == pm.SCREEN_PRESETS_DEFAULT["strict"])
+    # v3.1.110：screen_params 现在还叠了「三档共用项」，比的是同一份叠加结果
+    _full = lambda lv: dict(pm.SCREEN_PRESETS_DEFAULT[lv], **pm.SCREEN_GLOBAL_DEFAULTS)
+    chk("未自定义时 screen_params == 内置默认 + 共用项",
+        pm.screen_params("strict") == _full("strict"))
     chk("未知档位回退适中",
-        pm.screen_params("nope") == pm.SCREEN_PRESETS_DEFAULT["balanced"])
+        pm.screen_params("nope") == _full("balanced"))
     chk("screen_params_effective 覆盖三档",
         set(pm.screen_presets_effective()) == set(pm.SCREEN_LEVELS))
     # 返回的是副本：改它不该污染内置默认（否则界面一改就「出厂值也变了」）
@@ -280,7 +290,9 @@ def main():
     page = spg.GlobalSettingsPage(host)
     card = page.preset_card
     cells = card.findChildren(LineEdit, "presetCell")
-    chk("输入框 69 个（23 数值项 × 3 档）", len(cells) == 69, "实测 %d" % len(cells))
+    # v3.1.110：检测基础四项三档共用 → 每项只一格（19×3 + 4×1 = 61）
+    chk("输入框 61 个（19 数值项 × 3 档 + 4 共用项 × 1）", len(cells) == 61,
+        "实测 %d" % len(cells))
     sws = card.findChildren(SwitchButton)
     chk("开关 30 个（10 个判据开关 × 3 档）", len(sws) == 30, "实测 %d" % len(sws))
     heads = [lb.text() for lb in card.findChildren(StrongBodyLabel, "presetLevelHead")]
@@ -292,18 +304,20 @@ def main():
     chk("「粗略」档 FWHM 上限留空（＝关闭上限）",
         card._cells[("fwhm_max", "coarse")].text() == "",
         "实测 %r" % card._cells[("fwhm_max", "coarse")].text())
-    chk("浮点项保留小数形态（6.0 不显示成 6）",
-        card._cells[("star_sigma", "strict")].text() == "6.0",
-        "实测 %r" % card._cells[("star_sigma", "strict")].text())
+    chk("浮点项保留小数形态（1.3 不显示成 1）",
+        card._cells[("star_sigma", pm.SCREEN_GLOBAL_SECTION)].text() == "1.3",
+        "实测 %r" % card._cells[("star_sigma", pm.SCREEN_GLOBAL_SECTION)].text())
 
     # v3.0.76：三档扩到引擎全集，「所有参数都罗列出来」——新增项也必须有格子
-    new_num = ("star_percentile", "min_star_area", "max_star_area",
-               "trail_pix_sigma", "trail_min_line_frac", "trail_sig_mean",
+    new_num = ("trail_pix_sigma", "trail_min_line_frac", "trail_sig_mean",
                "trail_downsample", "trail_votes", "trail_max_gap", "max_sky_bg")
+    new_g = ("star_percentile", "min_star_area", "max_star_area")
     new_sw = ("enable_min_stars", "enable_fwhm_min", "enable_sat", "enable_sky",
               "enable_fwhm_max")
-    chk("新增的 10 个数值项都有输入格",
+    chk("新增的分档数值项都有输入格",
         all((k, lv) in card._cells for k in new_num for lv in pm.SCREEN_LEVELS))
+    chk("新增的三档共用项各一格（global 段）",
+        all((k, pm.SCREEN_GLOBAL_SECTION) in card._cells for k in new_g))
     chk("新增的 5 个判据开关都有开关格",
         all((k, lv) in card._switches for k in new_sw for lv in pm.SCREEN_LEVELS))
     chk("所有格子一律可见（不再「关掉开关就藏起来」）",
@@ -313,7 +327,8 @@ def main():
     # 标签不许被裁：定宽 + 右对齐的 QLabel 一旦装不下，会从**左侧**切掉字
     names = [s[1] for s in pm.SCREEN_PARAM_SPECS]
     lbls = [b for b in card.findChildren(BodyLabel)
-            if b.width() == spg.ScreenPresetCard.LABEL_W and b.text() in names]
+            if b.width() == spg.ScreenPresetCard.LABEL_W
+            and b.text().replace("（共用）", "") in names]
     chk("参数名标签全部找齐（%d 个）" % len(names), len(lbls) == len(names),
         "实测 %d" % len(lbls))
     clipped = [(b.text(), b.fontMetrics().horizontalAdvance(b.text()))
