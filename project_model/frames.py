@@ -3,6 +3,7 @@
 
 （自原单文件 `project_model.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
+import math
 import os
 import re
 import time
@@ -235,6 +236,53 @@ def pointing_from_cards(cards):
     return ra, dec, fx, fy
 
 
+def apply_coord_fix(ra, dec, fix):
+    """把帧头坐标按「共模偏移」修正成实际图像中心（v3.1.107，路线二）。
+
+    **为什么需要**：Seestar 的 `RA/DEC` 是**拍摄时输入的目标（计划）坐标**，
+    不是实际成像中心。实测 NGC7000 马赛克 13 片（与 Siril 星表解算比对）：
+    Seestar 报的数系统性地比真值大 `dRA·cosδ ≈ +595"`、`dDEC ≈ +346"`，
+    而相邻片中心只隔 0.2°~0.4° —— 偏差与片间距同量级，直接拿它拼马赛克必然错位。
+
+    `fix` 接受 None / dict / (dra, ddec) 二元组，单位**角秒**，含义是
+    「Seestar 报的数比真值大多少」。返回修正后的 `(ra, dec)`；
+    `ra` 为 None（没读到坐标）时原样返回，绝不猜。
+
+    ⚠️ **这是权宜之计（路线二）**：偏移量每片略有出入（实测 516~648"），
+    换设备 / 换项目也会变。精确做法是读外部板解真值（Siril / ASTAP 的
+    `CRVAL`）—— 即「路线一」，界面入口（漂移卡上的解析按钮）留待后续版本，
+    到时候真值优先、本修正自动退居兜底。
+    """
+    if ra is None or dec is None:
+        return ra, dec
+    if not fix:
+        return ra, dec
+    if isinstance(fix, dict):
+        try:
+            dra = float(fix.get("dra") or 0.0)
+            ddec = float(fix.get("ddec") or 0.0)
+        except (TypeError, ValueError):
+            return ra, dec
+    else:
+        try:
+            dra = float(fix[0] or 0.0)
+            ddec = float(fix[1] or 0.0)
+        except (TypeError, ValueError, IndexError):
+            return ra, dec
+    if not dra and not ddec:
+        return ra, dec
+    try:
+        ra, dec = float(ra), float(dec)
+    except (TypeError, ValueError):
+        return ra, dec
+    # DEC 先减；RA 的修正量是**天球弧长**，要按修正后的纬度折算成赤经差
+    dec2 = dec - ddec / 3600.0
+    if abs(dec2) >= 89.9:          # 极点附近 cosδ 爆掉 → 只修 DEC
+        return ra, dec2
+    ra2 = ra - (dra / 3600.0) / math.cos(math.radians(dec2))
+    return ra2, dec2
+
+
 def is_stacked(cards, name):
     """判断该帧是否「已经堆栈/合成好的成品」，扫描时应忽略。
 
@@ -457,7 +505,7 @@ def probe_device_name(root):
                              strip_short=True)
 
 
-def scan_frames(root, exts=None, on_progress=None):
+def scan_frames(root, exts=None, on_progress=None, coord_fix=None):
     """递归扫描素材目录，识别原始帧并自动分组（已堆栈的忽略）。
 
     返回 sessions 列表，每个元素结构与 default_session() 兼容，并额外带 `frames`
@@ -472,6 +520,11 @@ def scan_frames(root, exts=None, on_progress=None):
 
     on_progress（v3.0.61）：可选回调 `on_progress(已扫描文件数, 当前文件名)`，
     每读一帧调一次——界面据此显示扫描进度（此前是静默扫描，用户提过）。
+
+    coord_fix（v3.1.107）：可选 `(dra, ddec)` 或 `{"dra":…, "ddec":…}`，单位角秒，
+    含义「帧头坐标比真实图像中心大多少」。传了就在存帧记录前把每帧的
+    `ra/dec` 修正掉（见 `apply_coord_fix()`）—— Seestar 的 RA/DEC 是**拍摄时
+    输入的计划坐标**，与真实中心有系统性共模偏移，不修正马赛克必错位。
 
     v3.1.76：**后期工作目录整目录跳过**（`SCAN_SKIP_DIRS`：stack / process /
     aligned / process_files / 旧成品 …），**图片扩展名不收**（`SCAN_SKIP_EXTS`：
@@ -532,6 +585,11 @@ def scan_frames(root, exts=None, on_progress=None):
             if not st_n and is_stacked(cards, base):
                 continue
             _pt = pointing_from_cards(cards)   # v3.1.61：坐标随扫描一起存
+            # v3.1.107：按项目的共模偏移修正（路线二）。只在扫描时做一次，
+            # 之后帧记录就是修正后的值，分组 / 漂移图 / 摘要全部自动一致。
+            if coord_fix and _pt[0] is not None:
+                _fx, _fy = apply_coord_fix(_pt[0], _pt[1], coord_fix)
+                _pt = (_fx, _fy, _pt[2], _pt[3])
             _wh = size_from_cards(cards)       # v3.1.61：画幅也一起存（分组前两级零 IO）
             try:
                 mtime = os.path.getmtime(fp)

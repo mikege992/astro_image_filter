@@ -34,9 +34,11 @@ class _ScanWorker(QThread):
     finished = Signal(list)
     progress = Signal(int, str)      # (已扫描文件数, 当前文件名) —— v3.0.61
 
-    def __init__(self, root):
+    def __init__(self, root, coord_fix=None):
         super().__init__()
         self.root = root
+        # v3.1.107：项目的坐标共模偏移修正（None = 不修正）
+        self.coord_fix = coord_fix
 
     def run(self):
         def _on_prog(n, name):
@@ -45,7 +47,8 @@ class _ScanWorker(QThread):
             except Exception:
                 pass
         try:
-            res = pm.scan_frames(self.root, on_progress=_on_prog)
+            res = pm.scan_frames(self.root, on_progress=_on_prog,
+                                 coord_fix=self.coord_fix)
         except Exception:
             res = []
         self.finished.emit(res)

@@ -254,10 +254,68 @@ class _ScanMixin:
         # v3.1.65：记下「这次扫描是给哪个项目扫的」—— 扫描期间用户切到别的项目时，
         # 结果必须丢掉，不能往新项目的 `sessions` 里灌（会串项目）。
         self._scan_owner = self.proj
-        self._scan_worker = _ScanWorker(root)
+        self._scan_worker = _ScanWorker(root, self._coord_fix())
         self._scan_worker.progress.connect(self._on_scan_progress)
         self._scan_worker.finished.connect(self._on_scan_done)
         self._scan_worker.start()
+
+    def _coord_fix(self):
+        """项目的坐标共模偏移修正 → 喂给扫描线程（v3.1.107，路线二）。
+
+        读 `proj["coord_fix"]`：`{"dra":…, "ddec":…}`，单位**角秒**，含义
+        「帧头坐标比真实图像中心大多少」。没有这一项 / 两个都是 0 → None（不修正）。
+
+        ⚠️ 这是**权宜之计**：偏移量每片略有出入、换设备会变。精确做法是读
+        外部板解真值（Siril 的 `CRVAL`），入口（漂移卡上的解析按钮）留待后续版本，
+        真值到位后本修正自动退居兜底。
+        """
+        try:
+            fx = (self.proj or {}).get("coord_fix") or {}
+            dra = float(fx.get("dra") or 0.0)
+            ddec = float(fx.get("ddec") or 0.0)
+        except (TypeError, ValueError, AttributeError):
+            return None
+        if not dra and not ddec:
+            return None
+        return {"dra": dra, "ddec": ddec}
+
+    def _merge_frame_coords(self, new_sessions):
+        """把新扫出的帧坐标按 path 合并回 `proj["sessions"]`（v3.1.107）。
+
+        只在「素材无增减 → 分组结构不动」那条路上调：分组是老的划分、不能动，
+        但**帧头坐标可能已经变了**——项目新设了共模偏移修正，或换了素材目录。
+        只覆盖 `ra/dec/fov_x/fov_y/naxis1/naxis2` 这几个数值字段，
+        `kind/filter/exposure/date/gain/temp` 一概不碰（那些不随坐标变）。
+
+        返回更新了几帧（调试用）；没有可更新的返回 0。
+        """
+        cur = (self.proj or {}).get("sessions") or []
+        if not cur:
+            return 0
+        idx = {}
+        for s in (new_sessions or []):
+            if not isinstance(s, dict):
+                continue
+            for f in (s.get("frames") or []):
+                if isinstance(f, dict) and f.get("path"):
+                    idx[str(f["path"])] = f
+        if not idx:
+            return 0
+        n = 0
+        for s in cur:
+            if not isinstance(s, dict):
+                continue
+            for f in (s.get("frames") or []):
+                if not isinstance(f, dict):
+                    continue
+                nf = idx.get(str(f.get("path") or ""))
+                if nf is None:
+                    continue
+                for k in ("ra", "dec", "fov_x", "fov_y", "naxis1", "naxis2"):
+                    if k in nf:
+                        f[k] = nf[k]
+                n += 1
+        return n
 
     def _scan_begin(self):
         """扫描开始：进度条 + 帧数提示就位（v3.0.61 / v3.1.79 走 `_scan_ui`）。"""
@@ -346,6 +404,10 @@ class _ScanMixin:
         # 已按当前算法核对过的项目零开销，照旧走下面那句。
         if not has_change and not is_first and not tol_moved:
             self.proj["scan_manifest"] = new_manifest
+            # v3.1.107：素材没变 → 分组结构不动，但**帧坐标要更新**（项目可能
+            #   新设了共模偏移修正）。不更新的话，用户设了修正、重扫一遍，
+            #   漂移图还是拿老坐标画，等于修正没生效（用户完全看不出为什么）。
+            self._merge_frame_coords(sessions)
             if pm.needs_regroup(self.proj):
                 if self._resplit_by_tol(
                         cur_pct, why="扫描：素材无增减，按当前分组算法补算一次"):

@@ -2,7 +2,7 @@
 setlocal
 cd /d "%~dp0"
 chcp 936 >nul 2>nul
-title AstroImageFilter v3.1.106
+title AstroImageFilter v3.1.107
 
 echo ==================================================
 echo    AstroImageFilter v3.1.106   ������Ƭ��֡ɸѡ / �����ջ
