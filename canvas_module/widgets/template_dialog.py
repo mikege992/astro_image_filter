@@ -139,6 +139,10 @@ class TemplateNameDialog(QDialog):
 
         btn_cancel.clicked.connect(self.reject)
         self.btn_ok.clicked.connect(self._on_ok)
+        # 名字框每改一个字都要重算「能不能确定」。
+        # ⚠️ 曾经漏了这一行（只在 __init__ 末尾算过一次）：存模板时名字框是空的，
+        # 算出 False 之后就再没变过 → 用户打了名字「确定」还是灰的、点不动。
+        self.name_edit.textChanged.connect(self._sync_ok)
         # 回车 = 确定（名字框里回车最自然的期待就是"填完了"）
         self.name_edit.returnPressed.connect(self._on_ok)
         if self.note_edit is not None:

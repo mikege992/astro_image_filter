@@ -393,7 +393,7 @@ class ToolboxPanel(QWidget):
         """「存为模板」→ 起名框 → 发信号（画布那边的读取由页面做）。"""
         name, note = tdlg.ask_name(
             self, title="存为流程模板",
-            hint="把画布上现在这一套存下来；下次从上面的列表里双击就能套用")
+            hint="把现在这一套存下来，下次从列表里双击复用")
         if not name:
             return
         self.template_save_requested.emit(name, note)
