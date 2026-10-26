@@ -186,6 +186,7 @@ class _DetailBase(QWidget):
         try:
             if self._ensure_run_bound():
                 self._sync_run_state()
+                self._refill_run_log()
         except Exception:
             traceback.print_exc()
         # v3.1.47：每次进页面按记住的比例铺一遍两列（之前设置过 / 拖过才不是默认）
@@ -195,6 +196,32 @@ class _DetailBase(QWidget):
             traceback.print_exc()
 
     # ---- 队列信号槽 ---- #
+    def _refill_run_log(self):
+        """回到详情页时把本项目**已有的**运行日志补回卡片（v3.1.126）。
+
+        ★ 用户 2026-10-26：离开详情页再回来，运行进度卡里的日志行全没了 —— 卡片只认
+        队列**新发**的信号，历史一条都不留。队列那边现在按项目存了最近 400 行
+        （`ProjectPipelineQueue.log_history`），这里补一次。
+        """
+        q = self._run_queue()
+        fn = getattr(q, "log_history", None)
+        if not callable(fn):
+            return
+        try:
+            if self.run_log.blockCount() > 2:
+                return          # 本页一直开着、日志还在 → 别重复塞一遍
+            pid = self._run_pid()
+            if not pid:
+                return
+            lines = fn(pid) or []
+            if not lines:
+                return
+            self.run_log.setPlainText("\n".join(lines))
+            sb = self.run_log.verticalScrollBar()
+            sb.setValue(sb.maximum())
+        except Exception:
+            traceback.print_exc()
+
     def _on_run_snapshot(self, items):
         """队列快照变了：判断本项目是在跑、在排队、还是没它的事。"""
         items = list(items or [])

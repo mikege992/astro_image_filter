@@ -1114,9 +1114,12 @@ class ProjectPipelineQueue(QObject):
         self._pending = []        # proj 快照（排队中）
         self._current = None      # proj 快照（运行中）
         self._worker = None
-        # v3.0.99：完成提示要报「耗时」——记入队与开跑两个时刻（按 pid）
+        # v3.0.99：记入队与开跑两个时刻（按 pid）
         self._t_enqueue = {}
         self._t_start = {}
+        # ★ v3.1.126：按项目留最近 400 行日志 —— 详情页离开再回来时要把它们补回卡片
+        #    （详情页只消费「新发出」的信号，历史一条都不留）。
+        self._log_hist = {}
 
     # ------------------------------------------------------------------ #
     def enqueue(self, proj, mode=RUN_MODE_ALL, only=None):
@@ -1209,15 +1212,52 @@ class ProjectPipelineQueue(QObject):
         if pid:
             self._t_start[str(pid)] = time.time()
         w = _ProjectWorker(self._current, self, mode=_mode, only=_only)
+        # v3.1.126：新一轮开跑 → 该项目的日志历史从头开始（别拿上一次的串场）
+        self._log_hist.pop(str(pid or ""), None)
         w.sig_stage.connect(
             lambda s, i, t, _pid=pid: self.sig_stage.emit(_pid, s, i, t))
-        w.sig_log.connect(lambda line, _pid=pid: self.sig_log.emit(_pid, line))
+        w.sig_log.connect(lambda line, _pid=pid: self._on_log(_pid, line))
         w.sig_group.connect(lambda info, _pid=pid: self.sig_group.emit(_pid, info))
         w.sig_done.connect(self._on_done)
         w.sig_error.connect(self._on_error)
         self._worker = w
         w.start()
         self._emit_snapshot()
+
+    def _on_log(self, pid, line):
+        """转发一条运行日志 + 按项目留一份历史（v3.1.126）。
+
+        ★ 为什么要留：详情页的运行进度卡只消费**新发出的**信号 —— 用户离开详情页
+        再回来，卡片上一条日志都不剩（2026-10-26 实测：「退出详情页之后再回当前处理
+        的项目的详情页里，运行日志卡片里的信息就不显示了」）。队列这边留一份，页面
+        回来时用 `log_history()` 补上即可。
+        上限与卡片自己的 `setMaximumBlockCount(400)` 对齐，跑长任务也只占这点内存。
+        """
+        pid = str(pid or "")
+        try:
+            hist = self._log_hist.get(pid)
+            if hist is None:
+                hist = self._log_hist[pid] = []
+            hist.append(str(line))
+            if len(hist) > 400:
+                del hist[:len(hist) - 400]
+        except Exception:
+            traceback.print_exc()
+        self.sig_log.emit(pid, line)
+
+    def log_history(self, pid):
+        """取某个项目本次运行的日志历史（最近 400 行，v3.1.126）。
+
+        Args:
+            pid: 项目 id。
+
+        Returns:
+            日志行列表（`str`）；没有记录返回空列表。
+        """
+        try:
+            return list(self._log_hist.get(str(pid or ""), []))
+        except Exception:
+            return []
 
     def _on_done(self, info):
         pid = (self._current or {}).get("id")
