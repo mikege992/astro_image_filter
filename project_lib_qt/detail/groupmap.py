@@ -1929,6 +1929,16 @@ class _GroupMapMixin:
             self._gsync_block_merge(gis)
         finally:
             self._gsync_busy = False
+        # ★★ v3.1.116：把**键盘焦点**交给画布 —— 用户 2026-10-26：
+        #    「鼠标在帧组表选择好天区之后，键盘的方向键直接移动贴图」。
+        #    以前焦点还在表格里，方向键是在切换表格行，必须回图上点一下才能微调。
+        #    放在这里而不是 `set_selected()` 里，是因为「点的是已经选中的那一行」时
+        #    选中集没变化、`set_selected()` 会提前 return，那种情况下照样要能拿焦点。
+        #    条件限定「拼接开 + 铺着图 + 只选一片 + 可见」，免得线框视图或页面初始化
+        #    把焦点从别的输入框抢走。
+        if (getattr(view, "_mosaic_on", False) and getattr(view, "_prod_on", False)
+                and len(gis) == 1 and view.isVisible()):
+            view.setFocus()
 
     def _gsync_from_map(self, gis):
         """图上改了选中 → 选中表里对应的顶层行（挡掉信号，避免打环）。"""
