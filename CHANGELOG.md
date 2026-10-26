@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.118**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.14；无限画布模块 `canvas_module/` 至 v0.9.40；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.119**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.14；无限画布模块 `canvas_module/` 至 v0.9.40；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -38,6 +38,17 @@ AIGC:
 ## 1. v3.x —— Qt（WinUI-Fluent）界面期
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
+
+### GUI v3.1.119 — 2026-10-26 启动卡署名只留「作者：葛」，去掉抖音号
+
+<!-- whatnew -->
+- 启动画面底部改成只写「作者：葛」
+
+**用户原话**（附截图）：「这里有个抖音号信息 删掉，只留『作者：葛』」。
+
+**改动**（`astro_gui/whatsnew.py` 一行）：`AUTHOR` 由 `"葛 · 抖音号：ge_fpv_dy"`
+改成 `"葛"`。署名统一走这个常量（`app_splash.py` 里拼成 `"作者：" + author`），
+改一处即可，别处不用动。
 
 ### GUI v3.1.118 — 2026-10-26 堆栈分布网格改成红色渐变（少＝淡红，多＝深红）
 
