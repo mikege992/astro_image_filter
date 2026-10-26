@@ -135,6 +135,10 @@ _MOSAIC_UI_KEY = "groupmap_mosaic"
 _MOSAIC_OP_IDLE = 0.45
 _MOSAIC_OP_HOT = 1.0
 _MOSAIC_OP_OTHER = 0.25
+# v3.1.113：**拖动中**被拖那片的透明度 —— 半透明才透得出底下几片的画面，凭重叠
+# 的星点 / 云气对位；其余片这时一律不透明当参照（用户 2026-10-26 定：
+# 「在移动的片区半透明，不在移动的片区不透明」）。
+_MOSAIC_OP_DRAG = 0.45
 _MOSAIC_HOT_W = 3.0        # 选中片描边宽（px，滤镜色）
 # 挪过这么多像素才算「拖动」；没超过就是点击（点击在拼接模式下只选中、不跳大图）
 _MOSAIC_DRAG_PX = 4
@@ -452,6 +456,7 @@ class GroupMapView(QWidget):
                                         # 可视范围用它算，拖动时才不会全图抖动
         self._s = 1.0                  # 当前缩放（度→px），拖动 / 微调换算用
         self._drag_gi = -1             # 正在拖的片（-1 = 没拖）
+        self._mosaic_last_gi = -1      # v3.1.113：最后挪过的那片 → 绘制时置顶
         self._drag_pos = None          # 按下时的屏幕位置（QPointF）
         self._drag_mx = self._drag_my = 0.0   # 按下时该片已有的偏移（度）
         self._moved = False            # 这次按压是否已变成拖动
@@ -661,6 +666,7 @@ class GroupMapView(QWidget):
         self._sel_gis = set()
         self._anchor_gi = None
         self._drag_gi = -1
+        self._mosaic_last_gi = -1
         self._moved = False
         self._sync_btns()
         self._hit = []
@@ -680,6 +686,7 @@ class GroupMapView(QWidget):
         self._sel_gis = set()
         self._anchor_gi = None
         self._drag_gi = -1
+        self._mosaic_last_gi = -1
         self._moved = False
         self._sync_btns()
         self._hit = []
@@ -1100,6 +1107,12 @@ class GroupMapView(QWidget):
             _pgeo = {b[4]: b for b in self._pboxes}
             _order = list(self._pboxes) + [b for b in self._gboxes
                                            if b[4] not in _pgeo]
+            # ★★ v3.1.113：正在拖的那片 / 最后挪过的那片**排到末尾**（最后画＝压在
+            #    最上面）。QPainter 没有 z-order，绘制顺序就是层级 —— 不置顶的话，
+            #    半透明的被拖片会被旁边的不透明片盖住，根本看不见自己在挪什么。
+            _top = self._drag_gi if self._drag_gi >= 0 else self._mosaic_last_gi
+            if self._mosaic_on and _top >= 0:
+                _order.sort(key=lambda b: 1 if b[4] == _top else 0)
             for gx, gy, bw, bh, gi, _n, _fi in _order:
                 path = self._prod_path(self._prod.get(gi))
                 if not path:
@@ -1116,9 +1129,13 @@ class GroupMapView(QWidget):
                     continue
                 # ★★ v3.1.109 拼接模式：三档透明度（常态 45% / 选中 100% /
                 #    有选中时其余 25%）。非拼接模式照旧不透明。
+                # ★★ v3.1.113：**拖动中换一套口径** —— 被拖的那片半透明（透出底下
+                #    几片的画面才对得上位），其余一律不透明当参照。
                 op = 1.0
                 if self._mosaic_on:
-                    if gi in hots:
+                    if self._drag_gi >= 0:
+                        op = (_MOSAIC_OP_DRAG if gi == self._drag_gi else 1.0)
+                    elif gi in hots:
                         op = _MOSAIC_OP_HOT
                     elif hots:
                         op = _MOSAIC_OP_OTHER
@@ -1443,6 +1460,8 @@ class GroupMapView(QWidget):
             self._moved = False
             self.unsetCursor()
             if moved:
+                # v3.1.113：刚挪好的这片记住 → 绘制时置顶（用户 2026-10-26 定）
+                self._mosaic_last_gi = gi
                 rec = self._prod.get(gi) or {}
                 try:
                     self.mosaicAdjusted.emit(
@@ -1478,6 +1497,7 @@ class GroupMapView(QWidget):
             s = self._s if self._s > 1e-6 else 1.0
             rec["mdx"] = float(rec.get("mdx") or 0.0) + dx / s
             rec["mdy"] = float(rec.get("mdy") or 0.0) + dy / s
+            self._mosaic_last_gi = gi          # v3.1.113：微调过也置顶
             self._rebuild_boxes()
             self.update()
             try:
