@@ -1733,7 +1733,7 @@ v3.0.12 2026-09-30  修详情页「配置分组」左栏配色（用户反馈：
   Fluent 深色导航面板一致；右侧表单翻页逻辑不变。
 v3.0.11 2026-09-30  首次加入：项目库 Cover Flow 浏览 + 项目详情配置。
 """
-__version__ = "3.1.129"
+__version__ = "3.1.130"
 
 # ---------------------------------------------------------------------------
 # 对外接口：把各子模块的全部名字再导出到包命名空间。
@@ -1749,17 +1749,6 @@ from . import cover, coverflow, detail, library, newproject, style, widgets  # n
 
 _SUBMODULES = (style, widgets, cover, coverflow, detail, newproject, library)
 
-__all__ = []
-
-for _m in _SUBMODULES:
-    for _k, _v in vars(_m).items():
-        if _k.startswith("__") and _k.endswith("__"):
-            continue
-        globals()[_k] = _v
-        if _k not in __all__:
-            __all__.append(_k)
-
-for _m in _SUBMODULES:
-    globals().setdefault(_m.__name__.rsplit(".", 1)[-1], _m)
-
-del _m, _k, _v
+from pkg_reexport import reexport as _reexport            # noqa: E402
+__all__ = _reexport(globals(), _SUBMODULES)
+del _reexport

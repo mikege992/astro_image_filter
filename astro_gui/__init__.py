@@ -942,17 +942,6 @@ from . import (config, entry, filterpage, mainwindow,  # noqa: E402,F401
 _SUBMODULES = (config, trash, styles, preview, workers,
                filterpage, pipeline, theme, mainwindow, entry)
 
-__all__ = []
-
-for _m in _SUBMODULES:
-    for _k, _v in vars(_m).items():
-        if _k.startswith("__") and _k.endswith("__"):
-            continue
-        globals()[_k] = _v
-        if _k not in __all__:
-            __all__.append(_k)
-
-for _m in _SUBMODULES:
-    globals().setdefault(_m.__name__.rsplit(".", 1)[-1], _m)
-
-del _m, _k, _v
+from pkg_reexport import reexport as _reexport          # noqa: E402
+__all__ = _reexport(globals(), _SUBMODULES)
+del _reexport

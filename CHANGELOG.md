@@ -39,6 +39,29 @@ AIGC:
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
 
+### GUI v3.1.130 — 2026-10-26 三个包的「名字再导出」只留一套实现（内部整理，界面零变化）
+
+<!-- whatnew -->
+- 界面和操作没有任何变化
+- 内部把三个包末尾那段逐字重复的再导出代码合并成一处
+
+**背景**：`astro_gui` / `project_lib_qt` / `stack_page_qt` 都是从单文件拆出来的包，
+各自 `__init__.py` 末尾都有一段一模一样的 20 行：遍历子模块 `vars()`，
+把名字灌回包命名空间，让 `gui.xxx` / `pl.xxx` / `sp.xxx` 的旧写法继续可用。
+
+**改动**：
+
+| 位置 | 改动 |
+|---|---|
+| `pkg_reexport.py` | **新增**（约 35 行）`reexport(pkg_globals, submodules)`：写入顺序、同名覆盖规则、`setdefault` 挂子模块、`__all__` 去重顺序全部照抄原逻辑 |
+| `astro_gui/__init__.py` | 20 行 → 3 行 |
+| `project_lib_qt/__init__.py` | 20 行 → 3 行 |
+| `stack_page_qt/__init__.py` | 20 行 → 3 行 |
+
+**验证**：改动前后各取一次快照，比对三个包的 `__all__`（158 / 259 / 116 条）与
+`dir()`（173 / 266 / 132 条）—— **全部逐项一致，连顺序都相同**。这一项很关键：
+`from astro_gui import *` 的导入顺序依赖 `__all__`，顺序变了会连带影响覆盖关系。
+
 ### GUI v3.1.129 — 2026-10-26 小 JSON 读取只留一套样板（内部整理，界面零变化）
 
 <!-- whatnew -->
