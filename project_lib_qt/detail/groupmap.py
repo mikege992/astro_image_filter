@@ -459,6 +459,8 @@ class GroupMapView(QWidget):
         self._s = 1.0                  # 当前缩放（度→px），拖动 / 微调换算用
         self._drag_gi = -1             # 正在拖的片（-1 = 没拖）
         self._mosaic_last_gi = -1      # v3.1.113：最后挪过的那片 → 绘制时置顶
+        self._dist_on = False          # v3.1.117：「堆栈分布」网格开关
+        self._dist_cache = None        # v3.1.117：网格帧数缓存（点集变了才重算）
         self._drag_pos = None          # 按下时的屏幕位置（QPointF）
         self._drag_mx = self._drag_my = 0.0   # 按下时该片已有的偏移（度）
         self._moved = False            # 这次按压是否已变成拖动
@@ -495,6 +497,13 @@ class GroupMapView(QWidget):
         self.btn_mosaic.setChecked(bool(self._mosaic_on))
         self.btn_mosaic.toggled.connect(self.set_mosaic_on)
         self._sync_mosaic_btn()    # 填文字（拼接 / 完成）+ tooltip + 排位
+        # v3.1.117：堆栈分布网格。默认关（用户 2026-10-26 要的「按需叠加」）；
+        # 按钮贴在**左下角**（截图里圈出来的位置），不与右上角那排挤在一起。
+        self.btn_dist = PBtn("", parent=self)
+        self.btn_dist.setCheckable(True)
+        self.btn_dist.setChecked(bool(self._dist_on))
+        self.btn_dist.toggled.connect(self.set_stack_dist_on)
+        self._sync_dist_btn()      # 填文字（堆栈分布 / 隐藏网格）+ tooltip + 排位
         self._sync_btns()
 
     def _sync_mosaic_btn(self):
@@ -529,6 +538,145 @@ class GroupMapView(QWidget):
     def mosaic_on(self):
         return bool(self._mosaic_on)
 
+    # ---------------- v3.1.117：堆栈分布网格 ---------------- #
+    def _sync_dist_btn(self):
+        """「堆栈分布」按钮的文字 / 提示 / 位置。
+
+        文案口径同 `_sync_prod_btn`：写**按一下会发生什么**，不写当前状态。
+        """
+        on = bool(self._dist_on)
+        self.btn_dist.setText("隐藏网格" if on else "堆栈分布")
+        self.btn_dist.setToolTip(
+            "收起堆栈分布网格（当前：每格显示该区域累计堆了多少帧）" if on else
+            "在线框 / 贴图之上叠一层网格：按画幅自动划分，每格标出该区域"
+            "累计堆了多少帧（＝有多少帧拍到了这里）")
+        self._place_btns()
+
+    def set_stack_dist_on(self, on):
+        """开关堆栈分布网格（按钮 toggled 走这里）。"""
+        on = bool(on)
+        if on == self._dist_on:
+            return
+        self._dist_on = on
+        if self.btn_dist.isChecked() != on:
+            self.btn_dist.blockSignals(True)
+            self.btn_dist.setChecked(on)
+            self.btn_dist.blockSignals(False)
+        if on:
+            self._dist_cache = None      # 开的时候现算一份
+        self._sync_dist_btn()
+        self.update()
+
+    def stack_dist_on(self):
+        return bool(self._dist_on)
+
+    def _stack_dist_counts(self):
+        """网格每一格「累计堆了多少帧」—— 覆盖该格（取景矩形有交集）的帧数。
+
+        「覆盖」＝该帧的取景矩形（中心 ± 半视场）与格子相交。用**二维差分**一次算完：
+        几千帧也只是 O(帧数)，不必逐格去数。
+
+        格子大小：取较长边 ÷ 8 当目标边长，格数随画幅自己变（格子近似正方形）。
+        太少看不出分布、太多写不下「534帧」这种四五个字。
+
+        Returns:
+            `{"nx","ny","x0","y0","cw","ch","counts","max"}`；没有数据时 `None`。
+            `counts[j][i]` 是第 j 行第 i 列那一格的帧数。
+        """
+        pts = self._pts or []
+        if not pts:
+            return None
+        fx = float(self._fx or 0.0) or 1e-6
+        fy = float(self._fy or 0.0) or 1e-6
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        x0 = min(xs) - fx / 2.0
+        x1 = max(xs) + fx / 2.0
+        y0 = min(ys) - fy / 2.0
+        y1 = max(ys) + fy / 2.0
+        w = max(x1 - x0, 1e-6)
+        h = max(y1 - y0, 1e-6)
+        cell = max(w, h) / 8.0
+        nx = max(3, min(12, int(round(w / cell))))
+        ny = max(3, min(12, int(round(h / cell))))
+        cw, ch = w / nx, h / ny
+        acc = [[0] * (nx + 1) for _ in range(ny + 1)]
+        for p in pts:
+            cx, cy = float(p[0]), float(p[1])
+            fpx = float(p[5]) if len(p) > 5 and p[5] else fx
+            fpy = float(p[6]) if len(p) > 6 and p[6] else fy
+            i0 = int(math.floor((cx - fpx / 2.0 - x0) / cw))
+            i1 = int(math.floor((cx + fpx / 2.0 - x0) / cw))
+            j0 = int(math.floor((cy - fpy / 2.0 - y0) / ch))
+            j1 = int(math.floor((cy + fpy / 2.0 - y0) / ch))
+            i0 = max(0, min(nx - 1, i0))
+            i1 = max(0, min(nx - 1, i1))
+            j0 = max(0, min(ny - 1, j0))
+            j1 = max(0, min(ny - 1, j1))
+            if i1 < i0 or j1 < j0:
+                continue
+            acc[j0][i0] += 1
+            acc[j0][i1 + 1] -= 1
+            acc[j1 + 1][i0] -= 1
+            acc[j1 + 1][i1 + 1] += 1
+        counts = [[0] * nx for _ in range(ny)]
+        for j in range(ny):                  # 先横向前缀和
+            run = 0
+            for i in range(nx):
+                run += acc[j][i]
+                counts[j][i] = run
+        for i in range(nx):                  # 再纵向
+            run = 0
+            for j in range(ny):
+                run += counts[j][i]
+                counts[j][i] = run
+        mx = max((max(r) for r in counts), default=0) or 0
+        return {"nx": nx, "ny": ny, "x0": x0, "y0": y0, "cw": cw, "ch": ch,
+                "counts": counts, "max": mx}
+
+    def _paint_stack_dist(self, p, rect_of):
+        """把网格画在**所有图层之上**（paintEvent 末尾调）—— 用户 2026-10-26 定。"""
+        d = self._dist_cache
+        if d is None:
+            d = self._stack_dist_counts()
+            self._dist_cache = d
+        if not d or d["max"] <= 0:
+            return
+        nx, ny = d["nx"], d["ny"]
+        cw, ch = d["cw"], d["ch"]
+        x0, y0 = d["x0"], d["y0"]
+        mx = float(d["max"])
+        cells = []
+        for j in range(ny):
+            for i in range(nx):
+                c = int(d["counts"][j][i])
+                cx = x0 + (i + 0.5) * cw
+                cy = y0 + (j + 0.5) * ch
+                cells.append((rect_of(cx, cy, cw, ch), c, i, j))
+        # ① 底色：密度越高越亮（青 → 黄），只在有数据的格子上铺
+        p.setPen(Qt.NoPen)
+        for r, c, _i, _j in cells:
+            if c <= 0 or r.width() < 1.5 or r.height() < 1.5:
+                continue
+            t = min(1.0, c / mx)
+            fill = QColor(int(45 + 210 * t), int(205 - 95 * t), int(250 - 195 * t))
+            fill.setAlpha(int(26 + 62 * t))
+            p.setBrush(QBrush(fill))
+            p.drawRect(r)
+        # ② 网线：一格一格的细白线（只在有数据的那片区域里画，四周留白不画）
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(255, 255, 255, 72), 1.0))
+        for r, c, _i, _j in cells:
+            if c <= 0:
+                continue
+            p.drawRect(r)
+        # ③ 每格写「534帧」—— 格子太窄就不写（写了也是糊成一片）
+        p.setPen(QPen(QColor(245, 245, 245, 225)))
+        for r, c, _i, _j in cells:
+            if c <= 0 or r.width() < 34.0 or r.height() < 13.0:
+                continue
+            p.drawText(r, Qt.AlignCenter, "%d帧" % c)
+
     def _sync_prod_btn(self):
         """成品开关的按钮文字 / 提示 / 位置（v3.1.95）。
 
@@ -559,6 +707,12 @@ class GroupMapView(QWidget):
             for i, b in enumerate(btns):
                 b.setGeometry(x, 10, ws[i], h)
                 x += ws[i] + gap
+            # ★ v3.1.117：「堆栈分布」单独贴在**左下角**（用户 2026-10-26 截图指定的位置），
+            #    放在左下角那行图例（`ly = h − 12`）之上，别压住图例也别挤右上角那排。
+            bd = getattr(self, "btn_dist", None)
+            if bd is not None:
+                bd.setGeometry(12, max(10, self.height() - h - 34),
+                               self._btn_w(bd), h)
         except Exception:
             pass
 
@@ -669,6 +823,7 @@ class GroupMapView(QWidget):
         self._anchor_gi = None
         self._drag_gi = -1
         self._mosaic_last_gi = -1
+        self._dist_cache = None
         self._moved = False
         self._sync_btns()
         self._hit = []
@@ -689,6 +844,7 @@ class GroupMapView(QWidget):
         self._anchor_gi = None
         self._drag_gi = -1
         self._mosaic_last_gi = -1
+        self._dist_cache = None
         self._moved = False
         self._sync_btns()
         self._hit = []
@@ -708,6 +864,7 @@ class GroupMapView(QWidget):
         `filters` 是滤镜名列表（序号对应 `pts` 第 5 位），决定画幅框的颜色。
         """
         self._pts = list(pts)
+        self._dist_cache = None      # v3.1.117：点集变了，网格要重算
         self._nights = list(nights)
         self._filters = list(filters or [])
         self._fcolor = _filter_color_map(self._filters)
@@ -1312,6 +1469,11 @@ class GroupMapView(QWidget):
         p.drawEllipse(QRectF(lx, ly - 8.0, 8.0, 8.0))
         p.setPen(QPen(QColor("#9a9a9a")))
         p.drawText(QPointF(lx + 12.0, ly), "门槛圆")
+
+        # ⑤b v3.1.117：堆栈分布网格 —— 画在所有框和贴图**之上**（用户 2026-10-26 定）；
+        #     关着的时候一次都不算，开了才现算一份（`set_points()` 会清缓存）。
+        if self._dist_on:
+            self._paint_stack_dist(p, rect_of)
 
         # ⑥ 悬停 / 点选：在框右上角标「第几片 ｜ 滤镜 ｜ 画幅 ｜ 帧数」
         # 标签跟着**鼠标**走：多选时给每个选中组都挂标签会叠成一团，只在悬停时报一个；
