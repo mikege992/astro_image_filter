@@ -39,6 +39,37 @@ AIGC:
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
 
+### GUI v3.1.133 — 2026-10-26 全局设置页 1982 行拆成「页面 + 四个卡片文件」（界面零变化）
+
+<!-- whatnew -->
+- 界面和操作没有任何变化
+- 内部把全局设置页按卡片拆开：判定区 / 参数区 / 数据与备份 各占一个文件
+
+**背景**：`settings_page_qt.py` 1982 行，一张页面里塞了 9 个类（8 张卡片 + 页面本体）。
+改任何一张卡的细节都要在近两千行里翻。
+
+**拆分结果**：
+
+| 文件 | 行数 | 内容 |
+|---|---|---|
+| `settings_page_qt.py` | **404**（原 1982） | 保留原文件顶部那段完整设计说明 + `SETTINGS_SECTIONS` 清单 + `GlobalSettingsPage`，并把卡片名字全部再导出 |
+| `settings_cards/_common.py` | 15 | `_HINT` / `_ERR` / `_DIM` + `UI_KEY_COLLAPSED`（四张卡共用，值一字未改） |
+| `settings_cards/screen.py` | 629 | `_ClickRow` / `ScreenSection` / `ScreenJudgeCard` / `ScreenPresetCard` —— 前三者与预设卡互相引用，故同文件 |
+| `settings_cards/param.py` | 585 | `IsolatedSizeCard` / `AlignCard` / `PerfCard` |
+| `settings_cards/datadir.py` | 415 | `DataDirCard`（数据目录搬迁 / 备份 / 恢复） |
+
+依赖方向单向：`datadir / param → screen → _common`，页面只依赖 `settings_cards`。
+
+**验证**（关键的一项：控件树比对）：
+
+| 验证项 | 结果 |
+|---|---|
+| 拆分前 vs 拆分后，把 `GlobalSettingsPage` 实例化后遍历**整棵控件树**（641 个节点，记录类名 / objectName / 文本 / 几何 / 可见性） | **641 个节点中 640 个完全一致**；唯一差异是「本机当前可用 9.1 GB → 11.3 GB」——那是实时探测的机器可用内存，与代码无关 |
+| 对外接口 | `GlobalSettingsPage` / `ScreenPresetCard` / `AlignCard` / `SETTINGS_SECTIONS` / `ScreenPresetCard.VALUE_COL_MIN_W` 等 15 个名字全部可用；`astro_gui.mainwindow` 拿到的仍是同一个类 |
+| 正文搬运 | 按 AST 节点边界切、逐段搬运，未改任何一行逻辑（`_common.py` 里的常量值是原文件原值） |
+
+**顺手清掉**：门面里已用不到的 `import os`。
+
 ### GUI v3.1.132 — 2026-10-26 漂移图 2718 行拆成三个模块（界面零变化）
 
 <!-- whatnew -->
