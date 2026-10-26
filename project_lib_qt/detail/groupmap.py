@@ -145,6 +145,11 @@ _MOSAIC_HOT_W = 3.0        # 选中片描边宽（px，滤镜色）
 # 挪过这么多像素才算「拖动」；没超过就是点击（点击在拼接模式下只选中、不跳大图）
 _MOSAIC_DRAG_PX = 4
 
+# 次级说明文字（空态提示 / 图例「滤镜 ××」「门槛圆」）—— 文件内唯一出处。
+# v3.1.131 起不再各处写死；值刻意与 `project_lib_qt.style.HINT_COLOR` 相同，
+# 但**不 import**：本文件是自绘控件，保持零样式模块依赖。
+_TEXT_DIM = "#9a9a9a"
+
 
 def _filter_color_map(names):
     """[滤镜名] → {滤镜名: 荧光色}。
@@ -1190,7 +1195,7 @@ class GroupMapView(QWidget):
         p.setFont(f)
 
         if self._state != "ready" or not self._pts:
-            p.setPen(QPen(QColor("#9a9a9a")))
+            p.setPen(QPen(QColor(_TEXT_DIM)))
             p.drawText(self.rect(), Qt.AlignCenter,
                        self._msg or ("正在读取帧头…" if self._state == "loading"
                                      else "还没有帧组 —— 先扫描素材"))
@@ -1464,14 +1469,14 @@ class GroupMapView(QWidget):
             p.setPen(Qt.NoPen)
             p.setBrush(QBrush(col))
             p.drawRect(QRectF(lx, ly - 8.0, 8.0, 8.0))
-            p.setPen(QPen(QColor("#9a9a9a")))
+            p.setPen(QPen(QColor(_TEXT_DIM)))
             tag = "滤镜 %s" % (str(nm or "") or "未标注")
             p.drawText(QPointF(lx + 12.0, ly), tag)
             lx += 12.0 + 11.0 * len(tag) + 14.0
         p.setPen(QPen(QColor(_TOL_COLOR), 1.0, Qt.DashLine))
         p.setBrush(Qt.NoBrush)
         p.drawEllipse(QRectF(lx, ly - 8.0, 8.0, 8.0))
-        p.setPen(QPen(QColor("#9a9a9a")))
+        p.setPen(QPen(QColor(_TEXT_DIM)))
         p.drawText(QPointF(lx + 12.0, ly), "门槛圆")
 
         # ⑤b v3.1.117：堆栈分布网格 —— 画在所有框和贴图**之上**（用户 2026-10-26 定）；
