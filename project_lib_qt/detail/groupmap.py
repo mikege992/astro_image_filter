@@ -1112,8 +1112,16 @@ class GroupMapView(QWidget):
             # ★★ v3.1.113：正在拖的那片 / 最后挪过的那片**排到末尾**（最后画＝压在
             #    最上面）。QPainter 没有 z-order，绘制顺序就是层级 —— 不置顶的话，
             #    半透明的被拖片会被旁边的不透明片盖住，根本看不见自己在挪什么。
-            _top = self._drag_gi if self._drag_gi >= 0 else self._mosaic_last_gi
-            if self._mosaic_on and _top >= 0:
+            # ★★ v3.1.115：优先级定成「正在拖的 > 只选中一片时的那片 > 最后挪过的」。
+            #    用户在**帧组表**里点某一片，漂移图里它就立刻浮到最上层（表→图走
+            #    `set_selected()`，那边已经 `update()`，所以是即时的）。
+            #    用 `_sel_gis` 而不是 `hots` —— `hots` 含鼠标悬停，划过去就换层会跳。
+            _top = self._drag_gi if self._drag_gi >= 0 else -1
+            if _top < 0 and len(self._sel_gis) == 1:
+                _top = next(iter(self._sel_gis))
+            if _top < 0:
+                _top = self._mosaic_last_gi
+            if _top >= 0:
                 _order.sort(key=lambda b: 1 if b[4] == _top else 0)
             for gx, gy, bw, bh, gi, _n, _fi in _order:
                 path = self._prod_path(self._prod.get(gi))
