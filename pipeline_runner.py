@@ -100,7 +100,6 @@ stack_result.json）——库首页信息行的「已堆栈 / 堆栈累计时间
 落盘失败不影响本次处理结果（包在 try 里）。
 """
 import copy
-import hashlib
 import json
 import os
 import time

@@ -225,7 +225,6 @@ import sys
 import math
 import argparse
 import glob
-import shutil
 import datetime
 import time
 import multiprocessing

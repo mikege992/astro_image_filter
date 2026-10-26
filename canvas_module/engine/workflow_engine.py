@@ -331,11 +331,10 @@ def _key_of(graph, item):
     return None
 
 
-def _name_of(node):
-    """取节点的显示名（拿不到就返回空串，绝不抛异常）。"""
-    if node is None:
-        return ""
-    return getattr(node, "node_name", "") or getattr(node, "title", "") or ""
+# ⚠️ v3.1.135：此处原有一份 `_name_of()`（`node_name or title` 带回退），
+# 但文件后半段（产物账本那节）又定义了一份同名函数（只取 `node_name`），
+# 后者一直覆盖前者 —— 也就是说「回退到 title」从来没生效过。为避免下次有人
+# 以为改这里能生效，删掉这份死定义；真正生效的实现见下方「产物账本」一节。
 
 
 # --------------------------------------------------------------------------- #
@@ -1110,6 +1109,11 @@ INDEX_NAME = tm.INDEX_NAME
 
 
 def _name_of(node):
+    """取节点的显示名（`node_name`，取不到返回空串，绝不抛异常）。
+
+    v3.1.135：这是**全文件唯一的实现**。上方 `_key_of` 后面原先还有一份带
+    `title` 回退的同名函数，一直被本函数覆盖，已删除（行为不变）。
+    """
     if node is None:
         return ""
     return getattr(node, "node_name", "") or ""

@@ -8,7 +8,7 @@ import time
 import traceback
 
 from PySide6.QtCore import QSize, Qt, QTimer
-from PySide6.QtGui import QColor, QCursor, QIcon, QPixmap
+from PySide6.QtGui import QCursor, QIcon
 from PySide6.QtWidgets import (QDialog, QHBoxLayout, QListWidget, QListWidgetItem,
                                QStackedWidget, QVBoxLayout, QWidget)
 from qfluentwidgets import (Action, BodyLabel, CaptionLabel, CardWidget, ComboBox,
@@ -21,7 +21,7 @@ import ui_metrics as M
 
 from .cover import (_COVER_CACHE, _COVER_FILE_SINKS, _COVER_VIEWS, COVER_SRC_H,
                     COVER_SRC_W, _cover_note, cover_file_forget, cover_file_request,
-                    cover_pixmap, cover_pixmap_cached, cover_placeholder,
+                    cover_pixmap_cached, cover_placeholder,
                     cover_request)
 from .coverflow import CoverFlowView
 from .detail import ProjectDetailView

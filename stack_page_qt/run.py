@@ -17,7 +17,7 @@ from qt_ui_kit import ask as ask_box, err as err_box, warn as warn_box
 
 import applog
 
-from ._optional import ast, pm
+from ._optional import ast
 from .const import ALIGN_STRGY_ITEM, REF_ITEM_R
 from .worker import _StackWorker
 

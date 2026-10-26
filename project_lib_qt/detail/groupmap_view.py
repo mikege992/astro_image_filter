@@ -22,13 +22,13 @@ from qfluentwidgets import Action, RoundMenu
 from qt_ui_kit import PBtn
 
 from .groupmap_base import (
-    GROUPMAP_H, _CACHE_NAME, _CACHE_V, _PROD_UI_KEY, _MOSAIC_UI_KEY,
-                      _FILTER_COLORS, _FILTER_FALLBACK, _NO_GROUP_COLOR, _TOL_COLOR,
-                      _FILL_ALPHA, _STROKE_ALPHA, _CANVAS_ALPHA, _CANVAS_W, _CANVAS_W_HOT,
-                      _CANVAS_ALPHA_PROD, _FILL_ALPHA_PROD, _STROKE_ALPHA_PROD,
-                      _DIM_IDLE, _DIM_OTHER, _FILL_ALPHA_HOT, _STROKE_W, _STROKE_W_HOT,
-                      _MOSAIC_OP_IDLE, _MOSAIC_OP_HOT, _MOSAIC_OP_OTHER, _MOSAIC_OP_DRAG,
-                      _MOSAIC_HOT_W, _MOSAIC_DRAG_PX, _TEXT_DIM,
+    GROUPMAP_H,
+    _FILTER_COLORS, _NO_GROUP_COLOR, _TOL_COLOR,
+    _FILL_ALPHA, _STROKE_ALPHA, _CANVAS_ALPHA, _CANVAS_W, _CANVAS_W_HOT,
+    _CANVAS_ALPHA_PROD, _FILL_ALPHA_PROD, _STROKE_ALPHA_PROD,
+    _DIM_IDLE, _DIM_OTHER, _FILL_ALPHA_HOT, _STROKE_W, _STROKE_W_HOT,
+    _MOSAIC_OP_IDLE, _MOSAIC_OP_DRAG,
+    _MOSAIC_HOT_W, _MOSAIC_DRAG_PX, _TEXT_DIM,
     _canvas_extent, _canvas_label, _filter_color_map)
 
 class GroupMapView(QWidget):

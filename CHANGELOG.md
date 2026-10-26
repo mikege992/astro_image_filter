@@ -39,6 +39,65 @@ AIGC:
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
 
+### GUI v3.1.135 — 2026-10-26 收尾清理：失效定义 + 38 个多余导入（界面零变化）
+
+<!-- whatnew -->
+- 界面和操作没有任何变化
+- 内部清掉一处「写了却从来不起作用」的函数定义，以及拆分后残留的多余导入
+
+**一、一处真实的隐患（`canvas_module/engine/workflow_engine.py`）**
+
+同一个文件里 `_name_of()` 被定义了两次：
+- 第一处（原 334 行）：`node_name or title or ""` —— 带回退
+- 第二处（原 1112 行）：`node_name or ""` —— 不回退
+
+Python 后定义覆盖前面，所以**「回退到 title」从来没生效过**。调用方一直拿到的是
+不带回退的版本。删除第一处死定义（行为完全不变），并在两处都写清「哪个才是真的」，
+免得以后有人改错地方。
+
+**二、多余导入 38 个**
+
+| 文件 | 删除数 | 说明 |
+|---|---|---|
+| `project_lib_qt/detail/build.py` | 18 | 上一批拆出预览卡/帧组卡后留下的（Qt 控件、样式常量、`GroupMapView` 等） |
+| `project_lib_qt/detail/groupmap_view.py` | 7 | 拆 groupmap 时多带的常量（`_CACHE_*` / `_MOSAIC_UI_KEY` / `_MOSAIC_OP_HOT` 等） |
+| `astro_gui/mainwindow.py` | 5 | 拆出流水线回调后留下的 `os` / `subprocess` / `sys` / `InfoBar` / `InfoBarPosition` |
+| `project_lib_qt/library.py` | 3 | `QColor` / `QPixmap` / `cover_pixmap`（实际只用 `cover_pixmap_cached`） |
+| `project_model/grouping.py` | 1 | `cached_size` |
+| `stack_page_qt/build.py` | 1 | `EditableComboBox` |
+| `stack_page_qt/run.py` | 1 | `pm`（同文件只用到 `ast`） |
+| `astro_image_filter.py` | 1 | `shutil` |
+| `pipeline_runner.py` | 1 | `hashlib` |
+
+删除前逐个核对了「除 import 行以外一次都没出现」，没有一处是凭扫描结果直接删的。
+
+**验证**：
+
+| 验证项 | 结果 |
+|---|---|
+| 编译 | 9 个改动文件全部通过 |
+| 导入 | `astro_filter_gui_qt` / `project_lib_qt` / `stack_page_qt` / `project_model` / `pipeline_runner` / `astro_image_filter` / `astro_stack` 全部可导入 |
+| 页面实例化 | 主窗口 / 详情页 / 全局设置页三个都建得起来 |
+| 一致性护栏 `_selftest_3067` | **26/26 通过**（滚动框 / 弹窗 / 滚轮 / 视图四条「唯一入口」约定没有被破坏） |
+
+**关于 `run_stack`（1177 行）—— 本轮唯一没动的一项**
+
+评估后决定不动它，理由如下：
+
+1. 它的核心流程**整个包在一个 `try / except / finally` 里**（原 4621–5687 行）。
+   要拆成阶段函数，要么把这个 try 也一起搬出去（改变异常捕获范围），要么把 try 拆开
+   （改变 `finally` 里释放资源与清理过程文件的时机）—— 两种都违反「行为零变化」。
+2. 它内部有 `_log` / `_step` / `_stopped` 三个闭包，以及 `p` / `prep` / `sources` /
+   `layout` / `H,W,C` / `star_pts` / `smalls` / `segs` 等十几个贯穿全程的局部量。
+   拆成函数要么传十几个参数，要么引入上下文对象 —— 两者都让「顺着读一遍看懂流程」变难。
+3. 这里面**没有重复代码**，是顺序步骤，不是「好几件事挤在一起」。拆它属于「为了行数好看」，
+   不产生实际收益。
+4. 引擎处于冻结状态（AGENTS R3），且没有低成本验证手段 —— 一次完整堆栈要真实素材 +
+   几十分钟，而数值差异在小样本上可能根本看不出来。
+
+**如果确实要动**，建议单独立项，配套「同一批素材跑两遍、成品逐像素比对 + FITS 头逐键比对」，
+不适合跟在这次整理里顺手做。
+
 ### GUI v3.1.134 — 2026-10-26 详情页与主窗口的巨型类拆开（界面零变化）
 
 <!-- whatnew -->

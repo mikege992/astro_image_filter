@@ -9,7 +9,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 from qfluentwidgets import (
-    BodyLabel, CaptionLabel, CardWidget, ComboBox, EditableComboBox, FluentIcon,
+    BodyLabel, CaptionLabel, CardWidget, ComboBox, FluentIcon,
     PlainTextEdit, ProgressBar, Slider, StrongBodyLabel, SwitchButton,
     TableWidget, ToolTipFilter, ToolTipPosition,
 )

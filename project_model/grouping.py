@@ -7,7 +7,7 @@ import math
 import os
 import re
 
-from .frames import (cached_size, pointing_from_cards, read_fits_cards,
+from .frames import (pointing_from_cards, read_fits_cards,
                      remember_size, size_from_cards)
 from .paths import SETTINGS_ISOLATED_SIZE_MAX_N, load_settings, save_settings
 from .stackresult import _frame_key, _size_filter_key

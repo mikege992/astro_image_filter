@@ -6,23 +6,18 @@
 
 （自 `project_lib_qt/detail.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
-import os
 import traceback
 
-from PySide6.QtCore import QEvent, QPoint, QPointF, Qt, QTimer
+from PySide6.QtCore import QEvent, QPointF, Qt, QTimer
 from PySide6.QtGui import QColor, QPainter, QPolygonF
-from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QLabel,
-                               QPlainTextEdit, QProgressBar, QProxyStyle, QSizePolicy,
-                               QSplitter, QStackedWidget, QStyle,
-                               QTreeWidget, QVBoxLayout, QWidget)
-from qfluentwidgets import (Action, BodyLabel, CaptionLabel, CardWidget, LineEdit,
-                            RoundMenu)
+from PySide6.QtWidgets import (QHBoxLayout, QLabel, QPlainTextEdit, QProgressBar,
+                               QProxyStyle, QSizePolicy, QSplitter, QStyle,
+                               QVBoxLayout, QWidget)
+from qfluentwidgets import BodyLabel, CaptionLabel
 from qt_ui_kit import Lbl, PBtn, TTBtn, install_fluent_scrollbars
 
 import project_model as pm
 import ui_metrics as M
-
-from .groupmap import GroupMapView   # v3.1.37：预览卡内的天区门槛漂移图
 
 # v3.1.27：详情页左栏的成品预览**复用堆栈页同一套控件**（用户要求「不要重复实现」）。
 # stack_page_qt 不反向依赖 project_lib_qt，且主窗口启动时本就导入它 → 无循环、
@@ -32,12 +27,9 @@ try:
 except Exception:                       # pragma: no cover - 仅包缺失时走
     PvView = None
 
-from ..style import (FORM_BTN_W_ADD, FORM_BTN_W_DEL, FORM_BTN_W_RESPLIT,
-                     FORM_BTN_W_RUN_CHANGED, FORM_BTN_W_SCAN,
-                     FORM_BTN_W_SUMMARY_DETAIL, FORM_CTRL_H,
-                     FORM_ICON_W, FORM_LABEL_W, FORM_PATH_MIN_W,
-                     FORM_PATH_W, HINT_COLOR, SCAN_BAR_W, TOL_HINT_W,
-                     WARN_COLOR)
+from ..style import (FORM_BTN_W_ADD, FORM_BTN_W_RUN_CHANGED,
+                     FORM_BTN_W_SUMMARY_DETAIL, FORM_CTRL_H, FORM_ICON_W,
+                     HINT_COLOR, TOL_HINT_W, WARN_COLOR)
 from ..widgets import _BtnRow, _FoldBox, _icon
 
 # 预览框最小高度（8pt 栅格）：左栏不能比右栏两卡矮太多，否则预览只剩一条缝

@@ -4,9 +4,6 @@
 （自原单文件 `astro_filter_gui_qt.py` 拆分而来；对外接口由包 `__init__` 再导出。）
 """
 import json
-import os
-import subprocess
-import sys
 import time
 import traceback
 
@@ -14,7 +11,7 @@ from PySide6.QtCore import QRect, QRectF, QThread, QTimer, Qt
 from PySide6.QtGui import QColor, QGuiApplication, QPainterPath, QPalette, QRegion
 from PySide6.QtWidgets import (QApplication, QGridLayout, QHBoxLayout, QVBoxLayout,
                                QWidget)
-from qfluentwidgets import (FluentIcon, FluentWindow, InfoBar, InfoBarPosition,
+from qfluentwidgets import (FluentIcon, FluentWindow,
                             SegmentedWidget, Theme, setTheme)
 from qt_ui_kit import TTBtn, ask
 
