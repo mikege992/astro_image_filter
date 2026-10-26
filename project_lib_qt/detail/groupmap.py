@@ -653,14 +653,18 @@ class GroupMapView(QWidget):
                 cx = x0 + (i + 0.5) * cw
                 cy = y0 + (j + 0.5) * ch
                 cells.append((rect_of(cx, cy, cw, ch), c, i, j))
-        # ① 底色：密度越高越亮（青 → 黄），只在有数据的格子上铺
+        # ① 底色：**淡红 → 深红**，帧数越少越淡、越多越深（用户 2026-10-26 定）。
+        #    两个维度一起走：颜色从「发白的淡红」压到「饱和的暗红」，不透明度也跟着
+        #    从 60 加到 175。只改颜色不改浓度的话，在深色底上几乎看不出层次
+        #    （实测：alpha 恒定 34 时淡红端叠出来是灰褐色，压根看不出红）。
+        #    深红端刻意停在 (185,40,35)，不用纯红——这层压在星云照片上，太鲜会抢画面。
         p.setPen(Qt.NoPen)
         for r, c, _i, _j in cells:
             if c <= 0 or r.width() < 1.5 or r.height() < 1.5:
                 continue
             t = min(1.0, c / mx)
-            fill = QColor(int(45 + 210 * t), int(205 - 95 * t), int(250 - 195 * t))
-            fill.setAlpha(int(26 + 62 * t))
+            fill = QColor(int(215 - 30 * t), int(130 - 90 * t), int(125 - 90 * t))
+            fill.setAlpha(int(55 + 100 * t))
             p.setBrush(QBrush(fill))
             p.drawRect(r)
         # ② 网线：一格一格的细白线（只在有数据的那片区域里画，四周留白不画）
