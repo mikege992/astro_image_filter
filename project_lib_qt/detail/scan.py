@@ -396,13 +396,22 @@ class _ScanMixin:
         has_change = delta in ("add", "del", "mix")
         is_first = (delta == "first")
 
+        # ★★ v3.1.120：分组被**删空**了，但素材一帧没变 —— 这种情况必须走完整重跑。
+        #    「移除分组」把 sessions 删光之后并不动 `scan_manifest`（见 `tree.py`
+        #    `_delete_selected()`），于是这里判定「素材无增减」，掉进第 ① 条
+        #    「分组不变」→ 用户点扫描得到「无增减，分组不变」，可表里一个组都没有；
+        #    而「移除分组」的提示明明写着「需要恢复可重新点『扫描』」（自相矛盾）。
+        #    用户 2026-10-26 实测报的就是这个（NGC 5907）。
+        #    判据：项目里的分组为空、而素材里确实有帧。
+        sessions_empty = (not (self.proj.get("sessions") or [])) and total > 0
+
         # ① 素材没变化，且门槛也没改 → 分组一动不动，直接收工
         #
         # ★ v3.1.14 唯一例外：项目里记的分组算法版本与当前不一致 —— 说明它存的是
         # 老算法算出来的组（单天区被切成 3 个批次、或滤镜那一层漏算过），这里补算
         # 一次（要读一遍素材头）。补算成功由 `_resplit_by_tol` 自己填表 + 提示；
         # 已按当前算法核对过的项目零开销，照旧走下面那句。
-        if not has_change and not is_first and not tol_moved:
+        if not has_change and not is_first and not tol_moved and not sessions_empty:
             self.proj["scan_manifest"] = new_manifest
             # v3.1.107：素材没变 → 分组结构不动，但**帧坐标要更新**（项目可能
             #   新设了共模偏移修正）。不更新的话，用户设了修正、重扫一遍，
@@ -425,7 +434,7 @@ class _ScanMixin:
             return
 
         # ② 素材没变化，但用户改过门槛 → **只重算第三层（位移）**
-        if not has_change and not is_first and tol_moved:
+        if not has_change and not is_first and tol_moved and not sessions_empty:
             self._fill_sessions(self.proj.get("sessions") or [])
             self.proj["scan_manifest"] = new_manifest
             self._resplit_by_tol(cur_pct, why="扫描：素材无增减，门槛值有改动")
@@ -485,9 +494,14 @@ class _ScanMixin:
                 bits.append("增加 %d 帧" % len(added))
             if removed:
                 bits.append("减少 %d 帧" % len(removed))
-            msg = ("素材%s（现共 %d 帧、%d 个分组）→ 已按"
-                   "「尺寸 → 滤镜 → 位移」重新分组，门槛取门槛框里的 %g%%"
-                   % ("，".join(bits) or "有变化", total, len(sessions), use_pct))
+            if sessions_empty:
+                # v3.1.120：素材没变、是「分组被删空」触发的重跑 —— 别再说「素材有变化」
+                msg = ("分组已清空 → 已按素材重新分组：现共 %d 帧、%d 个分组，"
+                       "门槛取门槛框里的 %g%%" % (total, len(sessions), use_pct))
+            else:
+                msg = ("素材%s（现共 %d 帧、%d 个分组）→ 已按"
+                       "「尺寸 → 滤镜 → 位移」重新分组，门槛取门槛框里的 %g%%"
+                       % ("，".join(bits) or "有变化", total, len(sessions), use_pct))
             if sug is not None:
                 if keep_box:
                     msg += ("；按新素材重算的门槛建议为视场 %s，你手填的值未改动"
@@ -554,6 +568,11 @@ class _ScanMixin:
         """发起后台重算 → 返回 True 表示已发起（False = 没帧 / 上一次还在跑）。"""
         sessions = (self.proj or {}).get("sessions") or []
         if not sessions:
+            # ★ v3.1.120：分组被删空后点「重新分组」本来就是死路（没东西可拆），
+            #   以前是**静默** return —— 用户点了毫无反应，还以为按钮坏了。
+            #   直接指路到「扫描」。
+            self._info("没有分组可重算",
+                       "分组已清空，点「扫描」可按素材重新分出来", 3500)
             return False
         if getattr(self, "_resplit_busy", False):
             self._info("正在重算", "上一次「重新分组」还没算完，请稍候…", 2500)
