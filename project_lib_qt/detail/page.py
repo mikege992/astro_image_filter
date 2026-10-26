@@ -25,6 +25,8 @@ import ui_metrics as M
 from ..style import FORM_COL_GAP, FORM_CTRL_H, FORM_ICON_W, FORM_ROW_GAP
 from ..widgets import FormGrid, _BtnRow, _icon
 from .build import _BuildMixin
+from .build_preview import _PreviewMixin
+from .build_sessions import _SessionsMixin
 from .groupmap import _GroupMapMixin
 from .loadsave import _LoadSaveMixin
 from .preview import _FramePreviewMixin
@@ -608,8 +610,9 @@ class _DetailBase(QWidget):
             pass
 
 
-class ProjectDetailView(_BuildMixin, _ScanMixin, _TreeMixin, _LoadSaveMixin,
-                        _GroupMapMixin, _FramePreviewMixin, _DetailBase):
+class ProjectDetailView(_BuildMixin, _PreviewMixin, _SessionsMixin, _ScanMixin,
+                        _TreeMixin, _LoadSaveMixin, _GroupMapMixin,
+                        _FramePreviewMixin, _DetailBase):
     """单个项目的详细配置（v3.0.30 结构重构；v3.1.27 下栏分栏；**v3.1.36 左右两列**；
     **v3.1.38 预览卡改三个头切换 + 输出卡移入左列**）。
 

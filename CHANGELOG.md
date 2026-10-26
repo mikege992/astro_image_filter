@@ -39,6 +39,41 @@ AIGC:
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
 
+### GUI v3.1.134 — 2026-10-26 详情页与主窗口的巨型类拆开（界面零变化）
+
+<!-- whatnew -->
+- 界面和操作没有任何变化
+- 内部把详情页的构建代码和主窗口的执行回调各拆成独立文件
+
+**一、详情页 `detail/build.py`：1565 → 884 行**
+
+| 文件 | 行数 | 内容 |
+|---|---|---|
+| `detail/build.py` | **884** | 保留 `_build_ui`（页面骨架）+ 左右两列比例 + 处理卡 / 输出卡 / 运行进度卡 / 帧组卡头部 |
+| `detail/build_preview.py` | 326 | `_PreviewMixin`：预览卡三个头切换、成品按钮条（定宽 + 「更多」）、漂移图嵌入 |
+| `detail/build_sessions.py` | 424 | `_SessionsMixin`：树的深色配色与行高、高度自适应、目录行重排、扫描态、判定档位提示 |
+
+`page.ProjectDetailView` 的基类列表加上这两个 mixin（原有 7 个基类不变，只加不减）。
+
+**二、主窗口 `astro_gui/mainwindow.py`：1484 → 959 行**
+
+| 文件 | 行数 | 内容 |
+|---|---|---|
+| `astro_gui/mainwindow.py` | **959** | 窗口骨架、导航切页、设置浮层、主题、几何与配置读写、关闭确认 |
+| `astro_gui/mainwindow_pipeline.py` | 369 | `_PipelineHostMixin`：执行结果回调 —— 改名 / 开产物目录 / 逐条提示 / 批次汇总 / 「从项目库直接跑」/ 手动筛选入口 |
+| `astro_gui/mainwindow_selftest.py` | 156 | `_SelftestMixin`：三条命令行自检（截图 / 筛选 / 堆栈），正常使用不涉及 |
+
+**验证**（同样是控件树逐节点比对，基线取「拆分前」的代码）：
+
+| 对象 | 结果 |
+|---|---|
+| 详情页 `ProjectDetailView` | **249 个控件全部一致**（类名 / objectName / 文本 / 几何 / 层级） |
+| 主窗口 `MainWindow` | **1421 个控件中 1419 个一致**；2 处差异是「本机当前可用 13.1→13.2 GB」和随之变动的内存预算数字 —— 实时探测值，与代码无关 |
+| 类组装 | `MainWindow` 的 MRO 为 `MainWindow → _PipelineHostMixin → _SelftestMixin → FluentWindow`；两个类的方法全部可访问 |
+
+**踩到并修掉的一个问题**：`build_preview.py` 漏了 `FORM_CTRL_H` 导入（预览卡最小高度要用），
+第一次冒烟直接 `NameError`。补上后复查了全部新文件的未定义名，没有第二处。
+
 ### GUI v3.1.133 — 2026-10-26 全局设置页 1982 行拆成「页面 + 四个卡片文件」（界面零变化）
 
 <!-- whatnew -->
