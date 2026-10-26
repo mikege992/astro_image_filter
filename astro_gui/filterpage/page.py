@@ -157,9 +157,29 @@ class _FilterPageBase(QWidget):
             self.progress.setValue(0)
             self.stat_lb.setText("已载入 %d 个文件，点「开始识别」即可筛选" % len(files))
             self.status_lb.setText("素材来源：%s" % (self._list_label or ""))
+            # ★ v3.1.125：这批是从项目「手动筛选」来的 → 露出「返回项目详情」按钮
+            btn = getattr(self, "btn_back_proj", None)
+            if btn is not None:
+                btn.setVisible(self._list_proj is not None)
         except Exception:
             pass
         return len(files)
+
+    def _back_to_project(self):
+        """「返回项目详情」按钮：切回这个项目的详情页（v3.1.125）。
+
+        走主窗口 `_switch_page("library")` —— `open_manual_screen()` 已经记下
+        `_manual_return_pid`，那条分支会直接把页面切回详情页（不问「是否保存离开」、
+        也不退回项目清单）。标记用完即清，再点一次就是回清单。
+        """
+        app = getattr(self, "app", None)
+        fn = getattr(app, "_switch_page", None)
+        if not callable(fn):
+            return
+        try:
+            fn("library")
+        except Exception:
+            traceback.print_exc()
 
     def clear_file_list(self):
         """丢掉素材清单，退回「按输入框里的目录 / 文件扫描」的常规行为。"""
@@ -174,6 +194,10 @@ class _FilterPageBase(QWidget):
             self.input_edit.setPlaceholderText("选择亮场目录，或单张图片")
         except Exception:
             pass
+        # v3.1.125：清单丢了就没有「回这个项目详情」的意义了，把按钮收起来
+        btn = getattr(self, "btn_back_proj", None)
+        if btn is not None:
+            btn.setVisible(False)
         return had
 
     def has_file_list(self):

@@ -581,6 +581,11 @@ class _RunMixin:
                 self.status_lb.text()
                 + " ｜ ⚠ 本次参数与项目上次筛选不同：只写了这批 %d 帧，"
                   "其他组的旧结论已作废、下次执行会重算" % len(rows))
+            # ★★ v3.1.125：这条分支**同样真的把结论写进了项目**（走整份替换），
+            #    必须通知主窗口弹提示 + 刷新详情页。以前这里直接 return，用户切页后
+            #    既看不到提示、详情页也没刷新（2026-10-26 实测正是这个：他先跑过一次
+            #    一键执行把参数指纹写成别的值，之后手动筛选必然落到这条分支）。
+            self._fire_written(rows)
             return
         n_ok = sum(1 for r in rows if r.get("verdict") == "OK")
         n_bad = sum(1 for r in rows if r.get("verdict") == "BAD")
@@ -589,19 +594,33 @@ class _RunMixin:
             self.status_lb.text()
             + " ｜ 已写回项目 %d 帧（OK %d / BAD %d），别的组不受影响"
             % (len(rows), n_ok, n_bad))
+        self._fire_written(rows)
+
+    def _fire_written(self, rows):
+        """通知主窗口「这批结论已写回项目」—— 弹提示 + 让详情页刷新（v3.1.125）。
+
+        单独抽出来，是因为写回**有三条分支都能成功**（按键合并 / 参数变了整份替换 /
+        用户中途停止但已有结论），每条都要通知；以前只有最后一条调钩子。
+
+        Args:
+            rows: 本批写回的结论行（`dict` 列表，至少含 `verdict`）。
+        """
         hook = getattr(self, "_screen_written_hook", None)
-        if callable(hook):
+        if not callable(hook):
+            return
+        rows = [r for r in (rows or []) if isinstance(r, dict)]
+        n_ok = sum(1 for r in rows if r.get("verdict") == "OK")
+        n_bad = sum(1 for r in rows if r.get("verdict") == "BAD")
+        try:
+            hook(self._list_proj, len(rows), n_ok, n_bad)
+        except TypeError:
+            # 老钩子只收 (proj, n_frames)—— 别为了多两个参数把提示整个吞掉
             try:
-                # v3.1.123：把 OK / BAD 一起带出去 —— 主窗口要用它弹「已写回」提示
-                hook(self._list_proj, len(rows), n_ok, n_bad)
-            except TypeError:
-                # 老钩子只收 (proj, n_frames)—— 别为了多两个参数把提示整个吞掉
-                try:
-                    hook(self._list_proj, len(rows))
-                except Exception:
-                    traceback.print_exc()
+                hook(self._list_proj, len(rows))
             except Exception:
                 traceback.print_exc()
+        except Exception:
+            traceback.print_exc()
 
     # ------------------------------------------------------------------ #
     # 统计

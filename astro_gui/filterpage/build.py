@@ -80,6 +80,13 @@ class _BuildMixin:
         rv.addWidget(self.btn_run)
         rv.addWidget(self.btn_pause)
         rv.addWidget(self.btn_stop)
+        # ★ v3.1.125：从「项目 → 帧组 → 手动筛选」跳过来的才有这一颗 —— 筛完直接
+        #   回那个项目的详情页（不必再去点顶部导航猜）。由 `set_file_list()` 控制显隐。
+        self.btn_back_proj = PBtn("返回项目详情", FluentIcon.RETURN)
+        self.btn_back_proj.setVisible(False)
+        self.btn_back_proj.setToolTip("回到这个项目详情页（结论已经写回项目）")
+        self.btn_back_proj.clicked.connect(self._back_to_project)
+        rv.addWidget(self.btn_back_proj)
         self.progress = ProgressBar()
         self.progress.setRange(0, 1)
         self.progress.setValue(0)
