@@ -592,7 +592,14 @@ class _RunMixin:
         hook = getattr(self, "_screen_written_hook", None)
         if callable(hook):
             try:
-                hook(self._list_proj, len(rows))
+                # v3.1.123：把 OK / BAD 一起带出去 —— 主窗口要用它弹「已写回」提示
+                hook(self._list_proj, len(rows), n_ok, n_bad)
+            except TypeError:
+                # 老钩子只收 (proj, n_frames)—— 别为了多两个参数把提示整个吞掉
+                try:
+                    hook(self._list_proj, len(rows))
+                except Exception:
+                    traceback.print_exc()
             except Exception:
                 traceback.print_exc()
 

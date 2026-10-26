@@ -173,6 +173,9 @@ class MainWindow(FluentWindow):
         self.filter_page.setObjectName("filterPageQt")
         # v3.1.86：手动筛选写回项目后，通知详情页重算「哪几组有变化」
         self.filter_page._screen_written_hook = self._on_manual_screen_written
+        # ★ v3.1.123：从哪个项目点「手动筛选」跳过来 —— 筛完点「项目库」要回到它的详情页。
+        #    "" = 这趟不是从详情页来的（或者已经用掉了）。
+        self._manual_return_pid = ""
         self.addSubInterface(self.filter_page, FluentIcon.SEARCH, "② 筛选识别")
 
         self.stack_page = None
@@ -686,6 +689,36 @@ class MainWindow(FluentWindow):
         # 问保存也不回浏览页（看着像按钮失灵），改完的不保存就没了。现在点 ①
         # 也算「离开详情页」：先问保存，再退回列表。
         lp = self.library_page
+        # ★★ v3.1.123：从「手动筛选」跳过来的 —— 回库页时直接落回**该项目的详情页**。
+        #    两个都要绕过：① 不许问「是否保存离开」（用户不是要走，是要回去）；
+        #    ② 不许退回项目清单。库页本来就还停在那个项目的详情上，把页面切回去就行。
+        #    用完即清标记，下一次点「项目库」照旧回清单。
+        _pid = getattr(self, "_manual_return_pid", "")
+        if key == "library" and _pid and lp is not None and lp.in_detail():
+            _dt = getattr(lp, "detail", None)
+            _cur = str((getattr(_dt, "proj", None) or {}).get("id") or "")
+            if _cur == _pid:
+                self._manual_return_pid = ""
+                try:
+                    self.stackedWidget.setCurrentWidget(lp, False)
+                except TypeError:
+                    self.stackedWidget.setCurrentWidget(lp)
+                except Exception:
+                    traceback.print_exc()
+                try:
+                    lp.move(0, 0)
+                except Exception:
+                    pass
+                self._sync_nav_highlight("library")
+                self._last_page = "library"
+                # 结论刚变了 → 让详情页重算「哪几组有变化」、刷新摘要与帧组表标记
+                _fn = getattr(_dt, "_refresh_after_run", None)
+                if callable(_fn):
+                    try:
+                        _fn()
+                    except Exception:
+                        traceback.print_exc()
+                return
         _just_left = False
         if lp is not None:
             try:
@@ -765,6 +798,12 @@ class MainWindow(FluentWindow):
         fp = getattr(self, "filter_page", None)
         if fp is None:
             return 0
+        # ★ v3.1.123：记下「这趟手动筛选是从哪个项目进来的」—— 筛完点顶部「项目库」
+        #   要直接落回**该项目的详情页**，而不是库里的项目清单（用户 2026-10-26 要求）。
+        try:
+            self._manual_return_pid = str((proj or {}).get("id") or "")
+        except Exception:
+            self._manual_return_pid = ""
         try:
             self.nav_seg.setCurrentItem("filter")
         except Exception:
@@ -781,13 +820,29 @@ class MainWindow(FluentWindow):
             traceback.print_exc()
             return 0
 
-    def _on_manual_screen_written(self, proj, n_frames):
+    def _on_manual_screen_written(self, proj, n_frames, n_ok=0, n_bad=0):
         """手动筛选写回项目后：让详情页重算「哪几组有变化」并刷新摘要（v3.1.86）。
 
         筛选页只认「路径集合变了」，不会自己动 `proj`；但结论变了 → 帧组表里的
         「待处理 / 已处理」标记、项目摘要的可用帧数都可能要变，所以在这里补一手。
         `proj` 用 `is` 比对：详情页开着的是同一个 dict 对象才刷（别的项目不碰）。
+
+        ★ v3.1.123：**顺带弹一个看得见的提示**。用户 2026-10-26 原话：
+        「手动筛选页面完成筛选之后也返回项目详情页，没有任何提示和交互」——
+        以前只在筛选页底部状态栏追加一句，切页之后就看不到了。
         """
+        # v3.1.123：先把提示弹出来（主窗口级，切页后仍然在）；数值取钩子带过来的
+        # OK / BAD，老钩子只给总数时退化成不提细分。
+        try:
+            _tail = ("（OK %d / BAD %d）" % (int(n_ok), int(n_bad))
+                     if (n_ok or n_bad) else "")
+            InfoBar.success(
+                "已写回项目筛选结果",
+                "手动筛选的 %d 帧%s已存进项目；点顶部「项目库」即可回到这个项目继续执行"
+                % (int(n_frames or 0), _tail),
+                duration=6000, position=InfoBarPosition.TOP, parent=self)
+        except Exception:
+            traceback.print_exc()
         lp = getattr(self, "library_page", None)
         dt = getattr(lp, "detail", None) if lp is not None else None
         if dt is None or getattr(dt, "proj", None) is not proj:
