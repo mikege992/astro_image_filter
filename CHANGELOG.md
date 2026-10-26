@@ -39,6 +39,31 @@ AIGC:
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
 
+### GUI v3.1.128 — 2026-10-26 数据目录只留一个出口（内部整理，界面零变化）
+
+<!-- whatnew -->
+- 界面和操作没有任何变化
+- 内部把「数据目录」的算法从 3 份减到 2 份，降级路径只保留一处
+
+**背景**：勘察发现 `config_dir()` 有 6 份实现，其中活代码路径上 3 份。真出口是
+`project_model/paths.py:136`，但 `applog` 与 `astro_gui.config` 各自又抄了一份
+13 行平台路径算法作为"数据层不可用"时的降级。
+
+**改动**：
+
+| 位置 | 改动 |
+|---|---|
+| `applog.py` | 新增 `platform_config_dir()` —— 平台路径算法**唯一出处**；`_fallback_config_dir()` 改用它（判定顺序不变：环境变量 → 数据层 → 平台默认） |
+| `astro_gui/config.py` | 删掉本文件那份 13 行平台算法与只服务它的 `CONFIG_DIRNAME` 常量；降级改调 `applog.platform_config_dir()` |
+
+**验证**：真机解释器实测三处返回值相同（`C:\Users\Administrator\AppData\Roaming\AstroImageFilter`），
+且 `applog.platform_config_dir() == project_model.default_config_dir()` —— 降级算法与真出口完全等价。
+
+**未做**：`canvas_module/data/temp_manager.py:75`、`thumbnail_cache.py:97` 两处暂留。
+它们**刻意**独立实现以支持画布模块单独运行（`python canvas_module/main.py`），
+改动会引入跨目录依赖；且该模块目前零接入，留到接入决策时一并处理。
+**已知不一致**：这两处不读"数据目录指针"，用户搬走数据目录后它们仍指向平台默认位置。
+
 ### GUI v3.1.127 — 2026-10-26 清掉旧界面残留 + 仓库瘦身 1.7GB（纯内部整理）
 
 <!-- whatnew -->

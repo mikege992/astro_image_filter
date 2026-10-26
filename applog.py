@@ -99,8 +99,27 @@ def configure(config_dir=None, app_version=None, engine_version=None):
         _cfg["engine_version"] = str(engine_version)
 
 
+def platform_config_dir():
+    """平台默认配置目录（**降级专用**，不含任何覆盖）。
+
+    全项目只此一份平台算法 —— `astro_gui.config` 的兜底也复用这里，
+    免得将来「macOS 路径要改」时漏改一处。
+    """
+    if sys.platform == "darwin":
+        base = os.path.join(os.path.expanduser("~"), "Library",
+                            "Application Support")
+    elif sys.platform == "win32":
+        base = os.environ.get("APPDATA") or os.path.expanduser("~")
+    else:
+        base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(
+            os.path.expanduser("~"), ".config")
+    if not base:
+        base = os.path.expanduser("~")
+    return os.path.join(base, APP_NAME)
+
+
 def _fallback_config_dir():
-    """兜底配置目录（非权威）。与 GUI 的 `config_dir()` 口径保持一致。
+    """兜底配置目录（非权威）：环境变量 → 数据层 → 平台默认。
 
     v3.1.66：跟随数据层，用户把数据目录搬到别处后日志也跟着走
     （否则新位置一切正常、旧位置却还在长日志，排查时容易看错）。
@@ -113,17 +132,7 @@ def _fallback_config_dir():
         return _pm.config_dir()
     except Exception:
         pass
-    if sys.platform == "darwin":
-        base = os.path.join(os.path.expanduser("~"), "Library",
-                            "Application Support")
-    elif sys.platform == "win32":
-        base = os.environ.get("APPDATA") or os.path.expanduser("~")
-    else:
-        base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(
-            os.path.expanduser("~"), ".config")
-    if not base:
-        base = os.path.expanduser("~")
-    return os.path.join(base, APP_NAME)
+    return platform_config_dir()
 
 
 def config_dir():

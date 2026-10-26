@@ -12,7 +12,6 @@ import applog
 
 
 CONFIG_SCHEMA = 1
-CONFIG_DIRNAME = "AstroImageFilter"
 CONFIG_FILENAME = "config.json"
 
 
@@ -21,7 +20,9 @@ def config_dir():
 
     v3.1.66：用户可以把数据目录搬到别处（`project_model.config_dir()` 读指针）。
     本函数原先自己算一遍平台路径，搬运之后 `config.json` 会继续写 C 盘、与项目库
-    分家 —— 所以改成问数据层。`project_model` 导入失败时才退回本地算法。
+    分家 —— 所以改成问数据层。
+    v3.1.127：数据层不可用时的降级算法改为复用 `applog.platform_config_dir()`，
+    不再在本文件抄第三份平台路径。
     """
     override = os.environ.get("ASTRO_FILTER_CONFIG_DIR")   # 自检用：隔离真实配置
     if override:
@@ -31,16 +32,7 @@ def config_dir():
         return _pm.config_dir()
     except Exception:
         pass
-    if sys.platform == "darwin":
-        base = os.path.join(os.path.expanduser("~"), "Library", "Application Support")
-    elif sys.platform == "win32":
-        base = os.environ.get("APPDATA") or os.path.expanduser("~")
-    else:
-        base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(
-            os.path.expanduser("~"), ".config")
-    if not base:
-        base = os.path.expanduser("~")
-    return os.path.join(base, CONFIG_DIRNAME)
+    return applog.platform_config_dir()
 
 
 def config_path():
