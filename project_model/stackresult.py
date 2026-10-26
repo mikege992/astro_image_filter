@@ -8,6 +8,7 @@ import os
 import re
 import time
 
+from . import jsonfile
 from .frames import (_detect_filter, _fov_from_cards, _num, cached_size,
                      read_fits_cards, remember_size, size_from_cards)
 from .paths import NAME_SUFFIXES, process_dir_of
@@ -227,12 +228,8 @@ def load_stack_result(proj):
     hit = _STACK_RESULT_CACHE.get(key)
     if hit and hit[0] == mt:
         return hit[1]
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(data, dict):
+    data = jsonfile.read_dict(path)
+    if not data:
         return {}
     _STACK_RESULT_CACHE[key] = (mt, data)
     return data

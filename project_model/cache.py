@@ -8,6 +8,7 @@ import json
 import os
 import time
 
+from . import jsonfile
 from .paths import process_dir_of
 from .stackresult import _frame_key
 
@@ -38,16 +39,8 @@ def load_mosaic_manual(proj):
     `_g<N>` 序号），界面据此把老偏移**继承**到新文件名上。
     """
     path = mosaic_manual_path(proj)
-    if not path or not os.path.isfile(path):
-        return {}
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    if int(data.get("version") or 0) != MOSAIC_MANUAL_VERSION:
+    data = jsonfile.read_dict(path, MOSAIC_MANUAL_VERSION)
+    if not data:
         return {}
     items = data.get("items")
     if not isinstance(items, dict):
@@ -115,22 +108,10 @@ def load_screen_cache(proj):
         {"version": 1, "params_key": "<筛选参数字符串>",
          "frames": {路径键: {"size":…, "mtime":…, "row": {筛选结论}}}}
     **参数指纹不一致时直接返回空**——筛选阈值变了，旧结论一个都不能信。
+    （注：本函数只校版本与结构；`params_key` 的比对由调用方做。）
     """
-    path = screen_cache_path(proj)
-    if not path or not os.path.isfile(path):
-        return {}
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    if int(data.get("version") or 0) != SCREEN_CACHE_VERSION:
-        return {}
-    if not isinstance(data.get("frames"), dict):
-        return {}
-    return data
+    return jsonfile.read_dict(screen_cache_path(proj), SCREEN_CACHE_VERSION,
+                              "frames")
 
 
 def save_screen_cache(proj, params_key, rows, path_of=None):
@@ -196,22 +177,10 @@ def _read_screen_cache_raw(proj):
 
     与 `load_screen_cache()` 的区别：后者参数指纹不符就返回 `{}`，那是给「读来
     复用」用的；合并写需要先拿到盘上现有的全部条目，所以这里只校验版本与结构。
+    （v3.1.129：`load_screen_cache()` 实际也只校版本与结构，两者实现相同；
+    本函数保留为语义别名，调用方不必改。）
     """
-    path = screen_cache_path(proj)
-    if not path or not os.path.isfile(path):
-        return {}
-    try:
-        with open(path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError):
-        return {}
-    if not isinstance(data, dict):
-        return {}
-    if int(data.get("version") or 0) != SCREEN_CACHE_VERSION:
-        return {}
-    if not isinstance(data.get("frames"), dict):
-        return {}
-    return data
+    return load_screen_cache(proj)
 
 
 def merge_screen_cache(proj, params_key, rows, path_of=None):

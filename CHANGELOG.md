@@ -39,6 +39,26 @@ AIGC:
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
 
+### GUI v3.1.129 — 2026-10-26 小 JSON 读取只留一套样板（内部整理，界面零变化）
+
+<!-- whatnew -->
+- 界面和操作没有任何变化
+- 内部把「读小 JSON」的样板从 4 份合并成 1 份
+
+**背景**：「打开 → `json.load` → 顶层必须是 dict → 版本号要对 → 否则当没有」
+这段在 `cache.py` 写了 3 遍、`stackresult.py` 写 1 遍。
+
+**改动**：
+
+| 位置 | 改动 |
+|---|---|
+| `project_model/jsonfile.py` | **新增**（40 行）`read_dict(path, version=None, need_key=None)`：唯一读取入口，语义与原样板逐行等价 |
+| `project_model/cache.py` | `load_mosaic_manual` / `load_screen_cache` / `_read_screen_cache_raw` 三处改调 `jsonfile.read_dict`；后两者原本实现已完全相同，`_read_screen_cache_raw` 改为语义别名（保留函数名，调用方无需改） |
+| `project_model/stackresult.py` | `load_stack_result` 的读取段改调 `jsonfile.read_dict`（mtime 缓存的判定顺序不变） |
+
+**验证**：遍历项目库里 51 个输出目录，找到 30 份真实 JSON（筛选缓存 / 堆栈结果 / 手拼偏移），
+新旧两套逻辑返回值**逐份比对 30/30 完全一致**；另测不存在文件、空串、坏 JSON、顶层是数组四种边界，均返回 `{}`。
+
 ### GUI v3.1.128 — 2026-10-26 数据目录只留一个出口（内部整理，界面零变化）
 
 <!-- whatnew -->
