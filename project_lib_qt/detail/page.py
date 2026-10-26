@@ -171,6 +171,11 @@ class _DetailBase(QWidget):
             q.sig_stage.connect(self._on_run_stage)
             q.sig_log.connect(self._on_run_log)
             q.sig_group.connect(self._on_run_group)
+            # ★ v3.1.136：一片天区出完图 → 刷新漂移图的成品贴图（用户 2026-10-26 要求）
+            try:
+                q.sig_group_done.connect(self._on_group_done)
+            except AttributeError:
+                pass                # 老队列没有这个信号：只是不自动刷新，不影响其它
             q.sig_project_done.connect(self._on_run_done)
         except Exception:
             traceback.print_exc()
@@ -296,6 +301,22 @@ class _DetailBase(QWidget):
         except Exception:
             traceback.print_exc()
 
+    def _on_group_done(self, pid, seq):
+        """一片天区出完图 → 立刻刷新漂移图的成品贴图（v3.1.136）。
+
+        用户 2026-10-26：「跑完一个天区，就自动刷新一次」。多片天区走这条；
+        单片天区没有「一片」的概念，由 `_on_run_done()` 收尾时补一次。
+        """
+        if str(pid or "") != self._run_pid():
+            return
+        fn = getattr(self, "refresh_groupmap_products", None)
+        if not callable(fn):
+            return
+        try:
+            fn(quiet=True)
+        except Exception:
+            traceback.print_exc()
+
     def _on_run_done(self, pid, ok, msg, extra=None):
         """本项目跑完（成功 / 失败 / 中止都走这里）。"""
         if str(pid or "") != self._run_pid():
@@ -317,6 +338,14 @@ class _DetailBase(QWidget):
             self.refresh_preview()
         except Exception:
             traceback.print_exc()
+        # ★ v3.1.136：漂移图的成品贴图也刷一次 —— 多片天区在每片出完时就刷过了，
+        #   这里兜住**单片天区**（它走「整目录单次」路径，没有 sig_group_done）。
+        fn = getattr(self, "refresh_groupmap_products", None)
+        if callable(fn):
+            try:
+                fn(quiet=True)
+            except Exception:
+                traceback.print_exc()
         # v3.1.74：刚跑完的这几组已经不是「有新素材」了 → 重算标记、把红底清掉。
         # 延后 600ms 让完成提示先出来；千帧项目这一步要几百毫秒（要重新聚一次组）。
         QTimer.singleShot(600, self._refresh_after_run)

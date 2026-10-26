@@ -720,6 +720,11 @@ class _ProjectWorker(QThread):
     # 是「换片重来」还是「阶段回退出错」（用户反馈：跑的 4996 分两个小任务，
     # 卡片上只显示项目名，看不出在跑哪一片）。
     sig_group = Signal(object)
+    # ★ v3.1.136：**一片天区真出了图**时发一次（载荷＝该组的 seq）。
+    #   界面据此刷新漂移图的成品贴图 —— 用户 2026-10-26 要求「跑完一个天区就自动
+    #   刷新一次」。不能复用 `sig_group`（它在**进入**一片时发，图还没出）,
+    #   也不能等 `sig_done`（那是整个项目跑完，多片天区要等到最后）。
+    sig_group_done = Signal(int)
 
     def __init__(self, proj, parent=None, mode=RUN_MODE_ALL, only=None):
         super().__init__(parent)
@@ -966,6 +971,13 @@ class _ProjectWorker(QThread):
                         pm.save_group_runs(proj, _runs)
                     except Exception:
                         traceback.print_exc()
+                    # ★ v3.1.136：这一片真出了图 → 立刻让界面刷新漂移图的成品贴图
+                    #   （用户 2026-10-26：「跑完一个天区，就自动刷新一次」）
+                    if outs:
+                        try:
+                            self.sig_group_done.emit(int(g.get("seq") or 0))
+                        except Exception:
+                            traceback.print_exc()
 
                 if not all_results:
                     detail = ("；".join(group_fail[:4]) if group_fail
@@ -1105,6 +1117,8 @@ class ProjectPipelineQueue(QObject):
     sig_stage = Signal(str, str, int, int)              # pid, stage, i, total
     sig_log = Signal(str, str)                          # pid, line
     sig_group = Signal(str, object)                     # pid, {"seq","total","frames"}
+    # ★ v3.1.136：某一片天区出完图（pid, seq）—— 详情页据此刷新漂移图贴图
+    sig_group_done = Signal(str, int)
     # v3.0.99：末位加 extra（dict，当前含 secs=本次耗时秒）；完成提示要用
     sig_project_done = Signal(str, bool, str, object)   # pid, ok, msg, extra
 
@@ -1217,6 +1231,9 @@ class ProjectPipelineQueue(QObject):
             lambda s, i, t, _pid=pid: self.sig_stage.emit(_pid, s, i, t))
         w.sig_log.connect(lambda line, _pid=pid: self._on_log(_pid, line))
         w.sig_group.connect(lambda info, _pid=pid: self.sig_group.emit(_pid, info))
+        # v3.1.136：某片出完图 → 带上 pid 转发（详情页只认自己那个项目）
+        w.sig_group_done.connect(
+            lambda seq, _pid=pid: self.sig_group_done.emit(_pid, int(seq or 0)))
         w.sig_done.connect(self._on_done)
         w.sig_error.connect(self._on_error)
         self._worker = w

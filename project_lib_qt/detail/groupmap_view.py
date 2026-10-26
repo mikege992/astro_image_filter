@@ -17,7 +17,7 @@ from PySide6.QtGui import (QBrush, QColor, QFont, QImage, QImageReader, QPainter
                            QPen, QPixmap)
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
-from qfluentwidgets import Action, RoundMenu
+from qfluentwidgets import Action, FluentIcon, RoundMenu
 
 from qt_ui_kit import PBtn
 
@@ -71,6 +71,9 @@ class GroupMapView(QWidget):
     mosaicAdjusted = Signal(int, float, float)
     #: v3.1.109：右键重置了哪几片 → 组号列表（外部据此删盘上记录；视图内部已清零）
     mosaicReset = Signal(list)
+    # ★ v3.1.136：点了右下角「刷新成品」—— 由 mixin 重扫输出目录后灌回来
+    #   （本控件不认识项目，也不该去读盘）
+    productsRefreshRequested = Signal()
     #: 成品图后台读完一张 → (组号, (目标宽, 目标高), 图像)。跨线程，队列连接回主线程
     _prodReady = Signal(int, object, QImage)
 
@@ -177,6 +180,14 @@ class GroupMapView(QWidget):
         self.btn_dist.setChecked(bool(self._dist_on))
         self.btn_dist.toggled.connect(self.set_stack_dist_on)
         self._sync_dist_btn()      # 填文字（堆栈分布 / 隐藏网格）+ tooltip + 排位
+        # ★ v3.1.136：右下角「刷新成品」—— 堆栈跑完的成品不能及时出现在贴图预览里，
+        #   因为贴图清单是「进页面那一刻」算好的，之后不会自己重扫（用户 2026-10-26）。
+        #   图标按钮，一直显示；点了由外部（mixin）重扫输出目录再灌回来。
+        self.btn_refresh = PBtn("", FluentIcon.SYNC, parent=self)
+        self.btn_refresh.setToolTip(
+            "重新扫描输出目录的成品，立刻更新贴图（只扫成品，不重读帧坐标）")
+        self.btn_refresh.clicked.connect(self.productsRefreshRequested.emit)
+        self._place_btns()
         self._sync_btns()
 
     def _sync_mosaic_btn(self):
@@ -390,6 +401,13 @@ class GroupMapView(QWidget):
             if bd is not None:
                 bd.setGeometry(12, max(10, self.height() - h - 34),
                                self._btn_w(bd), h)
+            # ★ v3.1.136：「刷新成品」在**右下角**（用户 2026-10-26 截图圈出）。
+            #    正方形小图标按钮；放在右下角那行读数（`h − 22`）**之上**，别压住它。
+            br = getattr(self, "btn_refresh", None)
+            if br is not None:
+                side = max(26, min(32, h))
+                br.setGeometry(max(8, self.width() - 12 - side),
+                               max(10, self.height() - 22 - 8 - side), side, side)
         except Exception:
             pass
 
@@ -592,13 +610,18 @@ class GroupMapView(QWidget):
     # 配套三件：右上角「成品图」开关（默认开）、点图跳大图（`productClicked`）、
     # 后台按目标尺寸解码（成品 PNG 单张十几 MB，整张读回来再缩会把界面冻住）。
 
-    def set_products(self, mapping):
+    def set_products(self, mapping, force=False):
         """灌入「组号 → 成品」—— 每项可以是位图路径，也可以是
         `{path, x, y, w, h}`（v3.1.94：带画布真值就用真值，不带走估算）。
 
         映射由外部算（`_GroupMapMixin._groupmap_products()`）—— 本控件不认识
         `_g<N>` 这个命名：那是历史序号，跟当前第几片对不上（见 `project_model`
         模块头那条警告）。
+
+        Args:
+            force: True 时**即使数据与现有完全一样也照样作废旧位图**（v3.1.136）。
+                刷新成品要用它 —— 堆栈重跑可能覆盖内容、却因为路径/尺寸没变而
+                被下面的「一样就早退」跳过去，图就一直显示旧的那张。
         """
         new = {}
         for k, v in (mapping or {}).items():
@@ -635,13 +658,26 @@ class GroupMapView(QWidget):
                 new[gi] = rec
             else:
                 new[gi] = {"path": str(v)}
-        if new == self._prod:
+        if new == self._prod and not force:
             return
         self._prod = new
         self._pm.clear()          # 路径和框尺寸都可能变，旧位图一律作废
         self._pm_req.clear()
         self._rebuild_boxes()     # 画布真值进了框尺寸 → 必须重算框
         self.update()
+
+    def refresh_pixmaps(self):
+        """作废已解码的成品位图缓存并重画（v3.1.136）。
+
+        刷新成品时必须单独调一次：`set_products(force=True)` 已经清过一轮，但如果
+        外部只换了文件内容、`_prod` 数据一模一样，就靠这个方法把内存里那张旧图踢掉。
+        """
+        try:
+            self._pm.clear()
+            self._pm_req.clear()
+            self.update()
+        except Exception:
+            traceback.print_exc()
 
     @staticmethod
     def _prod_path(rec):

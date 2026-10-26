@@ -626,6 +626,52 @@ class _GroupMapMixin:
         self._groupmap_show(self._groupmap_last)
 
     # ---------------- 成品图铺底（v3.1.93） ---------------- #
+    def refresh_groupmap_products(self, quiet=True):
+        """重新扫描输出目录的成品 → 漂移图贴图立刻更新（v3.1.136）。
+
+        ★ 用户 2026-10-26：堆栈跑完新出的成品不能及时出现在贴图预览里 —— 因为贴图
+        清单是「进页面那一刻」算好的，之后不重扫。本方法只做**成品重扫**：
+        不重读帧坐标、不重新分组，所以是秒级；也不碰手动拼接的偏移
+        （`_groupmap_products()` 本身就会把 `mosaic_manual.json` 叠回去）。
+
+        Args:
+            quiet: True = 静默（自动刷新用，不弹提示）；False = 用户手点按钮，给一句反馈。
+
+        Returns:
+            这次扫到的成品片数。
+        """
+        view = getattr(self, "gmap", None)
+        if view is None or getattr(self, "proj", None) is None:
+            return 0
+        # ① 先清「成品读头」缓存：重跑堆栈会覆盖同名文件，单靠 mtime 有时压不住
+        try:
+            pm.clear_product_cache()
+        except Exception:
+            traceback.print_exc()
+        # ② 重算（与进页面同一份逻辑，含手动偏移的继承）
+        try:
+            prods = self._groupmap_products()
+        except Exception:
+            traceback.print_exc()
+            return 0
+        n = len(prods or {})
+        # ③ 强制灌入 + 作废已解码的位图（`set_products` 默认「数据一样就早退」，
+        #    同名同尺寸的新图会被它跳过去，必须 force）
+        try:
+            view.set_products(prods or {}, force=True)
+            view.refresh_pixmaps()
+        except Exception:
+            traceback.print_exc()
+        if not quiet:
+            try:
+                if n:
+                    self._info("已刷新成品", "输出目录里现共 %d 片成品，贴图已更新" % n, 2600)
+                else:
+                    self._info("还没找到成品", "输出目录里还没有可用的成品文件", 3000)
+            except Exception:
+                traceback.print_exc()
+        return n
+
     def _groupmap_products(self):
         """组号 → 成品位图记录（逻辑在模块级 `groupmap_products()`，便于单独验）。
 
@@ -763,6 +809,12 @@ class _GroupMapMixin:
         view.btn_mosaic.toggled.connect(self._groupmap_save_mosaic)
         view.mosaicAdjusted.connect(self._mosaic_touch)
         view.mosaicReset.connect(self._mosaic_reset_keys)
+        # ★ v3.1.136：右下角「刷新成品」→ 重扫输出目录再灌回来（静默=False，手点的给反馈）
+        try:
+            view.productsRefreshRequested.connect(
+                lambda: self.refresh_groupmap_products(quiet=False))
+        except Exception:
+            traceback.print_exc()
         # ★★ v3.1.102：**停用**画面校准（`galign`）。
         #    实测它会把高度重叠的马赛克片「串」到隔壁面板上，给出 1.4°~1.7° 的假位移，
         #    反而把本来对得上的图拼乱（NGC 6960 校准后同一段面纱弧线出现在两个位置，

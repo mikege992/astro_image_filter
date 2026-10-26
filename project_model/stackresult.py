@@ -315,6 +315,19 @@ _NOT_A_NAME = frozenset(("cache", "caches", "缓存", "临时", "tmp", "temp",
 _PRODUCT_CACHE = {}          # 成品路径(规范化) -> (mtime, info)
 
 
+def clear_product_cache():
+    """清掉「成品读头」缓存（v3.1.136）。
+
+    漂移图的「刷新成品」按钮要用：堆栈重跑会覆盖同名文件，靠 mtime 判定在
+    某些文件系统上压不住（同一秒内改写），清一次最稳。成本只是下次重开几个
+    FITS 头（每片一个），可以忽略。
+    """
+    try:
+        _PRODUCT_CACHE.clear()
+    except Exception:
+        pass
+
+
 def _product_base(name):
     """同一份成品写出的 `.fits` / `_16bit.fits` / `.png` 归成同一个 base。"""
     s = os.path.splitext(os.path.basename(str(name or "")))[0]

@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.127**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.14；无限画布模块 `canvas_module/` 至 v0.9.40；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.136**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.14；无限画布模块 `canvas_module/` 至 v0.9.40；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -38,6 +38,42 @@ AIGC:
 ## 1. v3.x —— Qt（WinUI-Fluent）界面期
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
+
+### GUI v3.1.136 — 2026-10-26 漂移图「刷新成品」：堆栈一出图，贴图立刻更新
+
+<!-- whatnew -->
+- **漂移预览右下角多了一个刷新图标**（一直显示）：点一下重新扫描输出目录，贴图立刻更新
+- **每跑完一片天区自动刷一次**，不用手动点
+- 刷新只重扫成品，不重读帧坐标、不重新分组，所以是秒级；你手动拼马赛克的位置不受影响
+
+**用户原话**：「漂移预览卡片红框的位置 增加一个刷新图标，解决堆栈成品不能及时被贴图预览搜索到」
+（后续确认三点：① 跑完一个天区就自动刷一次 ② 按钮一直显示 ③ 只扫成品）
+
+**为什么之前搜不到**：贴图清单是**进页面那一刻**算好的，之后不重算。堆栈跑完只刷了左栏
+「成品图预览」和「哪几组有新素材」，**漂移图的贴图清单没被重算**，只能退出再进页面来撞一次。
+
+**三处缓存都得清，少一处就白刷**：
+
+| 缓存 | 不清会怎样 |
+|---|---|
+| `stackresult._PRODUCT_CACHE`（成品读头，按 mtime） | 同名文件被覆盖、mtime 又恰好没变时，读到旧头 |
+| `set_products()` 的「数据一样就早退」 | 新图路径 / 尺寸与旧图相同 → 直接 return，压根不换图 |
+| `_pm`（已解码的 `(组号,宽,高) → QPixmap`） | 数据换了但位图命中缓存 → 屏幕上看不出变化 |
+
+**改动**（5 个文件）：
+
+| 文件 | 改动 |
+|---|---|
+| `project_model/stackresult.py` | 新增 `clear_product_cache()` |
+| `detail/groupmap_view.py` | 新增 `productsRefreshRequested` 信号 + 右下角 `btn_refresh`（`FluentIcon.SYNC`）；`set_products(mapping, force=False)`；新增 `refresh_pixmaps()` |
+| `detail/groupmap_data.py` | 新增 `refresh_groupmap_products(quiet=True)`：清缓存 → 复用 `_groupmap_products()`（含手动偏移继承）→ 强制灌入 + 作废位图；并接上按钮信号 |
+| `pipeline_runner.py` | `_ProjectWorker.sig_group_done(int)`（**一片出完图**时发）；队列转发 `sig_group_done(str, int)` |
+| `detail/page.py` | `_on_group_done()` → 静默刷；`_on_run_done()` 里再刷一次（兜住**单片天区** —— 它走「整目录单次」，没有分组信号） |
+
+**为什么不能复用现成的两个信号**：`sig_group` 在**进入**一片时发（图还没出）；
+`sig_project_done` 是整个项目跑完（多片天区要等到最后一片才刷，用户要的是"一片一刷"）。
+
+**顺带**：覆盖范围行原来还停在 v3.1.127（上一轮重构没跟上），本版一并改到 v3.1.136。
 
 ### GUI v3.1.135 — 2026-10-26 收尾清理：失效定义 + 38 个多余导入（界面零变化）
 
