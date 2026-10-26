@@ -16,7 +16,7 @@ AIGC:
 | 项目 | 内容 |
 |---|---|
 | 文档版本 | v1.1（2026-09-29） |
-| 覆盖范围 | v1.0.x ～ GUI **v3.1.126**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.14；无限画布模块 `canvas_module/` 至 v0.9.40；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
+| 覆盖范围 | v1.0.x ～ GUI **v3.1.127**（识别引擎 `astro_image_filter.py` 至 v2.11.0；堆栈引擎 `astro_stack.py` 至 v1.31.14；无限画布模块 `canvas_module/` 至 v0.9.40；另有打包版 **v3.0.8_beta_0.1**，引擎 v1.19.5） |
 | 数据来源 | 各源文件头部「界面修订记录 / 版本」段、`README.md` 版本表、`astro_stack.py` 头部版本沿革 |
 
 > 本表按「GUI 版本」为主线整理，同时标注同期引擎版本。识别引擎 `astro_image_filter.py` 与堆栈引擎 `astro_stack.py` 的**文件内版本号与 GUI 版本号不同步**，属正常现象，详见 §5。
@@ -38,6 +38,29 @@ AIGC:
 ## 1. v3.x —— Qt（WinUI-Fluent）界面期
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
+
+### GUI v3.1.127 — 2026-10-26 清掉旧界面残留 + 仓库瘦身 1.7GB（纯内部整理）
+
+<!-- whatnew -->
+- 这一版**界面和操作完全没有变化**，只是把仓库里早就不用的东西清出去了
+- 删掉两套旧界面代码（约 3650 行）+ 把 1.7GB 历史存档移出仓库
+
+**背景**：全量代码勘察（166 个 py / 71499 行）后开工做规范化。第一批只做**零行为变化**的清理。
+
+**改动**：
+
+| 位置 | 改动 |
+|---|---|
+| `astro_filter_gui.py`（1799 行） | **删除**。旧 Tkinter 界面，与 `stack_page.py` 互相引用，入口 `astro_filter_gui_qt.py` 从不加载 |
+| `stack_page.py`（1851 行） | **删除**。同上 |
+| `_archive/`、`_old_version/` | **移出仓库**到 `H:\astro_image_filter_archive_20261026\`（1.6GB，原本已 gitignore） |
+| `_archive_refactor/` | **移出仓库**（重构前源码快照 tar.gz 1.1MB），空目录已删 |
+
+**为什么能删**：精确检索确认 `import astro_filter_gui` / `import stack_page` 只在这两个文件之间互相出现；`启动_GUI.bat`、`dev.py`、全部 24 个自检脚本均不引用。且两文件早已入 git，历史可随时取回。
+
+**验证**：真机解释器（3.14 + PySide6）导入 `astro_filter_gui_qt` 通过，版本号 `3.1.127`，`project_lib_qt` / `stack_page_qt` / `project_model` 三个包均正常，`ProjectDetailView` 存在。
+
+**未做**：`canvas_module/`（约 8000 行，零接入）暂留 —— 其内部还有重复定义等真实问题，留给后续批次处理。
 
 ### GUI v3.1.126 — 2026-10-26 退出详情页再回来，运行日志不再消失
 
