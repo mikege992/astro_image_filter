@@ -546,10 +546,16 @@ class _ScanMixin:
         # 结果没变也要写：写了才代表「这一版算法已经核对过，结果一致」。
         self.proj["group_algo"] = pm.GROUP_ALGO
         # v3.1.60：重新分组 = 回到「按坐标算」→ 手动划分标记作废（结果没变也清）
+        # v3.1.121：把「改前是不是手动划分」记下来 —— 提示里要告诉用户这一下
+        #   把他手动合并/拆分的成果覆盖掉了（以前门槛改了才走得到这儿，现在
+        #   点了就算，更得说清楚）。
+        _was_manual = bool(self.proj.get("sessions_manual"))
         self.proj["sessions_manual"] = False
         if not changed:
             self._info("分组不变",
-                       "%s：按视场 %g%% 重算，分组结果没有变化" % (why or "门槛", pct),
+                       "%s：按视场 %g%% 重算，分组结果没有变化"
+                       "%s" % (why or "门槛", pct,
+                               "；手动划分的标记已清除" if _was_manual else ""),
                        3000)
             return False
         self.proj["sessions"] = new
@@ -557,8 +563,10 @@ class _ScanMixin:
         self._refresh_stat()
         self._refresh_inherit_hint()
         self._success("已重新分组（尺寸 → 滤镜 → 位移）",
-                      "%d 个帧组 → %d 组（位移门槛：视场 %g%%)"
-                      % (len(sessions), len(new), pct), 4000)
+                      "%d 个帧组 → %d 组（位移门槛：视场 %g%%）%s"
+                      % (len(sessions), len(new), pct,
+                         "；手动合并 / 拆分的结果已作废" if _was_manual else ""),
+                      4000)
         return True
 
     # ------------------------------------------------------------------ #
@@ -912,12 +920,13 @@ class _ScanMixin:
                    "视场 %g%% —— 点「重新分组」才会按它重分" % d["mid"], 3000)
 
     def _resplit_pointing(self):
-        """「重新分组」按钮 —— **只做门槛改动判断**（v3.1.3 重写）。
+        """「重新分组」按钮 —— 按门槛框里的值重算第三层（v3.1.3 重写，v3.1.121 改为一律重算）。
 
         用户口径（2026-10-09）：
-          · 比门槛框里的数值**有没有改过**（与「上次算分组时用的值」比）；
-          · **改过** → 重算第三层（位移）分组，**变了才变**；
-          · **没改** → 什么都不做，提示「门槛未改动，分组不变」。
+          · v3.1.121 起**一律重算**（哪怕门槛没改）—— 按钮就叫「重新分组」，
+            点了却什么都不算，是「时灵时不灵」的根源；结果相同则由
+            `_resplit_apply` 提示「分组结果没有变化」。
+          · 提示语区分「门槛改过（X% → Y%）」与「门槛未改（Y%）」两种情况。
 
         不重新读盘（素材增减该走「扫描」这条路）。
 
@@ -938,21 +947,21 @@ class _ScanMixin:
             self.tol_edit.setText("%g" % cur_pct)
         except Exception:
             pass
-        if not pm.tol_changed(self.proj, cur_pct):
-            # ★ v3.1.14：门槛没改也先看一眼「项目里的分组是不是当前算法算的」——
-            # 老算法算出的组（单天区被切成 N 个批次、滤镜那一层漏算过）在这一步
-            # 补算校正。只对**算法版本不一致**的项目跑这一次（要读盘），已核对过
-            # 的照旧直接收工，不白读一遍素材。
-            if pm.needs_regroup(self.proj):
-                if self._resplit_async(
-                        cur_pct, why="门槛未改动，按当前分组算法补算一次"):
-                    return
-            self._info("门槛未改动",
-                       "门槛框还是上次算分组用的视场 %g%%，分组保持不变" % cur_pct,
-                       3000)
-            return
-        self._resplit_async(cur_pct, why="门槛已从视场 %g%% 改为 %g%%"
-                            % (pm.group_tol_pct_of(self.proj), cur_pct))
+        # ★★ v3.1.121：**点了就重算**，不再因为「门槛没改」直接收工。
+        #    用户 2026-10-26 实测（NGC 5907）：扫描分成 2 组 → 按 50% 点「重新分组」
+        #    毫无动作（只提示「门槛未改动」）→ 改一下门槛数值再点，才真的合并成 1 组。
+        #    按钮名字就叫「重新分组」，点了却什么都不算 —— 这是最难被理解的那种
+        #    「正常」，用户只会认为按钮时灵时不灵。
+        #    代价：门槛没改时也会真算一遍（后台线程 + 进度条；结果相同则由
+        #    `_resplit_apply` 提示「分组结果没有变化」），大项目要等几秒 —— 比
+        #    「点了没反应」值。原来那条「算法版本不一致才补算」的分支也一并去掉，
+        #    因为重算必然写入 `group_algo`，覆盖面更全。
+        if pm.tol_changed(self.proj, cur_pct):
+            why = ("门槛已从视场 %g%% 改为 %g%%，按新门槛重算"
+                   % (pm.group_tol_pct_of(self.proj), cur_pct))
+        else:
+            why = "门槛未改动（视场 %g%%），按此门槛重算" % cur_pct
+        self._resplit_async(cur_pct, why=why)
 
     def _check_pointing_split(self):
         """扫描结束后检查「按三级规则会分成几组」—— 不止 1 组就弹窗提醒（v3.1.2）。
