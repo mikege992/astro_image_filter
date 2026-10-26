@@ -479,12 +479,14 @@ def plan_groups(proj, mode=RUN_MODE_ALL, only=None):
        那条路不分组、也就没有「只做变化的」可言（行为与改造前一致）。
     """
     groups = stackable_groups(proj)
-    if not groups:
-        return {"groups": [], "plan": [], "params": None, "sp_base": None,
-                "filter_key": "", "stack_key": "", "runs": {"version": 1,
-                                                             "groups": {}}}
-    runs = pm.load_group_runs(proj)
-    recs = pm.match_entries(runs, groups)
+    # ★★ v3.1.122：**参数在「有没有分组」之前就算出来**（下面 `if not groups`
+    #    要用真实值返回）。以前这里直接 `return {... "params": None ...}`，
+    #    而 `run()` 的「整目录单次堆栈」分支（单片天区 / 未扫描）照样把这份
+    #    None 递给 `_run_one()` → 识别引擎 `p["xxx"]` 当场炸成
+    #    `TypeError: 'NoneType' object is not subscriptable`，**每一帧**都被记成
+    #    ERROR 写进 `screen_cache.json`，于是下次一键执行读到「OK 0 / BAD 0」，
+    #    永远起不来（用户 2026-10-26 NGC 5907 实测，145 帧全部中招）。
+    #    多片天区的项目走的是另一条分支，所以这个坑长期没被发现。
     params = pm.filter_params_for_project(proj.get("process"))
     sp_base = stack_params_for_project(proj)
     fkey = _params_key(params)
@@ -514,6 +516,14 @@ def plan_groups(proj, mode=RUN_MODE_ALL, only=None):
         #   画幅会小一圈。同样独立一个戳，三档互不牵连。
         _sp_key = {**_sp_key, "_min_algo": pm.MIN_ALGO}
     skey = _params_key(_sp_key)
+    # ★★ v3.1.122：没有分组（单片天区 / 未扫描）→ 仍然把**真实参数**带出去，
+    #    调用方走「整目录单次堆栈」时直接用它们筛选 + 堆栈。
+    if not groups:
+        return {"groups": [], "plan": [], "params": params, "sp_base": sp_base,
+                "filter_key": fkey, "stack_key": skey,
+                "runs": {"version": 1, "groups": {}}}
+    runs = pm.load_group_runs(proj)
+    recs = pm.match_entries(runs, groups)
     # ★ v3.1.74：老项目兜底 —— 升级前（没有按组台账）跑过的项目，用**项目级**台账
     # `stack_result["frames"]` 反推「每组哪些帧已经跑过」。没有这一步，每一组都会被
     # 判成「没有运行记录」→ 整片标红、第一次点「只做有变化的」等于全量重跑一遍。
@@ -580,6 +590,12 @@ def _screen_with_cache(proj, files, params, worker):
       · 参数指纹变了 → 整份作废，全部重算（否则会拿错结论）。
     """
     key = _params_key(params)
+    # ★ v3.1.122：参数必须是 dict —— 万一再出现「上层没给参数」，就在**这里**炸掉，
+    #   而不是让每一帧各自抛异常、把 ERROR 一行行写进缓存（那会把正确的筛选结论
+    #   整份覆盖掉，下次直接「OK 0 / BAD 0」，用户完全查不到原因）。
+    if not isinstance(params, dict):
+        raise RuntimeError("筛选参数缺失（%r）：运行计划没有把参数传下来"
+                           % (params,))
     cache = pm.load_screen_cache(proj)
     cached = {}
     if cache and str(cache.get("params_key") or "") == key:
