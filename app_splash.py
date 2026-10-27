@@ -549,6 +549,16 @@ def _build(hdc, ctypes, w, u, g, rel, ready=False):
 
     items = rel["items"] or ["本版无更新说明"]
     for txt in items:
+        if txt.startswith("# "):
+            # ★ v3.1.143：**主题分组标题**（`whatsnew.HIGHLIGHTS` 用 `# ` 前缀标记）。
+            #   比正文小一号、用强调色，上方留一点空 —— 让「画幅尺寸 / 漂移图 / …」
+            #   这些分段在视觉上分开，而不是和条目一样都是「·」开头。
+            y += 4
+            ops.append(("text", "sml", _C_ACCENT, _PAD, y, W - _PAD, y + 18,
+                        DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+                        txt[2:]))
+            y += 18 + 4
+            continue
         line = "· " + txt
         hh = _measure(hdc, ctypes, w, u, g, "body", line, inner)
         ops.append(("text", "body", _C_BODY, _PAD, y, W - _PAD, y + hh,
