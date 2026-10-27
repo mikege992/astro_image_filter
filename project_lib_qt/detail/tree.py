@@ -834,23 +834,47 @@ class _TreeMixin:
             except Exception:
                 pass
             return
-        # ★ v3.1.139：示例改成**跟着项目走**——取第一组第一帧的真实目录（相对素材根），
-        #   不再写死「1 葛\lights」（用户 2026-10-27：「这个提示是不是改成通用提示」）。
-        #   另外：`ask()` 是纯文本对话框，**不认 Markdown**，原来的 `**各自目录**`
-        #   会直接显示成星号，一并去掉。
+        # ★★ v3.1.140：先算「还有多少帧没整理」——
+        #   ① 全都已经在各自 g<N> 里了 → 不用再弹框（否则示例会显示成 `g1\g1\xxx.fit`，
+        #      看着像要再套一层，用户 2026-10-27 第二次运行时截的正是这个）；
+        #   ② 示例的基准目录取「第一个还没整理的帧」所在目录，不能拿已经整理过的那帧算，
+        #      否则同样会出现 `g1\g1` 的错觉。
+        _todo = 0
+        _base_dir = ""
+        for _gi, _s in enumerate(ss, 1):
+            _tag = "g%d" % _gi
+            for _f in (_s.get("frames") or []):
+                _p = str((_f or {}).get("path") or "")
+                if not _p:
+                    continue
+                _d = os.path.dirname(_p)
+                if os.path.basename(_d.rstrip("\\/")).lower() == _tag:
+                    continue                      # 这帧已经在自己的 g<N> 里
+                _todo += 1
+                if not _base_dir:
+                    _base_dir = _d
+        if _todo == 0:
+            try:
+                InfoBar.info("已经是整理好的状态",
+                             "这 %d 个天区的帧都在各自的 g1、g2… 子文件夹里了"
+                             % len(ss),
+                             duration=3000, position=InfoBarPosition.TOP, parent=self)
+            except Exception:
+                pass
+            return
+        # 示例改成跟着项目走（v3.1.139）：取真实目录、算相对素材根；`ask()` 不认 Markdown，
+        # 所以文案里不要写 `**`。
         _root = str(self.proj.get("raw_dir") or "").strip()
         _rel = ""
-        try:
-            _src = str(((ss[0].get("frames") or [{}])[0] or {}).get("path") or "")
-            _d = os.path.dirname(_src)
-            if _d:
-                _rel = os.path.relpath(_d, _root) if _root else _d
+        if _base_dir:
+            try:
+                _rel = os.path.relpath(_base_dir, _root) if _root else _base_dir
                 if _rel.startswith(".."):
-                    _rel = _d
-        except Exception:
-            _rel = ""
+                    _rel = _base_dir
+            except Exception:
+                _rel = _base_dir
         if _rel in (".", ""):
-            _rel = ""          # 帧就摊在素材根下 → 别显示成 ".\xxx.fit"
+            _rel = ""          # 帧就摊在素材根下 → 别显示成 "./xxx.fit"
 
         def _demo(sub, fname):
             return (os.path.join(_rel, sub, fname) if _rel else
@@ -867,7 +891,7 @@ class _TreeMixin:
                    "· 移动后项目会自动跟着更新，不用重新扫描\n"
                    "· 目标里已有同名文件时自动加 _2、_3 后缀，绝不覆盖\n"
                    "· 会写一份「按天区整理_时间戳.csv」到过程目录，可据此查回每一帧\n\n"
-                   "确定开始吗？" % (len(ss), nfr, _d0, _d1, _d2), self):
+                   "确定开始吗？" % (len(ss), _todo, _d0, _d1, _d2), self):
             return
         moved, new, rows, err = pm.move_sessions_into_folders(ss)
         # ⚠️ 无论成功还是中断，都要把「已移动的那些新路径」写回项目，
