@@ -42,6 +42,7 @@
   · 自己接管重绘就别再让 `WM_ERASEBKGND` 走默认（会闪），返回 1 并在
     `WM_PAINT` 里自己填底；`BeginPaint`/`EndPaint` 成对，否则重绘死循环。
 """
+import ctypes
 import importlib.util
 import os
 import sys
@@ -81,7 +82,17 @@ WM_ACTIVATE = 0x0006
 WM_KEYDOWN = 0x0100
 WM_LBUTTONUP = 0x0202
 WM_TIMER = 0x0113
+WM_VSCROLL = 0x0115
+WM_MOUSEWHEEL = 0x020A
 CS_DROPSHADOW = 0x00020000
+
+# ---- v3.1.144：内容超高时的滚动（用户 2026-10-27：「启动卡可以缩掉一些高度，用滑块」）---- #
+_SCROLL_Y = 0        # 当前滚动位置（0 = 顶部）
+_SCROLL_MAX = 0      # 最大滚动量；0 表示不需要滚动
+_CONTENT_H = 0       # 分界标记的 y（可滚内容区的高度）
+_WIN_H = 0           # 窗口实际高度（可能比内容矮）
+_TOTAL_H = 0         # 内容总高（与窗口高无关）
+_MAX_H_REL = 620     # 窗口高度上限：超过这个就出现竖向滚动条
 
 DT_LEFT, DT_RIGHT, DT_CENTER = 0x0000, 0x0002, 0x0001
 DT_VCENTER, DT_SINGLELINE = 0x0004, 0x0020
@@ -179,6 +190,10 @@ def start(status="正在准备界面，请稍候…"):
                     return 0
                 if msg == WM_ERASEBKGND:
                     return 1                      # 底自己填，别让系统再刷一遍（防闪）
+                if msg in (WM_VSCROLL, WM_MOUSEWHEEL):
+                    # v3.1.144：滚轮 / 滚动条 —— 只滚内容区，底栏钉住不动
+                    _on_scroll_msg(u, ctypes, msg, wp, lp)
+                    return 0
                 if msg == WM_ACTIVATE:
                     # 用户点到别的窗口（主界面）就当「知道了」——小窗自己走开。
                     # 加 350ms 宽限：刚 SetForegroundWindow 那一刻系统可能先发一条
@@ -229,18 +244,23 @@ def start(status="正在准备界面，请稍候…"):
         rel = _read_text(status=status)
         hdc = u.GetDC(None)                           # 还没有窗口，借屏幕 DC 量字宽
         try:
-            ops, total_h = _build(hdc, ctypes, w, u, g, rel, ready=False)
+            ops, total_h, content_h = _build(hdc, ctypes, w, u, g, rel, ready=False)
         finally:
             u.ReleaseDC(None, hdc)
 
-        W, H = _W_REL, total_h
+        # ★ v3.1.144：窗口高度封顶（`_MAX_H_REL`，且不超过屏幕可用高的 3/4）——
+        #   内容比它高就出现竖向滚动条，底栏仍钉在窗口底部。
+        _set_geom(total_h, content_h, u.GetSystemMetrics(1))
+        W, H = _win_w(), _WIN_H
         cx = (u.GetSystemMetrics(0) - W) // 2
         cy = (u.GetSystemMetrics(1) - H) // 2
         WS_POPUP, WS_VISIBLE = 0x80000000, 0x10000000
+        WS_VSCROLL = 0x00200000
         WS_EX_TOPMOST, WS_EX_TOOLWINDOW = 0x00000008, 0x00000080
+        style = WS_POPUP | WS_VISIBLE | (WS_VSCROLL if _SCROLL_MAX > 0 else 0)
         hwnd = u.CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW, _CLASS,
                                  rel["product"],
-                                 WS_POPUP | WS_VISIBLE, cx, cy, W, H,
+                                 style, cx, cy, W, H,
                                  None, None, hinst, None)
         if not hwnd:
             return False
@@ -252,6 +272,7 @@ def start(status="正在准备界面，请稍候…"):
         _PAINTED = 0
         _SIZE = (W, H)
         _round(hwnd, W, H)
+        _apply_scrollbar(u, ctypes)
 
         u.ShowWindow(hwnd, 5)                         # SW_SHOW
         # ⚠️ 这一步不能省：创建完窗口，「真正可见」是系统**异步**完成的，而推进
@@ -291,20 +312,24 @@ def set_ready():
 
         hdc = u.GetDC(_HWND)
         try:
-            ops, total_h = _build(hdc, ctypes, w, u, g, _REL, ready=True)
+            ops, total_h, content_h = _build(hdc, ctypes, w, u, g, _REL, ready=True)
         finally:
             u.ReleaseDC(_HWND, hdc)
 
         _OPS = ops
-        # 两版底栏行高相同（都按按钮高算），正常情况下这里的尺寸不会变；万一将来
-        # 文案换行把它撑高了，就顺手长高，别让「开始使用」被裁掉。
-        if total_h != _SIZE[1]:
-            W = _W_REL
+        # v3.1.144：高度仍按「封顶 + 滚动」的规则算。正常情况两版底栏同高、尺寸不变；
+        # 若文案换行把内容撑高了，就按新高度重排（该长高就长高，该出滚动条就出）。
+        _set_geom(total_h, content_h, u.GetSystemMetrics(1))
+        if _WIN_H != _SIZE[1]:
+            W = _win_w()
             cx = (u.GetSystemMetrics(0) - W) // 2
-            cy = (u.GetSystemMetrics(1) - total_h) // 2
-            u.SetWindowPos(_HWND, -1, cx, cy, W, total_h, 0x0040)  # TOPMOST|SHOWWINDOW
-            _round(_HWND, W, total_h)
-            _SIZE = (W, total_h)
+            cy = (u.GetSystemMetrics(1) - _WIN_H) // 2
+            WS_VSCROLL = 0x00200000
+            u.SetWindowPos(_HWND, -1, cx, cy, W, _WIN_H,
+                           0x0040 | (0x0002 if _SCROLL_MAX > 0 else 0))
+            _round(_HWND, W, _WIN_H)
+            _SIZE = (W, _WIN_H)
+            _apply_scrollbar(u, ctypes)
         _PHASE = 2
         # 给 350ms 的宽限：加载期排队的点击别一进事件循环就把窗关了
         try:
@@ -452,6 +477,108 @@ def _round(hwnd, W, H):
         pass
 
 
+# --------------------------------------------------------------------------- #
+# v3.1.144：滚动（内容超高时）
+#   用户 2026-10-27：「启动卡可以缩掉一些高度，用滑块」。
+#   做法＝Win32 原生竖滚动条（`WS_VSCROLL` + `SCROLLINFO`），底栏不跟着滚。
+# --------------------------------------------------------------------------- #
+class _SCROLLINFO(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_uint), ("fMask", ctypes.c_uint),
+                ("nMin", ctypes.c_int), ("nMax", ctypes.c_int),
+                ("nPage", ctypes.c_uint), ("nPos", ctypes.c_int),
+                ("nTrackPos", ctypes.c_int)]
+
+
+def _set_geom(total_h, content_h, screen_h):
+    """算窗口高与可滚量（v3.1.144）。
+
+    窗口高 = min(内容总高, 上限)；上限取 `_MAX_H_REL` 与「屏幕可用高的 3/4」里更小的，
+    小屏笔记本上不至于把整块屏幕糊住。
+    """
+    global _TOTAL_H, _CONTENT_H, _WIN_H, _SCROLL_MAX, _SCROLL_Y
+    _TOTAL_H = int(total_h)
+    _CONTENT_H = int(content_h)
+    cap = min(_MAX_H_REL, max(320, int(max(0, screen_h) * 0.75)))
+    _WIN_H = min(_TOTAL_H, cap)
+    _SCROLL_MAX = max(0, _TOTAL_H - _WIN_H)
+    if _SCROLL_Y > _SCROLL_MAX:
+        _SCROLL_Y = _SCROLL_MAX
+
+
+def _win_w():
+    """窗口宽度：有滚动条时多留 17px，保证内容区仍是 `_W_REL`（滚动条占右侧）。"""
+    return _W_REL + (17 if _SCROLL_MAX > 0 else 0)
+
+
+def _apply_scrollbar(u, ctypes):
+    """把范围告诉系统滚动条（失败就当没有，不影响主流程）。"""
+    if not _HWND:
+        return
+    try:
+        si = _SCROLLINFO()
+        si.cbSize = ctypes.sizeof(_SCROLLINFO)
+        # SIF_RANGE | SIF_PAGE | SIF_POS | SIF_DISABLENOSCROLL
+        si.fMask = 0x0001 | 0x0002 | 0x0004 | 0x0010
+        si.nMin = 0
+        si.nMax = max(0, _TOTAL_H - 1)
+        si.nPage = _WIN_H
+        si.nPos = _SCROLL_Y
+        u.SetScrollInfo(_HWND, 1, ctypes.byref(si), True)      # SB_VERT = 1
+    except Exception:
+        pass
+
+
+def _scroll_to(y, u):
+    """滚到指定位置并按需重画。"""
+    global _SCROLL_Y
+    if _SCROLL_MAX <= 0:
+        return
+    new = max(0, min(_SCROLL_MAX, int(y)))
+    if new == _SCROLL_Y:
+        return
+    _SCROLL_Y = new
+    try:
+        u.SetScrollPos(_HWND, 1, new, True)
+    except Exception:
+        pass
+    try:
+        u.InvalidateRect(_HWND, None, False)
+    except Exception:
+        pass
+
+
+def _on_scroll_msg(u, ctypes, msg, wp, lp):
+    """处理 WM_VSCROLL / WM_MOUSEWHEEL。"""
+    if _SCROLL_MAX <= 0:
+        return
+    if msg == WM_MOUSEWHEEL:
+        d = int(wp >> 16)
+        if d >= 0x8000:
+            d -= 0x10000
+        _scroll_to(_SCROLL_Y - (d // 120) * 48, u)
+        return
+    code = int(wp) & 0xFFFF
+    pos = int(lp)
+    if pos >= 0x8000:
+        pos -= 0x10000
+    if code == 0:                      # SB_LINEUP
+        _scroll_to(_SCROLL_Y - 32, u)
+    elif code == 1:                    # SB_LINEDOWN
+        _scroll_to(_SCROLL_Y + 32, u)
+    elif code == 2:                    # SB_PAGEUP
+        _scroll_to(_SCROLL_Y - max(32, _WIN_H // 2), u)
+    elif code == 3:                    # SB_PAGEDOWN
+        _scroll_to(_SCROLL_Y + max(32, _WIN_H // 2), u)
+    elif code == 4:                    # SB_THUMBPOSITION
+        _scroll_to(pos, u)
+    elif code == 5:                    # SB_THUMBTRACK
+        _scroll_to(pos, u)
+    elif code == 6:                    # SB_TOP
+        _scroll_to(0, u)
+    elif code == 7:                    # SB_BOTTOM
+        _scroll_to(_SCROLL_MAX, u)
+
+
 def _close():
     global _HWND, _PHASE, _OPS
     hwnd = _HWND
@@ -484,22 +611,33 @@ def _paint(hdc):
 
 
 def _paint_ops(hdc, ctypes, w, u, g):
+    """按 ops 绘制（v3.1.144：内容区可滚动、底栏固定）。
+
+    分两段：`("mark",)` 之前的按 `-_SCROLL_Y` 上移（滚动），之后的按
+    `_WIN_H - _TOTAL_H` 下移（让它贴住窗口底部）。不做额外裁剪 ——
+    内容滚出窗口后由窗口边界自然裁掉，底栏后画且整块填底，会盖住内容。
+    """
+    dy = -_SCROLL_Y
+    dy_fixed = (_WIN_H - _TOTAL_H) if (_WIN_H and _TOTAL_H) else 0
     for op in _OPS:
         kind = op[0]
+        if kind == "mark":
+            dy = dy_fixed
+            continue
         if kind == "text":
             _, fkey, color, l, t, r, b, flags, txt = op
             g.SelectObject(hdc, _fonts[fkey])
             g.SetTextColor(hdc, _rgb(color))
-            rc = w.RECT(int(l), int(t), int(r), int(b))
+            rc = w.RECT(int(l), int(t + dy), int(r), int(b + dy))
             u.DrawTextW(hdc, txt, -1, ctypes.byref(rc), flags)
         elif kind == "fill":
             _, bkey, l, t, r, b = op
-            rc = w.RECT(int(l), int(t), int(r), int(b))
+            rc = w.RECT(int(l), int(t + dy), int(r), int(b + dy))
             u.FillRect(hdc, ctypes.byref(rc), _brushes[bkey])
         elif kind == "round":
             _, bkey, l, t, r, b, radius = op
             g.SelectObject(hdc, _brushes[bkey])
-            g.RoundRect(hdc, int(l), int(t), int(r), int(b), radius, radius)
+            g.RoundRect(hdc, int(l), int(t + dy), int(r), int(b + dy), radius, radius)
 
 
 def _measure(hdc, ctypes, w, u, g, fkey, txt, width):
@@ -568,6 +706,11 @@ def _build(hdc, ctypes, w, u, g, rel, ready=False):
     ops.append(("fill", "line", _PAD, y, W - _PAD, y + 1))
     y += 1 + 14
 
+    # ★ v3.1.144：**分界标记** —— 这之前的都进「可滚动内容区」，之后的（底栏）固定不动。
+    #   窗口比内容矮时，内容可以上下滚，底栏永远贴在窗口底部。
+    ops.append(("mark",))
+    content_h = int(y)
+
     # ---- 底栏：加载期＝状态文字；就绪后＝署名（左）+ 开始使用（右）---- #
     left_r = W - _PAD - _BTN_W - 12
     if ready:
@@ -587,4 +730,4 @@ def _build(hdc, ctypes, w, u, g, rel, ready=False):
         _BTN = (0, 0, 0, 0)
     y += _BTN_H + _PAD
 
-    return ops, int(y)
+    return ops, int(y), content_h
