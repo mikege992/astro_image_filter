@@ -14,10 +14,10 @@ import threading
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (QBrush, QColor, QFont, QImage, QImageReader, QPainter,
-                           QPen, QPixmap)
+                           QPen, QPixmap, QPolygonF)
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
-from qfluentwidgets import Action, FluentIcon, RoundMenu
+from qfluentwidgets import Action, RoundMenu
 
 from qt_ui_kit import PBtn
 
@@ -183,10 +183,12 @@ class GroupMapView(QWidget):
         # ★ v3.1.136：右下角「刷新成品」—— 堆栈跑完的成品不能及时出现在贴图预览里，
         #   因为贴图清单是「进页面那一刻」算好的，之后不会自己重扫（用户 2026-10-26）。
         #   图标按钮，一直显示；点了由外部（mixin）重扫输出目录再灌回来。
-        self.btn_refresh = PBtn("", FluentIcon.SYNC, parent=self)
-        self.btn_refresh.setToolTip(
-            "重新扫描输出目录的成品，立刻更新贴图（只扫成品，不重读帧坐标）")
-        self.btn_refresh.clicked.connect(self.productsRefreshRequested.emit)
+        # ★ v3.1.137：右下角「刷新成品」**不做成按钮** —— qfw 的 PushButton 在这里
+        #   会画出边框和底色、图标还被挤成一小团（用户 2026-10-27 截图：「按钮显示有
+        #   问题，有没有刷新图标来代替，不要使用按钮实现」）。改成画布上**自绘一个
+        #   刷新箭头**：命中矩形记在 `_refresh_rect`，见 `_paint_refresh_icon()`。
+        self._refresh_rect = QRectF()
+        self._refresh_hot = False
         self._place_btns()
         self._sync_btns()
 
@@ -318,6 +320,47 @@ class GroupMapView(QWidget):
         return {"nx": nx, "ny": ny, "x0": x0, "y0": y0, "cw": cw, "ch": ch,
                 "counts": counts, "max": mx}
 
+    def _paint_refresh_icon(self, p):
+        """在右下角画一个「刷新」箭头（v3.1.137）。
+
+        为什么自己画、不做成按钮：qfw 的 PushButton 在这一格会画出边框和底色，图标
+        还会被挤成一小团（用户 2026-10-27 截图报的正是这个）。自绘只花十几行，
+        而且颜色 / 粗细 / 悬停反馈全在自己手上。
+
+        图形＝一段圆弧（留 80° 缺口）+ 缺口一端的箭头，颜色：常态灰、悬停品牌蓝。
+        """
+        r = getattr(self, "_refresh_rect", None)
+        if r is None or r.isEmpty():
+            return
+        c = r.center()
+        rad = min(r.width(), r.height()) * 0.30
+        hot = bool(getattr(self, "_refresh_hot", False))
+        col = QColor(96, 205, 255) if hot else QColor(150, 150, 150)
+        pen = QPen(col, 1.7)
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        box = QRectF(c.x() - rad, c.y() - rad, rad * 2.0, rad * 2.0)
+        # Qt 角度：0° = 3 点钟方向，逆时针为正，单位 1/16 度
+        p.drawArc(box, 40 * 16, 280 * 16)
+        # 缺口那一端（40°）接一个**实心三角箭头**，指向切线方向。
+        # ⚠️ 一开始画的是两段短线当箭头，实测两条翼几乎重合、看不出是箭头（离屏渲染
+        #    放大后才发现的），改用多边形一笔画完整。
+        a = math.radians(40.0)
+        px = c.x() + rad * math.cos(a)
+        py = c.y() - rad * math.sin(a)
+        tx, ty = -math.sin(a), -math.cos(a)      # 逆时针切线（屏幕 y 向下）
+        nx, ny = -ty, tx                         # 切线的法向
+        tipx, tipy = px + tx * rad * 1.05, py + ty * rad * 1.05
+        w = rad * 0.55
+        poly = QPolygonF([QPointF(px + nx * w, py + ny * w),
+                          QPointF(tipx, tipy),
+                          QPointF(px - nx * w, py - ny * w)])
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(col))
+        p.drawPolygon(poly)
+        p.setBrush(Qt.NoBrush)
+
     def _paint_stack_dist(self, p, rect_of):
         """把网格画在**所有图层之上**（paintEvent 末尾调）—— 用户 2026-10-26 定。"""
         d = self._dist_cache
@@ -401,13 +444,12 @@ class GroupMapView(QWidget):
             if bd is not None:
                 bd.setGeometry(12, max(10, self.height() - h - 34),
                                self._btn_w(bd), h)
-            # ★ v3.1.136：「刷新成品」在**右下角**（用户 2026-10-26 截图圈出）。
-            #    正方形小图标按钮；放在右下角那行读数（`h − 22`）**之上**，别压住它。
-            br = getattr(self, "btn_refresh", None)
-            if br is not None:
-                side = max(26, min(32, h))
-                br.setGeometry(max(8, self.width() - 12 - side),
-                               max(10, self.height() - 22 - 8 - side), side, side)
+            # ★ v3.1.137：「刷新成品」是**画布上自绘的图标**（不是控件）—— 这里只算
+            #    它的命中矩形：右下角，放在那行读数（`h − 22`）**之上**，别压住读数。
+            side = 22.0
+            self._refresh_rect = QRectF(
+                max(8.0, self.width() - 14.0 - side),
+                max(10.0, self.height() - 22.0 - 10.0 - side), side, side)
         except Exception:
             pass
 
@@ -1188,6 +1230,9 @@ class GroupMapView(QWidget):
         if self._dist_on:
             self._paint_stack_dist(p, rect_of)
 
+        # ⑤c v3.1.137：右下角「刷新成品」箭头（自绘，不是控件 —— 见 `_mk_buttons`）
+        self._paint_refresh_icon(p)
+
         # ⑥ 悬停 / 点选：在框右上角标「第几片 ｜ 滤镜 ｜ 画幅 ｜ 帧数」
         # 标签跟着**鼠标**走：多选时给每个选中组都挂标签会叠成一团，只在悬停时报一个；
         # 没有悬停时，单选就报那一组，多选就不报（组号数字本身已经在框上了）。
@@ -1240,6 +1285,13 @@ class GroupMapView(QWidget):
 
     def mouseMoveEvent(self, ev):
         pos = ev.position()
+        # ★ v3.1.137：右下角刷新箭头是自绘的（不是控件），悬停变亮 + 手形得自己管。
+        #   放在最前面：拖动中也照常更新，不影响下面的拖动逻辑。
+        _hot = self._refresh_rect.contains(pos)
+        if _hot != self._refresh_hot:
+            self._refresh_hot = _hot
+            self.setCursor(Qt.PointingHandCursor if _hot else Qt.ArrowCursor)
+            self.update()
         # v3.1.109：拼接模式拖动中 —— 只挪这一片，不动别的（可视范围不含偏移，
         # 缩放 s 稳定，所以拖多少是多少，不会越拖越缩放）。
         if self._drag_gi >= 0:
@@ -1274,6 +1326,10 @@ class GroupMapView(QWidget):
         if self._hover_gi != -1:
             self._hover_gi = -1
             self.update()
+        # v3.1.137：鼠标离开 → 刷新箭头的悬停态也要灭掉
+        if getattr(self, "_refresh_hot", False):
+            self._refresh_hot = False
+            self.update()
         if self._mosaic_on and self._prod_on:
             self.unsetCursor()
         super().leaveEvent(ev)
@@ -1288,6 +1344,16 @@ class GroupMapView(QWidget):
         v3.1.109 拼接模式：点贴图**只选中、不起跳**（挪图时顺手点一下不该把页面
         切走），同时记住「从哪片开始拖」；Ctrl / Shift 仍走多选语义。
         """
+        # ★ v3.1.137：右下角「刷新成品」是自绘图标 —— 先判它，命中就只发刷新信号，
+        #   不再往下走「选中 / 起拖 / 跳大图」那一串（否则点刷新会顺带选中一片）。
+        if (ev.button() == Qt.LeftButton
+                and self._refresh_rect.contains(ev.position())):
+            try:
+                self.productsRefreshRequested.emit()
+            except Exception:
+                traceback.print_exc()
+            ev.accept()
+            return
         if ev.button() == Qt.LeftButton:
             pos = ev.position()
             mods = ev.modifiers()
