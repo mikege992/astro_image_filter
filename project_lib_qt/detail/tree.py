@@ -834,16 +834,40 @@ class _TreeMixin:
             except Exception:
                 pass
             return
+        # ★ v3.1.139：示例改成**跟着项目走**——取第一组第一帧的真实目录（相对素材根），
+        #   不再写死「1 葛\lights」（用户 2026-10-27：「这个提示是不是改成通用提示」）。
+        #   另外：`ask()` 是纯文本对话框，**不认 Markdown**，原来的 `**各自目录**`
+        #   会直接显示成星号，一并去掉。
+        _root = str(self.proj.get("raw_dir") or "").strip()
+        _rel = ""
+        try:
+            _src = str(((ss[0].get("frames") or [{}])[0] or {}).get("path") or "")
+            _d = os.path.dirname(_src)
+            if _d:
+                _rel = os.path.relpath(_d, _root) if _root else _d
+                if _rel.startswith(".."):
+                    _rel = _d
+        except Exception:
+            _rel = ""
+        if _rel in (".", ""):
+            _rel = ""          # 帧就摊在素材根下 → 别显示成 ".\xxx.fit"
+
+        def _demo(sub, fname):
+            return (os.path.join(_rel, sub, fname) if _rel else
+                    os.path.join(sub, fname) if sub else fname)
+
+        _d0, _d1, _d2 = _demo("", "xxx.fit"), _demo("g1", "xxx.fit"), _demo("g2", "yyy.fit")
         if not ask("全部天区整理到硬盘",
-                   "将把 %d 个天区的 %d 帧移动到它们**各自目录**下的子文件夹：\n\n"
-                   "　　1 葛\\lights\\Light_xxx.fit\n"
-                   "　→ 1 葛\\lights\\g1\\Light_xxx.fit\n"
-                   "　→ 1 葛\\lights\\g2\\Light_yyy.fit　……\n\n"
-                   "· 这是**移动**，不可撤销；文件不会被删，只是换位置\n"
-                   "· 移动后项目会自动跟着更新，**不用重新扫描**\n"
+                   "将把 %d 个天区的 %d 帧分别移进它们所在目录下的 g1、g2… 子文件夹，"
+                   "例如：\n\n"
+                   "　　%s\n"
+                   "　→ %s\n"
+                   "　→ %s　……\n\n"
+                   "· 这是移动，不可撤销；文件不会被删，只是换位置\n"
+                   "· 移动后项目会自动跟着更新，不用重新扫描\n"
                    "· 目标里已有同名文件时自动加 _2、_3 后缀，绝不覆盖\n"
                    "· 会写一份「按天区整理_时间戳.csv」到过程目录，可据此查回每一帧\n\n"
-                   "确定开始吗？" % (len(ss), nfr), self):
+                   "确定开始吗？" % (len(ss), nfr, _d0, _d1, _d2), self):
             return
         moved, new, rows, err = pm.move_sessions_into_folders(ss)
         # ⚠️ 无论成功还是中断，都要把「已移动的那些新路径」写回项目，
