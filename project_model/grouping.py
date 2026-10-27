@@ -2065,6 +2065,21 @@ def move_sessions_into_folders(sessions, log=None):
         t = dict(s)
         t["frames"] = newfr
         t["count"] = len(newfr)
+        # ★★ v3.1.142：`dir` / `open_dir` 必须**跟着重算** —— 它们原来是扫描时算的，
+        #   整理到 g<N> 之后就不对了：表里「目录」那列会一直显示整理前的旧目录
+        #   （用户 2026-10-27 实测：硬盘已经是 g1/g2/g3 平级，表里却显示 g2/g1/g1）。
+        _dirs = []
+        for _f in newfr:
+            _d = os.path.dirname(str(_f.get("path") or ""))
+            if _d and _d not in _dirs:
+                _dirs.append(_d)
+        if len(_dirs) == 1:
+            t["dir"] = _dirs[0]
+        elif len(_dirs) > 1:
+            t["dir"] = "%s 等 %d 个文件夹" % (_dirs[0], len(_dirs))
+        else:
+            t["dir"] = ""
+        t["open_dir"] = _dirs[0] if _dirs else ""
         if not err:
             t["note"] = "已整理到 %s 子文件夹" % tag
         out.append(t)

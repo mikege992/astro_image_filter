@@ -854,13 +854,38 @@ class _TreeMixin:
                 if not _base_dir:
                     _base_dir = _d
         if _todo == 0:
+            # ★★ v3.1.142：就算一帧都不用搬，也要让数据层跑一遍 —— 它会顺手把每组的
+            #   `dir` / `open_dir` 按帧的实际位置重算。整理过后这两个字段还是扫描时的
+            #   旧值，表里「目录」那列就会显示旧目录（用户 2026-10-27 实测：硬盘已经是
+            #   g1/g2/g3，表里却两个 g1、一个 g2）。
+            _old_dirs = [str((x or {}).get("dir") or "") for x in ss]
             try:
-                InfoBar.info("已经是整理好的状态",
-                             "这 %d 个天区的帧都在各自的 g1、g2… 子文件夹里了"
-                             % len(ss),
-                             duration=3000, position=InfoBarPosition.TOP, parent=self)
+                _m, _fixed, _r, _e = pm.move_sessions_into_folders(ss)
             except Exception:
-                pass
+                traceback.print_exc()
+                _m, _fixed = 0, ss
+            _new_dirs = [str((x or {}).get("dir") or "") for x in _fixed]
+            if _new_dirs != _old_dirs:
+                self.proj["sessions"] = _fixed
+                self._fill_sessions(_fixed)
+                self._refresh_stat()
+                try:
+                    InfoBar.success(
+                        "已校正帧组的目录记录",
+                        "硬盘上早已整理好，这里只是把表里「目录」那列更新成 g1…g%d"
+                        % len(_fixed),
+                        duration=4000, position=InfoBarPosition.TOP, parent=self)
+                except Exception:
+                    pass
+            else:
+                try:
+                    InfoBar.info("已经是整理好的状态",
+                                 "这 %d 个天区的帧都在各自的 g1、g2… 子文件夹里了"
+                                 % len(ss),
+                                 duration=3000,
+                                 position=InfoBarPosition.TOP, parent=self)
+                except Exception:
+                    pass
             return
         # 示例改成跟着项目走（v3.1.139）：取真实目录、算相对素材根；`ask()` 不认 Markdown，
         # 所以文案里不要写 `**`。
