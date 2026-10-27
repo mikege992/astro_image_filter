@@ -894,6 +894,14 @@ class _TreeMixin:
                    "确定开始吗？" % (len(ss), _todo, _d0, _d1, _d2), self):
             return
         moved, new, rows, err = pm.move_sessions_into_folders(ss)
+        # ★ v3.1.141：收尾删掉**变空的** g<N> 目录（含之前套出来的那几层）。
+        #   只删「名字是 g+数字」且「里面一个条目都没有」的目录；非空一律不动，
+        #   所以不会碰到任何还有素材的目录。
+        pruned = 0
+        try:
+            pruned = self._prune_empty_g_dirs()
+        except Exception:
+            traceback.print_exc()
         # ⚠️ 无论成功还是中断，都要把「已移动的那些新路径」写回项目，
         #    否则盘上文件已经挪走、项目里还记着旧路径（死记录）。
         self.proj["sessions"] = new
@@ -931,11 +939,42 @@ class _TreeMixin:
             else:
                 InfoBar.success(
                     "已按天区整理到硬盘",
-                    "移动 %d 帧到 g1…g%d%s" % (moved, len(ss),
-                                              ("；清单：" + csv_name) if csv_name else ""),
+                    "移动 %d 帧到 g1…g%d%s%s" % (
+                        moved, len(ss),
+                        ("；清掉 %d 个空目录" % pruned) if pruned else "",
+                        ("；清单：" + csv_name) if csv_name else ""),
                     duration=4200, position=InfoBarPosition.TOP, parent=self)
         except Exception:
             pass
+
+    def _prune_empty_g_dirs(self):
+        """删掉素材目录下**所有空的** `g<数字>` 目录（含嵌套），返回删掉几个。
+
+        为什么需要：重新分组后组号会变，整理时可能把帧从 `g1\\g2` 搬回 `g1`，
+        留下一串空壳。只删「名字匹配 g+数字」且「os.listdir 为空」的目录 ——
+        非空目录一个都不动，所以不会碰到还有素材的地方。
+        """
+        root = str((self.proj or {}).get("raw_dir") or "").strip()
+        if not root or not os.path.isdir(root):
+            return 0
+        n = 0
+        for _ in range(8):                 # 最多回扫 8 轮，够清掉任意层嵌套
+            found = 0
+            for dp, dn, _fn in os.walk(root):
+                for d in list(dn):
+                    if not re.match(r"^g\d+$", d, re.I):
+                        continue
+                    p = os.path.join(dp, d)
+                    try:
+                        if not os.listdir(p):
+                            os.rmdir(p)
+                            found += 1
+                            n += 1
+                    except OSError:
+                        pass
+            if not found:
+                break
+        return n
 
     def _selected_group_rows(self):
         """当前选中的**顶层分组行**下标（子行折算成它的父行）→ 升序列表（v3.1.74）。"""

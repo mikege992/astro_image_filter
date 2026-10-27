@@ -2017,11 +2017,24 @@ def move_sessions_into_folders(sessions, log=None):
                 newfr.append(nf)          # 已不在盘上：原样留着，不制造假路径
                 continue
             base_dir = os.path.dirname(src)
+            # ★★ v3.1.141：基准目录要**逐层退掉已经存在的 g<N>**。
+            #   ① 重新分组后组号会变（原来躺在 g1 的帧现在属于第 2 组），旧代码把目标
+            #      算成 `g1\g2` → 又套一层。用户 2026-10-27 在 NGC 5907 实测：
+            #      项目里出现了 `g1/g2`、`g1/g3`、`g2/g1` 三层。
+            #   ② 已经套过的那几层也靠这个循环退回素材目录 —— 再点一次整理就能自动归位。
+            _up = base_dir
+            while _up:
+                _leaf = os.path.basename(_up.rstrip("\\/"))
+                if not re.match(r"^g\d+$", _leaf, re.I):
+                    break
+                _parent = os.path.dirname(_up.rstrip("\\/"))
+                if not _parent or _parent == _up:
+                    break
+                _up = _parent
+            base_dir = _up or base_dir
             sub = os.path.join(base_dir, tag)
-            # ★ 幂等：源文件**已经在这一层 g<N> 里**了 → 跳过。
-            #   ⚠️ 不能写成「base_dir == sub」—— 那两个永远不相等（sub 是 base_dir 的子目录），
-            #      实测重复执行会套娃成 `lights\g1\g1\…`。
-            if os.path.basename(base_dir.rstrip("\\/")).lower() == tag:
+            # 幂等：目标就是现在这一层 → 不动（也不能再套）
+            if os.path.normcase(os.path.dirname(src)) == os.path.normcase(sub):
                 newfr.append(nf)
                 continue
             try:
