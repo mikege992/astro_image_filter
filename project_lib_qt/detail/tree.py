@@ -6,10 +6,12 @@
 
 （自 `project_lib_qt/detail.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
+import csv
 import os
 import subprocess
 import sys
 import threading
+import time
 import traceback
 
 from PySide6.QtCore import QObject, Qt, Signal
@@ -793,10 +795,99 @@ class _TreeMixin:
                     % (rep.get("n_clusters", 0),
                        "，" + _why if _why else ""),
                     triggered=lambda: self._split_on_disk(s)))
+        # ★ v3.1.138：**项目级**动作 —— 把每个天区的素材移进它所在目录下的 g1…gN。
+        #   与上面那条「按坐标拆分」不同：那条是对**单个组**再往细拆（pointing_N），
+        #   这条是把**全部分组**各自落地成目录（用户 2026-10-27 定的方案）。
+        try:
+            _ss = [x for x in (self.proj.get("sessions") or []) if isinstance(x, dict)]
+            _nfr = sum(len(x.get("frames") or []) for x in _ss)
+            if _ss and _nfr:
+                menu.addAction(Action(
+                    "全部天区整理到硬盘（%d 组 / %d 帧）" % (len(_ss), _nfr),
+                    triggered=self._move_sessions_to_folders))
+        except Exception:
+            traceback.print_exc()
         try:
             menu.exec(self.tree.viewport().mapToGlobal(pos))
         except Exception:
             traceback.print_exc()
+
+    def _move_sessions_to_folders(self):
+        """把每个天区的素材移进它**所在目录**下的 `g1…gN` 子文件夹（v3.1.138）。
+
+        用户方案（2026-10-27）：`1 葛\\lights\\xxx.fit` → `1 葛\\lights\\g1\\xxx.fit`。
+        落在 `lights` 下面（不是素材根下面），所以：
+          · 拍摄者＝相对素材根的第一级目录 → 仍是「葛」，不受影响；
+          · 帧类型 light/dark 只看文件名与 FITS 头 → 也不受影响。
+
+        移动后**同步把 `scan_manifest` 换成新路径**，于是项目内部自洽、**不用重新扫描**；
+        用户以后主动点「扫描」也是同一批帧、同一套坐标，分出来还是这几组。
+        """
+        if self.proj is None:
+            return
+        ss = [x for x in (self.proj.get("sessions") or []) if isinstance(x, dict)]
+        nfr = sum(len(x.get("frames") or []) for x in ss)
+        if not ss or not nfr:
+            try:
+                InfoBar.info("还没有分组", "先扫描并按门槛分好天区，再来整理",
+                             duration=2600, position=InfoBarPosition.TOP, parent=self)
+            except Exception:
+                pass
+            return
+        if not ask("全部天区整理到硬盘",
+                   "将把 %d 个天区的 %d 帧移动到它们**各自目录**下的子文件夹：\n\n"
+                   "　　1 葛\\lights\\Light_xxx.fit\n"
+                   "　→ 1 葛\\lights\\g1\\Light_xxx.fit\n"
+                   "　→ 1 葛\\lights\\g2\\Light_yyy.fit　……\n\n"
+                   "· 这是**移动**，不可撤销；文件不会被删，只是换位置\n"
+                   "· 移动后项目会自动跟着更新，**不用重新扫描**\n"
+                   "· 目标里已有同名文件时自动加 _2、_3 后缀，绝不覆盖\n"
+                   "· 会写一份「按天区整理_时间戳.csv」到过程目录，可据此查回每一帧\n\n"
+                   "确定开始吗？" % (len(ss), nfr), self):
+            return
+        moved, new, rows, err = pm.move_sessions_into_folders(ss)
+        # ⚠️ 无论成功还是中断，都要把「已移动的那些新路径」写回项目，
+        #    否则盘上文件已经挪走、项目里还记着旧路径（死记录）。
+        self.proj["sessions"] = new
+        try:
+            self.proj["scan_manifest"] = pm.scan_manifest(new)
+        except Exception:
+            traceback.print_exc()
+        csv_name = ""
+        if rows:
+            try:
+                d = pm.process_dir_of(self.proj) or ""
+                if d:
+                    os.makedirs(d, exist_ok=True)
+                    csv_name = "按天区整理_%s.csv" % time.strftime("%Y%m%d_%H%M%S")
+                    p = os.path.join(d, csv_name)
+                    with open(p, "w", encoding="utf-8-sig", newline="") as fh:
+                        w = csv.writer(fh)
+                        w.writerow(["天区", "原路径", "新路径"])
+                        w.writerows(rows)
+            except Exception:
+                traceback.print_exc()
+                csv_name = ""
+        self._fill_sessions(new)
+        self._refresh_stat()
+        self._refresh_inherit_hint()
+        try:
+            self._groupmap_start()
+        except Exception:
+            traceback.print_exc()
+        try:
+            if err:
+                InfoBar.error("整理中断", "%s（已移动 %d 帧%s）" % (
+                    err, moved, "，清单见过程目录" if csv_name else ""),
+                    duration=6000, position=InfoBarPosition.TOP, parent=self)
+            else:
+                InfoBar.success(
+                    "已按天区整理到硬盘",
+                    "移动 %d 帧到 g1…g%d%s" % (moved, len(ss),
+                                              ("；清单：" + csv_name) if csv_name else ""),
+                    duration=4200, position=InfoBarPosition.TOP, parent=self)
+        except Exception:
+            pass
 
     def _selected_group_rows(self):
         """当前选中的**顶层分组行**下标（子行折算成它的父行）→ 升序列表（v3.1.74）。"""

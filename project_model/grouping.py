@@ -6,6 +6,7 @@
 import math
 import os
 import re
+import shutil
 
 from .frames import (pointing_from_cards, read_fits_cards,
                      remember_size, size_from_cards)
@@ -1974,3 +1975,89 @@ def split_frames_into_folders(sessions, log=None):
         if log and not err:
             log("已按指向拆分 %d 组，移动 %d 帧" % (len(groups), moved))
     return moved, out, err
+
+
+def move_sessions_into_folders(sessions, log=None):
+    """把每个分组的帧移进它**所在目录**下的 `g<N>` 子文件夹（v3.1.138）。
+
+    用户方案（2026-10-27）：`1 葛\\lights\\xxx.fit` → `1 葛\\lights\\g1\\xxx.fit`。
+    落在 `lights` 下面而不是素材根下面，所以「拍摄者＝相对素材根的第一级目录」
+    （`stackresult._photographer_of`）不受影响；帧类型 light/dark 只看文件名与
+    FITS 头（`frames._detect_kind`），也不受影响。
+
+    ⚠️ 这是**移动**，不可撤销 —— 调用方必须让用户确认过。
+    ⚠️ 中途失败时**已移动的帧照样算数**：返回的 `new_sessions` 里它们的路径已经
+    更新，调用方必须用它覆盖 `proj["sessions"]`，否则项目里会留下指向旧路径的死记录。
+
+    Args:
+        sessions: `proj["sessions"]`。
+        log: 可选回调（`str -> None`）。
+
+    Returns:
+        `(moved, new_sessions, rows, err)`；`rows` 是清单
+        `[(天区标签, 原路径, 新路径)]`，供调用方落一份 CSV 追溯。
+    """
+    moved = 0
+    rows = []
+    out = []
+    err = ""
+    ss = list(sessions or [])
+    for gi, s in enumerate(ss, 1):
+        if not isinstance(s, dict):
+            out.append(s)
+            continue
+        tag = "g%d" % gi
+        newfr = []
+        for f in (s.get("frames") or []):
+            if not isinstance(f, dict):
+                continue
+            src = str(f.get("path") or "")
+            nf = dict(f)
+            if not src or not os.path.isfile(src):
+                newfr.append(nf)          # 已不在盘上：原样留着，不制造假路径
+                continue
+            base_dir = os.path.dirname(src)
+            sub = os.path.join(base_dir, tag)
+            # ★ 幂等：源文件**已经在这一层 g<N> 里**了 → 跳过。
+            #   ⚠️ 不能写成「base_dir == sub」—— 那两个永远不相等（sub 是 base_dir 的子目录），
+            #      实测重复执行会套娃成 `lights\g1\g1\…`。
+            if os.path.basename(base_dir.rstrip("\\/")).lower() == tag:
+                newfr.append(nf)
+                continue
+            try:
+                os.makedirs(sub, exist_ok=True)
+            except OSError as exc:
+                err = "建目录失败：%s（%s）" % (sub, exc)
+                break
+            dst = os.path.join(sub, os.path.basename(src))
+            if os.path.exists(dst):
+                # 同目录里已有同名文件（不同日期目录撞名）→ 加序号，绝不覆盖
+                stem, ext = os.path.splitext(os.path.basename(src))
+                k = 2
+                while os.path.exists(dst):
+                    dst = os.path.join(sub, "%s_%d%s" % (stem, k, ext))
+                    k += 1
+            try:
+                try:
+                    os.replace(src, dst)      # 同盘：原子移动，不复制
+                except OSError:
+                    shutil.move(src, dst)     # 跨盘兜底（复制 + 删源）
+            except Exception as exc:
+                err = "移动失败：%s（%s）" % (src, exc)
+                break
+            moved += 1
+            nf["path"] = dst
+            newfr.append(nf)
+            rows.append((tag, src, dst))
+        t = dict(s)
+        t["frames"] = newfr
+        t["count"] = len(newfr)
+        if not err:
+            t["note"] = "已整理到 %s 子文件夹" % tag
+        out.append(t)
+        if err:
+            out.extend(ss[gi:])           # 剩下的组原样接上（别再动）
+            break
+    if log:
+        log("按天区整理：移动 %d 帧" % moved + ("（中断：%s）" % err if err else ""))
+    return moved, out, rows, err
