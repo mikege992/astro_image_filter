@@ -7,9 +7,11 @@
     base.py             BaseNode —— 一个节点"是谁 + 怎么执行"的父类
     node_registry.py    全局账本 —— 有哪些节点 / 按分类取 / 按名字搜
     specs_io.py         兼容层（旧导入路径转发，新代码别用）
+    fits_util.py        FITS 公共小工具：解算过没 / save 写到哪个文件（两节点共用）
     io/                 文件输入输出节点（每个节点一个文件）
     crop/               裁剪与尺寸调整节点
     background/         背景与校准节点
+    color/              色彩校准节点（v0.9.43 起：测光法色彩校准）
     channel/ stretch/ star/ enhancement/ graxpert/
                         同上，按 README 目录结构预留
 

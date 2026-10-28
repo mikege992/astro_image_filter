@@ -114,6 +114,11 @@ from ...graphics.port_item import COLOR_FITS
 from ...widgets.param_widgets import ParamSpec
 from ..base import BaseNode
 from ..base_node import CAT_STAR
+# 「就地覆盖」与「解算过没」两个判据的唯一实现（v0.9.43 起与
+# 「测光法色彩校准」共用；理由见 `nodes/fits_util.py` 的模块文档）
+from ..fits_util import SAVE_KEEP_EXTS
+from ..fits_util import is_solved as _fits_is_solved
+from ..fits_util import save_targets as _fits_save_targets
 
 # 星表候选（`-catalog=` 的合法值，实测文档口径）。
 # 第一个是"自动"——不等于任何星表名，所以拼命令时要跳过它。
@@ -257,7 +262,8 @@ class PlateSolveNode(BaseNode):
     # ---------------------------------------------------------------- #
     # 这几个后缀（**必须小写**），siril 会原样使用 → 真·就地覆盖；
     # 其它后缀 / 没后缀，siril 一律在后面追加 `.fit`（写成另一个文件）。
-    SAVE_KEEP_EXTS = (".fit", ".fits", ".fts")
+    # v0.9.43 起真正的实现搬到 `nodes/fits_util.py`（两个节点共用），这里只留别名。
+    SAVE_KEEP_EXTS = SAVE_KEEP_EXTS
 
     def save_paths(self, src):
         """这一帧的 `save` 怎么拼 —— 返回 `(交给 siril 的名字, 实际落盘路径)`。
@@ -270,15 +276,11 @@ class PlateSolveNode(BaseNode):
         为什么要分这两种（而不是像旧版那样一律剥扩展名）：旧写法只在源名正好
         是 `.fit` 时碰巧覆盖对了源文件，`.fits`/`.fts`/大写 都会静默写偏 ——
         原文件没解算，而原文件存在 → 引擎判成功。详见模块文档的实测表。
+
+        实现已搬到 `nodes/fits_util.py::save_targets()`（v0.9.43，「测光法色彩
+        校准」要一模一样的规则，两份实现早晚会走偏）。这里只是转一手。
         """
-        # ⚠️ **不能把整条路径转小写再判**（`str(src).lower().endswith(...)`）：
-        # siril 是**大小写敏感**的，大写 `.FIT` 会被它写成 `.FIT.fit` ——
-        # 转小写就把这种情况误判成"能就地覆盖"了，等于把要修的 bug 又带回来。
-        # 只取扩展名本身跟**小写**名单比。
-        stem, ext = os.path.splitext(str(src))
-        if ext in self.SAVE_KEEP_EXTS:
-            return src, src
-        return stem, stem + ".fit"
+        return _fits_save_targets(src)
 
     # ---------------------------------------------------------------- #
     # 预判：这一帧是不是已经解算过（v0.9.8）
@@ -299,23 +301,11 @@ class PlateSolveNode(BaseNode):
 
         读不到头（没装 astropy / 文件损坏 / 不是 FITS）一律当"没解算过"处理
         —— 宁可多解一次，也别把该干的活跳过。
+
+       实现已搬到 `nodes/fits_util.py::is_solved()`（v0.9.43，「测光法色彩
+        校准」要的是**同一个**判据、只是用法相反）。这里只是转一手。
         """
-        try:
-            from astropy.io import fits
-        except ImportError:
-            return False
-        try:
-            with fits.open(path, memmap=False) as hdul:
-                h = hdul[0].header
-        except Exception:                               # noqa: BLE001
-            return False
-        try:
-            if bool(h.get("PLTSOLVD", False)):
-                return True
-        except Exception:                               # noqa: BLE001
-            pass
-        ctype1 = str(h.get("CTYPE1", "") or "").upper()
-        return "RA---" in ctype1
+        return _fits_is_solved(path)
 
     def _pending_frames(self, ctx):
         """从要处理的帧里挑出**还没解算过**的那些。
