@@ -25,22 +25,33 @@
 
 三条处理路径（逐帧自动判断，不用用户选）
 ----------------------------------------
-1. **找到重叠区** → 在重叠区做稳健线性回归，得 `参考 = a × 本帧 + b`。
-   背景、星云、星点全部按真实换算对齐。这是唯一严格的路径，也是
-   "视场不同也能把星云拉齐"的唯一办法。
-2. **没有重叠** → 只对齐背景：`b` 让背景齐平；`a` 按参数取 `参考背景 ÷
+1. **两帧都有解算过坐标（WCS）** → 直接用天球坐标算出"本帧的哪一块天落在
+   参考帧的哪一块"上，在重叠处逐像素回归，得 `参考 = a × 本帧 + b`。
+   ★ 这是唯一**不受尺寸、比例尺、旋转影响**的定位方式，马赛克各片正是
+   这种情况（每片叠的帧数不同 → 裁出来的尺寸都不一样）。
+   背景、星云、星点全部按真实换算对齐。
+2. **没有坐标头** → 退回相位相关找平移（要求两帧同尺寸）。
+3. **都找不到重叠** → 只对齐背景：`b` 让背景齐平；`a` 按参数取 `参考背景 ÷
    本帧背景`（连信号一起按曝光/透明度比例缩放）或 1（只平移）。
-3. **尺寸不同** → 相位相关要求同尺寸，做不了，按第 2 条处理并在日志点名。
 
-找重叠为什么用相位相关
-----------------------
-星点匹配要先检测星点、建描述子、跑 RANSAC，几十行还得调参。而这里要的
-只是"同一台设备、同一焦距，指向挪了一块"这种**纯平移**关系，相位相关
-十行就够，而且它先把幅度归一化了 —— 对两帧的整体亮度差天然免疫，正好
-是我们要的性质（两帧亮度本来就不一样，还得先找出它们在几何上怎么对位）。
+⚠️ 第 3 条只是兜底，**不能保证星云一致**。2026-10-28 用蝴蝶星云 28 帧马赛
+克各片实测：只按背景比例缩放时，同一块星云在两片上的亮度差是 -5% ~ -71%，
+而且会让原本接近的两片差得更远（-13% → -30%）。原因是"背景比例≈透光率
+比例"这条推断不成立 —— 背景差异来自光害/月光，信号差异来自滤镜与曝光，
+两者不同源。所以只要是能定位的帧，就一定要走第 1 条。
 
-⚠️ 它只认纯平移。焦距不同（广域 vs 特写）或转过角度的两帧会找不到峰，
-那时退回路径 2，日志里说明。不做假动作。
+找重叠为什么先试坐标、再试相位相关
+----------------------------------
+有 WCS 时，定位是**确定性的**：`pixel_to_world` → `world_to_pixel`，
+尺寸不同、比例尺不同、旋转都能对上，马赛克各片正是如此。相位相关只能
+处理"同尺寸 + 纯平移"，星点匹配又要检测星点、建描述子、跑 RANSAC，
+几十行还得调参。
+
+没有 WCS 时才用相位相关：十行就够，而且它先把幅度归一化了 —— 对两帧的
+整体亮度差天然免疫，正好是我们要的性质。
+
+⚠️ 相位相关只认纯平移。焦距不同（广域 vs 特写）或转过角度的两帧会找不到
+峰，那时退回路径 3，日志里说明。不做假动作。
 
 写盘口径
 --------
@@ -71,6 +82,16 @@ MIN_OVERLAP = 0.05
 PEAK_RATIO = 2.5
 # 认了位移之后再用真实重叠区验一次相关系数（防止峰找错方向）。
 MIN_CORR = 0.25
+# 接力时**配对**的硬门槛，比对参考帧单次配对严得多。
+# 理由：链式对齐的误差会**累乘**。一次 6% 重叠、相关 0.77 的劣质配对能算出
+# 0.131 的增益，下一环再乘 0.050，两环下来累计 0.0065 —— 图直接被压成黑的。
+# 2026-10-28 在蝴蝶星云 28 帧上实测过这个后果（g5/g17 同一天区跑完差 612%）。
+# 宁愿这一帧走背景对齐（至少背景齐），也不能让整条链子跑飞。
+RELAY_MIN_OVERLAP = 0.15
+RELAY_MIN_CORR = 0.90
+# 同一天区相邻两片，亮度差 2.5 倍已经算极端；超出说明这对素材不是"同一片天
+# 的两次曝光"，而是不同滤镜/不同目标的跨类配对，不适合做线性换算。
+RELAY_GAIN = (0.40, 2.50)
 # 重叠区做回归时每隔几个像素取一个点。150 万像素的重叠隔 4 个取一个
 # 还有十万点，够稳且快。
 FIT_SAMPLE = 4
@@ -86,6 +107,15 @@ GAIN_MAX = 20.0
 # 统计背景时最多用多少像素。中位数对样本量极不敏感，等距抽样到 50 万点
 # 与全量的差在 0.1% 以内，但快四倍 —— 分通道时一帧要算三次，省下来可观。
 STATS_MAX_PX = 500000
+# 按坐标找重叠时在参考帧上采多少个点。8 万个点拟合一条直线绰绰有余
+# （最小二乘的斜率精度 ~ 1/sqrt(n)），再多只是慢。
+WCS_SAMPLE_TARGET = 80000
+# 按坐标找到的重叠点少于这个数就当没有重叠：太少说明两片其实不挨着，
+# 或者坐标头不准，拟合出来的直线不可信。
+WCS_MIN_POINTS = 500
+# 判"两帧挨不挨着"用的粗探点数。只回答有没有重叠、大概多少，
+# 不需要精度 —— 两两都要探一遍，28 帧就是 378 次，点多了白费。
+PROBE_POINTS = 3000
 
 
 def _np():
@@ -267,6 +297,101 @@ def overlap_slices(ref_shape, sx, sy):
             slice(y0 + sy, y1 + sy), slice(x0 + sx, x1 + sx), frac)
 
 
+def wcs_of(header):
+    """从 FITS 头建二维天球坐标；没有可用坐标时返回 None。
+
+    两处讲究：
+
+    1. **必须 `naxis=2`**。彩色立方体（`(3, H, W)`）的头里 `NAXIS=3`，
+       直接 `WCS(header)` 会让 wcslib 报「SIP 畸变只支持二维，但检测到三维」
+       然后抛异常 —— 整条坐标定位就静默失效了。
+    2. 用 `has_celestial` 判有没有真正可用的天球坐标。有些帧的头里只有
+       一堆 `CTYPE` 占位值或没解算，`WCS()` 能建出来但换算出的坐标是假的；
+       这种宁可当"没有坐标"，退回相位相关，也不要用假坐标去配重叠。
+    """
+    if header is None:
+        return None
+    try:
+        from astropy.wcs import WCS
+    except ImportError:
+        return None
+    try:
+        w = WCS(header, naxis=2)
+        if not bool(w.has_celestial):
+            return None
+    except Exception:                                # noqa: BLE001
+        return None
+    return w
+
+
+def sample_overlap(ref_shape, ref_wcs, cur_shape, cur_wcs,
+                   target=WCS_SAMPLE_TARGET, min_points=None):
+    """按天球坐标在参考帧上网格采点，映射到本帧，取"两边都拍到"的那些点。
+
+    Returns:
+        `(参考y, 参考x, 本帧y, 本帧x, 重叠占比)` 或 None。
+
+        占比的口径是"**参考帧**的采样点里有多少比例落在本帧画幅内"，
+        不是两帧面积之比 —— 后者在尺寸悬殊时会给出一个看着很大、实际
+        没几个点的数。
+
+    为什么在参考帧上采样、再去本帧找位置（而不是反过来）：这样"分母"
+    固定是参考帧，占比可以和其他帧横向比较；而且参考帧的形状在所有帧的
+    处理里都一样，步长算一次就够。
+
+    为什么允许比例尺和旋转不同：这正是它比相位相关强的地方。马赛克
+    拼接各片的尺寸、朝向都可能不同，只有坐标能把它们对上。
+    """
+    np = _np()
+    h, w = int(ref_shape[0]), int(ref_shape[1])
+    h2, w2 = int(cur_shape[0]), int(cur_shape[1])
+    if h < 8 or w < 8 or h2 < 8 or w2 < 8:
+        return None
+
+    # 步长按"目标点数"反推，但不小于 2 —— 相邻像素几乎完全相关，
+    # 采密了只是把同一条信息数很多遍。
+    step = max(2, int(np.sqrt(float(h) * float(w) / float(max(1, target)))))
+    yy, xx = np.mgrid[0:h:step, 0:w:step]
+    xx = xx.ravel().astype(np.float64)
+    yy = yy.ravel().astype(np.float64)
+    if xx.size == 0:
+        return None
+
+    try:
+        sky = ref_wcs.pixel_to_world(xx, yy)
+        x2, y2 = cur_wcs.world_to_pixel(sky)
+    except Exception:                                # noqa: BLE001
+        return None
+    x2 = np.asarray(x2, dtype=np.float64)
+    y2 = np.asarray(y2, dtype=np.float64)
+    ok = np.isfinite(x2) & np.isfinite(y2)
+    ok &= (x2 >= 0.0) & (x2 < float(w2) - 1.0)
+    ok &= (y2 >= 0.0) & (y2 < float(h2) - 1.0)
+    n = int(ok.sum())
+    need = WCS_MIN_POINTS if min_points is None else int(min_points)
+    if n < need:
+        return None
+    frac = float(n) / float(xx.size)
+    return (yy[ok].astype(np.int64), xx[ok].astype(np.int64),
+            np.rint(y2[ok]).astype(np.int64), np.rint(x2[ok]).astype(np.int64),
+            frac)
+
+
+def probe_frac(shape_a, wcs_a, shape_b, wcs_b, target=PROBE_POINTS):
+    """两帧之间重叠了多少（只算占比，粗探）。没有坐标时返回 -1。
+
+    ⚠️ 下限要按**粗探的点数**缩放，不能沿用回归那条 500 点的门槛：
+    3000 点探到 5% 的重叠只有 150 点，用 500 点当门槛会把真重叠的帧
+    全部判成"不挨着" —— 2026-10-28 就这么把 3 帧该接力的漏掉了。
+    """
+    if wcs_a is None or wcs_b is None:
+        return -1.0
+    need = max(20, int(target) // 100)
+    got = sample_overlap(shape_a, wcs_a, shape_b, wcs_b, target=target,
+                         min_points=need)
+    return 0.0 if got is None else float(got[4])
+
+
 def fit_linear(cur_vals, ref_vals):
     """稳健拟合 `参考 = a × 本帧 + b`。返回 `(a, b, 点数, 相关系数)`。
 
@@ -361,6 +486,31 @@ def apply_linear(arr, a, b, channels=None):
         else:
             out_views[i][...] = f.astype(src_arr.dtype)
     return out, clipped
+
+
+def read_meta(path):
+    """只读 FITS 头，拿天球坐标和图像尺寸（**不读像素**）。
+
+    Returns:
+        `(wcs, (行, 列), 错误串)`；成功时错误串为空，wcs 可能为 None（没解算）。
+
+    为什么单独有这一个：接力对齐要先知道"谁跟谁挨着"，这只需要坐标，
+    不需要 30MB 的像素。28 帧两两比一遍是 378 次，一次都读像素就白等了。
+    """
+    try:
+        from astropy.io import fits
+    except ImportError:
+        return None, None, "本机没有 astropy"
+    try:
+        with fits.open(path, memmap=False) as hdul:
+            hdr = hdul[0].header.copy()
+    except Exception as e:                          # noqa: BLE001
+        return None, None, "读 FITS 头失败：%s" % e
+    n1 = int(hdr.get("NAXIS1") or 0)
+    n2 = int(hdr.get("NAXIS2") or 0)
+    if n1 <= 0 or n2 <= 0:
+        return None, None, "头里没有图像尺寸"
+    return wcs_of(hdr), (n2, n1), ""
 
 
 def read_fits(path):
@@ -532,11 +682,22 @@ class BrightnessMatchNode(BaseNode):
     # 主流程
     # ---------------------------------------------------------------- #
     def process(self, ctx):
-        """逐帧把亮度对齐到参考帧（就地覆盖）。
+        """从参考帧出发，**一层层接力**把亮度对齐（就地覆盖）。
+
+        为什么不是"每帧各自对参考帧"：参考帧只能约束**跟它直接拍到一起**的
+        那几帧。一整片马赛克里，中间那些片跟参考帧根本不相邻，硬对只能退回
+        背景对齐 —— 2026-10-28 用蝴蝶星云 28 帧实测，兜底那条路让同一块星云
+        的亮度差到 -30%~-71%，还会把本来接近的两片弄得更远（-13% → -30%）。
+
+        接力的做法：先对齐与参考帧直接重叠的帧，再拿这些**已经对齐好的**帧
+        当参考去对齐下一圈，一层层传下去。这样整片马赛克都串在同一个亮度
+        基准上，而不只是参考帧旁边那几片。
+
+        每轮都挑"与已对齐帧重叠最多"的那一帧先做 —— 重叠越多拟合越稳，
+        误差也不会顺着链条一级级放大。
 
         没有 `to_siril_command()` = 不需要外部软件，引擎走本地分支。每帧过程
-        写进 `ctx.extra["log"]`，引擎会逐行推到节点日志 —— 用户最需要看的
-        正是"哪一帧用了哪种算法、系数多少"。
+        写进 `ctx.extra["log"]`，引擎会逐行推到节点日志。
         """
         logs = ctx.extra.setdefault("log", [])
 
@@ -556,6 +717,7 @@ class BrightnessMatchNode(BaseNode):
             logs.append("没找到指定的参考帧 %r，改用第 1 帧" % want)
             ri = 0
         ref_path = frames[ri]
+        num_of = {p: i + 1 for i, p in enumerate(frames)}
 
         ref_arr, ref_hdr, ref_rest, err = read_fits(ref_path)
         if ref_arr is None:
@@ -565,65 +727,169 @@ class BrightnessMatchNode(BaseNode):
             return frames[0]
 
         ref_views, _rax = channel_views(ref_arr)
+        ref_wcs = wcs_of(ref_hdr)
         ref_per_ch = self.per_channel(ctx) and len(ref_views) > 1
         ref_bgs = [frame_stats(v)[0] for v in ref_views]
         ref_lum = lum_of(ref_arr)
         ref_bg, _ref_sig, ref_mean = frame_stats(ref_lum)
-        ref_small, ref_step = _downsample(ref_lum)
+        ref_small, ref_step = _downsample(ref_lum)      # 相位相关用（边长 ≤512）
 
         logs.append("参考帧：第 %d 帧 %s   背景 %.1f   整体 %.1f"
                     % (ri + 1, os.path.basename(ref_path), ref_bg, ref_mean))
+        if ref_wcs is None:
+            logs.append("           参考帧头里没有可用的天球坐标，只能按尺寸找重叠")
         if ref_per_ch:
             logs.append("           分通道背景：%s"
                         % " / ".join("%.1f" % v for v in ref_bgs))
 
+        # ---------------- 坐标缓存（只存坐标，不存像素）------------------------#
+        # ★ 回归必须**重读父帧的像素**，不能拿降采样小图凑：小图索引只能精确到
+        #   4 个原像素，取整误差 ±2 像素，星点会大片配错 —— 2026-10-28 实测这样
+        #   会把 a 从 0.409 带偏到 0.302、相关性从 0.95 掉到 0.81。代价是每帧
+        #   多读一次盘（约 0.4 秒），换来的是与"直接对参考帧"完全一致的精度。
+        aligned = [ref_path]
+        pending = [p for p in frames if p != ref_path]
         scale = self.scale_signal(ctx)
         done = 0
+        relay_n = 0
         skipped = []
-        for i, path in enumerate(frames):
-            if i == ri:
-                continue
-            name = os.path.basename(str(path))
-            arr, hdr, rest, err = read_fits(path)
+        probes = {}
+        meta_cache = {}
+
+        def meta_of(path):
+            if path not in meta_cache:
+                meta_cache[path] = read_meta(path)
+            return meta_cache[path]
+
+        def probe(cur_path):
+            """这一帧与各个已对齐帧的最大重叠比例（同一对只算一次）。"""
+            cw, cshape, _e = meta_of(cur_path)
+            if cw is None or not cshape:
+                return 0.0, None
+            best_f, best_p = 0.0, None
+            for ap in aligned:
+                key = (cur_path, ap)
+                if key not in probes:
+                    aw, ashape, _ae = meta_of(ap)
+                    probes[key] = probe_frac(cshape, cw, ashape, aw)
+                fr = probes[key]
+                if fr > best_f:
+                    best_f, best_p = fr, ap
+            return best_f, best_p
+
+        # 坐标对得上但拟合不出来（点太少 / 相关太低）的帧记在这里，别反复试
+        bad = set()
+
+        while pending:
+            pick = None
+            for cp in pending:
+                if cp in bad:
+                    continue
+                fr, ap = probe(cp)
+                if ap is not None and fr >= RELAY_MIN_OVERLAP:
+                    if pick is None or fr > pick[0]:
+                        pick = (fr, cp, ap)
+            if pick is None:
+                break
+            frac, cp, ap = pick
+            name = os.path.basename(str(cp))
+            arr, hdr, rest, cerr = read_fits(cp)
             if arr is None:
-                skipped.append("%s（%s）" % (name, err))
+                skipped.append("%s（%s）" % (name, cerr))
+                pending.remove(cp)
+                continue
+            views, _cax = channel_views(arr)
+            if len(views) != len(ref_views):
+                skipped.append("%s（通道数 %d 与参考帧 %d 不同）"
+                               % (name, len(views), len(ref_views)))
+                pending.remove(cp)
                 continue
 
+            lum = lum_of(arr)
+            cur_bg, _sig, cur_mean = frame_stats(lum)
+            cur_wcs = wcs_of(hdr)
+            # 父帧的像素（可能已经在它自己那轮被改写）= 本帧应该对齐到的目标
+            parr, _ph, _pr, perr = read_fits(ap)
+            if parr is None:
+                bad.add(cp)
+                continue
+            p_lum = lum_of(parr)
+            p_views, _pax = channel_views(parr)
+            got = self._fit_on_wcs(p_lum, p_views, meta_of(ap)[0], lum, views,
+                                   cur_wcs, ref_per_ch)
+            if got is None:
+                bad.add(cp)
+                continue
+            channels, a_show, b_show, corr, ofrac = got
+            if corr < RELAY_MIN_CORR or not (RELAY_GAIN[0] <= a_show
+                                             <= RELAY_GAIN[1]):
+                # 劣质配对：宁可退回背景对齐，也不让它继续往下传
+                bad.add(cp)
+                continue
+
+            new_arr, clipped = apply_linear(arr, a_show, b_show, channels)
+            ok, werr = write_fits(cp, new_arr, hdr, rest)
+            if not ok:
+                skipped.append("%s（%s）" % (name, werr))
+                pending.remove(cp)
+                continue
+
+            _b2, _s2, mean2 = frame_stats(lum_of(new_arr))
+            aligned.append(cp)
+            pending.remove(cp)
+            done += 1
+            if ap != ref_path:
+                relay_n += 1
+
+            extra = ""
+            if clipped:
+                extra = "  夹掉 %.2f%%" % (100.0 * clipped / max(1, arr.size))
+            how = ("对齐参考帧" if ap == ref_path
+                   else "接力自第 %d 帧" % num_of.get(ap, 0))
+            logs.append("第 %d 帧 %s   背景 %.1f → %.1f   整体 %.1f → %.1f   "
+                        "增益 %.3f   %s · 坐标定位回归 (重叠 %.0f%%, 相关 %.2f)%s"
+                        % (num_of.get(cp, 0), name, cur_bg, _b2,
+                           cur_mean, mean2, a_show, how, ofrac * 100.0,
+                           corr, extra))
+
+        # ---------------- 兜底：连不上任何已对齐帧的，退回背景对齐 ------------ #
+        for cp in list(pending):
+            name = os.path.basename(str(cp))
+            arr, hdr, rest, cerr = read_fits(cp)
+            if arr is None:
+                skipped.append("%s（%s）" % (name, cerr))
+                continue
             views, _cax = channel_views(arr)
             if len(views) != len(ref_views):
                 skipped.append("%s（通道数 %d 与参考帧 %d 不同）"
                                % (name, len(views), len(ref_views)))
                 continue
-            same_size = tuple(arr.shape) == tuple(ref_arr.shape)
-
             lum = lum_of(arr)
             cur_bg, _sig, cur_mean = frame_stats(lum)
             cur_bgs = [frame_stats(v)[0] for v in views]
-
+            same_size = tuple(arr.shape) == tuple(ref_arr.shape)
             pair = self._solve_pair(
                 ref_lum, ref_small, ref_step, same_size, lum,
                 ref_views, views, ref_bgs, cur_bgs, ref_per_ch, scale,
-                name, logs)
+                name, logs, None, None)
             if pair is None:
                 skipped.append("%s（无法计算系数）" % name)
                 continue
             channels, a_show, b_show, how = pair
-
             new_arr, clipped = apply_linear(arr, a_show, b_show, channels)
-            ok, werr = write_fits(path, new_arr, hdr, rest)
+            ok, werr = write_fits(cp, new_arr, hdr, rest)
             if not ok:
                 skipped.append("%s（%s）" % (name, werr))
                 continue
             done += 1
-            # 改完之后的整体均值：直接从新数组算，不必再读一遍盘
             _b2, _s2, mean2 = frame_stats(lum_of(new_arr))
             extra = ""
             if clipped:
                 extra = "  夹掉 %.2f%%" % (100.0 * clipped / max(1, arr.size))
             logs.append("第 %d 帧 %s   背景 %.1f → %.1f   整体 %.1f → %.1f   "
-                        "增益 %.3f   %s%s"
-                        % (i + 1, name, cur_bg, ref_bg, cur_mean, mean2,
-                           a_show, how, extra))
+                        "增益 %.3f   %s（没有可靠的重叠区）%s"
+                        % (num_of.get(cp, 0), name, cur_bg, ref_bg,
+                           cur_mean, mean2, a_show, how, extra))
 
         if done == 0:
             ctx.extra["output_path"] = ref_path
@@ -632,7 +898,8 @@ class BrightnessMatchNode(BaseNode):
                 logs.append("被跳过：%s" % "；".join(skipped[:5]))
             return ref_path
 
-        note = "%d 帧已匹配到参考帧，参考帧原样保留" % done
+        note = "%d 帧已匹配到参考帧（其中 %d 帧是接力传过来的），参考帧原样保留" \
+            % (done, relay_n)
         if skipped:
             note += "；%d 帧跳过" % len(skipped)
             logs.append("被跳过：%s" % "；".join(skipped[:5]))
@@ -643,13 +910,27 @@ class BrightnessMatchNode(BaseNode):
     # ---------------------------------------------------------------- #
     def _solve_pair(self, ref_lum, ref_small, ref_step, same_size, cur_lum,
                     ref_views, cur_views, ref_bgs, cur_bgs, ref_per_ch,
-                    scale, name, logs):
+                    scale, name, logs, ref_wcs=None, cur_wcs=None):
         """给一帧求 `(逐通道系数, 展示用 a, 展示用 b, 方式说明)`。
 
-        方式说明原样进日志：用户得能一眼看出这帧走的是"重叠区回归"还是
-        "背景对齐" —— 两条路的可信度不一样，不该让用户去猜。
+        方式说明原样进日志：用户得能一眼看出这帧走的是"坐标定位回归"、
+        "重叠区回归"还是"背景对齐" —— 三条路的可信度差一个数量级，不该
+        让用户去猜。
         """
-        # ---- 1) 先试重叠区回归 ----
+        # ---- 1) 先试坐标定位。尺寸、比例尺、旋转都不限，马赛克各片走这条 ----
+        if ref_wcs is not None and cur_wcs is not None:
+            got = self._fit_on_wcs(ref_lum, ref_views, ref_wcs,
+                                   cur_lum, cur_views, cur_wcs, ref_per_ch)
+            if got is not None:
+                channels, a_mid, b_mid, corr, frac = got
+                if corr >= MIN_CORR:
+                    return (channels, a_mid, b_mid,
+                            "坐标定位回归 (重叠 %.0f%%, 相关 %.2f)"
+                            % (frac * 100.0, corr))
+                logs.append("  %s：按坐标只找到 %.0f%% 的重叠、相关性 %.2f，"
+                            "按无重叠处理" % (name, frac * 100.0, corr))
+
+        # ---- 2) 没有坐标时用相位相关找纯平移（要求同尺寸）----
         if same_size:
             cur_small, _cstep = _downsample(cur_lum)
             shift = estimate_shift(ref_small, cur_small)
@@ -675,7 +956,7 @@ class BrightnessMatchNode(BaseNode):
                             logs.append("  %s：找到重叠但相关性只有 %.2f，"
                                         "按无重叠处理" % (name, corr))
 
-        # ---- 2) 退回背景对齐 ----
+        # ---- 3) 退回背景对齐 ----
         if ref_per_ch:
             channels = {}
             for k in range(len(cur_views)):
@@ -688,6 +969,38 @@ class BrightnessMatchNode(BaseNode):
         a, b = self._bg_gain(cur_bgs[0], ref_bgs[0], scale)
         how = "背景对齐 + 按比例缩放" if scale else "只对齐背景"
         return (None, a, b, how)
+
+    def _fit_on_wcs(self, ref_lum, ref_views, ref_wcs,
+                    cur_lum, cur_views, cur_wcs, ref_per_ch):
+        """按天球坐标取重叠点做回归。返回 `(逐通道系数, a, b, 相关, 重叠占比)`。
+
+        取点用**最近邻取整**而不是插值：亮度匹配对 1 像素的错位完全不敏感
+        （重叠区动辄十万点，±1 像素对拟合的斜率影响在小数点后第四位），
+        而插值会把星点抹圆、把小尺度的结构差抹掉，反而让"看起来相关"变好。
+        """
+        np = _np()
+        got = sample_overlap(ref_lum.shape, ref_wcs, cur_lum.shape, cur_wcs)
+        if got is None:
+            return None
+        ry, rx, cy_, cx_, frac = got
+        if frac < MIN_OVERLAP:
+            return None
+
+        rv = np.asarray(ref_lum[ry, rx], dtype=np.float32)
+        cv = np.asarray(cur_lum[cy_, cx_], dtype=np.float32)
+        a, b, n, corr = fit_linear(cv, rv)
+        if a is None or n < WCS_MIN_POINTS:
+            return None
+
+        if ref_per_ch:
+            channels = {}
+            for k in range(len(cur_views)):
+                rk = np.asarray(ref_views[k][ry, rx], dtype=np.float32)
+                ck = np.asarray(cur_views[k][cy_, cx_], dtype=np.float32)
+                ka, kb, _kn, _kc = fit_linear(ck, rk)
+                channels[k] = (ka, kb) if ka is not None else (a, b)
+            return channels, a, b, corr, frac
+        return None, a, b, corr, frac
 
     def _fit_on_overlap(self, ref_lum, cur_lum, ry, rx, cy_, cx_,
                         ref_views, cur_views, ref_per_ch):
