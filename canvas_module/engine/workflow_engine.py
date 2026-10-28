@@ -671,6 +671,14 @@ class WorkflowEngine(QObject):
                            graph.index_of.get(key, 0))
         if rec is None or rec.get("hash") != _params_hash(node):
             return None
+        # ★ v0.9.42：**没有 extra 键的记录是旧格式，整条作废**。
+        # 旧版写账本只存 outputs，没存多帧清单。只凭 outputs 复用 = 文件对了、
+        # 清单丢了 → 下游又退回只跑第 1 帧。而这条"退化"完全静默，用户只会
+        # 看到「复用上一轮产物：加载 FITS」后面跟着「1 帧已经解算过」。
+        # 作废的代价只是上游重跑一次（加载节点几乎零成本），换的是不再静默错帧；
+        # 新版记录一定带 extra 键（哪怕是空字典），所以只影响升级后的第一次。
+        if "extra" not in rec:
+            return None
         return rec
 
     def _cached_extra(self, graph, key, folder):
