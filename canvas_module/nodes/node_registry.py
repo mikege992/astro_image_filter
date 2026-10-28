@@ -57,6 +57,7 @@ from .background.setiastro_dbe import SetiAstroDBENode
 from .background.manual_dbe import ManualDBENode
 from .background.mgc import MGCNode
 from .background.background_neutralize import BackgroundNeutralizeNode
+from .background.brightness_match import BrightnessMatchNode
 # 通道处理
 from .channel.extract_ha_oiii import ExtractHaOIIINode
 from .channel.compose_color import ComposeColorNode
@@ -88,6 +89,7 @@ NODE_CLASSES = [
     ManualDBENode,
     MGCNode,
     BackgroundNeutralizeNode,
+    BrightnessMatchNode,
     # 通道处理
     ExtractHaOIIINode,
     ComposeColorNode,

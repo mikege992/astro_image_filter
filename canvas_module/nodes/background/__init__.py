@@ -7,6 +7,7 @@
     manual_dbe.py            手动采样点 DBE
     mgc.py                   MGC 多尺度梯度校正（占位，需外部程序）
     background_neutralize.py 背景中和
+    brightness_match.py      亮度匹配（跨帧对齐背景与信号亮度，就地覆盖）
 
 **这一组是"任务包原文与 siril 实机差异最大"的地方**，每个文件开头都写清了
 实测结论与原文的出入。核心三条：

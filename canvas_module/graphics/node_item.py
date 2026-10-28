@@ -808,6 +808,51 @@ class NodeItem(QGraphicsItem, QObject):
                 linked = bool(sc is not None and sc.connections_of(p))
                 p.setVisible(linked)
 
+    def upstream_frame_names(self):
+        """顺着输入口找出"上游喂过来的那一批帧"，返回**文件名列表**（v0.9.46）。
+
+        用途：「亮度匹配」的「参考帧」下拉，要在**搭流程的时候**就能看到
+        帧文件名，而不是等跑完一轮才知道有哪些帧。
+
+        取法：沿每个输入口找上游节点 → 读它的参数值 → 逐行挑"像素材路径"的
+        行（`导入素材` 那种参数就是把路径按换行拼起来的）。名字去重保序，
+        同一个文件被两路接进来只出现一次。
+
+        ⚠️ **只是界面提示**：运行时一律以 `ctx.extra["frames"]` 里的真实帧
+        清单为准（`BrightnessMatchNode.pick_reference`）。上游不是加载类节点、
+        链路更深、或者路径还没选的时候，这里可能拿到空的 —— 那也没关系，
+        下拉先空着，跑起来节点会自己用第 1 帧并在日志里点名。
+        这里**绝不抛异常**。
+        """
+        sc = self.scene()
+        fn = getattr(sc, "connections_of", None)
+        if not callable(fn):
+            return []
+        names = []
+        seen = set()
+        for port in self.inputs:
+            for conn in fn(port) or ():
+                src_item = conn.src_port.parentItem()
+                if src_item is None or src_item is self:
+                    continue
+                params = getattr(src_item, "params", None)
+                if not callable(params):
+                    continue
+                for value in (params() or {}).values():
+                    for line in str(value or "").splitlines():
+                        p = line.strip()
+                        if not p:
+                            continue
+                        low = p.lower()
+                        if not (low.endswith(_SOURCE_EXTS)
+                                or "/" in p or "\\" in p):
+                            continue
+                        base = os.path.basename(p.replace("\\", "/"))
+                        if base and base not in seen:
+                            seen.add(base)
+                            names.append(base)
+        return names
+
     def upstream_source_name(self):
         """顺着"输入口连着的上游节点"找出**源素材名主干**（v0.9.22）。
 
@@ -858,6 +903,27 @@ class NodeItem(QGraphicsItem, QObject):
             ph = getattr(spec, "placeholder", "") or ""
             if "{src}" in ph:
                 panel.set_hint(spec.name, ph.replace("{src}", src), avail)
+        # 选项要按上游现填的下拉（v0.9.46）：连线一变就得重刷，所以挂在
+        # 这里 —— 场景侧本来就在连线增删后调 `_sync_param_hints()`
+        self._sync_frame_choices()
+
+    def _sync_frame_choices(self):
+        """按上游帧文件名填"动态下拉"的选项（v0.9.46）。
+
+        由 `ParamSpec.choices_from == "frames"` 驱动，目前只有「亮度匹配」的
+        「参考帧」用它。面板不在（折叠态 / 还没建）时什么都不做 —— 下次建
+        面板会再调一次。
+
+        值怎么保住：`ParamPanel.set_choices()` 会尽量保住当前选中项，所以
+        用户选了第 3 帧、之后又给上游补了几张图，选择不会被重置成第一项。
+        """
+        panel = self._param_panel
+        if panel is None:
+            return
+        names = self.upstream_frame_names()
+        for spec in self._param_specs:
+            if str(getattr(spec, "choices_from", "") or "") == "frames":
+                panel.set_choices(spec.name, names)
 
     def toggle_collapsed(self):
         self.set_collapsed(not self._collapsed)

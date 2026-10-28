@@ -833,6 +833,8 @@ class WorkflowEngine(QObject):
                 detail = self._run_external(key, ctx, commands)
             else:
                 detail = self._run_local(key, ctx)
+                # 本地节点自己攒的日志行（v0.9.46，见 `_flush_node_log`）
+                self._flush_node_log(key, ctx)
         except NodeFailed as e:
             el = time.time() - t0
             self.status.mark_error(key, e.message, error=e.detail, elapsed=el)
@@ -1090,6 +1092,26 @@ class WorkflowEngine(QObject):
             self.node_result.emit(key, res.strip())
 
     # ---------------- 本地分支 ---------------- #
+    def _flush_node_log(self, key, ctx):
+        """把节点自己攒的日志行推进节点日志（v0.9.46）。
+
+        本地节点（不经 siril）以前**没有说话的渠道**：日志里只有引擎那两行
+        「输入：…」「完成（1.2 秒）」，中间过程一概看不到。多帧节点尤其难受
+        ——「亮度匹配」要按帧报"这一帧走的是重叠区回归还是背景对齐、系数是
+        多少"，塞进一行 note 根本写不下。
+
+        口径：节点往 `ctx.extra["log"]` 里 append 字符串，这里逐行推送。
+        只处理**字符串元素**，其它类型一律忽略（节点写坏了不该让流程崩）。
+        缩进两个空格，与引擎自己推的行对齐。
+        """
+        lines = ctx.extra.get("log") if isinstance(ctx.extra, dict) else None
+        if not isinstance(lines, (list, tuple)):
+            return
+        for ln in lines:
+            text = str(ln or "")
+            if text.strip():
+                self.node_log.emit(key, "  " + text)
+
     def _run_local(self, key, ctx):
         """不需要外部软件的节点（或不调 siril 的那一步）。
 

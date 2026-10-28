@@ -159,12 +159,12 @@ class ParamSpec(object):
 
     __slots__ = ("name", "ptype", "default", "minimum", "maximum", "step",
                  "choices", "decimals", "suffix", "file_mode", "file_filter",
-                 "show_when", "placeholder")
+                 "show_when", "placeholder", "choices_from")
 
     def __init__(self, name, ptype="slider", default=0.0, minimum=0.0,
                  maximum=1.0, step=1.0, choices=(), decimals=2, suffix="",
                  file_mode="both", file_filter="", show_when=None,
-                 placeholder=""):
+                 placeholder="", choices_from=""):
         """
         Args:
             name: 参数名（存盘用的键，也显示在左侧）。
@@ -194,6 +194,13 @@ class ParamSpec(object):
                 （v0.9.22）。宽度不够会按 `...` 省略（见 `_HintEdit`）。
                 支持 `{src}` 占位符：由 `NodeItem._sync_param_hints()` 换成
                 "上游源素材名"（拿不到就用「原素材名」）。
+            choices_from: 仅 `ptype="combo"` 用 —— 选项**运行时才知道**时填这里
+                （v0.9.46）。目前只有一个取值 `"frames"`：由界面按"上游接进来
+                的帧文件名"现填（见 `NodeItem._sync_frame_choices`）。
+                ⚠️ 用它时 `choices` 必须留空，两件事：
+                  1. `clamp()` 只在校验非空 `choices` 时才把值打回默认，
+                     空元组正好让"文件名"这种动态值原样通过；
+                  2. 免得同一行出现"一半静态一半动态"的选项。
         """
         self.name = name
         self.ptype = ptype
@@ -208,6 +215,7 @@ class ParamSpec(object):
         self.file_filter = str(file_filter or "")
         self.show_when = show_when
         self.placeholder = str(placeholder or "")
+        self.choices_from = str(choices_from or "")
 
     def clamp(self, value):
         """把一个值夹进合法范围并按类型归一（存盘 / 执行前统一走这里）。"""
@@ -335,8 +343,38 @@ def _make_combo(spec, on_change):
         box.addItem(str(c))
     box.currentTextChanged.connect(lambda t: on_change(spec.name, t))
     _combo_select(box, spec.default)
+
+    def _set_choices(items, notify=True):
+        """换掉全部选项，尽量保住当前选中的那个值（v0.9.46）。
+
+        供"选项运行时才知道"的下拉用（`ParamSpec.choices_from`）。三条讲究：
+
+        1. **整段 blockSignals**：`clear()` + `addItem()` 会把 currentIndex
+           从 -1 一路顶到 0，中间每一步都发 `currentTextChanged`，值会被
+           反复写进节点（还会顺带触发别人的显隐重算）。只在最后手动通知一次。
+        2. **原来的值还在就保住**：上游换了素材但文件名没变时，用户的
+           选择不该被重置成第一项。
+        3. **值从"空"变成第一项时要通知**：节点刚建出来时下拉是空的、
+           参数值是空串；填进选项后显示的是第一项，但如果不通知，节点里存的
+           还是空串 —— 界面上看着选了第一帧，存盘却是空的。
+        """
+        cur = box.currentText()
+        items = [str(v) for v in (items or [])]
+        box.blockSignals(True)
+        try:
+            box.clear()
+            for it in items:
+                box.addItem(it)
+            if cur and cur in items:
+                _combo_select(box, cur)
+        finally:
+            box.blockSignals(False)
+        if notify and box.currentText() != cur:
+            on_change(spec.name, box.currentText())
+
     return box, {"get": lambda: box.currentText(),
                  "set": lambda v: _combo_select(box, spec.clamp(v)),
+                 "set_choices": _set_choices,
                  "widget": box}
 
 
@@ -1299,6 +1337,31 @@ class ParamPanel(QWidget):
             if callable(fn):
                 return fn()
         return ""
+
+    def set_choices(self, name, items, notify=True):
+        """换掉某个下拉框的全部选项（v0.9.46）。
+
+        只有 `ptype="combo"` 的控件认这个；其它类型返回 False，**不算错误**
+        —— 调用方（`NodeItem._sync_frame_choices`）只是挨个试。
+
+        `notify=False` 时连"值变了"都不通知：批量重建行的时候用得上
+        （那时外面的节点对象还没准备好接收）。
+        """
+        h = self._handles.get(name)
+        if h is not None and "set_choices" in h:
+            h["set_choices"](items, notify)
+            return True
+        return False
+
+    def choices_of(self, name):
+        """取某个下拉框当前的选项列表（自检用）。不是下拉框返回空列表。"""
+        h = self._handles.get(name)
+        if h is not None and "widget" in h:
+            box = h["widget"]
+            fn = getattr(box, "count", None)
+            if callable(fn):
+                return [box.itemText(i) for i in range(box.count())]
+        return []
 
     def set_values(self, values):
         """批量回填（不会触发 value_changed）。"""
