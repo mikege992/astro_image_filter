@@ -1,21 +1,22 @@
 # -*- coding: utf-8 -*-
-"""画布模块 · 模板相关的小弹框（起名 / 重命名 / 删除确认）。
+"""画布模块 · 模板相关的小弹框（起名 / 重命名 / 删除确认 / 同名覆盖询问）。
 
 职责（只做一件事）
 ------------------
-给「流程模板」功能提供三个一问一答的小框：存模板时起名、重命名、删除前确认。
+给「流程模板」功能提供四个一问一答的小框：存模板时起名、重命名、删除前确认、
+存模板撞名时问「覆盖还是换个名字」。
 **不碰画布、不碰存盘逻辑**——那些在 `data/workflow_serializer.py`。
 
 为什么单独一个文件
 ------------------
-这三个框共用的东西很多（深色配色、按钮样式、回车/ Esc 行为、焦点顺序），
+这四个框共用的东西很多（深色配色、按钮样式、回车/ Esc 行为、焦点顺序），
 放一处只需要维护一份。散在 `toolbox_panel.py` 里会让那个文件既管树又管弹框，
 两种生命周期的东西缠在一起。
 
 为什么用 `QDialog` 而 `ImageDialog` 用 `QWidget`
 ------------------------------------------------
 `ImageDialog` 是**非模态**的看图窗口（用户要一边看图一边摆节点），
-所以用 `Qt.Window` + 手动置顶；这三个框是**模态**的一问一答，
+所以用 `Qt.Window` + 手动置顶；这四个框是**模态**的一问一答，
 `QDialog.exec()` 正是为此而生——它会自己抢焦点、屏蔽父窗口、按 Esc 取消。
 配色照旧自己写死（`ui/theme.py` 的色板），不依赖系统对话框
 （`QInputDialog` / `QMessageBox` 在深色主题下是浅色的，很突兀）。
@@ -221,6 +222,83 @@ def ask_name(parent=None, title="存为流程模板", name="", note="",
     if dlg.exec():
         return dlg.values()
     return "", ""
+
+
+class OverwriteDialog(QDialog):
+    """存模板撞名时的询问框：**覆盖 / 换个名字 / 取消**（v0.9.45）。
+
+    为什么单开一个类、不给 `ConfirmDialog` 加个按钮：中间那个按钮不是
+    "取消"，而是"我改个名字再来"——它要带回**第三种**结果，
+    `accept()` / `reject()` 两态表达不了（reject 会把"取消"和"改名"混成一件）。
+
+    为什么覆盖用红色、且不设默认按钮：覆盖会把用户上一版的流程换掉，
+    和删除同属不可逆（画布没有撤销，模板文件也没有备份）。Enter 回车
+    不该顺手把它点下去，所以焦点给"换个名字"那一格。
+    """
+
+    def __init__(self, parent=None, name=""):
+        super().__init__(parent)
+        self.setObjectName("templateOverwriteDialog")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setStyleSheet("QDialog#templateOverwriteDialog { background:%s; }"
+                           % WINDOW)
+        self.setWindowTitle("同名模板")
+        self.setFixedWidth(DLG_W)
+        self.setWindowModality(Qt.WindowModal)
+        self.choice = ""            # "replace" / "rename" / ""（取消）
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(16, 16, 16, 16)
+        lay.setSpacing(10)
+
+        head = QLabel("已经有叫「%s」的模板了。" % str(name or ""), self)
+        head.setWordWrap(True)
+        head.setStyleSheet("color:%s; font-weight:bold;" % TEXT)
+        lay.addWidget(head)
+
+        body = _label("覆盖 = 把原来那一条换成现在画布上的这一套（旧内容没了）；\n"
+                      "换个名字 = 两条都留着。", self)
+        body.setWordWrap(True)
+        lay.addWidget(body)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        row.addStretch(1)
+        btn_cancel = _button(self, "取消")
+        btn_rename = _button(self, "换个名字")
+        btn_replace = _button(self, "覆盖", primary=True)
+        # 破坏性行动用红色，不用强调蓝——"看着就像不该随便点"
+        btn_replace.setStyleSheet(
+            "QPushButton { background:#c0504d; color:#ffffff; border:none;"
+            " border-radius:4px; padding:0 16px; }"
+            "QPushButton:hover { background:#d0605d; }")
+        for b in (btn_cancel, btn_rename, btn_replace):
+            b.setAutoDefault(False)     # 回车不许顺手点中任何一个
+            row.addWidget(b, 0)
+        lay.addLayout(row)
+
+        btn_cancel.clicked.connect(self.reject)
+        btn_rename.clicked.connect(lambda: self._pick("rename"))
+        btn_replace.clicked.connect(lambda: self._pick("replace"))
+        btn_rename.setFocus()
+
+    def _pick(self, choice):
+        self.choice = choice
+        self.accept()
+
+
+def ask_overwrite(parent=None, name=""):
+    """问用户「同名模板要覆盖吗」。
+
+    Returns:
+        "replace" 覆盖 / "rename" 换个名字 / "" 取消
+
+    注意 `exec()` 的返回值**不能**直接当结果用：覆盖与改名都算 accept，
+    真正选了什么看 `dlg.choice`。
+    """
+    dlg = OverwriteDialog(parent, name=name)
+    dlg.exec()
+    return dlg.choice
 
 
 def ask_confirm(parent=None, title="确认", text="", ok_text="删除"):

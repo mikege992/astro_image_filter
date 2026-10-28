@@ -513,7 +513,7 @@ from canvas_module.ui.run_bar import RunBar                              # noqa:
 from canvas_module.ui.toolbox_panel import ToolboxPanel                  # noqa: E402
 
 # 模块版本（与主程序版本号解耦：本模块独立演进，接入主程序时再统一）
-__version__ = "0.9.44"
+__version__ = "0.9.45"
 
 # 页面底色（与画布 `canvas_scene.BG_COLOR` 同值）。
 # ⚠️ **必须有**：三个子控件各自铺自己的矩形，但布局缝（spacing / 状态栏上方）
@@ -605,9 +605,46 @@ class CanvasPage(QWidget):
 
         为什么在这里而不在工具箱里：存盘要读**画布上的节点**，而工具箱
         从头到尾不认识画布（与 `spec_dropped` 同一纪律）。
+
+        重名规则（v0.9.45，用户拍板）：撞名就问「覆盖 / 换个名字 / 取消」。
+        - 覆盖 → 原地重写那一条，列表里始终只有一条同名模板；
+        - 换个名字 → 把起名框再弹一次（预填旧名字，改一个字就行），改完重查；
+        - 取消 → 什么都不做。
+        以前是自动加序号偷偷并存，列表里会出现两条同名条目，用户分不清
+        哪条是刚存的（2026-10-28 反馈的正是这个）。
         """
         from canvas_module.data import workflow_serializer as ws
-        path, err = ws.save_template(self.view.scene(), name, note)
+        from canvas_module.widgets import template_dialog as tdlg
+
+        scene = self.view.scene()
+        name = str(name or "").strip()
+        note = str(note or "").strip()
+
+        while True:
+            hit = ws.find_template_by_name(name)
+            if hit is None:
+                path, err = ws.save_template(scene, name, note)
+                break
+
+            ans = tdlg.ask_overwrite(self, name)
+            if ans == "replace":
+                # 用户没重填备注时沿用旧备注：覆盖的是流程，不是备注
+                path, err = ws.save_template(
+                    scene, name, note or hit.get("note") or "",
+                    replace_path=hit.get("path"))
+                break
+            if ans != "rename":
+                return                              # 取消：一个字都不动
+
+            got = tdlg.ask_name(self, title="换个名字",
+                                hint="已经有叫「%s」的模板了，换一个名字" % name,
+                                name=name, with_note=False)
+            if not got:
+                return
+            name = str(got[0] or "").strip()
+            if not name:
+                return
+
         if err:
             self.run_bar.set_summary(err, "err")
             return

@@ -243,16 +243,46 @@ def dump_graph(scene):
 # --------------------------------------------------------------------------- #
 # 存盘
 # --------------------------------------------------------------------------- #
-def save_template(scene, name, note=""):
+def find_template_by_name(name):
+    """按**显示名**找一个模板；没有返回 None。
+
+    为什么按 json 里的 `name` 而不是文件名：列表给用户看的就是 `name`，
+    重名判断必须和用户看到的那一列一致。按文件名判会出现「列表里明明两条
+    dd，程序却说没有重名」（名字被洗成文件名后可能与原字对不上）。
+
+    ⚠️ 只认**完全一致**（去掉首尾空白后）：`dd` 与 `DD` 算两个名字，
+    因为列表里它们也是两行不同的字，用户分得清。
+    """
+    nm = str(name or "").strip()
+    if not nm:
+        return None
+    for info in list_templates():
+        if str(info.get("name") or "").strip() == nm:
+            return info
+    return None
+
+
+def save_template(scene, name, note="", replace_path=None):
     """把当前画布存成模板。
 
     Args:
         scene: 画布场景。
         name: 模板名（显示名，写进 json；文件名由它洗出来）。
         note: 可选的一句备注（比如「窄带 HOO 常用」）。
+        replace_path: 要覆盖的那个模板文件路径 —— **界面问过用户、用户点了
+            「覆盖」**才传。传了就原地重写这一个文件（文件名不变），
+            json 里的 name / note / saved_at 一并更新。
 
     Returns:
         (模板文件路径, 错误串)。成功时错误串为空串；失败时路径为 None。
+
+    重名规则（v0.9.45 用户拍板「问我要不要覆盖」）
+    ------------------------------------------------
+    没传 `replace_path` 却又**已有同名模板** → 直接返回错误，让界面去问。
+    v0.9.44 及以前是「自动加序号、另存一份」：文件名变成 `dd_2.json`，
+    但 json 里的 `name` 还是 `dd` → 列表里出现两条一模一样的 `dd`，
+    用户根本分不清哪条是刚存的（2026-10-28 用户截图报的正是这个）。
+    静默并存比覆盖更危险：覆盖至少用户点过确认，并存是"看起来成功了"。
     """
     nodes = _node_items(scene)
     if not nodes:
@@ -270,14 +300,27 @@ def save_template(scene, name, note=""):
     data["note"] = str(note or "").strip()
     data["saved_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
 
-    stem = _safe_name(nm)
-    path = os.path.join(d, stem + TEMPLATE_EXT)
-    # 重名 → 追加序号。**不覆盖**：用户很可能给两个不同流程起了同一个
-    # 口语名字（比如都叫「默认」），静默覆盖掉其中一个太难察觉。
-    n = 2
-    while os.path.exists(path):
-        path = os.path.join(d, "%s_%d%s" % (stem, n, TEMPLATE_EXT))
-        n += 1
+    if replace_path:
+        rp = os.path.abspath(str(replace_path))
+        # 只许覆盖**模板目录里**已有的文件：别让界面传进来的路径
+        # 把 json 写到别的什么地方去（素材目录在本层一根手指都不许动）。
+        if (os.path.normcase(os.path.dirname(rp))
+                != os.path.normcase(os.path.abspath(d))
+                or not os.path.isfile(rp)):
+            return None, "这个模板已经不见了，刷新列表再存一次吧"
+        path = rp
+    else:
+        if find_template_by_name(nm) is not None:
+            return None, "已经有叫「%s」的模板了" % nm
+        stem = _safe_name(nm)
+        path = os.path.join(d, stem + TEMPLATE_EXT)
+        # 文件名仍可能撞车（两个不同的名字洗出同一个文件名，比如 "a/b" 与
+        # "a:b" 都变成 "a_b"）—— 这种时候加序号，但那是**名字不同**的并存，
+        # 列表里看得出差別，不会像同名的两条。
+        n = 2
+        while os.path.exists(path):
+            path = os.path.join(d, "%s_%d%s" % (stem, n, TEMPLATE_EXT))
+            n += 1
 
     return _write_json(path, data)
 
@@ -406,6 +449,17 @@ def rename_template(path, new_name):
     d, err = _ensure_dir()
     if err:
         return None, err
+
+    # 撞名规则与 `save_template` 同一口径（v0.9.45）：**不许造出两条同名模板**。
+    # 列表只显示名字，两条一样的名字用户分不清哪条是哪条 —— 那正是
+    # 2026-10-28 报的问题；改名又撞出两条，等于把洞从"存"挪到"改"。
+    # 「改成自己当前的名字」不算撞（等于没改），放行。
+    other = find_template_by_name(nm)
+    if other is not None and (
+            os.path.normcase(os.path.abspath(str(other.get("path"))))
+            != os.path.normcase(os.path.abspath(str(path)))):
+        return None, "已经有叫「%s」的模板了，换个名字吧" % nm
+
     stem = _safe_name(nm)
     newpath = os.path.join(d, stem + TEMPLATE_EXT)
     n = 2
