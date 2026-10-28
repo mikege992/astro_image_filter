@@ -354,7 +354,9 @@ class NodeContext(object):
         outputs: 本节点**实际产出的全部路径**（按输出口顺序；v0.9.29）。
         work_dir: 过程文件目录。
         script: 本节点的 .ssf 路径（需要外部软件时才有意义）。
-        extra: 自由槽位，节点可往里塞东西传给下游。
+        extra: 自由槽位。上游放进来的白名单键（见 `PASS_KEYS`）在
+            `__init__` 时已经填好；本节点自己写进去的同类键，引擎跑完
+            会接着传给下游（v0.9.41）。
     """
 
     __slots__ = ("index", "node", "name", "params", "inputs", "port_inputs",
@@ -535,9 +537,10 @@ class WorkflowEngine(QObject):
         # 「这个上游节点上一轮的产物还在不在、还是不是同一套参数」，
         # 能用的直接拿来当输入，只补真正缺的那几个。
         produced, reused = {}, []
+        produced_extra = {}          # key → 该节点交出来的白名单键（v0.9.41）
         if only is not None or until is not None:
             target = only if only is not None else until
-            produced, plan, reused = self._plan_incremental(
+            produced, produced_extra, plan, reused = self._plan_incremental(
                 graph, src_hint, target)
 
         total = len(plan)
@@ -561,7 +564,8 @@ class WorkflowEngine(QObject):
                     msg = "已取消"
                     failed_key = key
                     break
-                ctx = self._make_context(graph, key, produced, src_hint)
+                ctx = self._make_context(graph, key, produced, src_hint,
+                                         produced_extra)
                 node_ok, why = self._run_node(key, ctx, src_hint)
                 if not node_ok:
                     ok = False
@@ -570,6 +574,11 @@ class WorkflowEngine(QObject):
                     break
                 outs = list(ctx.outputs) if ctx.outputs else (
                     [ctx.output] if ctx.output else [])
+                # 白名单键（多帧清单）跟着往下走，**不看**有没有产物文件：
+                # 「加载 FITS」的 outs 只有一个路径，28 帧全在 extra 里。
+                extra_out = _collect_pass(ctx.extra)
+                if extra_out:
+                    produced_extra[key] = extra_out
                 if outs:
                     produced[key] = outs
                     # 跑一个记一个：中途取消/失败时，已经跑完的那些
@@ -610,15 +619,17 @@ class WorkflowEngine(QObject):
         v0.9.37 之前靠 `_seed_from_disk()` 补这一步，但它按「序号+节点名」
         猜文件名，而产物名是节点自己定的，永远猜不中（用户报的正是这个错）。
 
-        返回 `(produced, plan, reused)`：
+        返回 `(produced, extras, plan, reused)`：
             produced  已经能用的上游产物（key → 文件列表，按输出口顺序）
+            extras    这些节点上一轮交出来的白名单键（key → {键: 值}）。
+                      没有它就等于「复用产物但丢掉多帧清单」，下游又只跑第 1 帧。
             plan      要真正执行的节点（拓扑序）
             reused    复用了旧产物的节点显示名（只用来打日志）
         """
         folder = tm.process_dir(src_hint, override=self.process_dir_override,
                                 create=False)
         scope = graph.upstream_closure(target)
-        produced, plan, reused = {}, [], []
+        produced, extras, plan, reused = {}, {}, [], []
         # `stale` = 这一轮已经确定要重跑的节点。它们的下游**也**必须重跑：
         # 上游参数一改，下游那份产物的输入就变了，拿旧图接着算出来的是
         # "用旧参数做的半成品"，比整段重跑更坑（用户看不出来哪里不对）。
@@ -637,11 +648,37 @@ class WorkflowEngine(QObject):
             files = self._cached_products(graph, key, folder)
             if files:
                 produced[key] = files
+                ex = self._cached_extra(graph, key, folder)
+                if ex:
+                    extras[key] = ex
                 reused.append(_name_of(graph.node_of.get(key)) or key)
             else:
                 plan.append(key)
                 stale.add(key)
-        return produced, plan, reused
+        return produced, extras, plan, reused
+
+    def _matched_record(self, graph, key, folder):
+        """账本里与这个节点对得上的那条记录（类型 + 名 + 序号 + 参数指纹）。
+
+        对不上返回 None —— 参数改过、或根本跑过之后才有的记录，都算"作废"。
+        v0.9.41 抽出来给产物与白名单键两条线共用，免得各读一遍账本。
+        """
+        node = graph.node_of.get(key)
+        if node is None:
+            return None
+        gtype = str(getattr(node, "node_type", "") or "")
+        rec = _find_record(_load_index(folder), gtype, _name_of(node),
+                           graph.index_of.get(key, 0))
+        if rec is None or rec.get("hash") != _params_hash(node):
+            return None
+        return rec
+
+    def _cached_extra(self, graph, key, folder):
+        """这个节点上一轮交出来的白名单键（多帧清单）。没有就返回 `{}`。"""
+        rec = self._matched_record(graph, key, folder)
+        if rec is None:
+            return {}
+        return _collect_pass(rec.get("extra"))
 
     def _cached_products(self, graph, key, folder):
         """这个节点上一轮的产物还能不能用？能用就把路径列表交回来。
@@ -653,13 +690,8 @@ class WorkflowEngine(QObject):
         返回顺序就是记录里的原顺序，也就是当初的输出口顺序——
         按文件名排序会把 Ha / OIII 排反，下游就拿到错通道了。
         """
-        node = graph.node_of.get(key)
-        if node is None:
-            return []
-        gtype = str(getattr(node, "node_type", "") or "")
-        rec = _find_record(_load_index(folder), gtype, _name_of(node),
-                           graph.index_of.get(key, 0))
-        if rec is None or rec.get("hash") != _params_hash(node):
+        rec = self._matched_record(graph, key, folder)
+        if rec is None:
             return []
         outs = [p for p in (rec.get("outputs") or []) if isinstance(p, str)]
         files = [p for p in outs if os.path.isfile(p)]
@@ -688,6 +720,9 @@ class WorkflowEngine(QObject):
                "index": int(ctx.index or 0),
                "hash": _params_hash(ctx.node),
                "outputs": files,
+               # 白名单键也记账（v0.9.41）：点「单独运行一次」复用上游旧产物时，
+               # 只捡回文件、丢掉多帧清单，下游照样只跑第 1 帧。
+               "extra": _collect_pass(getattr(ctx, "extra", None)),
                "time": time.time()}
         records = [r for r in _load_index(folder)
                    if not (isinstance(r, dict)
@@ -715,7 +750,7 @@ class WorkflowEngine(QObject):
             pass
         return None
 
-    def _make_context(self, graph, key, produced, src_hint):
+    def _make_context(self, graph, key, produced, src_hint, produced_extra=None):
         """给一个节点装配执行上下文。"""
         node = graph.node_of.get(key)
         idx = graph.index_of.get(key, 0)
@@ -747,8 +782,22 @@ class WorkflowEngine(QObject):
                 params = pf() or {}
         except Exception:                           # noqa: BLE001
             params = {}
-        return NodeContext(idx, node, name, params, inputs, out, work,
-                           script=script, engine=self, port_inputs=port_inputs)
+        ctx = NodeContext(idx, node, name, params, inputs, out, work,
+                          script=script, engine=self, port_inputs=port_inputs)
+        # ---- 白名单键跨节点透传（v0.9.41）----
+        # 多个上游都带同一批键时**按输入口序号取第一个**，不合并：
+        # 两路各接一个「加载 FITS」时帧清单是两套互不相干的序列，
+        # 拼在一起会让下游对着一张图去解另一批帧。
+        # 取了哪一路顺手记在 `_frames_src` 上，日志里给用户看；
+        # 它不在 PASS_KEYS 里，不会继续往更下游跑。
+        pool = produced_extra if isinstance(produced_extra, dict) else {}
+        for up, _op, _ip in edges:
+            got = _collect_pass(pool.get(up))
+            if got:
+                ctx.extra.update(got)
+                ctx.extra["_frames_src"] = _name_of(graph.node_of.get(up)) or up
+                break
+        return ctx
 
     def _run_node(self, key, ctx, src_hint):
         """跑一个节点。返回 `(是否成功, 说明)`；内部负责状态与日志广播。"""
@@ -761,6 +810,14 @@ class WorkflowEngine(QObject):
                 self.node_log.emit(key, "  输入：%s" % p)
         else:
             self.node_log.emit(key, "  输入：（上游无产物，按源图处理）")
+        # 多帧清单是唯一会跨节点走的数据（v0.9.41）。用户曾经在这里踩过
+        # 「选了 28 帧只解了 1 帧」，日志里点明这一轮到底拿到几帧、从谁那儿拿的。
+        fr = ctx.extra.get("frames") if isinstance(ctx.extra, dict) else None
+        if isinstance(fr, list) and len(fr) > 1:
+            src = str(ctx.extra.get("_frames_src") or "")
+            self.node_log.emit(
+                key, "  多帧：%d 帧%s，本节点将逐帧处理"
+                % (len(fr), ("（来自「%s」）" % src) if src else ""))
 
         try:
             commands = self._commands_for(key, ctx)
@@ -1106,6 +1163,31 @@ class WorkflowEngine(QObject):
 # 名字由 `temp_manager` 给（清理过程文件时会一起删掉）。
 INDEX_VERSION = 1
 INDEX_NAME = tm.INDEX_NAME
+
+# ---- 跨节点透传的自由数据（v0.9.41）----
+# `ctx.extra` 本来是「节点自己塞、自己看」的槽位，引擎**从不往下游带**。
+# 于是「加载 FITS」在 `prepare()` 里塞的 28 帧清单，到了「星点解析」那一步
+# 就没了，下游只能退回只处理第 1 帧（用户 2026-10-28 实测报的：28 帧只解了 1 帧）。
+#
+# 这里是**白名单**，不是全量转发：`extra` 里还装着 `impl`（节点实现对象）、
+# `preview`（numpy 数组）、`result`（一句话）这类只在当步有意义的东西，
+# 全转发既没意义、还可能被下游误读。要新开一条通道，把键名加进这个元组。
+PASS_KEYS = ("frames",)
+
+
+def _collect_pass(extra):
+    """从 `ctx.extra` 里挑出白名单键（浅拷贝列表，防下游改上游那份）。"""
+    if not isinstance(extra, dict):
+        return {}
+    out = {}
+    for k in PASS_KEYS:
+        if k not in extra:
+            continue
+        v = extra[k]
+        if v is None:
+            continue
+        out[k] = list(v) if isinstance(v, list) else v
+    return out
 
 
 def _name_of(node):
