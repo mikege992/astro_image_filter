@@ -161,15 +161,18 @@ class PreviewWorker(QThread):
         if self._given_up():        # v3.1.65：还没开读就被顶掉了
             return
         try:
-            gray = af.load_image(path)
+            # v2.11.1：raw / meta 也要 —— 星点饱和判定必须按**原始 ADU** 比
+            # 饱和线，只拿 gray（已拉伸进 0~1）会把亮星误判成饱和而漏标拉线
+            loaded = af.load_image(path, return_meta=True, return_raw=True)
         except Exception as e:
             if not self._given_up():
                 self.sig_fail.emit("预览失败: %s" % e, path)
             return
-        if gray is None:
+        if not loaded:
             if not self._given_up():
                 self.sig_fail.emit("无法读取图像", path)
             return
+        gray, _meta, raw_gray = loaded
         if self._given_up():        # 读盘这一段最慢，读完先看一眼再去算星点
             return
         try:
@@ -186,7 +189,14 @@ class PreviewWorker(QThread):
                 bg = bg_u8.astype(np.float32) / 255.0
                 sub = gray - bg
                 try:
-                    stars = af.detect_stars(sub, self._params) or []
+                    # 饱和线用原始 ADU（raw_max × sat_level），与引擎
+                    # analyze_image 同口径，预览标出的拉线才和表格统计一致
+                    sat_line = (float(_meta.get("raw_max", 0.0))
+                                * float(self._params.get("sat_level", 0.95))) \
+                        if _meta.get("raw_max") else None
+                    stars = af.detect_stars(sub, self._params,
+                                            sat_line=sat_line,
+                                            raw=raw_gray) or []
                 except Exception:
                     stars = []
                 for s in stars:

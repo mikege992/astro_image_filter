@@ -217,8 +217,27 @@ AstroImageFilter —— 天文摄影照片质量识别工具
 #                         驳杂的干净帧 —— 实测 1005 夜 146 帧全部误伤）。
 #                       红线：老判据（星点 / FWHM / 过曝 / 拉线 / 轨迹 / 天光）的阈值
 #                       与算法逐位不变；新判据默认参数下**只在背景真的不均时才剔除**。
+#     v2.11.1 2026-10-29 修复「大星点拉线检不出」的两处口径错误（用户反馈
+#                       K:\\test 帧：图里明显椭圆拖尾的亮星一个都没标成拉线）：
+#                       ① 饱和判定尺度混用 —— `_is_elongated` 的「近饱和不判
+#                       拉线」拿**拉伸后**的 peak（0~1）去比 sat_level（原始
+#                       ADU 比例）。sub 已被拉进 0~1，p99.9 映到 1.0，于是
+#                       p90 附近的亮星全被当成饱和：实测 2768 星里误杀 511 颗
+#                       （18.5%），真饱和只有 6 颗（0.22%），面积最大的 15 颗
+#                       星 13 颗被白跳过。改为按**原始 ADU 是否达到饱和线**
+#                       判定（detect_stars 新增 sat_line / raw 参数与 sat 字段）。
+#                       ② 峰数判据在亮星上失效 —— count_peaks 的二维局部极大
+#                       被噪声平台污染，40x45 的亮星数出 32~50 个"峰"，于是
+#                       走「峰数>1 必须 bbox 细长」的排除分支，而大星 bbox 被
+#                       饱和白块撑成方形（长宽比 0.85~0.97）→ 必然排除。改为
+#                       数峰前小核平滑 + 新增 `ridge_peaks()`（沿长轴亮度剖面
+#                       数峰，对大小星都稳）。
+#                       效果（K:/test 2160x3840 帧）：拉线星点 92 → 131 颗，
+#                       含那 6 颗大星；帧级占比 3.3% → 4.7%，仍在 6.5% 门槛
+#                       之下，OK/BAD 结论不变。`n_sat_stars` 同样改用原始口径
+#                       （旧口径整幅显示 0，实际 6）。
 # --------------------------------------------------------------------------- #
-__version__ = "2.11.0"
+__version__ = "2.11.1"
 
 import os
 import sys
@@ -371,11 +390,20 @@ def load_image(path, sat_level=0.95, return_meta=False, return_raw=False):
 # 星点检测
 # --------------------------------------------------------------------------- #
 
-def detect_stars(sub, params):
+def detect_stars(sub, params, sat_line=None, raw=None):
     """从扣除背景后的图像中检测星点。
 
     阈值采用天文图像处理标准做法：基于 MAD 噪声估计的 sigma 倍数，
     避免饱和热像素 / 亮星把最大亮度拉高导致阈值失真。
+
+    参数：
+        sat_line: 原始 ADU 的饱和线（raw_max × sat_level），可为 None。
+        raw: 未拉伸的原始亮度图（ADU，与 sub 同尺寸），可为 None。
+            两者都给定时，每颗星额外带 `sat` 字段 = **该星 bbox 内是否
+            存在原始亮度达到饱和线的像素**。这是唯一物理上正确的饱和
+            口径 —— `sub` 已被拉伸进 0~1，拿它跟 sat_level（原始 ADU
+            比例）比会把 p90 附近的亮星全部误判成饱和（实测一张 2768
+            星的图，误判 511 颗、真饱和仅 6 颗）。
 
     返回列表，每项：
         cx, cy   中心坐标
@@ -384,6 +412,7 @@ def detect_stars(sub, params):
         area     像素面积
         aspect   形状比=长轴/短轴（1=正圆；>1拉长，越大拉线越明显）
         bbox     (x, y, w, h)
+        sat      是否真饱和（仅 sat_line 与 raw 都给定时存在）
     """
     # 噪声水平（MAD 鲁棒估计，除以 0.6745 还原为标准差）
     med = float(np.median(sub))
@@ -425,6 +454,10 @@ def detect_stars(sub, params):
         aspect = star_aspect_intensity(comp)
         # 峰数：区分真实拉线（1 条亮脊）与密近双星/粘连（>=2 个亮斑）
         n_peaks = count_peaks(comp, peak)
+        # 沿长轴的亮度剖面峰数：二维局部极大在亮星上被噪声起伏污染
+        # （实测 40x45 的亮星数出 32~50 个"峰"），改用一维剖面后稳定为 1
+        # （真拖尾）或 >=2（真双星）。
+        ridge = ridge_peaks(comp)
 
         stars.append({
             "cx": float(centroids[i][0]),
@@ -434,9 +467,36 @@ def detect_stars(sub, params):
             "area": area,
             "aspect": aspect,
             "n_peaks": n_peaks,
+            "ridge": ridge,
             "bbox": (x, y, w, h),
         })
+        if sat_line is not None and raw is not None:
+            frac = _bbox_sat_frac(raw, (x, y, w, h), sat_line)
+            stars[-1]["sat_frac"] = frac
+            stars[-1]["sat"] = frac >= SAT_STAR_FRAC
     return stars
+
+
+# 星点"算不算被饱和毁掉"的门槛：bbox 内达到饱和线的像素占比。
+# 为什么不能是"有一颗像素过线就算"：亮星核心打满 16bit 极常见，但只占
+# bbox 的千分之几（实测 6 颗 40x45 的拖尾大星占 0.1%~0.4%），拖尾晕的形状
+# 完全可测，整颗跳过等于把最该看的星全放过。取 5%：真被饱和毁掉的星
+# （核心大面积死白）通常在 10% 以上，这里有十倍余量。
+SAT_STAR_FRAC = 0.05
+
+
+def _bbox_sat_frac(raw, bbox, sat_line):
+    """bbox 内达到饱和线的像素占比（0~1；拿不到原始数据时返回 0.0）。"""
+    try:
+        x, y, w, h = bbox
+        if w <= 0 or h <= 0 or sat_line is None or raw is None:
+            return 0.0
+        roi = raw[y:y + h, x:x + w]
+        if roi.size == 0:
+            return 0.0
+        return float((roi >= sat_line).mean())
+    except Exception:
+        return 0.0
 
 
 def star_aspect(mask):
@@ -491,9 +551,15 @@ def count_peaks(comp, peak, frac=0.25):
 
     用于区分真正的星点拉线（沿长轴一条连续亮脊，峰数=1）
     与密近双星 / 粘连星点（两个或更多分离亮斑，峰数>=2，易被误判为拉线）。
+
+    v2.11.1：数峰前先做一次小核高斯平滑。亮星的噪声平台上遍布伪局部极大，
+    不平滑时 40x45 的亮星能数出 32~50 个"峰"（实测），峰数判据随之完全失效；
+    平滑（sigma=1.2）后降到 1~2 个。
     """
     if comp.size == 0 or peak <= 0:
         return 1
+    comp = cv2.GaussianBlur(comp.astype(np.float32), (5, 5), 1.2)
+    peak = float(comp.max())
     thr = peak * frac
     k = np.ones((3, 3), np.uint8)
     dilated = cv2.dilate(comp, k)
@@ -502,21 +568,65 @@ def count_peaks(comp, peak, frac=0.25):
     return max(1, n - 1)
 
 
+def ridge_peaks(comp, frac=0.5):
+    """沿长轴把亮度投影成一维剖面，数显著峰的数量（>=1）。
+
+    为什么不用二维局部极大：亮星区域的噪声平台上伪峰遍布（见 count_peaks），
+    而一维剖面把整颗星压成"沿拖尾方向的一条亮度曲线"后，信号集中、噪声平均掉：
+    实测同批大星，二维数峰 32~50 个，剖面稳定为 1（真拖尾）或 >=2（真双星）。
+
+    判据：剖面上 >= frac x 峰值 的连续段数。拉线 = 单段；双星 = 两段。
+    """
+    c = comp.astype(np.float64)
+    total = float(c.sum())
+    if total <= 1e-9 or c.size == 0:
+        return 1
+    ys, xs = np.mgrid[0:c.shape[0], 0:c.shape[1]]
+    cx = float((c * xs).sum() / total)
+    cy = float((c * ys).sum() / total)
+    mu20 = float((c * (xs - cx) ** 2).sum() / total)
+    mu02 = float((c * (ys - cy) ** 2).sum() / total)
+    mu11 = float((c * (xs - cx) * (ys - cy)).sum() / total)
+    # 二阶矩主轴角：把 x/y 旋到"沿长轴 / 沿短轴"两个方向
+    ang = 0.5 * math.atan2(2.0 * mu11, mu20 - mu02)
+    proj = (xs - cx) * math.cos(ang) + (ys - cy) * math.sin(ang)
+    span = float(proj.max() - proj.min())
+    if span <= 1e-9:
+        return 1
+    nb = int(min(256, max(16, span)))
+    idx = np.clip(((proj - proj.min()) / span * (nb - 1)).astype(int), 0, nb - 1)
+    curve = np.bincount(idx.ravel(), weights=c.ravel(), minlength=nb)
+    cmax = float(curve.max())
+    if cmax <= 0:
+        return 1
+    hi = curve >= cmax * frac
+    return int(max(1, np.count_nonzero(hi[1:] & ~hi[:-1]) + (1 if hi[0] else 0)))
+
+
 def _is_elongated(star, params):
     """判定单个星点是否为拉线（仅识别，不构成帧级好坏判定）。
 
     规则：
-    1. 近饱和星不判拉线（饱和溢出/衍射伪影会干扰形状估计）
+    1. 真饱和星不判拉线（饱和溢出/衍射伪影会干扰形状估计）。判"饱和"只看
+       **原始 ADU 是否达到饱和线**（star["sat"]）——绝不能拿拉伸后的
+       peak（0~1）去比 sat_level：实测一张 2768 星的图，p90 附近 18.5% 的
+       亮星被误判成饱和（511 颗），真饱和只有 6 颗，面积最大的 15 颗星里
+       13 颗被白跳过。拿不到原始数据（无 sat 字段）时退回旧口径。
     2. 小星点（面积 < 10）使用更敏感的 small_elongated_ratio（默认 1.6），
        小星点的短拖线/抖动拉长通常较短、形状比不会很高，需单独放宽
     3. 面积 >= 10 的可靠星点使用 elongated_ratio
-    4. 峰数 == 1：单条连续亮脊，视为拉线
-    5. 峰数 > 1 但 bbox 明显细长（min/max < 0.7）：拉线亮度沿长轴波动
-       导致脊线断裂成多段，仍视为拉线（密近双星/粘连通常 bbox 接近方形）
-    6. 峰数 > 1 且 bbox 接近方形：双星 / 星点粘连，排除
+    4. 沿长轴的亮度剖面只有 1 个峰：单条连续亮脊，视为拉线
+    5. 剖面多峰（真双星/粘连）但 bbox 明显细长（min/max < 0.7）：拉线亮度
+       沿长轴波动导致脊线断裂成多段，仍视为拉线（密近双星/粘连通常 bbox
+       接近方形）
+    6. 剖面多峰且 bbox 接近方形：双星 / 星点粘连，排除
     """
+    if star.get("sat") is True:
+        return False
     sat_level = params.get("sat_level", 0.95)
-    if star.get("peak", 0) >= sat_level * 0.97:
+    # 无原始数据时的旧口径（peak 已被拉伸进 0~1，与 sat_level 不同尺度，
+    # 只会误杀不会漏放：过亮的星一律不判）
+    if "sat" not in star and star.get("peak", 0) >= sat_level * 0.97:
         return False
     area = star.get("area", 0)
     if area < params.get("min_star_area", 6):
@@ -528,7 +638,8 @@ def _is_elongated(star, params):
         thr = params.get("elongated_ratio", 2.2)
     if ratio < thr:
         return False
-    n_peaks = star.get("n_peaks", 1)
+    # 峰数：优先用沿长轴剖面（对大小星都稳）；老字段 n_peaks 保留作参考
+    n_peaks = star.get("ridge", star.get("n_peaks", 1))
     if n_peaks <= 1:
         return True
     x, y, w, h = star.get("bbox", (0, 0, 1, 1))
@@ -760,15 +871,23 @@ def analyze_image(path, params):
     sat_ratio = meta["sat_ratio"]
 
     # 2) 星点检测与统计
-    stars = detect_stars(sub, params)
+    #    sat_line 用**原始 ADU** 口径（raw_max × sat_level）：sub 已拉伸进
+    #    0~1，拿它比 sat_level 会把 p90 附近的亮星全误判成饱和。
+    sat_line = float(meta.get("raw_max", 0.0)) * float(params["sat_level"]) \
+        if meta.get("raw_max") else None
+    stars = detect_stars(sub, params, sat_line=sat_line, raw=raw_gray)
     n_stars = len(stars)
     fwhms = [s["fwhm"] for s in stars]
     mean_fwhm = float(np.mean(fwhms)) if fwhms else 0.0
     median_fwhm = float(np.median(fwhms)) if fwhms else 0.0
     elongated = [s for s in stars if _is_elongated(s, params)]
     n_elongated = len(elongated)
-    # 星点饱和数（星点峰值达到饱和线）
-    n_sat_stars = sum(1 for s in stars if s["peak"] >= params["sat_level"])
+    # 星点饱和数：同样只看原始 ADU 是否达到饱和线（旧口径用拉伸后的 peak
+    # 比 sat_level，实测整幅显示 0，实际有 6 颗）
+    if any("sat_frac" in s for s in stars):
+        n_sat_stars = sum(1 for s in stars if (s.get("sat_frac") or 0.0) > 0.0)
+    else:
+        n_sat_stars = sum(1 for s in stars if s["peak"] >= params["sat_level"])
 
     # 3) 轨迹线检测（单帧阈值通道）
     #    开关关闭时连检测计算一起跳过（省时；表格/CSV 中轨迹列显示 "-"）
