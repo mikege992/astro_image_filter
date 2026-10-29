@@ -26,7 +26,7 @@ ComfyUI / Blender 这类节点工具的惯例：底部横条离画布最近、�
 
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtGui import QFont
+from PySide6.QtGui import QFont, QTextCursor
 from PySide6.QtWidgets import (QHBoxLayout, QLabel, QPlainTextEdit,
                                QProgressBar, QPushButton, QVBoxLayout, QWidget)
 
@@ -64,6 +64,21 @@ QPlainTextEdit#runLog {
     border-radius: 4px; padding: 4px;
 }
 """ % {"bg": BG, "bd": BORDER, "text": TEXT, "dim": DIM, "ac": ACCENT}
+
+
+def _short_name(name, keep=34):
+    """文件名太长就"头 + 尾"拼接，中间用 … 省略。
+
+    素材名动辄七八十个字符（`stack_g13_GATA_2067…_568f_LP_20261027_204548.fits`），
+    整串铺满一行会把后面的进度条和百分比顶到屏幕外。保留头部（分组编号在
+    这里）和尾部（滤镜 + 时间戳在这里），中间省掉 —— 两头是对人有用的部分。
+    """
+    text = str(name or "")
+    if len(text) <= keep:
+        return text
+    head = max(6, keep // 2)
+    tail = max(6, keep - head - 1)
+    return text[:head] + "…" + text[-tail:]
 
 
 class RunBar(QWidget):
@@ -155,6 +170,9 @@ class RunBar(QWidget):
         self.log.setFont(f)
         root.addWidget(self.log)
 
+        # 逐帧进度行当前停在哪个 (帧号, 总帧数) 上；None = 还没开始
+        self._step_key = None
+
         self.btn_run.clicked.connect(self.run_requested)
         self.btn_stop.clicked.connect(self.stop_requested)
         self.btn_log.toggled.connect(self._toggle_log)
@@ -174,6 +192,83 @@ class RunBar(QWidget):
 
     def clear_log(self):
         self.log.clear()
+        self._step_key = None
+
+    # ---------------- 逐帧进度行（v0.9.52）---------------- #
+    def step_line(self, idx, total, name, frac, state, note=""):
+        """在日志里写 / 改写一行逐帧进度。
+
+        一帧内部节点要报七八次进度（读文件、每个通道、写回），如果每次都追加
+        一行，28 帧会把日志撑成两百多行，真正有用的「已完成 / 最差多少」反而
+        翻不着。所以同一帧只在**同一行**里跳百分比：
+            新的一帧开始 → 追加一行
+            同一帧的进度 → 改写最后一行
+            这一帧结束（ok / fail / skip）→ 定格成结果行
+            state == "end"（整批跑完）→ 只清状态，让人工日志接着往下写
+
+        Args:
+            idx: 第几帧（1 开始）。
+            total: 共几帧。
+            name: 文件名（太长会头部保留、中间省略）。
+            frac: 0~1。
+            state: run / ok / fail / skip / end。
+            note: 定格时挂在行尾的一句话（背景提取用它报三个通道的跨度），
+                留空则成功行只写「完成」。
+        """
+        if state == "end":
+            self._step_key = None
+            return
+        try:
+            idx, total = int(idx), int(total)
+        except (TypeError, ValueError):
+            return
+        if total <= 0 or idx <= 0:
+            return
+
+        # 要在这里看进度，日志就不能是收起的 —— 用户不会一边跑一边去点展开
+        if not self.log.isVisible():
+            self.btn_log.setChecked(True)
+
+        key = (idx, total)
+        text = self._step_text(idx, total, name, frac, state, note)
+        if key != self._step_key:
+            self._step_key = key
+            self.log.appendPlainText(text)
+        else:
+            self._rewrite_last_line(text)
+        # 追着最新这一行走（逐帧进度一定是最下面那行）
+        sb = self.log.verticalScrollBar()
+        sb.setValue(sb.maximum())
+
+    def _step_text(self, idx, total, name, frac, state, note=""):
+        """拼一行：`[ 3/28] g3.fits  ████████░░  80%  完成`。"""
+        frac = max(0.0, min(1.0, float(frac)))
+        head = "[%*d/%d]" % (len(str(total)), idx, total)
+        short = _short_name(name, 46)
+        if state == "skip":
+            return "  %s %s  跳过（读不了）" % (head, short)
+        filled = int(round(frac * 10))
+        bar = "█" * filled + "░" * (10 - filled)
+        line = "  %s %s  %s %3d%%" % (head, short, bar, int(round(frac * 100)))
+        if state == "fail":
+            return line + "  失败"
+        if state == "ok":
+            # 有附注就不写「完成」—— 100% 已经说明完成了，把位置让给结论
+            return line + ("  " + str(note) if note else "  完成")
+        return line
+
+    def _rewrite_last_line(self, text):
+        """把最后一行整行换掉（不动上面的内容、不增加行数）。
+
+        为什么不用 `QTextCursor(block)` 直接构光标：那个重载在这里拿到的是
+        无效光标，`insertText()` 会把整篇日志替换掉（实测：28 帧跑完日志只剩
+        一行）。改成"从文档末尾起、选中当前行、再写入"，位置是显式的。
+        """
+        cur = QTextCursor(self.log.document())
+        cur.movePosition(QTextCursor.End)
+        cur.movePosition(QTextCursor.StartOfBlock, QTextCursor.KeepAnchor)
+        cur.removeSelectedText()
+        cur.insertText(str(text))
 
     def set_summary(self, text, kind="normal"):
         """设置摘要文字；kind 取 normal / ok / err（决定颜色）。"""

@@ -700,26 +700,21 @@ class CanvasPage(QWidget):
         ctl.engine.finished.connect(self._on_engine_finished)
         # 「只读结果」→ 贴在节点上（v0.9.24；目前只有「星点解析」用）
         ctl.engine.node_result.connect(self._on_node_result)
-        # 逐帧进度 → 节点卡片上的进度条（v0.9.51）
+        # 逐帧进度 → 底部日志里一行一文件（v0.9.52）
         ctl.engine.node_step.connect(self._on_node_step)
         # 预览节点跑完 → 把抽稀后的原始数组交给画布，由画布按滑杆现拉伸
         ctl.engine.node_preview.connect(self._on_node_preview)
         # 状态变化 → 刷节点颜色（颜色唯一出处是 node_item.STATUS_COLORS）
         ctl.status.node_changed.connect(self._on_node_status)
 
-    def _on_node_step(self, key, i, total, label, frac, state):
-        """引擎报来一条逐帧进度（v0.9.51）→ 写到对应节点的清单上。
+    def _on_node_step(self, key, i, total, label, frac, state, note=""):
+        """引擎报来一条逐帧进度（v0.9.52）→ 写进底部日志的一行里。
 
-        和 `_on_node_result` 走的是同一条路：引擎在工作线程发信号、这里在主
-        线程收（Qt 自动排队），所以改 QGraphicsItem 是安全的。
-        `state == "end"` 是引擎在节点收尾时发的，节点收到就把清单收成一行汇总。
+        同一帧只在同一行里跳百分比，这一帧处理完就定格成结果行（见
+        `RunBar.step_line`）。和 `_on_node_result` 一样，信号来自工作线程、
+        这里在主线程收，所以直接改控件是安全的。
         """
-        if self.controller is None:
-            return
-        node = self.controller.node_of(key)
-        setter = getattr(node, "on_step", None)
-        if callable(setter):
-            setter(i, total, label, frac, state)
+        self.run_bar.step_line(i, total, label, frac, state, note)
 
     def _on_node_result(self, key, text):
         """引擎报来一行只读结果 → 写到对应节点上（v0.9.24）。

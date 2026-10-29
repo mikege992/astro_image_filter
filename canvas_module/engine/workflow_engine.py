@@ -420,10 +420,10 @@ class NodeContext(object):
         """便捷取参数值。"""
         return self.params.get(name, default)
 
-    def step(self, i, total, label="", frac=0.0, state="run"):
+    def step(self, i, total, label="", frac=0.0, state="run", note=""):
         """上报「第 i 帧 / 共 total 帧，做到 frac」——节点卡片上的逐帧进度条。
 
-        节点自己调（v0.9.51）。典型用法（背景提取的逐帧循环里）::
+        节点自己调（v0.9.51，界面显示在底部日志里）。典型用法（背景提取的逐帧循环里）::
 
             for i, path in enumerate(frames, 1):
                 ctx.step(i, len(frames), os.path.basename(path), 0.05, "run")
@@ -447,7 +447,8 @@ class NodeContext(object):
             return
         try:
             eng.node_step.emit(str(self.key), int(i), int(total),
-                               str(label), float(frac), str(state))
+                               str(label), float(frac), str(state),
+                               str(note))
         except Exception:                           # noqa: BLE001
             # 进度条只是"看"，绝不能因为它把整批处理带崩
             pass
@@ -470,9 +471,10 @@ class WorkflowEngine(QObject):
         node_log(str, str)            (key, 一行日志)
         node_result(str, str)         (key, 一行只读结果)；v0.9.24
         node_preview(str, object)     (key, 抽稀后的原始数组)；v0.9.33
-        node_step(str, int, int, str, float, str)
-                                      (key, 第几帧, 共几帧, 短名, 0~1, 状态)；
-                                      节点卡片上的逐帧进度条（v0.9.51）。
+        node_step(str, int, int, str, float, str, str)
+                                      (key, 第几帧, 共几帧, 文件名, 0~1, 状态,
+                                      行尾附注)；
+                                      底部日志里的一行逐帧进度（v0.9.52）。
                                       状态取 wait / run / ok / skip / fail，
                                       以及引擎在节点收尾时发的 end（收起清单）
         node_finished(str, bool, str) (key, 是否成功, 说明)
@@ -486,7 +488,7 @@ class WorkflowEngine(QObject):
     node_result = Signal(str, str)
     node_preview = Signal(str, object)
     node_finished = Signal(str, bool, str)
-    node_step = Signal(str, int, int, str, float, str)
+    node_step = Signal(str, int, int, str, float, str, str)
     progress = Signal(int, int)
     finished = Signal(bool, str)
 
@@ -833,8 +835,8 @@ class WorkflowEngine(QObject):
             params = {}
         ctx = NodeContext(idx, node, name, params, inputs, out, work,
                           script=script, engine=self, port_inputs=port_inputs)
-        # 逐帧进度要按 key 找节点（v0.9.51）：`NodeContext` 只带执行序号，
-        # 界面上的回调是按 key 索节点的，两套编号对不上就会刷错节点。
+        # 逐帧进度带上 key（v0.9.51）：同一轮里可能有好几个节点各自报进度，
+        # 界面靠它区分是谁的行、要不要另起一行。
         ctx.key = key
         # ---- 白名单键跨节点透传（v0.9.41）----
         # 多个上游都带同一批键时**按输入口序号取第一个**，不合并：
@@ -883,14 +885,14 @@ class WorkflowEngine(QObject):
             el = time.time() - t0
             self.status.mark_error(key, e.message, error=e.detail, elapsed=el)
             self.node_finished.emit(key, False, e.message)
-            self.node_step.emit(key, 0, 0, "", 1.0, "end")
+            self.node_step.emit(key, 0, 0, "", 1.0, "end", "")
             return False, e.message
         except Exception as e:                      # noqa: BLE001
             el = time.time() - t0
             msg = "节点执行异常：%s" % e
             self.status.mark_error(key, msg, error=repr(e), elapsed=el)
             self.node_finished.emit(key, False, msg)
-            self.node_step.emit(key, 0, 0, "", 1.0, "end")
+            self.node_step.emit(key, 0, 0, "", 1.0, "end", "")
             return False, msg
 
         el = time.time() - t0
@@ -898,7 +900,7 @@ class WorkflowEngine(QObject):
         self.status.mark_done(key, note, elapsed=el)
         self.node_finished.emit(key, True, note)
         # 逐帧清单收成一行汇总（没清单的节点收到也无害，见 NodeItem.on_step）
-        self.node_step.emit(key, 0, 0, "", 1.0, "end")
+        self.node_step.emit(key, 0, 0, "", 1.0, "end", "")
         self.node_log.emit(key, "  完成（%.1f 秒）%s" % (el, note))
         # 「预览图像」把要在画布上显示的原始小数组塞在 `ctx.extra["preview"]`，
         # 这里原文转给界面（v0.9.33）。跨线程发信号 → 界面在主线程收，

@@ -364,7 +364,6 @@ class BackgroundExtractNode(BaseNode):
         out_paths = []
         worst = -1.0
         worst_name = ""
-        gains = []
         nf = len(frames)
         for fi, path in enumerate(frames, 1):
             name = os.path.basename(path)
@@ -441,11 +440,12 @@ class BackgroundExtractNode(BaseNode):
             if worst_now > worst:
                 worst = worst_now
                 worst_name = name
-            gains.append((name, flats))
-            logs.append("%s：已扣除　三个通道跨度 %s"
-                        % (name, " / ".join("%.2f%%" % f[2] if f else "—"
-                                            for f in flats)))
-            report(fi, nf, name, 1.0, "ok")
+            # 每帧的三通道跨度直接挂在进度行尾（v0.9.52）。以前这里还往
+            # `logs` 里塞一行「已扣除…」，但进度行已经是一帧一行了，两套
+            # 28 行并排只会互相淹掉 —— 一帧只留一行。
+            report(fi, nf, name, 1.0, "ok",
+                   note="跨度 " + " / ".join("%.2f%%" % f[2] if f else "—"
+                                             for f in flats))
             del arr, buf, new_views
 
         if out_paths:
