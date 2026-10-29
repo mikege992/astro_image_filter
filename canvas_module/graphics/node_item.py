@@ -730,6 +730,8 @@ class NodeItem(QGraphicsItem, QObject):
         # 预览节点：任意参数变了就按新值重画（三个拉伸滑杆 / 将来加什么都覆盖）
         if self._preview_raw is not None:
             self._render_preview()
+        # 上游换了素材 → 下游的「参考帧」下拉要跟着补选项（v0.9.53）
+        self._notify_downstream()
 
     def _sync_port_modes(self):
         """按"模式"类参数把当前用不到的输入口变灰（v0.9.32）。
@@ -814,44 +816,115 @@ class NodeItem(QGraphicsItem, QObject):
         用途：「亮度匹配」的「参考帧」下拉，要在**搭流程的时候**就能看到
         帧文件名，而不是等跑完一轮才知道有哪些帧。
 
-        取法：沿每个输入口找上游节点 → 读它的参数值 → 逐行挑"像素材路径"的
-        行（`导入素材` 那种参数就是把路径按换行拼起来的）。名字去重保序，
-        同一个文件被两路接进来只出现一次。
+        v0.9.53 两处改口径（用户报「参考帧选不了」，实测出来的两个断点）：
+        1. **沿上游一路往上找**，不再只看直接上游 —— 中间夹一个「基础裁剪」
+           就取不到素材了。
+        2. **选的是文件夹就递归扫出里面的图像**（与「加载 FITS」执行时同一个
+           口径 `LoadFitsNode.scan_folder`）—— 以前整包素材只出一种选项
+           「stack」，等于没得选。
 
         ⚠️ **只是界面提示**：运行时一律以 `ctx.extra["frames"]` 里的真实帧
         清单为准（`BrightnessMatchNode.pick_reference`）。上游不是加载类节点、
-        链路更深、或者路径还没选的时候，这里可能拿到空的 —— 那也没关系，
-        下拉先空着，跑起来节点会自己用第 1 帧并在日志里点名。
-        这里**绝不抛异常**。
+        路径还没选的时候这里可能拿到空的 —— 那也没关系，下拉先空着，跑起来
+        节点会自己用第 1 帧并在日志里点名。这里**绝不抛异常**。
         """
+        out = []
+        seen = set()
+        for p in self._collect_upstream_frames(self, 0):
+            base = os.path.basename(str(p).replace("\\", "/"))
+            if base and base not in seen:
+                seen.add(base)
+                out.append(base)
+        return out
+
+    # 「加载 FITS」的节点类型 —— 只有它会"选素材"。别的节点参数里也可能出现
+    # 带路径的值（输出目录、过程文件目录），当成帧清单会列出一堆不相干的文件。
+    _LOADER_TYPE = "io/load_image"
+
+    def _collect_upstream_frames(self, node, depth):
+        """递归向上找"加载类"节点，把它选的素材展开成**完整路径**（v0.9.53）。
+
+        `depth` 防环 / 防超长链路：画布上的连线理论上无环，但节点被复制、
+        存盘回放都可能造出怪结构，这里给出硬上限，绝不递归到栈溢出。
+        """
+        if depth > 8 or node is None:
+            return []
         sc = self.scene()
         fn = getattr(sc, "connections_of", None)
         if not callable(fn):
             return []
-        names = []
-        seen = set()
-        for port in self.inputs:
-            for conn in fn(port) or ():
-                src_item = conn.src_port.parentItem()
-                if src_item is None or src_item is self:
+        out = []
+        for port in node.inputs:
+            for conn in fn(port) or []:
+                src = conn.src_port.parentItem()
+                if src is None or src is node:
                     continue
-                params = getattr(src_item, "params", None)
-                if not callable(params):
-                    continue
-                for value in (params() or {}).values():
-                    for line in str(value or "").splitlines():
-                        p = line.strip()
-                        if not p:
+                if str(getattr(src, "node_type", "")) == self._LOADER_TYPE:
+                    out.extend(self._loader_frames(src))
+                else:
+                    # 中间夹了别的节点（裁剪 / 对齐 / 背景提取…）：素材在它上游
+                    out.extend(self._collect_upstream_frames(src, depth + 1))
+        return out
+
+    @staticmethod
+    def _loader_frames(loader):
+        """读「加载 FITS」的参数，展开成帧路径（文件夹递归扫）。"""
+        raw = ""
+        params = getattr(loader, "params", None)
+        if callable(params):
+            try:
+                raw = str((params() or {}).get("导入素材") or "")
+            except Exception:                    # noqa: BLE001
+                raw = ""
+        picked = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+        out = []
+        for p in picked:
+            if os.path.isdir(p):
+                try:
+                    from ..nodes.io.load_fits import LoadFitsNode
+                    out.extend(LoadFitsNode.scan_folder(p, recursive=True))
+                except Exception:                # noqa: BLE001
+                    pass
+            else:
+                out.append(p)
+        return out
+
+    def _notify_downstream(self):
+        """参数被改 → 让**下游**节点重刷提示与动态选项（v0.9.53）。
+
+        为什么必须要这一步：选项是从**上游**节点的参数算出来的（「加载 FITS」
+        刚选完素材，下游「亮度匹配」的「参考帧」才知道有哪些帧）。以前只在
+        "连线增删"时刷，于是**先连线、后选素材**的用法永远看到空下拉 ——
+        实测选项 0 个，点开什么都没有。这正是用户报的「参考帧选不了」。
+
+        只往下游走（连线上没有环，仍用 `_in_notify` 兜一层，防止动态选项被
+        回填时又反向触发一遍）。下游没有动态选项的节点会在
+        `_sync_param_hints` 开头就返回，代价可忽略。
+        """
+        if getattr(self, "_in_notify", False):
+            return
+        sc = self.scene()
+        fn = getattr(sc, "connections_of", None)
+        if not callable(fn):
+            return
+        self._in_notify = True
+        try:
+            seen = set([id(self)])
+            stack = [self]
+            while stack:
+                nd = stack.pop()
+                for port in nd.outputs:
+                    for conn in fn(port) or []:
+                        dst = conn.dst_port.parentItem()
+                        if dst is None or id(dst) in seen:
                             continue
-                        low = p.lower()
-                        if not (low.endswith(_SOURCE_EXTS)
-                                or "/" in p or "\\" in p):
-                            continue
-                        base = os.path.basename(p.replace("\\", "/"))
-                        if base and base not in seen:
-                            seen.add(base)
-                            names.append(base)
-        return names
+                        seen.add(id(dst))
+                        sync = getattr(dst, "_sync_param_hints", None)
+                        if callable(sync):
+                            sync()
+                        stack.append(dst)
+        finally:
+            self._in_notify = False
 
     def upstream_source_name(self):
         """顺着"输入口连着的上游节点"找出**源素材名主干**（v0.9.22）。
@@ -893,19 +966,30 @@ class NodeItem(QGraphicsItem, QObject):
         panel = self._param_panel
         if panel is None:
             return
-        from ..widgets.param_widgets import LABEL_W, ROW_GAP
-        # 输入框的实际可用宽度：节点内宽 - 标签列 - 行间距。
-        # 为什么不靠控件自己的 `width()`：proxy 里的控件**显示前不派发
-        # `resizeEvent`**（实测），那时算出来的是假宽度 → 该省略的没省略。
-        avail = self._node_width() - PAD_X * 2 - LABEL_W - ROW_GAP
-        src = self.upstream_source_name() or "原素材名"
-        for spec in self._param_specs:
-            ph = getattr(spec, "placeholder", "") or ""
-            if "{src}" in ph:
-                panel.set_hint(spec.name, ph.replace("{src}", src), avail)
-        # 选项要按上游现填的下拉（v0.9.46）：连线一变就得重刷，所以挂在
-        # 这里 —— 场景侧本来就在连线增删后调 `_sync_param_hints()`
-        self._sync_frame_choices()
+        # 先判"有没有要刷的东西"（v0.9.53）。加这一步是因为参数一改就会沿连线
+        # 通知下游（`_notify_downstream`），拖滑杆时会连着刷一串节点 —— 绝大多数
+        # 节点既没有 `{src}` 提示、也没有动态下拉，不该陪着算宽度、找上游。
+        need_src = any("{src}" in (getattr(s, "placeholder", "") or "")
+                       for s in self._param_specs)
+        need_choices = any(str(getattr(s, "choices_from", "") or "") == "frames"
+                           for s in self._param_specs)
+        if not need_src and not need_choices:
+            return
+        if need_src:
+            from ..widgets.param_widgets import LABEL_W, ROW_GAP
+            # 输入框的实际可用宽度：节点内宽 - 标签列 - 行间距。
+            # 为什么不靠控件自己的 `width()`：proxy 里的控件**显示前不派发
+            # `resizeEvent`**（实测），那时算出来的是假宽度 → 该省略的没省略。
+            avail = self._node_width() - PAD_X * 2 - LABEL_W - ROW_GAP
+            src = self.upstream_source_name() or "原素材名"
+            for spec in self._param_specs:
+                ph = getattr(spec, "placeholder", "") or ""
+                if "{src}" in ph:
+                    panel.set_hint(spec.name, ph.replace("{src}", src), avail)
+        # 选项要按上游现填的下拉（v0.9.46）：连线变了、**上游参数变了**都得重刷
+        # （后者见 `_notify_downstream`，v0.9.53）
+        if need_choices:
+            self._sync_frame_choices()
 
     def _sync_frame_choices(self):
         """按上游帧文件名填"动态下拉"的选项（v0.9.46）。
@@ -923,7 +1007,13 @@ class NodeItem(QGraphicsItem, QObject):
         names = self.upstream_frame_names()
         for spec in self._param_specs:
             if str(getattr(spec, "choices_from", "") or "") == "frames":
+                # ★ 先记住**节点里存着的值**（存盘回放 / 脚本设过的），别信控件
+                #   显示：这时候控件可能停在空项上，`set_choices` 会把它当"当前
+                #   值"，一填选项就把第一帧写进参数，把用户选的那帧顶掉（实测）
+                keep = str(self._param_values.get(spec.name, "") or "")
                 panel.set_choices(spec.name, names)
+                if keep and keep in names:
+                    self.set_param(spec.name, keep)
 
     def toggle_collapsed(self):
         self.set_collapsed(not self._collapsed)
@@ -1117,6 +1207,8 @@ class NodeItem(QGraphicsItem, QObject):
         # 外部设值（存盘回放 / 自检 / 脚本）也要重画预览，否则"数值变了图没变"
         if self._preview_raw is not None:
             self._render_preview()
+        # 脚本 / 存盘回放改了上游素材，同样要把下游的下拉补上（v0.9.53）
+        self._notify_downstream()
 
     # ---------------- 选中 ---------------- #
     def set_selected(self, on):

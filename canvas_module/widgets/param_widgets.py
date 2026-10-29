@@ -336,11 +336,36 @@ def _combo_select(box, value):
     box.setCurrentIndex(i if i >= 0 else 0)
 
 
+def _fit_popup_width(box, items):
+    """把下拉**展开列表**撑到能放下最长的选项（v0.9.53）。
+
+    为什么要有：参数区只有 114px 宽，而「参考帧」的选项是一整串文件名
+    （`stack_g13_hudie2-1_206f_LP_20261027_233055_16bit.fits`）—— 列表宽度
+    默认跟着输入框走，28 个选项全被裁成同一个开头，等于没法分辨、没法选。
+
+    只撑**弹层**，不动输入框本身（节点宽度是按 8pt 栅格算好的，撑宽会破版）。
+    上限 700px：本机最长素材名 62 字符 ≈ 500px，700 留够余量；再长就靠悬停看全文。
+    """
+    try:
+        fm = box.fontMetrics()
+        # ×1.28：`fontMetrics()` 量出来比实际渲染偏窄（QSS 里的字体它没算进去），
+        # 实测按它给宽度，行尾的 `_16bit.fits` 还是会被切掉。
+        need = int(max([fm.horizontalAdvance(str(t)) for t in items] or [0]) * 1.28) + 56
+        box.view().setMinimumWidth(max(int(min(need, 700)), int(box.width())))
+        # 单项悬停提示：列表再宽也总有更长的名字，鼠标停一下就能看全
+        for i, it in enumerate(items):
+            box.setItemData(i, str(it), Qt.ToolTipRole)
+    except Exception:                            # noqa: BLE001
+        pass
+
+
 def _make_combo(spec, on_change):
     box = QComboBox()
     box.setObjectName("paramEdit")
     for c in spec.choices:
         box.addItem(str(c))
+    # 悬停看全文：列表里被省略成 `stack_g13_hudie2…` 时，鼠标停一下就能认全
+    box.currentTextChanged.connect(lambda t: box.setToolTip(str(t)))
     box.currentTextChanged.connect(lambda t: on_change(spec.name, t))
     _combo_select(box, spec.default)
 
@@ -369,9 +394,11 @@ def _make_combo(spec, on_change):
                 _combo_select(box, cur)
         finally:
             box.blockSignals(False)
+        _fit_popup_width(box, items)
         if notify and box.currentText() != cur:
             on_change(spec.name, box.currentText())
 
+    _fit_popup_width(box, spec.choices)
     return box, {"get": lambda: box.currentText(),
                  "set": lambda v: _combo_select(box, spec.clamp(v)),
                  "set_choices": _set_choices,
