@@ -236,8 +236,16 @@ AstroImageFilter —— 天文摄影照片质量识别工具
 #                       含那 6 颗大星；帧级占比 3.3% → 4.7%，仍在 6.5% 门槛
 #                       之下，OK/BAD 结论不变。`n_sat_stars` 同样改用原始口径
 #                       （旧口径整幅显示 0，实际 6）。
+#     v2.11.2 2026-10-29 新增「星点重影」帧级判据（用户反馈：每颗星出现两个
+#                       拷贝的帧判不出 BAD）：新增 `count_ghost_pairs()`——把星点
+#                       坐标叠成位置图做自相关，重影帧在"重影偏移向量"处出现强
+#                       偏心峰，峰高归一化即重影星占比；`analyze_image()` 写出
+#                       `n_ghost` / `ghost_ratio`；超过 `max_ghost_ratio`（默认
+#                       0.12）判 BAD 并提示「星点重影占比偏高」。阈值锚点取自全
+#                       分辨率 FITS 实测（正常 0~1.6% / 整幅重影 ~24%）；命令行
+#                       `--max-ghost-ratio` 与开关 `--no-ghost` 可调。
 # --------------------------------------------------------------------------- #
-__version__ = "2.11.1"
+__version__ = "2.11.2"
 
 import os
 import sys
@@ -649,6 +657,67 @@ def _is_elongated(star, params):
     return bbox_ratio < 0.7
 
 
+def count_ghost_pairs(stars, params):
+    """帧级「星点重影」判据：用星点位置图的互相关找"一致偏移"副本。
+
+    重影（光学鬼影 / 重复曝光 / 对齐错位）让每颗星多出一个**整体平移**出来的
+    拷贝——把所有星点的坐标当一张图，把这张图平移"重影偏移向量"后，会和原图
+    几乎完全重合（每颗星对上自己的拷贝）。因此星点位置图的**自相关**会在该
+    偏移处出现一个很强的偏心峰；正常帧没有这种全局平移对称性，偏心峰很弱。
+
+    这比"数近距离孪生星"稳得多：密集星场里真星往往比重影离得更近，"最近孪生"
+    会被真星抢走、完全数不到重影；而互相关看的是**全局**平移对齐，与星场疏密
+    无关，偏移大（分离可见）还是小（紧挨）都能抓住（仅极紧 <~8px 的合并型受
+    中心遮罩限制）。
+
+    返回 (重影星数, 总星数)；重影星数 ≈ 最强偏心自相关峰 / 自相关中心峰 的
+    归一化高度 × 总星数（该高度即被对齐的星占比）。
+    """
+    n = len(stars)
+    if n < 4:
+        return 0, n
+    xs = np.array([s["cx"] for s in stars], dtype=float)
+    ys = np.array([s["cy"] for s in stars], dtype=float)
+    w = int(round(xs.max())) + 2
+    h = int(round(ys.max())) + 2
+    if w < 4 or h < 4:
+        return 0, n
+    binp = 4  # 位置图分箱（像素/格）
+    bw = max(1, w // binp)
+    bh = max(1, h // binp)
+    M = np.zeros((bh, bw), dtype=np.float32)
+    bx = (xs / binp).astype(int).clip(0, bw - 1)
+    by = (ys / binp).astype(int).clip(0, bh - 1)
+    np.add.at(M, (by, bx), 1.0)
+
+    F = np.fft.fft2(M)
+    acf = np.fft.ifft2(F * np.conj(F)).real
+    acf = np.fft.fftshift(acf)
+    ch, cw = acf.shape
+    cyc, cxc = ch // 2, cw // 2
+    center = float(acf[cyc, cxc])
+    if center <= 0:
+        return 0, n
+
+    # 遮掉中心区（重影偏移至少数格；极紧的合并型重影不在此判据范围）
+    mind = 2  # 2 格 = 8px
+    m = acf.copy()
+    y0, y1 = max(0, cyc - mind), min(ch, cyc + mind + 1)
+    x0, x1 = max(0, cxc - mind), min(cw, cxc + mind + 1)
+    m[y0:y1, x0:x1] = -1.0
+    peak_y, peak_x = np.unravel_index(int(np.argmax(m)), m.shape)
+    peak = float(m[peak_y, peak_x])
+    norm = peak / center
+    ddx = (peak_x - cxc) * binp
+    ddy = (peak_y - cyc) * binp
+    off_px = math.hypot(ddx, ddy)
+    # 偏移必须合理：至少 6px、不超过半幅（避免把整图结构当重影）
+    if norm <= 0 or off_px < 6.0 or off_px > min(w, h) * 0.5:
+        return 0, n
+    ghost_frac = min(1.0, norm)
+    return int(round(ghost_frac * n)), n
+
+
 # --------------------------------------------------------------------------- #
 # 轨迹线检测（卫星 / 流星 / 飞机）
 # --------------------------------------------------------------------------- #
@@ -882,6 +951,9 @@ def analyze_image(path, params):
     median_fwhm = float(np.median(fwhms)) if fwhms else 0.0
     elongated = [s for s in stars if _is_elongated(s, params)]
     n_elongated = len(elongated)
+    # 星点重影：近距离孪生星占比（整幅星点被复制时显著抬高）
+    n_ghost, _ = count_ghost_pairs(stars, params)
+    ghost_ratio = (n_ghost / n_stars) if n_stars else 0.0
     # 星点饱和数：同样只看原始 ADU 是否达到饱和线（旧口径用拉伸后的 peak
     # 比 sat_level，实测整幅显示 0，实际有 6 颗）
     if any("sat_frac" in s for s in stars):
@@ -921,6 +993,11 @@ def analyze_image(path, params):
             and n_elongated / n_stars > params["max_elongated_ratio"]):
         notes.append("星点拉线占比偏高: %d/%d (%.1f%%)" % (
             n_elongated, n_stars, n_elongated * 100.0 / n_stars))
+    if (params.get("enable_ghost", True)
+            and n_stars > 0
+            and ghost_ratio > params["max_ghost_ratio"]):
+        notes.append("星点重影占比偏高: %d/%d (%.1f%%)" % (
+            n_ghost, n_stars, ghost_ratio * 100.0))
     trail_info = ""
     if enable_trail and (trail["satellite"] or trail["airplane"]):
         kinds = []
@@ -949,6 +1026,8 @@ def analyze_image(path, params):
         "sat_ratio": round(sat_ratio, 6),
         "n_sat_stars": n_sat_stars,
         "n_elongated": n_elongated,
+        "n_ghost": n_ghost,
+        "ghost_ratio": round(ghost_ratio, 4),
         "satellite": trail["satellite"],
         "airplane": trail["airplane"],
         "trail_info": trail_info,
@@ -1299,6 +1378,10 @@ def main():
     parser.add_argument("--max-elongated-ratio", type=float, default=0.05,
                         help="拉线星点占比阈值（超过判 BAD）")
 
+    # 重影相关（v2.11.2）
+    parser.add_argument("--max-ghost-ratio", type=float, default=0.12,
+                        help="星点重影（近距离孪生星）占比阈值（超过判 BAD）")
+
     # 轨迹线相关
     parser.add_argument("--trail-percentile", type=float, default=99.5,
                         help="轨迹线亮度阈值百分位（兼容保留，不再参与阈值计算）")
@@ -1352,6 +1435,8 @@ def main():
                         help="停用判据：过曝")
     parser.add_argument("--no-elong", dest="enable_elong", action="store_false",
                         help="停用判据：星点拉线占比")
+    parser.add_argument("--no-ghost", dest="enable_ghost", action="store_false",
+                        help="停用判据：星点重影占比")
     parser.add_argument("--no-trail", dest="enable_trail", action="store_false",
                         help="停用判据：轨迹检出（同时跳过轨迹检测计算）")
     parser.add_argument("--no-sky", dest="enable_sky", action="store_false",
@@ -1380,6 +1465,8 @@ def main():
         "elongated_ratio": args.elongated_ratio,
         "small_elongated_ratio": args.small_elongated_ratio,
         "max_elongated_ratio": args.max_elongated_ratio,
+        "max_ghost_ratio": args.max_ghost_ratio,
+        "enable_ghost": args.enable_ghost,
         "trail_percentile": args.trail_percentile,
         "trail_threshold": args.trail_threshold,
         "trail_noise_sigma": args.trail_sigma,
