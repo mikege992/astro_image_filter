@@ -1150,24 +1150,32 @@ class BrightnessMatchNode(BaseNode):
             ri = 0
         nf = len(frames)
         name_of = [os.path.basename(str(p)) for p in frames]
+        # 逐帧进度（v0.9.51）：本节点的算法是**全局联立**，不是顺序逐帧，
+        # 所以一行的进度含义是"这一帧整体做到哪了"——
+        #   读进内存 0.40 → 解方程阶段停在那儿 → 写回落地 1.00。
+        # 中间那段（找重叠 / 块中值 / 联立）是全体一起算的，不进任何一行。
+        report = getattr(ctx, "step", None) or (lambda *a, **k: None)
         per_ch = self.per_channel(ctx)
         scale_sig = self.scale_signal(ctx)
 
         # ---------------- 1) 每帧基础信息 -------------------------------- #
         shapes, flts, small, meta_err = [], [], [], {}
         for i, p in enumerate(frames):
+            report(i + 1, nf, name_of[i], 0.05, "run")
             arr, hdr, _rest, err = read_fits(p)
             if arr is None:
                 meta_err[i] = err
                 shapes.append(None)
                 flts.append("")
                 small.append(None)
+                report(i + 1, nf, name_of[i], 1.0, "skip")
                 continue
             lum = lum_of(arr)
             shapes.append((int(lum.shape[0]), int(lum.shape[1])))
             flts.append(str(hdr.get("FILTER", "")).strip().upper())
             small.append(lum.astype(np.float32))
             del arr, lum
+            report(i + 1, nf, name_of[i], 0.40)
 
         ok_idx = [i for i in range(nf) if shapes[i] is not None]
         if len(ok_idx) < 2:
@@ -1500,13 +1508,17 @@ class BrightnessMatchNode(BaseNode):
             level_bg = float(stats_bg[ri])
         for i in range(nf):
             if i == ri:
+                report(i + 1, nf, name_of[i], 1.0, "ok")     # 参考帧本身不动
                 continue
             if shapes[i] is None:
                 skipped.append("%s（%s）" % (name_of[i], meta_err.get(i, "读不了")))
+                report(i + 1, nf, name_of[i], 1.0, "skip")
                 continue
+            report(i + 1, nf, name_of[i], 0.70, "run")
             arr, hdr, rest, err = read_fits(frames[i])
             if arr is None:
                 skipped.append("%s（%s）" % (name_of[i], err))
+                report(i + 1, nf, name_of[i], 1.0, "skip")
                 continue
             _bl = lum_of(arr)[::gstep, ::gstep]
             before_bg = sky_level(_bl, stats_bg[i], stats_sig[i])
@@ -1517,8 +1529,10 @@ class BrightnessMatchNode(BaseNode):
             ok, werr = write_fits(frames[i], new_arr, hdr, rest)
             if not ok:
                 skipped.append("%s（%s）" % (name_of[i], werr))
+                report(i + 1, nf, name_of[i], 1.0, "fail")
                 continue
             done += 1
+            report(i + 1, nf, name_of[i], 1.0, "ok")
             clipped_all += clipped
             _al = lum_of(new_arr)[::gstep, ::gstep]
             _ab, _as, _am = frame_stats(_al)

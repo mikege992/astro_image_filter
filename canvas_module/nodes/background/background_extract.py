@@ -339,6 +339,9 @@ class BackgroundExtractNode(BaseNode):
         np = _np()
         logs = ctx.extra.setdefault("log", [])
         frames = self.frames_of(ctx)
+        # 逐帧进度出口（v0.9.51）：引擎给的 ctx 有 `step()`；命令行 / 脚本里
+        # 自己造的简化 ctx 可能没有，这时静默跳过（进度只是"看"，不能带崩处理）
+        report = getattr(ctx, "step", None) or (lambda *a, **k: None)
         if not frames:
             ctx.extra["note"] = "上游没有帧，未处理"
             return None
@@ -362,18 +365,26 @@ class BackgroundExtractNode(BaseNode):
         worst = -1.0
         worst_name = ""
         gains = []
-        for path in frames:
+        nf = len(frames)
+        for fi, path in enumerate(frames, 1):
+            name = os.path.basename(path)
+            # 逐帧进度（v0.9.51）：整个循环里按"读文件 0→0.15、三个通道
+            # 0.15→0.90、写回 0.90→1.0"往上走，节点上的进度条才是真的在动，
+            # 而不是从 0 直接跳 100。
+            report(fi, nf, name, 0.02, "run")
             arr, hdr, rest, err = read_fits(path)
             if arr is None:
-                logs.append("%s：跳过（%s）" % (os.path.basename(path), err))
+                logs.append("%s：跳过（%s）" % (name, err))
+                report(fi, nf, name, 1.0, "skip")
                 continue
-            name = os.path.basename(path)
+            report(fi, nf, name, 0.15)
             views, _ax = channel_views(arr)
             h, w = views[0].shape
             step = max(1, int(max(h, w) // SAMPLE_SIDE))
 
             new_views, flats = [], []
-            for view in views:
+            band = 0.75 / max(1, len(views))
+            for vi, view in enumerate(views):
                 v32 = np.asarray(view, np.float32)
                 small = v32[::step, ::step]
                 g = grid_median(small, nb)
@@ -399,9 +410,11 @@ class BackgroundExtractNode(BaseNode):
                     out = v32 - surf + np.float32(level)
                 new_views.append(out)
                 flats.append(flatness(out))
+                report(fi, nf, name, 0.15 + band * (vi + 1))
 
             if all(v is None for v in new_views):
                 logs.append("%s：拟合失败，跳过" % name)
+                report(fi, nf, name, 1.0, "fail")
                 del arr
                 continue
 
@@ -415,9 +428,11 @@ class BackgroundExtractNode(BaseNode):
                     nv = np.clip(np.rint(nv), it.min, it.max)
                 buf_views[i][...] = nv.astype(buf.dtype)
 
+            report(fi, nf, name, 0.95)
             ok, werr = write_fits(path, buf, hdr, rest)
             if not ok:
                 logs.append("%s：写回失败（%s）" % (name, werr))
+                report(fi, nf, name, 1.0, "fail")
                 del arr, buf, new_views
                 continue
             out_paths.append(path)
@@ -430,6 +445,7 @@ class BackgroundExtractNode(BaseNode):
             logs.append("%s：已扣除　三个通道跨度 %s"
                         % (name, " / ".join("%.2f%%" % f[2] if f else "—"
                                             for f in flats)))
+            report(fi, nf, name, 1.0, "ok")
             del arr, buf, new_views
 
         if out_paths:

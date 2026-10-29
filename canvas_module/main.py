@@ -700,10 +700,26 @@ class CanvasPage(QWidget):
         ctl.engine.finished.connect(self._on_engine_finished)
         # 「只读结果」→ 贴在节点上（v0.9.24；目前只有「星点解析」用）
         ctl.engine.node_result.connect(self._on_node_result)
+        # 逐帧进度 → 节点卡片上的进度条（v0.9.51）
+        ctl.engine.node_step.connect(self._on_node_step)
         # 预览节点跑完 → 把抽稀后的原始数组交给画布，由画布按滑杆现拉伸
         ctl.engine.node_preview.connect(self._on_node_preview)
         # 状态变化 → 刷节点颜色（颜色唯一出处是 node_item.STATUS_COLORS）
         ctl.status.node_changed.connect(self._on_node_status)
+
+    def _on_node_step(self, key, i, total, label, frac, state):
+        """引擎报来一条逐帧进度（v0.9.51）→ 写到对应节点的清单上。
+
+        和 `_on_node_result` 走的是同一条路：引擎在工作线程发信号、这里在主
+        线程收（Qt 自动排队），所以改 QGraphicsItem 是安全的。
+        `state == "end"` 是引擎在节点收尾时发的，节点收到就把清单收成一行汇总。
+        """
+        if self.controller is None:
+            return
+        node = self.controller.node_of(key)
+        setter = getattr(node, "on_step", None)
+        if callable(setter):
+            setter(i, total, label, frac, state)
 
     def _on_node_result(self, key, text):
         """引擎报来一行只读结果 → 写到对应节点上（v0.9.24）。

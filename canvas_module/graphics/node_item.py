@@ -42,6 +42,7 @@ ProxyWidget 会让「实时拖拽 + 缩放」变得极慢（每个 QWidget 都�
 
 from PySide6.QtCore import QObject, QPointF, QRectF, Qt, Signal
 import os
+import re
 
 from PySide6.QtGui import (QBrush, QColor, QFont, QFontMetricsF, QPainterPath,
                            QPen)
@@ -145,6 +146,32 @@ RESULT_LABEL_GAP = 6.0         # 标签与数值之间的净距（与参数面�
 # 结果文字里的分隔符：按它拆成多行（**唯一出处**，节点侧拼串也用这个）
 RESULT_SPLIT = "／"
 
+# 「逐帧进度」清单（v0.9.51）
+#
+# 有些节点一进来就是**一整批帧**（背景提取、亮度匹配、保存图像都是 28 帧），
+# 一帧要跑几秒到十几秒。以前只在整批跑完时往日志区喷一段文字，运行中界面
+# 完全没动静 —— 用户原话「处理一个文件就显示一个文件，一行有一个进度条」。
+# 所以这里在节点上直接摊开一份清单：一个文件一行，行内一条细进度条。
+# 跑完**自动收成一行汇总**（用户口径：别让节点一直那么长）。
+STEP_ROW_H = 15.0              # 每帧一行的高度
+STEP_NAME_W = 50.0             # 左侧短名（g13 / #3）宽度
+STEP_PCT_W = 30.0              # 右侧百分比宽度
+STEP_BAR_H = 6.0               # 进度条高度（只占行高的一半，不抢视觉）
+STEP_NAME_PT = 7.5             # 短名字号
+STEP_PCT_PT = 7.0              # 百分比字号
+STEP_BAR_BG = QColor("#232323")
+STEP_BAR_BORDER = QColor("#3a3a3a")
+STEP_TEXT = QColor("#c8c8c8")
+# 状态 → 进度条填充色。`wait` 是"还没轮到"（只画空槽），`end` 是跑完的汇总行。
+STEP_FILL = {
+    "wait": QColor("#3d3d3d"),
+    "run": QColor("#facc15"),      # 正在跑，与执行中的状态灯同色
+    "ok": QColor("#4ade80"),
+    "skip": QColor("#7a7a7a"),
+    "fail": QColor("#f87171"),
+    "end": QColor("#4ade80"),
+}
+
 # 配色
 BG_NORMAL = QColor("#313131")      # 节点底
 BG_SELECTED = QColor("#3a3a3a")    # 选中时略亮
@@ -234,6 +261,9 @@ class NodeItem(QGraphicsItem, QObject):
         # 「解析结果」只读行（v0.9.24）：空串 = 不显示这一行。由引擎在节点
         # 跑完后调 `set_result_text()` 填（例如「星点解析」的焦距/像素尺寸）。
         self._result_text = ""
+        # 「逐帧进度」清单（v0.9.51）：元素是 `[短名, 0~1, 状态]`。
+        # 空 = 这个节点这轮没有逐帧任务（普通节点永远空着，外观一点都不变）。
+        self._steps = []
 
         # 参数声明：params 优先，否则把 param_labels 包装成 0~1 滑块
         if params:
@@ -490,6 +520,100 @@ class NodeItem(QGraphicsItem, QObject):
         """当前结果文字（空串 = 没有）。自检 / 调试用。"""
         return self._result_text
 
+    # ---------------- 「逐帧进度」清单（v0.9.51）---------------- #
+    def _steps_height(self):
+        """这块占多高（含上方留白）；折叠态或没有清单时是 0。"""
+        n = len(self._steps)
+        if self._collapsed or n == 0:
+            return 0.0
+        return n * STEP_ROW_H + PAD_Y
+
+    def steps(self):
+        """当前逐帧清单（自检 / 调试用）。"""
+        return [list(s) for s in self._steps]
+
+    def clear_steps(self):
+        """收起整份清单（节点被重新拖出来跑之前、或用户手动关闭时用）。"""
+        if not self._steps:
+            return
+        self._steps = []
+        self._relayout()
+
+    def on_step(self, i, total, label="", frac=0.0, state="run"):
+        """接一条逐帧进度：第 i 帧 / 共 total 帧，做到 frac（0~1）。
+
+        由引擎在工作线程发信号、界面在主线程转进来（见
+        `canvas_module/main.py` 的 `_on_node_step`）。
+
+        为什么 i == 1 时把整份清单一次建出来：用户要看到"一共有多少个文件、
+        现在轮到第几个"。只在轮到某帧时才加一行的话，永远看不出总量。
+
+        `state` 取 wait / run / ok / skip / fail；`state == "end"` = 这一批
+        跑完了 → 收成一行汇总（见 `_collapse_steps`）。
+        """
+        if state == "end":
+            self._collapse_steps()
+            return
+        try:
+            total = int(total or 0)
+            idx = int(i) - 1
+        except (TypeError, ValueError):
+            return
+        if total <= 0 or idx < 0 or idx >= total:
+            return
+
+        rebuild = (len(self._steps) != total)
+        if rebuild:
+            # 占位名用序号，真名字由第一条进度带过来（引擎只传文件名）
+            self._steps = [["#%d" % (k + 1), 0.0, "wait"] for k in range(total)]
+        row = self._steps[idx]
+        if label:
+            row[0] = self._short_step_name(str(label), idx)
+        try:
+            row[1] = max(0.0, min(1.0, float(frac)))
+        except (TypeError, ValueError):
+            row[1] = 0.0
+        row[2] = str(state or "run")
+
+        if rebuild:
+            # 行数变了 → 节点总高跟着变，必须重排（否则框不变、清单画到框外）
+            self._relayout()
+        else:
+            self.update()
+
+    def _collapse_steps(self):
+        """整批跑完 → 清单收成一行汇总（用户口径：跑完别占地方）。"""
+        n = len(self._steps)
+        if n <= 1:
+            return
+        ok = sum(1 for s in self._steps if s[2] == "ok")
+        bad = sum(1 for s in self._steps if s[2] in ("fail", "skip"))
+        if bad:
+            text = "%d/%d 帧完成，%d 帧没成" % (ok, n, bad)
+            frac, st = ok / float(n), "fail"
+        else:
+            text = "%d 帧已全部完成" % n
+            frac, st = 1.0, "end"
+        self._steps = [[text, frac, st]]
+        self._relayout()
+
+    @staticmethod
+    def _short_step_name(label, idx):
+        """把文件名压成 50px 内能读懂的短名。
+
+        素材名长这样：`stack_g1_GATA_2067948245320365184_568f_LP_...fits`，
+        整串放进 50px 只会剩一个省略号。规则按优先级：
+            1. 名字里有 `_g<数字>_` → `g13`（本程序自己的分组编号，最认得出来）；
+            2. 否则取文件名主干前 6 个字符；
+            3. 都没有 → `#序号`。
+        """
+        text = str(label or "")
+        m = re.search(r"_g(\d+)_", text, re.I)
+        if m:
+            return "g" + m.group(1)
+        base = os.path.splitext(os.path.basename(text))[0]
+        return base[:6] or ("#%d" % (idx + 1))
+
     def _action_height(self):
         """执行按钮区高度 —— **恒为 0**（v0.9.34 撤掉节点上的执行按钮）。
 
@@ -541,6 +665,7 @@ class NodeItem(QGraphicsItem, QObject):
         if ph > 0:
             h += ph + PAD_Y
         h += self._result_height()
+        h += self._steps_height()
         h += self._thumb_height()
         h += self._action_height()
         return h
@@ -600,7 +725,7 @@ class NodeItem(QGraphicsItem, QObject):
     def _section_y(self):
         """算出主体各段的纵向起点（与 paint() 共用，必须口径一致）。
 
-        返回 (params_top, result_top, thumb_top, action_top)：
+        返回 (params_top, result_top, steps_top, thumb_top, action_top)：
         某段高度为 0 时，其 top 为 None。
 
         参数区起点分两种（`_tight()` 决定，与 `body_height()` 同一口径）：
@@ -620,6 +745,10 @@ class NodeItem(QGraphicsItem, QObject):
         result_top = y if self._result_shown() else None
         if result_top is not None:
             y += self._result_height()
+        # 「逐帧进度」清单夹在结果行与缩略图之间（v0.9.51）
+        steps_top = y if self._steps_height() > 0 else None
+        if steps_top is not None:
+            y += self._steps_height()
         thumb_top = y if self._thumb_height() > 0 else None
         if thumb_top is not None:
             # ⚠️ 必须加 `_thumb_height()`（= 预览格实际高度 + 留白），
@@ -627,7 +756,7 @@ class NodeItem(QGraphicsItem, QObject):
             # 140），写死会让下面的「执行」按钮算到图**中间**去（v0.9.34 修）。
             y += self._thumb_height()
         action_top = y if self._action_height() > 0 else None
-        return params_top, result_top, thumb_top, action_top
+        return params_top, result_top, steps_top, thumb_top, action_top
 
     def _sync_widgets(self):
         """按当前状态创建 / 摆放 / 销毁内嵌控件。
@@ -647,7 +776,7 @@ class NodeItem(QGraphicsItem, QObject):
         need_params = (not self._collapsed) and bool(self._param_specs)
         need_preview = (not self._collapsed) and (self._thumb_pixmap is not None)
 
-        params_top, result_top, thumb_top, action_top = self._section_y()
+        params_top, result_top, steps_top, thumb_top, action_top = self._section_y()
 
         # ---- 参数控件 ----
         if need_params and self._param_panel is None:
@@ -1328,7 +1457,7 @@ class NodeItem(QGraphicsItem, QObject):
                              Qt.AlignRight | Qt.AlignVCenter, p.name)
 
         # ---- 主体各段 y 起点 ----
-        params_top, result_top, thumb_top, action_top = self._section_y()
+        params_top, result_top, steps_top, thumb_top, action_top = self._section_y()
 
         # ---- 「解析结果」只读块（v0.9.24）----
         #
@@ -1358,6 +1487,13 @@ class NodeItem(QGraphicsItem, QObject):
                                  QFontMetricsF(pf).elidedText(
                                      line, Qt.ElideRight, vw))
                 top += RESULT_ROW_H + RESULT_LINE_GAP
+
+        # ---- 逐帧进度清单（v0.9.51）----
+        # 一个文件一行：左边短名、中间细进度条、右边百分比。
+        # 全部**纯绘制**，不建控件 —— 一帧要刷十几次，proxy 控件的定位与
+        # 事件分发扛不住这种频率；纯绘制还天然跟着节点缩放走。
+        if steps_top is not None:
+            self._paint_steps(painter, steps_top, pf)
 
         # ---- 参数区 / 缩略图区 / 执行按钮 ----
         # 这三段现在由**真 QWidget**（QGraphicsProxyWidget）占据，这里只画底框，
@@ -1389,6 +1525,81 @@ class NodeItem(QGraphicsItem, QObject):
         # 什么都不出现，免得用户以为所有节点都能拖宽。
         if self._resizable and not self._collapsed:
             self._paint_grip(painter)
+
+    def _paint_steps(self, painter, top, base_font):
+        """画逐帧进度清单（v0.9.51）。
+
+        一行三段：短名（50px）/ 进度条（吃掉剩余宽度）/ 百分比（30px）。
+        196px 内宽下三段都能放得下，文件名靠 `_short_step_name` 压成 `g13`。
+
+        Args:
+            top: 清单第一行的 y（来自 `_section_y()`）。
+            base_font: 节点的 8pt 基础字体，按段再缩字号（不新建字族，
+                免得和节点其它文字看起来不是一套）。
+        """
+        n = len(self._steps)
+        if n == 0:
+            return
+        left = PAD_X
+        w = self._node_width() - PAD_X * 2
+        bar_x = left + STEP_NAME_W
+        bar_w = max(24.0, w - STEP_NAME_W - STEP_PCT_W)
+        name_w = STEP_NAME_W - 5.0          # 给短名与进度条之间留净距
+
+        name_font = QFont(base_font)
+        name_font.setPointSizeF(STEP_NAME_PT)
+        pct_font = QFont(base_font)
+        pct_font.setPointSizeF(STEP_PCT_PT)
+        name_met = QFontMetricsF(name_font)
+
+        for k in range(n):
+            label, frac, state = self._steps[k]
+            y = top + k * STEP_ROW_H
+            waiting = (state == "wait")
+
+            # ---- 汇总行（跑完收起后的唯一一行）----
+            # 这一行不是"某一帧"，是一条结论（「28 帧全部完成」），所以让它
+            # 吃满整宽、不画进度条和百分比 —— 塞进 50px 的短名位只会剩下
+            # 「28 帧已…」，信息全丢（实测就是这么显示的第一版）。
+            if n == 1 and state in ("end", "fail"):
+                painter.setFont(name_font)
+                painter.setPen(QPen(STEP_FILL["end"] if state == "end"
+                                    else STEP_FILL["fail"]))
+                painter.drawText(QRectF(left, y, w, STEP_ROW_H),
+                                 Qt.AlignLeft | Qt.AlignVCenter,
+                                 name_met.elidedText(str(label), Qt.ElideRight, w))
+                continue
+
+            # ---- 左：短名 ----
+            painter.setFont(name_font)
+            painter.setPen(QPen(TEXT_FAINT if waiting else STEP_TEXT))
+            painter.drawText(QRectF(left, y, name_w, STEP_ROW_H),
+                             Qt.AlignLeft | Qt.AlignVCenter,
+                             name_met.elidedText(str(label), Qt.ElideRight,
+                                                 name_w))
+
+            # ---- 中：细进度条（空槽 + 填充）----
+            by = y + (STEP_ROW_H - STEP_BAR_H) / 2.0
+            bar = QRectF(bar_x, by, bar_w, STEP_BAR_H)
+            painter.setPen(QPen(STEP_BAR_BORDER, 0.8))
+            painter.setBrush(QBrush(STEP_BAR_BG))
+            painter.drawRoundedRect(bar, 2.5, 2.5)
+
+            fw = bar_w * max(0.0, min(1.0, float(frac)))
+            if fw > 0.6 and not waiting:
+                painter.setPen(Qt.NoPen)
+                painter.setBrush(QBrush(STEP_FILL.get(state, STEP_FILL["run"])))
+                # 圆角半径不能超过填充宽度的一半，否则短条会画成畸形
+                painter.drawRoundedRect(QRectF(bar_x, by, fw, STEP_BAR_H),
+                                        min(2.5, fw / 2.0), min(2.5, fw / 2.0))
+
+            # ---- 右：百分比 ----
+            painter.setFont(pct_font)
+            painter.setPen(QPen(TEXT_FAINT if waiting else STEP_TEXT))
+            txt = "—" if waiting else "%d%%" % int(round(frac * 100))
+            painter.drawText(QRectF(bar.right() + 3.0, y,
+                                    STEP_PCT_W - 3.0, STEP_ROW_H),
+                             Qt.AlignRight | Qt.AlignVCenter, txt)
 
     def _grip_rect(self):
         """右下角拖拽热区的矩形（节点本地坐标）。"""

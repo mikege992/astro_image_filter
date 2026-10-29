@@ -507,9 +507,15 @@ class SaveImageNode(BaseNode):
         taken = set()
         saved = []
         failed = 0
-        for src in todo:
+        # 逐帧进度（v0.9.51）：一个文件一行，节点卡片上边存边亮
+        report = getattr(ctx, "step", None) or (lambda *a, **k: None)
+        nf = len(todo)
+        for si, src in enumerate(todo, 1):
+            name = os.path.basename(src)
+            report(si, nf, name, 0.15, "run")
             if not os.path.exists(src):
                 failed += 1
+                report(si, nf, name, 1.0, "skip")
                 continue
             if fit_like:
                 dst = self.frame_target(ctx, src, taken)
@@ -526,16 +532,19 @@ class SaveImageNode(BaseNode):
                     n += 1
                 taken.add(cand.lower())
                 dst = cand
+            ok_this = False
             if convert:
-                ok, _note = self._write_fits_depth(src, dst, convert)
-                if not ok:
-                    failed += 1
-                else:
+                ok_this, _note = self._write_fits_depth(src, dst, convert)
+                if ok_this:
                     saved.append(dst)
+                else:
+                    failed += 1
             elif self._copy(src, dst):
                 saved.append(dst)
+                ok_this = True
             else:
                 failed += 1
+            report(si, nf, name, 1.0, "ok" if ok_this else "fail")
 
         if not saved:
             return None

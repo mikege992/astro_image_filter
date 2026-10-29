@@ -360,13 +360,15 @@ class NodeContext(object):
     """
 
     __slots__ = ("index", "node", "name", "params", "inputs", "port_inputs",
-                 "output", "outputs", "work_dir", "script", "extra", "engine")
+                 "output", "outputs", "work_dir", "script", "extra", "engine",
+                 "key")
 
     def __init__(self, index, node, name, params, inputs, output, work_dir,
                  script="", engine=None, port_inputs=None):
         self.index = index
         self.node = node
         self.name = name
+        self.key = ""               # 节点 key（v0.9.51 起用于逐帧进度上报）
         self.params = dict(params or {})
         self.inputs = list(inputs or [])
         # 输入口序号 → 路径。五输入的合成节点靠它精确取某一路；
@@ -418,6 +420,39 @@ class NodeContext(object):
         """便捷取参数值。"""
         return self.params.get(name, default)
 
+    def step(self, i, total, label="", frac=0.0, state="run"):
+        """上报「第 i 帧 / 共 total 帧，做到 frac」——节点卡片上的逐帧进度条。
+
+        节点自己调（v0.9.51）。典型用法（背景提取的逐帧循环里）::
+
+            for i, path in enumerate(frames, 1):
+                ctx.step(i, len(frames), os.path.basename(path), 0.05, "run")
+                ...读文件（这里已经算 0.2）...
+                ctx.step(i, len(frames), name, 0.2)
+                ...每通道一次...
+                ctx.step(i, len(frames), name, 1.0, "ok")
+
+        几条约定：
+            * `i` 从 1 开始；整批跑完**不用自己发**结束信号，引擎会发
+              `state="end"` 让界面收成一行汇总；
+            * 一帧失败就发 `state="fail"`、跳过就 `state="skip"`，界面按
+              颜色区分，最后汇总里也会数出来；
+            * 没接界面的场合（命令行跑引擎）这个调用什么都不会发生。
+
+        ⚠️ 只发状态，**不碰界面对象**：本方法在工作线程里被调用，
+        真正改控件的是 `Signal` 跨线程排队到主线程的那一头。
+        """
+        eng = self.engine
+        if eng is None:
+            return
+        try:
+            eng.node_step.emit(str(self.key), int(i), int(total),
+                               str(label), float(frac), str(state))
+        except Exception:                           # noqa: BLE001
+            # 进度条只是"看"，绝不能因为它把整批处理带崩
+            pass
+
+
     def __repr__(self):
         return "NodeContext(#%d %s, in=%d)" % (self.index, self.name,
                                                len(self.inputs))
@@ -435,6 +470,11 @@ class WorkflowEngine(QObject):
         node_log(str, str)            (key, 一行日志)
         node_result(str, str)         (key, 一行只读结果)；v0.9.24
         node_preview(str, object)     (key, 抽稀后的原始数组)；v0.9.33
+        node_step(str, int, int, str, float, str)
+                                      (key, 第几帧, 共几帧, 短名, 0~1, 状态)；
+                                      节点卡片上的逐帧进度条（v0.9.51）。
+                                      状态取 wait / run / ok / skip / fail，
+                                      以及引擎在节点收尾时发的 end（收起清单）
         node_finished(str, bool, str) (key, 是否成功, 说明)
         progress(int, int)            (已结束, 总数)
         finished(bool, str)           (整体是否成功, 一句话总结)
@@ -446,6 +486,7 @@ class WorkflowEngine(QObject):
     node_result = Signal(str, str)
     node_preview = Signal(str, object)
     node_finished = Signal(str, bool, str)
+    node_step = Signal(str, int, int, str, float, str)
     progress = Signal(int, int)
     finished = Signal(bool, str)
 
@@ -792,6 +833,9 @@ class WorkflowEngine(QObject):
             params = {}
         ctx = NodeContext(idx, node, name, params, inputs, out, work,
                           script=script, engine=self, port_inputs=port_inputs)
+        # 逐帧进度要按 key 找节点（v0.9.51）：`NodeContext` 只带执行序号，
+        # 界面上的回调是按 key 索节点的，两套编号对不上就会刷错节点。
+        ctx.key = key
         # ---- 白名单键跨节点透传（v0.9.41）----
         # 多个上游都带同一批键时**按输入口序号取第一个**，不合并：
         # 两路各接一个「加载 FITS」时帧清单是两套互不相干的序列，
@@ -839,18 +883,22 @@ class WorkflowEngine(QObject):
             el = time.time() - t0
             self.status.mark_error(key, e.message, error=e.detail, elapsed=el)
             self.node_finished.emit(key, False, e.message)
+            self.node_step.emit(key, 0, 0, "", 1.0, "end")
             return False, e.message
         except Exception as e:                      # noqa: BLE001
             el = time.time() - t0
             msg = "节点执行异常：%s" % e
             self.status.mark_error(key, msg, error=repr(e), elapsed=el)
             self.node_finished.emit(key, False, msg)
+            self.node_step.emit(key, 0, 0, "", 1.0, "end")
             return False, msg
 
         el = time.time() - t0
         note = detail or ("已写出 %s" % os.path.basename(ctx.output))
         self.status.mark_done(key, note, elapsed=el)
         self.node_finished.emit(key, True, note)
+        # 逐帧清单收成一行汇总（没清单的节点收到也无害，见 NodeItem.on_step）
+        self.node_step.emit(key, 0, 0, "", 1.0, "end")
         self.node_log.emit(key, "  完成（%.1f 秒）%s" % (el, note))
         # 「预览图像」把要在画布上显示的原始小数组塞在 `ctx.extra["preview"]`，
         # 这里原文转给界面（v0.9.33）。跨线程发信号 → 界面在主线程收，
