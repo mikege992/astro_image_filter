@@ -995,7 +995,7 @@ def analyze_image(path, params):
             n_elongated, n_stars, n_elongated * 100.0 / n_stars))
     if (params.get("enable_ghost", True)
             and n_stars > 0
-            and ghost_ratio > params["max_ghost_ratio"]):
+            and ghost_ratio > params.get("max_ghost_ratio", 0.12)):
         notes.append("星点重影占比偏高: %d/%d (%.1f%%)" % (
             n_ghost, n_stars, ghost_ratio * 100.0))
     trail_info = ""

@@ -44,7 +44,8 @@ AIGC:
 <!-- whatnew -->
 - **新增帧级判据「星点重影」**：重影（光学鬼影 / 重复曝光 / 对齐错位）让每颗星多出一个**整体平移**出来的拷贝。新增 `count_ghost_pairs()`：把所有星点坐标叠成一张位置图，对其做自相关——重影帧会在"重影偏移向量"处出现一个很强的**偏心峰**（每颗星平移后正好对上自己的拷贝），峰高归一化后即"被对齐的星占比"。比"数近距离孪生星"稳得多：密集星场里真星往往比重影离得更近、会把最近孪生抢走而数不到，互相关看的是全局平移对齐，与疏密无关。`analyze_image()` 写出 `n_ghost` / `ghost_ratio`；超过 `max_ghost_ratio`（默认 **0.12**）判 BAD，提示「星点重影占比偏高」
 - **阈值来源**：用户截屏的 JPG 带 GUI 标注层（红/绿星点圈、箭头）且经降采样/显示噪声污染，星点检测不可靠，无法精细定标；改用全分辨率 FITS 实测锚点——**正常帧 0~1.6%（NGC6960 多帧）、整幅重影合成帧约 24%**，默认 0.12 留约十倍余量。命令行 `--max-ghost-ratio`、开关 `--no-ghost` 可调
-- **范围**：仅识别引擎 `astro_image_filter.py` 改动；GUI 暂未加独立调参控件（沿用现有 issues 文本流），如需在界面加勾选项另议
+- **配套修复（同日）**：GUI 侧 `project_model/screen.py` 的 `base_filter_params()` 未带 `max_ghost_ratio` / `enable_ghost`，而引擎按 `params["max_ghost_ratio"]` 直取 → 重启 GUI 跑筛选时**每帧 KeyError → 整批 ERROR**。已在该函数补两个默认值，并把引擎读取改为 `params.get("max_ghost_ratio", 0.12)` 兜底，任何调用方漏传都不再崩
+- **范围**：识别引擎 `astro_image_filter.py` + `project_model/screen.py`（补默认值）；GUI 暂未加独立调参控件（沿用现有 issues 文本流），如需在界面加勾选项另议
 
 ### 引擎 v2.11.1 — 2026-10-29 修「大星点的拉线检不出」
 

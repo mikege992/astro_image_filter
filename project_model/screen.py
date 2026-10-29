@@ -53,6 +53,9 @@ def base_filter_params():
         "sat_level": 0.95, "max_sat_ratio": 0.0005,
         "elongated_ratio": 2.2, "small_elongated_ratio": 1.6,
         "max_elongated_ratio": 0.05,
+        # v2.11.2 星点重影：引擎新增判据，这里必须给默认值，否则引擎
+        # params["max_ghost_ratio"] KeyError（所有帧 ERROR）。
+        "max_ghost_ratio": 0.12, "enable_ghost": True,
         "trail_pix_sigma": 2.5, "trail_min_line_frac": 0.35,
         "trail_sig_frac": 0.50, "trail_sig_mean": 1.2,
         "trail_downsample": 2, "trail_votes": 100, "trail_max_gap": 60,
