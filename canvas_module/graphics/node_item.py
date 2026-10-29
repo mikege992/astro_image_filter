@@ -1076,9 +1076,9 @@ class NodeItem(QGraphicsItem, QObject):
         from ..widgets.image_preview import qimage_from_array, stretch_with
 
         u8 = stretch_with(arr,
-                          self._param_values.get("暗部裁剪", 0.5),
-                          self._param_values.get("高光裁剪", 99.6),
-                          self._param_values.get("拉伸强度", 2.5))
+                          self._param_values.get("黑点 σ"),
+                          self._param_values.get("高光裁剪"),
+                          self._param_values.get("拉伸强度"))
         h, w = u8.shape[0], u8.shape[1]
         content_w = max(60.0, self._node_width() - PAD_X * 2)
         body_h = min(PREVIEW_MAX_H, max(60.0, content_w * h / float(max(1, w))))

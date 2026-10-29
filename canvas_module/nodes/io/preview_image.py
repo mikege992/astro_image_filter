@@ -17,7 +17,8 @@
   要几百毫秒、重跑上游更慢；把"抽稀后的小数组"留在界面手里，
   调参时只做一次拉伸（十几万像素，几十毫秒）。
 - 拉伸算法复用 `widgets/image_preview.py::stretch_with`（同一份引擎口径
-  `astro_stack.stretch_to_8bit`），黑白/彩色由数组维数自动判断，不需要选。
+  `astro_stack.stretch_to_8bit`，参数取成品 PNG 那一组），黑白/彩色由数组维数
+  自动判断，不需要选。
 
 黑白还是彩色
 ------------
@@ -36,6 +37,7 @@ import os
 import numpy as np
 
 from ...graphics.port_item import GENERIC
+from ...widgets.image_preview import stack_png_params
 from ...widgets.param_widgets import ParamSpec
 from ..base import BaseNode
 from ..base_node import CAT_IO
@@ -47,9 +49,13 @@ from ..base_node import CAT_IO
 # 为什么不是 400：节点拖宽到 900 时 400 的图会被放大得发糊，看不清星点。
 PREVIEW_LONG_SIDE = 900
 
-# 三个拉伸参数的默认值 —— **与主程序同一口径**（0.5% / 99.6% / asinh 2.5，
-# 见 `project_lib_qt/cover.py`）。改这里等于改"画布默认看到的样子"。
-DEF_LO, DEF_HI, DEF_GAMMA = 0.5, 99.6, 2.5
+# 三个拉伸参数的默认值 —— **与堆栈成品 PNG 完全同一口径**（v0.9.50）。
+#
+# 唯一真出处是 `astro_stack.DEFAULTS` 的 `png_*`，经
+# `widgets/image_preview.stack_png_params()` 取（引擎取不到时它自己有兜底）。
+# 不再在这里抄一遍数字：抄一遍就是两个出处，主程序调参之后这边不会跟着动。
+_D = stack_png_params()
+DEF_SIGMA, DEF_HI, DEF_GAMMA = _D["lo_sigma"], _D["hi_pct"], _D["asinh"]
 
 
 def downsample_long(arr, long_side=PREVIEW_LONG_SIDE):
@@ -84,15 +90,18 @@ class PreviewImageNode(BaseNode):
     outputs = [("图像", GENERIC)]
 
     params = [
-        # 三个滑杆就是 `astro_stack.stretch_to_8bit(hwc, lo, hi, gamma)` 的三个数。
-        # 范围按实际可用区间给：黑点超过 10% 会把暗部整片压死，
-        # 高光低于 90% 会让亮星成片爆白，gamma 上限 8 已足够拉出极暗结构。
-        ParamSpec("暗部裁剪", "slider", default=DEF_LO, minimum=0.0,
-                  maximum=10.0, step=0.1, decimals=2),
+        # 三个滑杆就是 `astro_stack.stretch_to_8bit(hwc, lo_pct, hi_pct, asinh_k,
+        # lo_mode, lo_sigma)` 里的三个数，口径与**成品 PNG** 一致（v0.9.50）：
+        #   「黑点 σ」 → lo_sigma（黑点＝背景中位 − σ×稳健σ，再受 10% 信号跨度封顶）
+        #   「高光裁剪」→ hi_pct
+        #   「拉伸强度」→ asinh 强度
+        # ★ 上限必须盖住成品的 asinh 13：原来封在 8，换口径后默认值会被滑块夹回 8。
+        ParamSpec("黑点 σ", "slider", default=DEF_SIGMA, minimum=0.0,
+                  maximum=6.0, step=0.1, decimals=2),
         ParamSpec("高光裁剪", "slider", default=DEF_HI, minimum=90.0,
                   maximum=100.0, step=0.1, decimals=2),
         ParamSpec("拉伸强度", "slider", default=DEF_GAMMA, minimum=0.3,
-                  maximum=8.0, step=0.1, decimals=2),
+                  maximum=30.0, step=0.1, decimals=2),
     ]
 
     # 内容本身是图 → 常规 220 宽看不清，默认 420、右下角可拖到 900

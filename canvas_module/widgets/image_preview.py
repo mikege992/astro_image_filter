@@ -38,6 +38,10 @@ v0.9.26  2026-10-12  按用户反馈「加载 FITS 节点预览失败，显示�
       结果就是一片噪声；
     ② 引擎那份只吃 3 维数组（2D 会在 `x[:, :, 0]` 越界），这里统一升维再降回；
     ③ 原实现保留为 `_stretch_simple()`，引擎 import 不到时自动降级，界面不白屏。
+v0.9.50  2026-10-29  按用户反馈「预览图的自动拉伸效果不满意，不能用成品 PNG
+    那套拉伸代码么」：参数从历史上的 0.5% / 99.6% / asinh 2.5 换成
+    **成品 PNG 那一组**（`stack_png_params()` 直接读 `astro_stack.DEFAULTS`）。
+    asinh 2.5 → 13 是观感差别的主因：暗部提不起来，星云外围整片塌黑。
 """
 
 import numpy as np
@@ -55,11 +59,36 @@ ACCENT = QColor("#4a9eff")
 BLACK_CLIP = 0.15     # 掐掉最暗的 15%
 WHITE_CLIP = 0.02     # 掐掉最亮的 2%
 
-# 自动拉伸参数：**与主程序同一口径**（见 `stretch_to_8bit` 的说明）。
-# 取值来源 `project_lib_qt/cover.py`（项目封面渲染单帧 FITS 的那一处调用）。
-LO_PCT = 0.5          # 黑点：0.5% 分位
-HI_PCT = 99.6         # 白点：99.6% 分位
-ASINH_K = 2.5         # asinh 强度
+# 自动拉伸参数：**与堆栈成品 PNG 完全同一口径**（v0.9.50 起）。
+#
+# 唯一真出处是 `astro_stack.DEFAULTS` 的 `png_*` —— 成品 PNG 就是按那组数拉出来的。
+# 这里不再另写一份：主程序哪天把 asinh 从 13 调成 12，画布跟着变，不用两边对齐。
+# 下面这组只在引擎 import 不到时兜底（画布要能 `python canvas_module/main.py` 独立跑）。
+FALLBACK_PNG = {
+    "lo_mode": "auto_sigma",   # 黑点＝背景中位 − σ×稳健噪声（不是低分位）
+    "lo_sigma": 2.8,           # 上面那条的 σ 倍数
+    "hi_pct": 99.0,            # 白点分位
+    "asinh": 13.0,             # asinh 强度（暗部提亮，越小越黑）
+    "neutralize": True,        # 按通道黑点做背景中性化
+}
+
+
+def stack_png_params():
+    """堆栈成品 PNG 用的拉伸参数（引擎取不到时返回 `FALLBACK_PNG`）。
+
+    为什么要有这个函数、而不是在这里把数字抄一遍：抄一遍就等于有两个出处，
+    主程序调参之后画布**不会**跟着动，下次又会有人问「预览怎么跟成品不一样」。
+    """
+    try:
+        import astro_stack as astack
+        d = astack.DEFAULTS
+        return {"lo_mode": str(d.get("png_lo_mode", "auto_sigma")),
+                "lo_sigma": float(d.get("png_lo_sigma", 2.8)),
+                "hi_pct": float(d.get("png_hi_pct", 99.0)),
+                "asinh": float(d.get("png_asinh", 13.0)),
+                "neutralize": bool(d.get("png_neutralize", True))}
+    except Exception:                               # noqa: BLE001
+        return dict(FALLBACK_PNG)
 
 CORNER = 4.0
 
@@ -108,46 +137,61 @@ def _stretch_simple(a):
     return (x * 255.0 + 0.5).astype(np.uint8)
 
 
-def stretch_with(arr, lo_pct=LO_PCT, hi_pct=HI_PCT, gamma=ASINH_K):
-    """按**指定**黑点 / 高光点 / 后拉伸强度做自动拉伸（0~255，uint8）。
+def stretch_with(arr, lo_sigma=None, hi_pct=None, gamma=None, lo_mode=None):
+    """按**指定**参数做自动拉伸（0~255，uint8），口径与堆栈成品 PNG 一致。
 
-    v0.9.33 从 `stretch_to_8bit()` 里拆出来的：预览节点要能调这三个数，
-    而固定口径那一份仍要有人用（缩略图、加载节点首帧），所以参数化版本
-    单独成函数，`stretch_to_8bit()` 变成"用默认值调它"。
+    v0.9.50 改了参数含义（用户 2026-10-29 原话：「这个加载节点块的预览图 显示的
+    自动拉伸效果，我不满意， 你不能使用堆栈输出的成品png使用的自动拉伸代码么」）：
 
-    三个参数的口径与主程序完全一致（`astro_stack.stretch_to_8bit`）：
-    `lo_pct` / `hi_pct` 是**分位数百分数**（0~100），`gamma` 是 asinh 强度。
-    引擎那份只吃 3 维数组，2 维在这里升维、出来再降回。
+        原来  黑点＝0.5% 分位 ／ 白点＝99.6% ／ asinh＝2.5
+        现在  黑点＝背景中位 − `lo_sigma`×稳健σ（受 `PNG_BLACK_CAP` 上限约束）／
+              白点＝`hi_pct` ／ asinh＝`gamma`，默认值全取 `astro_stack.DEFAULTS`
+
+    差别有多大：同一帧（g2，513 帧成品）用旧口径，星云外围的过渡整片塌成死黑、
+    只剩星点；换新口径后星云、尘埃带、暗尘埃全出来。旧口径的黑点永远贴着最暗端，
+    吃不到背景噪声，asinh 2.5 也抬不动暗部（成品用的是 13）。
+
+    `lo_mode="pct"` 时 `lo_sigma` 被当作**低分位百分数**用（旧口径，留着对照调试）。
     """
     a = np.asarray(arr, dtype=np.float32)
     if a.size == 0:
         return np.zeros_like(a, dtype=np.uint8)
+    d = stack_png_params()
+    mode = str(lo_mode or d["lo_mode"])
     try:
-        lo = float(lo_pct)
-        hi = float(hi_pct)
-        g = float(gamma)
+        sig = float(d["lo_sigma"] if lo_sigma is None else lo_sigma)
+        hi = float(d["hi_pct"] if hi_pct is None else hi_pct)
+        g = float(d["asinh"] if gamma is None else gamma)
     except (TypeError, ValueError):
-        lo, hi, g = LO_PCT, HI_PCT, ASINH_K
-    # 高光点必须大于黑点，否则分位区间为空 → 引擎会拉出全白/全黑
-    if hi <= lo + 0.01:
-        hi = min(100.0, lo + 0.01)
+        sig, hi, g, mode = (float(d["lo_sigma"]), float(d["hi_pct"]),
+                            float(d["asinh"]), str(d["lo_mode"]))
+    hi = max(0.0, min(100.0, hi))
+    # 高光点必须大于黑点，否则分位区间为空 → 引擎会拉出全白/全黑。
+    # 只有 pct 口径下两者在同一个"百分数"标度上，才需要这条比较。
+    if mode == "pct" and hi <= sig + 0.01:
+        hi = min(100.0, sig + 0.01)
 
     fn = engine_stretch()
     if fn is not None:
         try:
-            return fn(a if a.ndim == 3 else a[:, :, None], lo, hi, g)
+            return fn(a if a.ndim == 3 else a[:, :, None],
+                      sig if mode == "pct" else 0.0, hi, g,
+                      neutralize=True, lo_mode=mode, lo_sigma=sig)
         except Exception:                           # noqa: BLE001
             pass        # 引擎报错（数据异常 / 版本不符）→ 退回简化实现
+    # ⚠️ 兜底实现不认 σ 口径（只会按分位硬拉），但引擎在本项目里必然可用；
+    # 这条路只在裁剪部署、引擎缺失时走，能出图比精度重要。
     return _stretch_simple(a)
 
 
 def stretch_to_8bit(arr):
     """把任意范围的图像数组**自动拉伸**到 0~255（uint8）。
 
-    v0.9.26 起**复用主程序引擎的实现**（`astro_stack.stretch_to_8bit`），
-    参数取默认的 0.5% / 99.6% / asinh 2.5（见 `stretch_with`）。
+    v0.9.26 起复用主程序引擎的 `astro_stack.stretch_to_8bit`；
+    v0.9.50 起参数改用**成品 PNG 那一组**（`stack_png_params()`），
+    不再是历史上的 0.5% / 99.6% / asinh 2.5。
     """
-    return stretch_with(arr, LO_PCT, HI_PCT, ASINH_K)
+    return stretch_with(arr)
 
 
 def qimage_from_array(arr):
