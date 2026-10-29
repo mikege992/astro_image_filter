@@ -1,8 +1,7 @@
 # -*- coding: utf-8 -*-
 """背景与校准节点 —— 每个节点一个文件。
 
-    polynomial_be.py         多项式背景提取
-    rbf_be.py                RBF 背景提取
+    background_extract.py    背景提取（多项式 + RBF 两级，本地计算）
     setiastro_dbe.py         SetiAstro 自动 DBE（占位，需脚本文件）
     manual_dbe.py            手动采样点 DBE
     mgc.py                   MGC 多尺度梯度校正（占位，需外部程序）

@@ -51,8 +51,7 @@ from .crop.basic_crop import BasicCropNode
 from .crop.auto_crop import AutoCropNode
 from .crop.resize_align import ResizeAlignNode
 # 背景与校准
-from .background.polynomial_be import PolynomialBENode
-from .background.rbf_be import RbfBENode
+from .background.background_extract import BackgroundExtractNode
 from .background.setiastro_dbe import SetiAstroDBENode
 from .background.manual_dbe import ManualDBENode
 from .background.mgc import MGCNode
@@ -83,8 +82,7 @@ NODE_CLASSES = [
     AutoCropNode,
     ResizeAlignNode,
     # 背景与校准
-    PolynomialBENode,
-    RbfBENode,
+    BackgroundExtractNode,
     SetiAstroDBENode,
     ManualDBENode,
     MGCNode,

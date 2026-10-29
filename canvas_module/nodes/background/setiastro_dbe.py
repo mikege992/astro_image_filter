@@ -55,7 +55,7 @@ class SetiAstroDBENode(BaseNode):
     placeholder = True
 
     def to_siril_command(self, ctx):
-        """占位节点不生成命令（理由见 rbf_be.py 的说明）。
+        """占位节点不生成命令（理由见 background_extract.py 的说明）。
 
         这里特意**不**写"如果填了脚本路径就生成 pyscript"的分支：
         半成品比没有更容易误导——用户填了路径、命令也生成了，但参数名
