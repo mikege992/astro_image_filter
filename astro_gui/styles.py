@@ -41,6 +41,11 @@ PARAM_GROUPS = [
         dict(pkey="star_percentile", label="背景百分位", default=85.0, global_=True),
         dict(pkey="min_star_area", label="最小面积", default=6, global_=True),
         dict(pkey="max_star_area", label="最大面积", default=2000, global_=True),
+        # v3.1.145：星点重影占比上限，同样**不分档**（改一次全档生效）。
+        dict(pkey="max_ghost_ratio", label="星点重影占比上限", default=0.12,
+             global_=True,
+             tip="成对星点（一颗星多出一个拷贝）占总星点数的比例上限，超过即判 BAD。"
+                 "正常帧实测 0~1.6%，整幅重影帧约 24%"),
     ]),
     ("曝光与拉线", [
         dict(pkey="sat_level", label="饱和判定线", default=0.95),

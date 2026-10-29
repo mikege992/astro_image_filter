@@ -319,9 +319,9 @@ class ScreenPresetCard(QWidget):
             _k, title, keys = pm.SCREEN_BASE_CARD
             card = ScreenJudgeCard(
                 title,
-                "这些是决定「怎么算」的检测阈值（数出多少颗星、背景取到哪一档），"
-                "不决定「判不判」，所以不受判据开关控制，始终可改。"
-                "v3.1.110 起这四项**不分档位**：三档共用一个值，改一次全档生效。",
+                "这些是检测阈值（数出多少颗星、背景取到哪一档、多重算重影），"
+                "不受判据开关控制，始终可改。"
+                "它们**不分档位**：三档共用一个值，改一次全档生效。",
                 parent)
             self._heads.append(card.head_label)
             card.sum_label.setText("三档共用")

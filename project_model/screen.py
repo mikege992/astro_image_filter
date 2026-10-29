@@ -334,11 +334,16 @@ _SCREEN_EXTRA_COMMON = {
 # 用户把三档都改成 1.3 后毫无变化，就是这个原因（2026-10-25 实测）。
 # 分位降到 85（实测 ≈1.14σ，两帧一致）后 1.3 才真正生效，同时保留一道
 # 「噪声估计崩坏时」的绝对保底线。
+# v3.1.145：**星点重影占比上限也不分档**（用户 2026-10-30：「这个重影参数应该是不
+# 分档的，在 gui 里面给我加进去」）。它和上面四项一样只有一份值：重影是拍摄/光学
+# 层面的问题，严格档看到了也不会因此变得更不可接受，分三份只会让人不知道该改哪格。
+# 默认 0.12 沿用引擎口径（正常帧实测 0~1.6%，整幅重影约 24%，留约十倍余量）。
 SCREEN_GLOBAL_DEFAULTS = {
     "star_sigma": 1.3,
     "star_percentile": 85.0,
     "min_star_area": 6,
     "max_star_area": 2000,
+    "max_ghost_ratio": 0.12,
 }
 #: 三档共用（不分档）的参数键。overlay / 档位表 / 保存一律按它剔除。
 SCREEN_GLOBAL_KEYS = frozenset(SCREEN_GLOBAL_DEFAULTS)
@@ -358,7 +363,8 @@ SCREEN_PRESETS_DEFAULT = copy.deepcopy(SCREEN_PRESETS)
 # 组名与逐项中文名一律沿用识别页 PARAM_GROUPS 的措辞，不自创。
 SCREEN_PARAM_GROUPS = (
     ("星点检测", ("min_stars", "fwhm_min", "fwhm_max", "star_sigma",
-                  "star_percentile", "min_star_area", "max_star_area")),
+                  "star_percentile", "min_star_area", "max_star_area",
+                  "max_ghost_ratio")),
     ("曝光与拉线", ("sat_level", "max_sat_ratio", "elongated_ratio",
                     "small_elongated_ratio", "max_elongated_ratio")),
     ("轨迹与天光", ("trail_pix_sigma", "trail_min_line_frac", "trail_sig_frac",
@@ -381,6 +387,7 @@ _SCREEN_SPEC_ATTR = {
     "star_percentile":       ("背景百分位",               "float", False),
     "min_star_area":         ("最小面积",                 "int",   False),
     "max_star_area":         ("最大面积",                 "int",   False),
+    "max_ghost_ratio":       ("星点重影占比上限",         "float", False),
     "sat_level":             ("饱和判定线",               "float", False),
     "max_sat_ratio":         ("过曝占比上限",             "float", False),
     "elongated_ratio":       ("拉线形状比",               "float", False),
@@ -470,7 +477,7 @@ SCREEN_JUDGE_CARDS = (
 # 而不是「星点数量偏少」这条判据本身。
 SCREEN_BASE_CARD = ("basic", "星点检测基础",
                     ("star_sigma", "star_percentile", "min_star_area",
-                     "max_star_area"))
+                     "max_star_area", "max_ghost_ratio"))
 
 # 卡片表展平出来的键集合（供 assert 与界面遍历共用）。
 SCREEN_CARD_SWITCH_KEYS = frozenset(
@@ -495,7 +502,7 @@ SCREEN_JUDGE_SECTIONS = (
     ("shape", "星点形态", "星点有多少、多大、圆不圆、有没有拉线",
      ("stars", "fwhm", "elong", "trail")),
     ("frame", "画面整体", "整幅画面的曝光与背景", ("sat", "sky", "grad")),
-    ("basic", "检测基础", "数星星用的阈值，不决定「判不判」", ("basic",)),
+    ("basic", "检测基础", "数星星、判重影的阈值，不分档位", ("basic",)),
 )
 _SECTION_CARD_KEYS = [_k for _s, _t, _n, _ks in SCREEN_JUDGE_SECTIONS for _k in _ks]
 assert frozenset(_SECTION_CARD_KEYS) == SCREEN_CARD_KEYS, \
@@ -514,6 +521,8 @@ SCREEN_PARAM_RANGES = {
     "star_percentile":      (0.0, 100.0),
     "min_star_area":        (0, 1000000),
     "max_star_area":        (0, 1000000),
+    # 重影占比是「成对星点数 / 总星点数」，数学上不可能超过 1.0
+    "max_ghost_ratio":      (0.0, 1.0),
     "sat_level":            (0.01, 1.0),
     "max_sat_ratio":        (0.0, 1.0),
     "elongated_ratio":      (1.0, 10.0),
