@@ -170,7 +170,11 @@ class RunBar(QWidget):
         self.log.setFont(f)
         root.addWidget(self.log)
 
-        # 逐帧进度行当前停在哪个 (帧号, 总帧数) 上；None = 还没开始
+        # 逐帧进度行当前停在哪个 (帧号, 总帧数) 上；None = 还没开始。
+        # v0.9.54 起变成**每个 key 各自记块号**：亮度匹配的流程是"先把 28 帧
+        # 全部读进来（各停在 40%），再解方程，最后逐帧写回"——写回时它要回头
+        # 改**前面已经写过的那行**，只会改最后一行的写法会把日志串成一行。
+        self._step_blocks = {}
         self._step_key = None
 
         self.btn_run.clicked.connect(self.run_requested)
@@ -193,6 +197,7 @@ class RunBar(QWidget):
     def clear_log(self):
         self.log.clear()
         self._step_key = None
+        self._step_blocks.clear()
 
     # ---------------- 逐帧进度行（v0.9.52）---------------- #
     def step_line(self, idx, total, name, frac, state, note=""):
@@ -222,28 +227,72 @@ class RunBar(QWidget):
             idx, total = int(idx), int(total)
         except (TypeError, ValueError):
             return
-        if total <= 0 or idx <= 0:
+        # idx <= 0 = 阶段行（v0.9.54）：整批共用的一行，不属于任何一帧。
+        # 亮度匹配把 28 帧读完要一分多钟解方程，那段时间没有"第几帧"可报 ——
+        # 以前就停在 40% 一动不动（用户报「进度报40%卡住了」正是这里）。
+        stage = idx <= 0
+        if not stage and total <= 0:
             return
 
         # 要在这里看进度，日志就不能是收起的 —— 用户不会一边跑一边去点展开
         if not self.log.isVisible():
             self.btn_log.setChecked(True)
 
-        key = (idx, total)
+        key = (0, 0) if stage else (idx, total)
         text = self._step_text(idx, total, name, frac, state, note)
-        if key != self._step_key:
-            self._step_key = key
+        blk = self._step_blocks.get(key)
+        if blk is None:
+            # 新的一行：先记下它将是第几块，再追加
+            self._step_blocks[key] = self.log.document().blockCount() - 1
             self.log.appendPlainText(text)
         else:
-            self._rewrite_last_line(text)
-        # 追着最新这一行走（逐帧进度一定是最下面那行）
-        sb = self.log.verticalScrollBar()
-        sb.setValue(sb.maximum())
+            self._rewrite_line(blk, text)
+        self._step_key = key
+        self._scroll_to_block(blk)
+
+    def _scroll_to_block(self, block_no):
+        """把视图对到正在改写的那一行（可能是前面某帧的行，不滚就看不见在动）。"""
+        doc = self.log.document()
+        if block_no is None or block_no >= doc.blockCount() - 1:
+            sb = self.log.verticalScrollBar()
+            sb.setValue(sb.maximum())
+            return
+        block = doc.findBlockByNumber(block_no)
+        if not block.isValid():
+            return
+        cur = QTextCursor(doc)
+        cur.setPosition(block.position())
+        self.log.setTextCursor(cur)
+        self.log.centerCursor()
+
+    def _rewrite_line(self, block_no, text):
+        """改写指定那一行（v0.9.54）。
+
+        定位用 `findBlockByNumber()` + `setPosition()`，**不用
+        `QTextCursor(block)`** —— 那个重载在这里拿到的是无效光标，
+        `insertText()` 会把整篇日志替换掉（v0.9.52 踩过：28 帧跑完只剩一行）。
+        块号越界（被 4000 行上限截掉了开头）时退回改最后一行。
+        """
+        doc = self.log.document()
+        block = doc.findBlockByNumber(int(block_no))
+        cur = QTextCursor(doc)
+        if block.isValid():
+            cur.setPosition(block.position())
+            cur.movePosition(QTextCursor.EndOfBlock, QTextCursor.KeepAnchor)
+        else:
+            cur.movePosition(QTextCursor.End)
+            cur.movePosition(QTextCursor.StartOfBlock, QTextCursor.KeepAnchor)
+        cur.removeSelectedText()
+        cur.insertText(str(text))
 
     def _step_text(self, idx, total, name, frac, state, note=""):
-        """拼一行：`[ 3/28] g3.fits  ████████░░  80%  完成`。"""
+        """拼一行：`[ 3/28] g3.fits  ████████░░  80%  完成`。
+
+        `idx <= 0` 时拼的是阶段行：`[  总  ] 联立求解  ██████░░░░  65%`。
+        """
         frac = max(0.0, min(1.0, float(frac)))
-        head = "[%*d/%d]" % (len(str(total)), idx, total)
+        head = ("[  总  ]" if idx <= 0
+                else "[%*d/%d]" % (len(str(total)), idx, total))
         short = _short_name(name, 46)
         if state == "skip":
             return "  %s %s  跳过（读不了）" % (head, short)
@@ -256,19 +305,6 @@ class RunBar(QWidget):
             # 有附注就不写「完成」—— 100% 已经说明完成了，把位置让给结论
             return line + ("  " + str(note) if note else "  完成")
         return line
-
-    def _rewrite_last_line(self, text):
-        """把最后一行整行换掉（不动上面的内容、不增加行数）。
-
-        为什么不用 `QTextCursor(block)` 直接构光标：那个重载在这里拿到的是
-        无效光标，`insertText()` 会把整篇日志替换掉（实测：28 帧跑完日志只剩
-        一行）。改成"从文档末尾起、选中当前行、再写入"，位置是显式的。
-        """
-        cur = QTextCursor(self.log.document())
-        cur.movePosition(QTextCursor.End)
-        cur.movePosition(QTextCursor.StartOfBlock, QTextCursor.KeepAnchor)
-        cur.removeSelectedText()
-        cur.insertText(str(text))
 
     def set_summary(self, text, kind="normal"):
         """设置摘要文字；kind 取 normal / ok / err（决定颜色）。"""

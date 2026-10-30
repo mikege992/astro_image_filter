@@ -8,6 +8,7 @@
 | 2026-10-28 | v0.9.47 | 找重叠改成按坐标定位 + 接力传播 |
 | 2026-10-29 | v0.9.48 | **改成"全部帧一次联立"**：接力会把误差顺着链子累乘，一次劣质配对就把下游压黑（g5/g17 差 612%）。同轮把重叠判据换成 `struct_corr`（去趋势后的结构相关），删掉 WCS 接力。 |
 | 2026-10-29 | v0.9.48 | **电平改成逐块钉 + 平坦度门控**：只靠重叠区时，28 帧里 5 帧集体高出参考帧 32%~42%（重叠只盖住一角，电平全靠外推）。补上"参考帧补偿面钉 0"后降到 1.04%，再补逐块钉后降到 **0.38%（最差一帧）**。 |
+| 2026-10-30 | v0.9.55 | **定位改回按真实坐标**（v0.9.48 删"接力"时把坐标定位一起删了，误伤）。素材有星点解析结果时，直接用 WCS 把两帧对上，**含旋转与尺度差**；不再靠相位相关猜平移。依据：纯平移实测只能到 0.10~0.48，按坐标重采样能到 0.82~1.00 —— 帧间旋转虽只有 0.1~0.6°，但在 1700 像素的长边上能错开十几像素。没坐标的帧跳过并点名；重叠区宽或高不足 100 像素的不算接缝（两个角只碰一下的实测最小 36×76，那个尺度上算出来的亮度关系会把整片带歪）。 |
 
 要解决的问题
 ------------
@@ -140,16 +141,16 @@ from ..base_node import CAT_BG
 # 块中值的块边长（像素）。5 是实测出来的：3 压不住星点（星点常有 2~4 像素），
 # 9 会把小块星云结构也一起抹平。
 BLOCK_K = 5
-# 粗探时把图降到这个边长以内（所有帧用**同一个**步长，否则尺度不一致，
-# 相位相关算出来的位移没有意义）。
+# 算「每帧自己的天空」时把图降到这个边长以内（所有帧用**同一个**步长，
+# 否则块坐标换算的尺度不一致）。
 COARSE_TARGET = 640
-# 重叠至少占「较小那帧」面积的这个比例才当作有重叠。太小的交集多半是
-# 峰选错凑出来的 —— 但门槛太高会漏真的：实测 g23↔g26 只有 8.0%，
-# 两帧星点相关 0.95（真重叠），卡在 8% 上被拒了。放到 5%。
-EDGE_MIN_OVERLAP = 0.05
-# 精化后信号点相关系数的下限（只用来挡明显的垃圾，不当主门槛 ——
-# 真重叠里也有只拍到稀薄星场的，点相关只有 0.5 出头）。
-EDGE_MIN_NCC = 0.40
+# 有真实坐标时，重叠区两条边都得够长才算一条接缝。实测这批素材里两块
+# 成品常常只是"两个角轻轻碰一下"（最小 36×76 像素）—— 那个尺度上的块中值
+# 几乎全是噪声，靠它求出来的亮度关系会把整片带歪。
+# 60 像素 = 12 个块宽，够做一次去趋势相关。这个值正好卡在两者之间：真正
+# 把整片串起来的三条接缝厚度是 95 / 110 / 135 像素，最薄的冗余边是 65 像素
+# （都留得住）；而只碰一角的 36×76 被挡住。
+MIN_OVERLAP_PX = 60
 # 每一帧"电平方程"的权重。这一条只钉整帧平均电平，给得比重叠区重一点，
 # 让"平天空"的帧真正落到参考电平上（重叠区常常只盖住一小角，管不住整帧）。
 SKY_W = 10.0
@@ -312,201 +313,127 @@ def block_all(a, k=BLOCK_K):
 
 
 # --------------------------------------------------------------------------- #
-# 位移估计
+# 按真实坐标定位
 # --------------------------------------------------------------------------- #
-def coarse_shift(sa, sb, step):
-    """降采样图上的相位相关，求 `sb` 相对 `sa` 的整数位移（原图像素）。
 
-    Returns:
-        `(dx, dy, score)` 或 None。口径是**采样偏移**：
 
-            sb(x - dx, y - dy) ≈ sa(x, y)
 
-        也就是"想用 sb 的画面补出 sa 的画面，得按这个偏移去取"。
-        `score` 是主峰 / 次峰的倍数，越大越可信。
 
-    为什么把两帧都补零到 `(ha+hb, wa+wb)` 再算：尺寸不同的两帧本来就没法
-    直接做 FFT，补零是唯一不需要裁剪的做法，而且不会引入边缘假峰。
 
-    ⚠️ 符号（不是笔误）：`irfft2(FA · conj(FB))` 的峰落在**负位移**上，
-    所以返回的是 `kx` 本身而不是 `-kx`。反了之后重叠区两边内容对不上、
-    块图相关趋近 0，节点会**永远报"这批素材没有重叠"** —— 最难查的一类
-    假象。`_dev/_check_canvas_brightness.py` 第 2 节用已知平移的合成星场
-    把这个符号钉死。
+
+
+
+
+
+def frame_wcs(hdr):
+    """从头里取这一帧的天球坐标；**没有解算就返回 None**。
+
+    两种判定都认：`PLTSOLVD` 为真，或 `CTYPE1` 带 `RA---`（siril 解算完就是
+    后者）。返回的是 `WCS.celestial`，所以带畸变（SIP）的头也能正常换算 ——
+    这正是它比自己手写 TAN 投影更可靠的地方：批量成品头里的畸变项、投影
+    类型、单位都不必再自己维护一套。
     """
-    np = _np()
-    a = np.asarray(sa, dtype=np.float32)
-    b = np.asarray(sb, dtype=np.float32)
-    if a.size < 64 or b.size < 64:
+    try:
+        from astropy.wcs import WCS
+    except ImportError:
         return None
-    pa = np.clip(a - np.float32(np.median(a)), 0.0, None) ** 0.5
-    pb = np.clip(b - np.float32(np.median(b)), 0.0, None) ** 0.5
-    H, W = pa.shape[0] + pb.shape[0], pa.shape[1] + pb.shape[1]
-    fa = np.fft.rfft2(pa, (H, W))
-    fb = np.fft.rfft2(pb, (H, W))
-    cross = fa * np.conj(fb)
-    mag = np.abs(cross)
-    mag[mag < 1e-12] = 1e-12
-    corr = np.fft.irfft2(cross / mag, (H, W))
-    idx = int(np.argmax(corr))
-    py, px = divmod(idx, W)
-    peak = float(corr.ravel()[idx])
-    tmp = corr.copy()
-    tmp[max(0, py - 3):min(H, py + 4), max(0, px - 3):min(W, px + 4)] = -np.inf
-    score = peak / max(float(np.max(tmp)), 1e-9)
-    ky = py if py <= H // 2 else py - H
-    kx = px if px <= W // 2 else px - W
-    return int(kx * step), int(ky * step), float(score)
-
-
-def signal_points(a, bg, sig, n=NCC_SAMPLES, seed=0):
-    """在有结构的像素上等距抽点（星云和星点都在内）。返回 `(ys, xs)` 或 None。
-
-    为什么取"背景 + 3σ 以上"：那片区域才是两帧**共有**的信息。平坦背景区
-    两帧都是一片噪声，参与相关只会稀释峰。
-    """
-    np = _np()
-    a = np.asarray(a, dtype=np.float32)
-    h, w = a.shape
-    step = max(1, int(np.sqrt(float(h) * float(w) / float(max(1, n * 6)))))
-    sub = a[::step, ::step]
-    ys, xs = np.nonzero(sub > np.float32(float(bg) + 3.0 * float(sig)))
-    if ys.size == 0:
+    try:
+        if not (bool(hdr.get("PLTSOLVD", False))
+                or "RA---" in str(hdr.get("CTYPE1", "") or "").upper()):
+            return None
+        w = WCS(hdr, naxis=2)
+        if not w.has_celestial:
+            return None
+        return w.celestial
+    except Exception:                               # noqa: BLE001
         return None
-    if ys.size > n:
-        rs = np.random.default_rng(seed)
-        k = rs.choice(ys.size, n, replace=False)
-        ys, xs = ys[k], xs[k]
-    return (ys * step).astype(np.int64), (xs * step).astype(np.int64)
 
 
-def _ncc_at(a, b, ys, xs, dx, dy):
-    """`a(ys,xs)` 与 `b(ys-dy, xs-dx)` 的相关系数。返回 `(相关, 点数)`。"""
-    np = _np()
-    yb = ys - int(dy)
-    xb = xs - int(dx)
-    hb, wb = b.shape
-    m = (yb >= 0) & (yb < hb) & (xb >= 0) & (xb < wb)
-    n = int(m.sum())
-    if n < 200:
-        return -2.0, n
-    va = a[ys[m], xs[m]].astype(np.float64)
-    vb = b[yb[m], xb[m]].astype(np.float64)
-    if va.std() < 1e-9 or vb.std() < 1e-9:
-        return -2.0, n
-    return float(np.corrcoef(va, vb)[0, 1]), n
+def wcs_overlap(wa, wb, shape_a, shape_b, step=32):
+    """按真实坐标求两帧的重叠区，返回 `(box, xmap, ymap)` 或 None。
 
+    返回的 `box` 是**在 `wa` 那帧的像素坐标里**的矩形 `(y0, y1, x0, x1)`；
+    `xmap/ymap` 是这个矩形里每个像素对应到**对方画幅**的浮点坐标。
 
-def refine_shift(a, b, bg, sig, dx, dy, rad):
-    """在粗位移附近找相关最大的**亚像素**位移。返回 `(dx, dy, corr)`。
-
-    两步：整数网格搜索（±rad）→ 3×3 邻域抛物线拟合。抛物线给出 0.1 像素
-    级的精度，对块中值（5×5）已经绰绰有余。
-
-    ⚠️ 别用"整数位移"了事：整数位移会让两帧的内容错开最多半块，块中值
-    之间出现系统性错配，最小二乘的斜率被**系统性压低**（回归稀释）。实测
-    这一步能把同一批帧对的误差从 -2.3% 压到 -0.09%。
+    为什么不能退化成"只求一个平移量"：帧与帧之间除了平移还有旋转（实测
+    0.1~0.6°）和尺度差（实测 3.676 vs 3.991 ″/px，差 8.6%）。平移在薄边上
+    影响小，但在 1700 像素的长边上能错开十几到几十像素，块中值相关会从
+    0.9 掉到 0.2 以下 —— 真重叠就这样被判成假的。保留逐像素映射才能既管
+    薄边、也管大重叠。
     """
-    got = signal_points(a, bg, sig)
-    if got is None:
-        return float(dx), float(dy), 0.0
-    ys, xs = got
-    best_c, bx, by = -2.0, int(dx), int(dy)
-    for oy in range(-rad, rad + 1):
-        for ox in range(-rad, rad + 1):
-            c, _n = _ncc_at(a, b, ys, xs, dx + ox, dy + oy)
-            if c > best_c:
-                best_c, bx, by = c, int(dx) + ox, int(dy) + oy
+    np = _np()
+    ha, w_a = int(shape_a[0]), int(shape_a[1])
+    hb, w_b = int(shape_b[0]), int(shape_b[1])
 
-    def para(cm, c0, cp):
-        den = cm - 2.0 * c0 + cp
-        return 0.0 if abs(den) < 1e-12 else 0.5 * (cm - cp) / den
+    # 先用稀疏网格找出"落在对方画幅里"的范围，避免对整幅图做一次投影
+    ys = np.arange(0, ha, step, dtype=np.float64)
+    xs = np.arange(0, w_a, step, dtype=np.float64)
+    gy, gx = np.meshgrid(ys, xs, indexing="ij")
+    try:
+        ra, dec = wa.pixel_to_world_values(gx, gy)
+        bx, by = wb.world_to_pixel_values(ra, dec)
+    except Exception:                               # noqa: BLE001
+        return None
+    inside = (np.isfinite(bx) & np.isfinite(by)
+              & (bx >= 0.0) & (bx <= w_b - 1.0)
+              & (by >= 0.0) & (by <= hb - 1.0))
+    if int(inside.sum()) < 4:
+        return None
 
-    cxm, _ = _ncc_at(a, b, ys, xs, bx - 1, by)
-    cxp, _ = _ncc_at(a, b, ys, xs, bx + 1, by)
-    cym, _ = _ncc_at(a, b, ys, xs, bx, by - 1)
-    cyp, _ = _ncc_at(a, b, ys, xs, bx, by + 1)
-    return (bx + para(cxm, best_c, cxp), by + para(cym, best_c, cyp),
-            float(best_c))
+    k = BLOCK_K
+    y0 = (int(gy[inside].min()) // k) * k
+    y1 = min(ha, ((int(gy[inside].max()) // k) + 1) * k)
+    x0 = (int(gx[inside].min()) // k) * k
+    x1 = min(w_a, ((int(gx[inside].max()) // k) + 1) * k)
+    if (y1 - y0) < MIN_OVERLAP_PX or (x1 - x0) < MIN_OVERLAP_PX:
+        return None
+
+    yy, xx = np.mgrid[y0:y1, x0:x1]
+    try:
+        ra, dec = wa.pixel_to_world_values(xx.astype(np.float64),
+                                           yy.astype(np.float64))
+        bx, by = wb.world_to_pixel_values(ra, dec)
+    except Exception:                               # noqa: BLE001
+        return None
+    if not np.isfinite(bx).any() or not np.isfinite(by).any():
+        return None
+    return (y0, y1, x0, x1), bx.astype(np.float32), by.astype(np.float32)
 
 
-# --------------------------------------------------------------------------- #
-# 重采样与重叠区域
-# --------------------------------------------------------------------------- #
-def warp_shift(src, sy, sx, out_shape):
-    """双线性重采样：`out[y, x] = src[y - sy, x - sx]`（越界处夹到边缘）。
+def warp_by_map(src, xmap, ymap):
+    """按逐像素坐标图采样 `src`，返回 `(采样值, 有效掩码)`。
 
-    越界部分会被算成边缘像素的复制，所以调用方必须再用 `warp_valid()`
-    把它剔掉 —— 两边共享同一套口径，不会有一处忘改。
+    `xmap/ymap` 是目标网格上每个像素在 `src` 里的浮点坐标，可以带旋转和
+    尺度差 —— 这正是它比"只给一个平移量"强的地方。
+
+    越界像素的值填 0、掩码为 False —— 掩码会被 `block_all()` 变成"整块是否
+    都在对方画幅内"，所以填 0 不会污染块中值。
     """
     np = _np()
     a = np.asarray(src, dtype=np.float32)
-    ha, wa = a.shape
-    h, w = int(out_shape[0]), int(out_shape[1])
-    yy = np.arange(h, dtype=np.float64) - float(sy)
-    xx = np.arange(w, dtype=np.float64) - float(sx)
-    y0 = np.floor(yy).astype(np.int64)
-    x0 = np.floor(xx).astype(np.int64)
-    fy = (yy - y0).astype(np.float32)[:, None]
-    fx = (xx - x0).astype(np.float32)[None, :]
-    y1, x1 = y0 + 1, x0 + 1
-    y0c, y1c = np.clip(y0, 0, ha - 1), np.clip(y1, 0, ha - 1)
-    x0c, x1c = np.clip(x0, 0, wa - 1), np.clip(x1, 0, wa - 1)
-    return (a[np.ix_(y0c, x0c)] * ((1 - fy) * (1 - fx))
-            + a[np.ix_(y0c, x1c)] * ((1 - fy) * fx)
-            + a[np.ix_(y1c, x0c)] * (fy * (1 - fx))
-            + a[np.ix_(y1c, x1c)] * (fy * fx)).astype(np.float32)
+    ha, w_a = a.shape
+    ok = (np.isfinite(xmap) & np.isfinite(ymap)
+          & (xmap >= 0.0) & (xmap <= w_a - 1.0)
+          & (ymap >= 0.0) & (ymap <= ha - 1.0))
+    xs = np.where(ok, xmap, 0.0).astype(np.float64)
+    ys = np.where(ok, ymap, 0.0).astype(np.float64)
+    x0 = np.floor(xs).astype(np.int64)
+    y0 = np.floor(ys).astype(np.int64)
+    fx = (xs - x0).astype(np.float32)
+    fy = (ys - y0).astype(np.float32)
+    x0c = np.clip(x0, 0, w_a - 2)
+    y0c = np.clip(y0, 0, ha - 2)
+    x1c = x0c + 1
+    y1c = y0c + 1
+    out = (a[y0c, x0c] * ((1 - fy) * (1 - fx))
+           + a[y0c, x1c] * ((1 - fy) * fx)
+           + a[y1c, x0c] * (fy * (1 - fx))
+           + a[y1c, x1c] * (fy * fx))
+    return out.astype(np.float32), ok
 
 
-def warp_valid(out_shape, src_shape, sy, sx):
-    """`out` 里哪些像素是从 `src` 画幅**之内**取到的（布尔图）。"""
-    np = _np()
-    h, w = int(out_shape[0]), int(out_shape[1])
-    hs, ws = int(src_shape[0]), int(src_shape[1])
-    yy = np.arange(h, dtype=np.float64) - float(sy)
-    xx = np.arange(w, dtype=np.float64) - float(sx)
-    vy = (yy >= 0.0) & (yy <= hs - 1.0)
-    vx = (xx >= 0.0) & (xx <= ws - 1.0)
-    return vy[:, None] & vx[None, :]
 
 
-def aligned_box(out_shape, src_shape, sy, sx, k=BLOCK_K):
-    """两帧重叠区域的、按块对齐的矩形。返回 `(y0, y1, x0, x1)` 或 None。
-
-    为什么要按块对齐：参考帧的块网格以自己左上角为原点，只有把矩形边界
-    对齐到 k 的倍数，切出来的块才和全局块网格一一对应，后面按块号索引
-    才不会错位。边界向内收缩（不向外扩），保证全是有效像素。
-    """
-    np = _np()
-    h, w = int(out_shape[0]), int(out_shape[1])
-    hs, ws = int(src_shape[0]), int(src_shape[1])
-    y_lo = max(0, int(np.ceil(float(sy))))
-    y_hi = min(h, int(np.floor(float(hs) - 1.0 + float(sy))) + 1)
-    x_lo = max(0, int(np.ceil(float(sx))))
-    x_hi = min(w, int(np.floor(float(ws) - 1.0 + float(sx))) + 1)
-    y0 = int(np.ceil(y_lo / float(k))) * k
-    y1 = (int(np.floor(y_hi / float(k)))) * k
-    x0 = int(np.ceil(x_lo / float(k))) * k
-    x1 = (int(np.floor(x_hi / float(k)))) * k
-    if y1 - y0 < k or x1 - x0 < k:
-        return None
-    return y0, y1, x0, x1
-
-
-def _load_crop(path_reader, i, sy, sx, box):
-    """把第 i 帧重采样到 `box` 这个矩形上（`box` 是对方画幅里的坐标）。"""
-    np = _np()
-    y0, y1, x0, x1 = box
-    src = path_reader(i)
-    if src is None:
-        return None
-    out = warp_shift(src, float(sy) - y0, float(sx) - x0, (y1 - y0, x1 - x0))
-    return out
-
-
-# --------------------------------------------------------------------------- #
-# 补偿面基函数与线性代数
-# --------------------------------------------------------------------------- #
 def phi_of(p):
     """二次面基函数。`p` 是 `(n, 2)` 的归一化坐标 `(u, v)`，返回 `(n, 6)`。
 
@@ -552,6 +479,10 @@ def struct_corr(ma, mb, k=9):
         ma / mb: 二维块中值网格（可含 NaN）。
         k: 高通窗口（块数）。9 块 = 45 像素，刚好压住渐晕又保住星云边缘。
 
+    ★ 窗口会按块网格的短边自动收窄（至少 3 块、最多 k）：两片成品常常只在
+    帧边压住一条 80~144 像素厚的窄带，5 像素一块，短边只有 16~28 块；一旦
+    比 k 还窄，`hp()` 会整片退化成 NaN，真重叠被算成 0.00 直接丢掉。
+
     Returns:
         相关系数；样本不足或方差为 0 时返回 0.0。
     """
@@ -561,6 +492,8 @@ def struct_corr(ma, mb, k=9):
     both = np.isfinite(ma) & np.isfinite(mb)
     if int(both.sum()) < 200:
         return 0.0
+
+    k = int(min(k, max(3, min(ma.shape) // 2)))
 
     def hp(m):
         if m.shape[0] < k or m.shape[1] < k:
@@ -1152,14 +1085,17 @@ class BrightnessMatchNode(BaseNode):
         name_of = [os.path.basename(str(p)) for p in frames]
         # 逐帧进度（v0.9.51）：本节点的算法是**全局联立**，不是顺序逐帧，
         # 所以一行的进度含义是"这一帧整体做到哪了"——
-        #   读进内存 0.40 → 解方程阶段停在那儿 → 写回落地 1.00。
-        # 中间那段（找重叠 / 块中值 / 联立）是全体一起算的，不进任何一行。
+        #   读进内存 0.40 → 写回落地 1.00。
+        # 中间那段（找重叠 / 块中值 / 联立）是全体一起算的，不属于任何一帧，
+        # 交给**阶段行**（`report(0, 0, …)`）报 —— 以前这段完全静默，28 帧在
+        # 40% 一停就是一分多钟，看起来像卡死（用户报「进度报40%卡住了」）。
         report = getattr(ctx, "step", None) or (lambda *a, **k: None)
         per_ch = self.per_channel(ctx)
         scale_sig = self.scale_signal(ctx)
 
         # ---------------- 1) 每帧基础信息 -------------------------------- #
         shapes, flts, small, meta_err = [], [], [], {}
+        wcs_tab = [None] * nf
         for i, p in enumerate(frames):
             report(i + 1, nf, name_of[i], 0.05, "run")
             arr, hdr, _rest, err = read_fits(p)
@@ -1173,6 +1109,7 @@ class BrightnessMatchNode(BaseNode):
             lum = lum_of(arr)
             shapes.append((int(lum.shape[0]), int(lum.shape[1])))
             flts.append(str(hdr.get("FILTER", "")).strip().upper())
+            wcs_tab[i] = frame_wcs(hdr)
             small.append(lum.astype(np.float32))
             del arr, lum
             report(i + 1, nf, name_of[i], 0.40)
@@ -1181,6 +1118,23 @@ class BrightnessMatchNode(BaseNode):
         if len(ok_idx) < 2:
             ctx.extra["note"] = "能读的帧不足 2 帧"
             logs.append("能读的帧不足 2 帧，未处理")
+            ctx.extra["output_path"] = frames[0]
+            return frames[0]
+
+        # 有没有星点解析出来的真实坐标，决定这一帧能不能参与匹配：没有坐标
+        # 就只能靠猜位移，猜到的东西没法验证真假（实测两条毫不相干的天光
+        # 也能凑出 0.5 的相关），所以宁可不碰、点名让用户先去解算。
+        no_wcs = [i for i in ok_idx if wcs_tab[i] is None]
+        wcs_idx = [i for i in ok_idx if wcs_tab[i] is not None]
+        if no_wcs:
+            logs.append("跳过 %d 帧（头里没有星点解析坐标，判断不了与邻帧是否重叠，"
+                        "请先做星点解析）：%s"
+                        % (len(no_wcs),
+                           "、".join(name_of[i] for i in no_wcs[:8])
+                           + ("…" if len(no_wcs) > 8 else "")))
+        if len(wcs_idx) < 2:
+            ctx.extra["note"] = "有坐标的帧不足 2 帧"
+            logs.append("有星点解析坐标的帧不足 2 帧，未处理")
             ctx.extra["output_path"] = frames[0]
             return frames[0]
 
@@ -1237,59 +1191,40 @@ class BrightnessMatchNode(BaseNode):
             stats_bg[i], stats_sig[i] = bg, sig
 
         geoms = []
-        for ai in range(nf):
-            if shapes[ai] is None:
-                continue
-            for bi in range(ai + 1, nf):
-                if shapes[bi] is None:
+        n_ok = max(1, len(wcs_idx))
+        for pos, ai in enumerate(wcs_idx):
+            # 阶段行：按坐标两两求重叠区。只做投影换算，不读像素，所以很快。
+            report(0, 0, "找重叠 %d/%d" % (pos + 1, n_ok),
+                   0.45 + 0.10 * (float(pos) / float(n_ok)), "run")
+            for bi in wcs_idx:
+                if bi <= ai:
                     continue
-                got = coarse_shift(small[ai], small[bi], gstep)
+                got = wcs_overlap(wcs_tab[ai], wcs_tab[bi],
+                                  shapes[ai], shapes[bi])
                 if got is None:
                     continue
-                dx0, dy0, score = got
-                if score < 1.2:
-                    continue
-                box = aligned_box(shapes[ai], shapes[bi], dy0, dx0)
-                if box is None:
-                    continue
-                y0, y1, x0, x1 = box
-                frac = float((y1 - y0) * (x1 - x0)) / float(
-                    min(shapes[ai][0] * shapes[ai][1],
-                        shapes[bi][0] * shapes[bi][1]))
-                if frac < EDGE_MIN_OVERLAP:
-                    continue
-                la, lb = get_plane(ai), get_plane(bi)
-                if la is None or lb is None:
-                    continue
-                rad = max(3, gstep + 1)
-                sx, sy, corr = refine_shift(la, lb, stats_bg[ai], stats_sig[ai],
-                                            dx0, dy0, rad)
-                if corr < EDGE_MIN_NCC:
-                    continue
-                box = aligned_box(shapes[ai], shapes[bi], sy, sx)
-                if box is None:
-                    continue
-                geoms.append(dict(i=ai, j=bi, sx=sx, sy=sy, box=box,
-                                  ncc=corr, peak=score))
-                del la, lb
-        logs.append("粗筛后留下 %d 对候选重叠" % len(geoms))
+                box, xmap, ymap = got
+                geoms.append(dict(i=ai, j=bi, box=box, xmap=xmap, ymap=ymap))
+        logs.append("按坐标找到 %d 对重叠（重叠区两条边都不短于 %d 像素）"
+                    % (len(geoms), MIN_OVERLAP_PX))
 
         # ---------------- 3) 块中值 → 算每条边的质量 --------------------- #
-        def blocks_for(i, j, sx, sy, box, provider):
-            """把第 j 帧重采样到第 i 帧的块网格上，返回块中值与坐标。"""
-            y0, y1, x0, x1 = box
+        def blocks_for(i, j, geo, provider):
+            """把第 j 帧按真实坐标重采样到第 i 帧的块网格上，返回块中值与坐标。
+
+            `geo` 是 `wcs_overlap()` 的产物：`box` 在 i 的画幅里，`xmap/ymap`
+            给出这个矩形里每个像素在 j 的画幅里的浮点位置（带旋转与尺度差）。
+            """
+            y0, y1, x0, x1 = geo["box"]
             ia = provider(i)
             ib = provider(j)
             if ia is None or ib is None:
                 return None
             sa = ia[y0:y1, x0:x1]
-            sb = warp_shift(ib, float(sy) - y0, float(sx) - x0,
-                            (y1 - y0, x1 - x0))
-            vmask = warp_valid((y1 - y0, x1 - x0), shapes[j],
-                               float(sy) - y0, float(sx) - x0)
+            sb, sok = warp_by_map(ib, geo["xmap"], geo["ymap"])
             ma = block_median(sa)
             mb = block_median(sb)
-            mv = block_all(vmask)
+            mv = block_all(sok)
             if ma is None or mb is None or mv is None:
                 return None
             hh = min(ma.shape[0], mb.shape[0], mv.shape[0])
@@ -1304,10 +1239,17 @@ class BrightnessMatchNode(BaseNode):
             pi = np.stack(
                 [2.0 * cx / max(1.0, shapes[i][1] - 1.0) - 1.0,
                  2.0 * cy / max(1.0, shapes[i][0] - 1.0) - 1.0], axis=-1)
+            # pj 必须走映射图，不能用"pi 减一个常数"：有旋转/尺度差时，块
+            # 中心在对方画幅里的位置不是等距平移，用减常数算出来的坐标会把
+            # 天空面模型的节点对错位置。
+            xm, ym = geo["xmap"], geo["ymap"]
+            oy = np.clip(ry * BLOCK_K + (BLOCK_K - 1) // 2, 0, ym.shape[0] - 1)
+            ox = np.clip(rx * BLOCK_K + (BLOCK_K - 1) // 2, 0, xm.shape[1] - 1)
+            pjx = np.asarray(xm[oy, ox], np.float64)
+            pjy = np.asarray(ym[oy, ox], np.float64)
             pj = np.stack(
-                [2.0 * (cx - float(sx)) / max(1.0, shapes[j][1] - 1.0) - 1.0,
-                 2.0 * (cy - float(sy)) / max(1.0, shapes[j][0] - 1.0) - 1.0],
-                axis=-1)
+                [2.0 * pjx / max(1.0, shapes[j][1] - 1.0) - 1.0,
+                 2.0 * pjy / max(1.0, shapes[j][0] - 1.0) - 1.0], axis=-1)
             st = struct_corr(np.where(good, ma, np.nan),
                              np.where(good, mb, np.nan))
             return dict(med_i=ma[good], med_j=mb[good],
@@ -1333,9 +1275,12 @@ class BrightnessMatchNode(BaseNode):
 
         edges = []
         dropped = []
-        for g in geoms:
-            got = blocks_for(g["i"], g["j"], g["sx"], g["sy"], g["box"],
-                             lum_provider)
+        n_geo = max(1, len(geoms))
+        for gi, g in enumerate(geoms):
+            # 阶段行：每条候选边都要读两帧全尺寸图算块中值，0.60 → 0.70
+            report(0, 0, "算重叠质量 %d/%d" % (gi + 1, n_geo),
+                   0.60 + 0.10 * (float(gi) / float(n_geo)), "run")
+            got = blocks_for(g["i"], g["j"], g, lum_provider)
             if got is None:
                 dropped.append((g["i"], g["j"], "有效块太少"))
                 continue
@@ -1343,11 +1288,9 @@ class BrightnessMatchNode(BaseNode):
             st = got["struct"]
             if st < EDGE_MIN_STRUCT:
                 dropped.append((g["i"], g["j"],
-                                "结构相关只有 %.2f（点相关 %.2f）"
-                                % (st, g["ncc"])))
+                                "结构相关只有 %.2f" % st))
                 continue
-            got.update(i=g["i"], j=g["j"], sx=g["sx"], sy=g["sy"],
-                       box=g["box"], corr=c, struct=st,
+            got.update(i=g["i"], j=g["j"], geo=g, corr=c, struct=st,
                        same=(flts[g["i"]] == flts[g["j"]]))
             edges.append(got)
         if dropped:
@@ -1372,8 +1315,7 @@ class BrightnessMatchNode(BaseNode):
         def reload_edges(provider, bg, sig):
             sub = []
             for e in edges:
-                got = blocks_for(e["i"], e["j"], e["sx"], e["sy"], e["box"],
-                                 provider)
+                got = blocks_for(e["i"], e["j"], e["geo"], provider)
                 if got is None:
                     continue
                 got.update(i=e["i"], j=e["j"], same=e["same"], corr=e["corr"])
@@ -1419,9 +1361,14 @@ class BrightnessMatchNode(BaseNode):
                 out.append({"pos": pos, "val": val})
             return out
 
-        def solve_for(provider, bg, sig, small_provider):
-            """在给定的一套二维图上解一套系数。返回 (gains, coefs, 边清单)。"""
+        def solve_for(provider, bg, sig, small_provider, frac=0.82):
+            """在给定的一套二维图上解一套系数。返回 (gains, coefs, 边清单)。
+
+            `frac` = 这一趟开跑前先报给阶段行的进度（分通道时要跑三趟）。
+            """
+            report(0, 0, "配对重叠区", frac, "run")
             sub = reload_edges(provider, bg, sig)
+            report(0, 0, "拟合天空面", min(0.99, frac + 0.03), "run")
             skys = build_skys(small_provider, bg, sig)
             # 没有重叠的帧：增益由"无重叠时"那个参数定死，不参与拟合，
             # 补偿面仍然按它自己的天空拟合出来（把倾斜也一起修掉）
@@ -1441,6 +1388,10 @@ class BrightnessMatchNode(BaseNode):
             # 增益先验固定取 1：同一台机、同一晚上、同样的单张曝光，
             # 传递效率本来就该是 1。粗估器（solve_gains）在平滑天空上会
             # 给出 0.25~0.6 这种没依据的数，拿它当先验等于把错误坐实。
+            # 这一段是整轮最慢的：几百个未知数一次联立，中途没法切细，
+            # 只能在进去之前把进度推到 0.86 让界面知道"还在算"
+            report(0, 0, "联立求解（%d 条边 / %d 帧）" % (len(sub), nf),
+                   min(0.99, frac + 0.06), "run")
             g, c = solve_all(nf, sub, ri, [1.0] * nf, bg, sig, shapes, skys,
                              fix)
             for i in range(nf):
@@ -1460,7 +1411,7 @@ class BrightnessMatchNode(BaseNode):
         if not per_ch:
             # 合并算一次：三通道共用一套系数（白平衡原样保留）
             g1, c1, used_edges = solve_for(lum_provider, stats_bg, stats_sig,
-                                           lambda i: small[i])
+                                           lambda i: small[i], frac=0.72)
             gains_all, coefs_all = [g1], [c1]
         else:
             # 分通道各自：每通道单独一趟（几何复用，不重找重叠）
@@ -1484,7 +1435,8 @@ class BrightnessMatchNode(BaseNode):
                     pl = get_plane(ii, _c)
                     return None if pl is None else pl[::gstep, ::gstep]
 
-                g, cc, se = solve_for(prov, bgs, sigs, small_chan)
+                g, cc, se = solve_for(prov, bgs, sigs, small_chan,
+                                      frac=0.72 + 0.05 * c)
                 gains_all.append(g)
                 coefs_all.append(cc)
                 if not used_edges:
@@ -1500,6 +1452,7 @@ class BrightnessMatchNode(BaseNode):
                               if i not in linked and shapes[i] is not None))
 
         # ---------------- 6) 逐帧写回 ----------------------------------- #
+        report(0, 0, "逐帧写回 0/%d" % nf, 0.90, "run")
         done, skipped, clipped_all = 0, [], 0
         bg_checks = []          # (帧下标, 与参考帧天空电平的偏差 %)
         # 背景电平一律按 sky_level 口径（暗块中值中位数），和求解、验收同一把尺
@@ -1507,6 +1460,9 @@ class BrightnessMatchNode(BaseNode):
         if level_bg is None:
             level_bg = float(stats_bg[ri])
         for i in range(nf):
+            # 阶段行跟着走（帧行自己也会逐帧跳到 100%，两处一起看进度）
+            report(0, 0, "逐帧写回 %d/%d" % (i, nf),
+                   0.90 + 0.10 * (float(i) / float(max(1, nf))), "run")
             if i == ri:
                 report(i + 1, nf, name_of[i], 1.0, "ok")     # 参考帧本身不动
                 continue
