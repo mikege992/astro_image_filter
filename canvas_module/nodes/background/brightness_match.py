@@ -9,6 +9,7 @@
 | 2026-10-29 | v0.9.48 | **改成"全部帧一次联立"**：接力会把误差顺着链子累乘，一次劣质配对就把下游压黑（g5/g17 差 612%）。同轮把重叠判据换成 `struct_corr`（去趋势后的结构相关），删掉 WCS 接力。 |
 | 2026-10-29 | v0.9.48 | **电平改成逐块钉 + 平坦度门控**：只靠重叠区时，28 帧里 5 帧集体高出参考帧 32%~42%（重叠只盖住一角，电平全靠外推）。补上"参考帧补偿面钉 0"后降到 1.04%，再补逐块钉后降到 **0.38%（最差一帧）**。 |
 | 2026-10-30 | v0.9.55 | **定位改回按真实坐标**（v0.9.48 删"接力"时把坐标定位一起删了，误伤）。素材有星点解析结果时，直接用 WCS 把两帧对上，**含旋转与尺度差**；不再靠相位相关猜平移。依据：纯平移实测只能到 0.10~0.48，按坐标重采样能到 0.82~1.00 —— 帧间旋转虽只有 0.1~0.6°，但在 1700 像素的长边上能错开十几像素。没坐标的帧跳过并点名；重叠区宽或高不足 100 像素的不算接缝（两个角只碰一下的实测最小 36×76，那个尺度上算出来的亮度关系会把整片带歪）。 |
+| 2026-10-30 | v0.9.56 | **接缝带加权 + 块改段**：v0.9.55 只保证"重叠区平均下来对"，实测成品图里 58 条接缝的台阶中位 0.66%、最差 3.26%（g21↔g24），全贴在画幅边缘 —— 曲面的约束摊在重叠区内部，到边缘只剩外推。补一组"贴边块"方程后先降到 0.45%；但 5×5 块中值对浅帧（39~77 张）太吵，逐块摊等于把接缝交给噪声，改成沿边每 32 块取段中值（噪声 /√N）后降到 **中位 0.35%、最差 1.27%**。同轮允许有重叠的帧不再逐块钉平（只钉整帧平均电平）—— 逐块钉平会和"跟邻居对齐"打架。 |
 
 要解决的问题
 ------------
@@ -188,6 +189,18 @@ GAIN_PRIOR_SIGMA = 0.10
 # 离谱的倍数，宁可让这帧退回背景对齐并点名。
 GAIN_MIN = 0.05
 GAIN_MAX = 20.0
+# 接缝带（v0.9.56）：|u| 或 |v| 超过这个值的块算"贴边"。重叠区里所有块是
+# 等权摊平的，摊的结果是"平均对、边缘差"——实测成品图上 58 条接缝的台阶
+# 中位 0.66%、最差 3.26%（g21-g24），最差的几条全贴在画幅边上。原因是曲面的
+# 约束摊在重叠区内部，到边缘只剩外推。贴边的块再单独列一遍、权重放大，
+# 把误差压到接缝上：接缝以内变成缓坡（肉眼看不出来），接缝两侧必须相等。
+BORDER_FRAC = 0.90
+BORDER_W = 4.0
+BORDER_MIN_BLK = 15
+# 沿边把贴边的块每 BORDER_RUN 个合成一段，用段中值建一条方程（量测噪声
+# 降到 1/√N）。段太短（<BORDER_MIN_RUN 块）就不要 —— 段中值自己也吵。
+BORDER_RUN = 32
+BORDER_MIN_RUN = 8
 # 估背景时剔除几倍标准差以外的像素（星点、星云芯）。
 BG_SIGMA = 3.0
 # 统计背景时最多用多少像素。中位数对样本量极不敏感。
@@ -663,7 +676,7 @@ def solve_all(nf, edges, anchor, g_prior=None, bg=None, sig=None, shapes=None,
             if flat > SKY_FLAT_PCT and f in conn:
                 continue
             mlt = SKY_W * (sbar / max(1e-6, float(sig[f])))
-            if flat <= SKY_FLAT_PCT:
+            if flat <= SKY_FLAT_PCT and f not in conn:
                 m = min(k, SKY_BLK_MAX)
                 sel = np.linspace(0, k - 1, m).astype(np.int64)
                 d = np.zeros((m, 1 + nc), np.float64)
@@ -707,6 +720,55 @@ def solve_all(nf, edges, anchor, g_prior=None, bg=None, sig=None, shapes=None,
                              np.arange(nf + i * nc, nf + (i + 1) * nc),
                              np.arange(nf + j * nc, nf + (j + 1) * nc)])
         add_rows(ix, d, k, noise_mult(sig[i], sig[j]))
+
+    # ---- 丙、接缝带：眼睛真正看的地方 ---- #
+    # 逐块建方程不行：块是 5×5 的中值，浅帧（39~77 张、月亮夜）单块误差
+    # 0.5%~1%，逐块摊平等于把接缝交给噪声 —— 实测接缝台阶中位只从 0.55%
+    # 降到 0.45%。改成沿边取 32 块一段、用段中值建方程，噪声降到 1/5.7，
+    # 沿边方向的分辨率还留着（曲面能跟着边跑）。
+    for e in edges:
+        i, j = e["i"], e["j"]
+        va = np.asarray(e["med_i"], np.float64)
+        vb = np.asarray(e["med_j"], np.float64)
+        n = va.size
+        if n < BORDER_MIN_BLK:
+            continue
+        m = np.ones(n, dtype=bool)
+        if not e["same"]:
+            m = ((va <= float(bg[i]) + DARK_SIGMA * float(sig[i]))
+                 & (vb <= float(bg[j]) + DARK_SIGMA * float(sig[j])))
+        pi = np.asarray(e["pi"], np.float64)
+        pj = np.asarray(e["pj"], np.float64)
+        # 每条块归到"离它最近的那条画幅边"（i 的左右上下、j 的左右上下）
+        ext = np.stack([np.abs(pi[:, 0]), np.abs(pi[:, 1]),
+                        np.abs(pj[:, 0]), np.abs(pj[:, 1])], axis=1)
+        which = np.argmax(ext, axis=1)
+        far = ext[np.arange(n), which] > BORDER_FRAC
+        ix = np.concatenate([[i, j],
+                             np.arange(nf + i * nc, nf + (i + 1) * nc),
+                             np.arange(nf + j * nc, nf + (j + 1) * nc)])
+        w0 = noise_mult(sig[i], sig[j]) * BORDER_W
+        for side in range(4):
+            sel = m & far & (which == side)
+            if int(sel.sum()) < BORDER_MIN_BLK:
+                continue
+            along = (pi[:, 1] if side == 0 else pi[:, 0]) if side < 2 \
+                else (pj[:, 1] if side == 2 else pj[:, 0])
+            idx = np.nonzero(sel)[0][np.argsort(along[sel])]
+            rows = []
+            for st in range(0, idx.size, BORDER_RUN):
+                ch = idx[st:st + BORDER_RUN]
+                if ch.size < BORDER_MIN_RUN:
+                    continue
+                drow = np.zeros(2 + 2 * nc, np.float64)
+                drow[0] = np.median(va[ch]) / s
+                drow[1] = -np.median(vb[ch]) / s
+                drow[2:2 + nc] = phi_of(np.median(pi[ch], axis=0)[None, :])[0]
+                drow[2 + nc:] = -phi_of(np.median(pj[ch], axis=0)[None, :])[0]
+                rows.append(drow)
+            if not rows:
+                continue
+            add_rows(ix, np.asarray(rows), len(rows), w0 * np.sqrt(BORDER_RUN))
 
     # 弱正则：曲面项都给一点点，消掉"重叠只占一角"时的精确奇异
     diag = np.diag(ata).copy()
