@@ -53,6 +53,9 @@ PARAM_GROUPS = [
              label="过曝占比上限", default=0.0005),
         dict(pkey="elongated_ratio", label="拉线形状比", default=2.2),
         dict(pkey="small_elongated_ratio", label="小星点拉线形状比", default=1.6),
+        # v3.1.146（引擎 v2.11.3）：大星的圆形光晕会稀释拖尾，形状比随面积系统性
+        # 下降，所以面积>=100 的大星单独用更低的门槛，否则中等偏大的拖尾星全漏判。
+        dict(pkey="big_elongated_ratio", label="大星拉线形状比", default=1.8),
         dict(judge="elong", switch=True, pkey="max_elongated_ratio",
              label="拉线占比上限", default=0.05),
     ]),

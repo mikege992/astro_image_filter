@@ -90,9 +90,10 @@ def main():
     print("== 1. 内置默认 / 参数表 ==")
     chk("内置快照与 SCREEN_PRESETS 同源",
         pm.SCREEN_PRESETS_DEFAULT == pm.SCREEN_PRESETS)
-    chk("参数表 34 项（v3.0.76 扩到引擎全集，v3.0.77 补 FWHM 上限开关，"
-        "v3.1.25 补背景光害三项 + 三个开关，v3.1.145 补星点重影占比上限）",
-        len(pm.SCREEN_PARAM_SPECS) == 34,
+    chk("参数表 35 项（v3.0.76 扩到引擎全集，v3.0.77 补 FWHM 上限开关，"
+        "v3.1.25 补背景光害三项 + 三个开关，v3.1.145 补星点重影占比上限，"
+        "v3.1.146 补大星拉线形状比）",
+        len(pm.SCREEN_PARAM_SPECS) == 35,
         "实测 %d" % len(pm.SCREEN_PARAM_SPECS))
     chk("分组键集合 == 参数表键集合（单一出处）",
         set(k for _g, _ks in pm.SCREEN_PARAM_GROUPS for k in _ks)
@@ -290,8 +291,8 @@ def main():
     page = spg.GlobalSettingsPage(host)
     card = page.preset_card
     cells = card.findChildren(LineEdit, "presetCell")
-    # v3.1.110：检测基础四项三档共用 → 每项只一格（19×3 + 5×1 = 62）
-    chk("输入框 62 个（19 数值项 × 3 档 + 5 共用项 × 1）", len(cells) == 62,
+    # v3.1.110：检测基础四项三档共用 → 每项只一格（20×3 + 5×1 = 65）
+    chk("输入框 65 个（20 数值项 × 3 档 + 5 共用项 × 1）", len(cells) == 65,
         "实测 %d" % len(cells))
     sws = card.findChildren(SwitchButton)
     chk("开关 30 个（10 个判据开关 × 3 档）", len(sws) == 30, "实测 %d" % len(sws))
@@ -431,8 +432,8 @@ def main():
         [fpg.level_box.itemText(i) for i in range(fpg.level_box.count())]
         == ["严格", "适中", "粗略"])
     chk("首次打开默认「适中」", fpg._screen_level == "balanced")
-    chk("数值格 24 个 / 判据开关 10 个，键名全在参数表里",
-        len(fpg.params_vars) == 24 and len(fpg.judge_switches) == 10
+    chk("数值格 25 个 / 判据开关 10 个，键名全在参数表里",
+        len(fpg.params_vars) == 25 and len(fpg.judge_switches) == 10
         and set(fpg._row_by_key) <= pm.SCREEN_PARAM_KEYS,
         "格 %d 开关 %d" % (len(fpg.params_vars), len(fpg.judge_switches)))
     chk("按「适中」档整片回填（最少星点 30→50、FWHM 上限 6.0→5.0）",

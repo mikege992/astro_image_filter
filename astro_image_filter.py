@@ -244,8 +244,17 @@ AstroImageFilter —— 天文摄影照片质量识别工具
 #                       0.12）判 BAD 并提示「星点重影占比偏高」。阈值锚点取自全
 #                       分辨率 FITS 实测（正常 0~1.6% / 整幅重影 ~24%）；命令行
 #                       `--max-ghost-ratio` 与开关 `--no-ghost` 可调。
+#     v2.11.3 2026-10-30 修「稍微大一点的星点判不出拉线」（用户 2026-10-30 截图：
+#                       最大几颗红了，再小一档全绿）：形状比门槛改为**按星点大小
+#                       分三档**，新增 `big_elongated_ratio`（默认 1.8）管面积
+#                       >= BIG_STAR_AREA(100) 的大星。原因是量出来的：大星的大而
+#                       圆的光晕会把拖尾稀释，形状比随面积系统性下降——同一批星
+#                       面积 565 时 2.56、443 时 1.57，肉眼明显拖尾却卡在 2.2 之下。
+#                       实测（K:/test 帧 2768 星）：只给大星放宽到 1.8，拉线 101→
+#                       113 颗、占比 3.65%→4.08%，帧结论不变；而**所有星**一起降到
+#                       1.8 会到 6.76% 直接判 BAD，所以只能按尺寸分档、不能全局调低。
 # --------------------------------------------------------------------------- #
-__version__ = "2.11.2"
+__version__ = "2.11.3"
 
 import os
 import sys
@@ -492,6 +501,11 @@ def detect_stars(sub, params, sat_line=None, raw=None):
 # （核心大面积死白）通常在 10% 以上，这里有十倍余量。
 SAT_STAR_FRAC = 0.05
 
+# 「大星」的面积下限（像素）。面积 ≥ 它才算大星，用更敏感的形状比门槛
+# （big_elongated_ratio）判拉线。本机实测（2160×3840、FWHM 3~5px）：
+# 正常星面积 10~60，面积 100 约当 FWHM 11px，已是肉眼一眼看出的"大星"。
+BIG_STAR_AREA = 100
+
 
 def _bbox_sat_frac(raw, bbox, sat_line):
     """bbox 内达到饱和线的像素占比（0~1；拿不到原始数据时返回 0.0）。"""
@@ -623,6 +637,9 @@ def _is_elongated(star, params):
     2. 小星点（面积 < 10）使用更敏感的 small_elongated_ratio（默认 1.6），
        小星点的短拖线/抖动拉长通常较短、形状比不会很高，需单独放宽
     3. 面积 >= 10 的可靠星点使用 elongated_ratio
+    3b. 大星（面积 >= BIG_STAR_AREA=100）使用 big_elongated_ratio（默认 1.8）：
+       大星的大而圆的光晕会把拖尾稀释，形状比随面积系统性下降（实测同一批
+       星，565px 时 2.56、443px 时 1.57），沿用 2.2 会让中等偏大的拖尾星漏判
     4. 沿长轴的亮度剖面只有 1 个峰：单条连续亮脊，视为拉线
     5. 剖面多峰（真双星/粘连）但 bbox 明显细长（min/max < 0.7）：拉线亮度
        沿长轴波动导致脊线断裂成多段，仍视为拉线（密近双星/粘连通常 bbox
@@ -640,8 +657,14 @@ def _is_elongated(star, params):
     if area < params.get("min_star_area", 6):
         return False
     ratio = star.get("aspect", 1.0)
+    # 形状比门槛按**星点大小**分三档：大星的圆形光晕会把拖尾稀释——实测同一批
+    # 星，面积 565 的形状比 2.56、面积 443 只剩 1.57，同一个 2.2 去量大星天然
+    # 吃亏（用户 2026-10-30：「稍微大一点的星点检测不出来」，指的正是这一档）。
+    # 分档口径与「小星 1.6 / 普通 2.2」同一套。
     if area < 10:
         thr = params.get("small_elongated_ratio", 1.6)
+    elif area >= BIG_STAR_AREA:
+        thr = params.get("big_elongated_ratio", 1.8)
     else:
         thr = params.get("elongated_ratio", 2.2)
     if ratio < thr:
@@ -1375,6 +1398,9 @@ def main():
                         help="星点形状比（长轴/短轴，1=正圆）超过该值视为拉线；适用于面积>=10像素的可靠星点；调小更敏感，调大只认明显拉线")
     parser.add_argument("--small-elongated-ratio", type=float, default=1.6,
                         help="小星点（面积6~9像素）的拉线形状比阈值，小星点短拖线形状比较低需单独放宽")
+    parser.add_argument("--big-elongated-ratio", type=float, default=1.8,
+                        help="大星（面积>=100像素）的拉线形状比阈值（v2.11.3）：大星圆形光晕会稀释拖尾，"
+                             "形状比随面积系统性下降，故用比 --elongated-ratio 更低的门槛")
     parser.add_argument("--max-elongated-ratio", type=float, default=0.05,
                         help="拉线星点占比阈值（超过判 BAD）")
 
@@ -1464,6 +1490,7 @@ def main():
         "max_sat_ratio": args.max_sat_ratio,
         "elongated_ratio": args.elongated_ratio,
         "small_elongated_ratio": args.small_elongated_ratio,
+        "big_elongated_ratio": args.big_elongated_ratio,
         "max_elongated_ratio": args.max_elongated_ratio,
         "max_ghost_ratio": args.max_ghost_ratio,
         "enable_ghost": args.enable_ghost,
