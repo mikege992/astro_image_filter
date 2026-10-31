@@ -86,7 +86,8 @@ class _RunMixin:
             if bad:
                 self._err("参数错误", "以下参数不是有效数字：\n" + "\n".join(bad))
                 return None
-            for key in ("min_stars", "min_star_area", "max_star_area"):
+            for key in ("min_stars", "min_star_area", "max_star_area",
+                        "fwhm_top_n"):
                 params[key] = int(params[key])
             for key, sw in self.judge_switches.items():
                 params["enable_" + key] = bool(sw.isChecked())

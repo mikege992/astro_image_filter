@@ -45,6 +45,8 @@ class _TableMixin:
         plane_txt = ("是" if row.get("airplane") else "否") if trail_on else "-"
         return (os.path.basename(row.get("path", "")), row.get("verdict", ""),
                 row.get("n_stars", 0), row.get("mean_fwhm", 0.0),
+                # v2.12.0：亮星口径（最亮 N 颗的 FWHM 中位）—— 跨帧可比的星点大小
+                _fmt_opt(row.get("fwhm_top"), "%.2f"),
                 row.get("n_elongated", 0), "%.4f" % (float(row.get("sat_ratio", 0.0)) * 100),
                 sat_txt, plane_txt, "%.4f" % float(row.get("sky_bg", 0.0)),
                 # v3.1.25：背景光害三项（未拉伸原始亮度）——水位 / 坡度是 ADU，
@@ -158,6 +160,8 @@ class _TableMixin:
             return lambda r: r.get("n_stars", 0)
         if col == "fwhm":
             return lambda r: r.get("mean_fwhm", 0.0)
+        if col == "fwhm_top":
+            return lambda r: float(r.get("fwhm_top") or 0.0)
         if col == "elong":
             return lambda r: r.get("n_elongated", 0)
         if col == "sat":
@@ -342,7 +346,8 @@ class _TableMixin:
             with open(path, "w", newline="", encoding="utf-8-sig") as f:
                 w = csv.writer(f)
                 w.writerow(["文件", "完整路径", "判定", "星点数", "平均FWHM",
-                            "中位FWHM", "拉线数", "过曝%", "卫星", "飞机", "天光",
+                            "中位FWHM", "亮星FWHM", "拉线数", "过曝%", "卫星",
+                            "飞机", "天光",
                             "水位", "不均衡", "方向性", "耗时s", "原因"])
                 for r in self.rows:
                     trail_on = r.get("trail_on", True)
@@ -351,6 +356,7 @@ class _TableMixin:
                         r.get("verdict", ""), r.get("n_stars", 0),
                         "%.3f" % float(r.get("mean_fwhm", 0.0)),
                         "%.3f" % float(r.get("median_fwhm", 0.0)),
+                        _fmt_opt(r.get("fwhm_top"), "%.3f"),
                         r.get("n_elongated", 0),
                         "%.4f" % (float(r.get("sat_ratio", 0.0)) * 100),
                         (("是" if r.get("satellite") else "否") if trail_on else "-"),

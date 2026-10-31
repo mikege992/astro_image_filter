@@ -253,8 +253,17 @@ AstroImageFilter —— 天文摄影照片质量识别工具
 #                       实测（K:/test 帧 2768 星）：只给大星放宽到 1.8，拉线 101→
 #                       113 颗、占比 3.65%→4.08%，帧结论不变；而**所有星**一起降到
 #                       1.8 会到 6.76% 直接判 BAD，所以只能按尺寸分档、不能全局调低。
+#     v2.12.0 2026-10-31 新增「亮星口径」的星点偏大判据（用户 2026-10-31：「这张星点
+#                       明显偏大，为什么没识别出来」）：取**最亮 N 颗**（默认 200）的
+#                       FWHM 中位，按**本批中位数 × 系数**判，不用绝对像素门槛。
+#                       根因是量出来的：旧口径用全帧平均，而检出阈值是全帧第
+#                       `star_percentile` 百分位（相对值）—— 噪声一高阈值抬高、暗弱
+#                       小星先被滤掉，剩下的偏亮偏大，平均值虚高。12 帧两台设备实测：
+#                       平均与噪声相关 +0.87、中位 +0.89、亮星口径只有 −0.50；且同亮度下
+#                       两台设备星点一样大（3.7~4.7），证明差异主要是采样偏置不是画质。
+#                       旧的平均口径保留（`enable_fwhm_max`），但界面三档默认关。
 # --------------------------------------------------------------------------- #
-__version__ = "2.11.3"
+__version__ = "2.12.0"
 
 import os
 import sys
@@ -972,6 +981,19 @@ def analyze_image(path, params):
     fwhms = [s["fwhm"] for s in stars]
     mean_fwhm = float(np.mean(fwhms)) if fwhms else 0.0
     median_fwhm = float(np.median(fwhms)) if fwhms else 0.0
+    # v2.12.0：**亮星口径**的星点大小 —— 取最亮 N 颗的 FWHM 中位。
+    # 为什么要有它：全帧平均/中位都被「这一帧检出了哪些星」带偏 —— 检出阈值是
+    # 全帧第 `star_percentile` 百分位（相对值），背景噪声一高阈值就抬高，暗弱小星
+    # 先被滤掉，剩下的偏亮偏大，平均值自然虚高。实测 12 帧两台设备：平均 FWHM
+    # 与噪声的相关系数 +0.87、中位 +0.89，而「最亮 200 颗中位」只有 −0.50；
+    # 且按同亮度比，两台设备的星点其实一样大（3.7~4.7）。所以跨帧可比的是这个。
+    top_n = int(params.get("fwhm_top_n", 200) or 200)
+    fwhm_top, fwhm_top_n = 0.0, 0
+    if fwhms:
+        _order = np.argsort([s["peak"] for s in stars])[::-1][:max(1, top_n)]
+        _picked = [fwhms[int(i)] for i in _order]
+        fwhm_top = float(np.median(_picked))
+        fwhm_top_n = len(_picked)
     elongated = [s for s in stars if _is_elongated(s, params)]
     n_elongated = len(elongated)
     # 星点重影：近距离孪生星占比（整幅星点被复制时显著抬高）
@@ -1046,6 +1068,9 @@ def analyze_image(path, params):
         "n_stars": n_stars,
         "mean_fwhm": round(mean_fwhm, 2),
         "median_fwhm": round(median_fwhm, 2),
+        # v2.12.0：最亮 N 颗的 FWHM 中位（跨帧可比的星点大小口径）
+        "fwhm_top": round(fwhm_top, 2),
+        "fwhm_top_n": fwhm_top_n,
         "sat_ratio": round(sat_ratio, 6),
         "n_sat_stars": n_sat_stars,
         "n_elongated": n_elongated,
@@ -1147,6 +1172,8 @@ def make_error_row(path, reason):
     """构造与串行路径字段一致的 ERROR 行，便于 CSV/GUI 统一处理。"""
     return {"file": os.path.basename(path), "path": os.path.abspath(path),
             "n_stars": 0, "mean_fwhm": 0.0, "median_fwhm": 0.0,
+            # v2.12.0：亮星口径置 None（同 sky_* 的理由——不能拿 0 去污染本批中位）
+            "fwhm_top": None, "fwhm_top_n": 0,
             "sat_ratio": 0.0, "n_sat_stars": 0, "n_elongated": 0,
             "satellite": False, "airplane": False, "trail_info": "",
             "trail_on": True, "sky_bg": 0.0, "elapsed": 0.0,
@@ -1193,6 +1220,15 @@ def apply_relative_verdicts(rows, params):
     en_water = bool(params.get("enable_water", True))
     en_grad = bool(params.get("enable_grad", True))
     en_lin = bool(params.get("enable_lin", True))
+    # v2.12.0：亮星口径的「星点偏大」——同样按**本批中位数**比，不设绝对像素门槛。
+    # 理由：不同设备/夜的对焦与视宁度差一倍以上（实测同一项目里 3.39~7.48 px），
+    # 绝对值会把某个拍摄者整批剔掉；相对值只问「比这批里其他人的明显糊吗」。
+    tops = np.asarray([float(r.get("fwhm_top") or 0.0) for r in live
+                       if r.get("fwhm_top")])
+    med_top = float(np.median(tops)) if tops.size else 0.0
+    k_top = float(params.get("fwhm_top_factor", 1.25))
+    thr_top = med_top * k_top
+    en_top = bool(params.get("enable_fwhm_top", True))
 
     n_ok = n_bad = 0
     for r in live:
@@ -1209,6 +1245,12 @@ def apply_relative_verdicts(rows, params):
                          % (a, med_adu, (a / med_adu) if med_adu else 0.0))
         if en_lin and over_grad and lin > lim_lin:
             notes.append("多区域光害(方向性): 杂乱度 %.3f（上限 %.2f）" % (lin, lim_lin))
+        t = float(r.get("fwhm_top") or 0.0)
+        if en_top and med_top > 0 and t > thr_top:
+            notes.append("星点偏大(亮星脱焦/风): 最亮 %d 颗中位 FWHM=%.2f px"
+                         "（本批中位 %.2f 的 %.2f 倍）"
+                         % (int(r.get("fwhm_top_n") or 0), t, med_top,
+                            (t / med_top) if med_top else 0.0))
         r["issues"] = "; ".join(notes)
         r["verdict"] = "BAD" if notes else "OK"
         if notes:

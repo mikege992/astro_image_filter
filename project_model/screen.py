@@ -49,6 +49,10 @@ def base_filter_params():
     # （那边一直是 99，界面这边写 85，两边本来就不一致）。
     return {
         "min_stars": 30, "fwhm_min": 1.5, "fwhm_max": 6.0,
+        # v2.12.0 亮星口径：最亮 fwhm_top_n 颗的 FWHM 中位，按本批中位 × 系数判。
+        # 全帧平均/中位会被「检出了哪些星」带偏（噪声高→阈值高→只剩亮星），
+        # 跨帧不可比；亮星口径与噪声的相关从 +0.87 降到 −0.50。
+        "fwhm_top_n": 200, "fwhm_top_factor": 1.25, "enable_fwhm_top": True,
         "star_sigma": 1.3, "star_percentile": 99.0,
         "min_star_area": 6, "max_star_area": 2000,
         "sat_level": 0.95, "max_sat_ratio": 0.0005,
@@ -63,7 +67,7 @@ def base_filter_params():
         "trail_downsample": 2, "trail_votes": 100, "trail_max_gap": 60,
         "max_sky_bg": 0.30,
         "max_water": 1.60, "max_grad": 1.50, "max_lin": 0.22,
-        "enable_min_stars": True, "enable_fwhm_min": True, "enable_fwhm_max": True,
+        "enable_min_stars": True, "enable_fwhm_min": True, "enable_fwhm_max": False,
         "enable_sat": True, "enable_elong": True, "enable_trail": True,
         "enable_sky": True, "enable_water": True, "enable_grad": False,
         "enable_lin": False,
@@ -298,7 +302,9 @@ _SCREEN_TIER_BASE = {
                  "max_elongated_ratio": 0.02,
                  "trail": True, "trail_sig_frac": 0.60,
                  "max_water": 1.50, "max_grad": 1.30, "max_lin": 0.20,
-                 "enable_fwhm_max": True},
+                 # v2.12.0：亮的星明显更糊就剔（相对本批中位 1.15 倍）
+                 "fwhm_top_factor": 1.15, "enable_fwhm_top": True,
+                 "enable_fwhm_max": False},
     "balanced": {"min_stars": 50, "fwhm_min": 1.2, "fwhm_max": 5.0,
                  "sat_level": 0.95, "max_sat_ratio": 0.05,
                  "elong": True, "elongated_ratio": 2.2,
@@ -306,7 +312,8 @@ _SCREEN_TIER_BASE = {
                  "max_elongated_ratio": 0.05,
                  "trail": True, "trail_sig_frac": 0.50,
                  "max_water": 1.65, "max_grad": 1.50, "max_lin": 0.22,
-                 "enable_fwhm_max": True},
+                 "fwhm_top_factor": 1.25, "enable_fwhm_top": True,
+                 "enable_fwhm_max": False},
     "coarse":   {"min_stars": 20, "fwhm_min": 0.5, "fwhm_max": None,
                  "sat_level": 0.98, "max_sat_ratio": 0.15,
                  "elong": False, "elongated_ratio": 2.8,
@@ -314,6 +321,7 @@ _SCREEN_TIER_BASE = {
                  "max_elongated_ratio": 0.12,
                  "trail": False, "trail_sig_frac": 0.35,
                  "max_water": 1.80, "max_grad": 1.70, "max_lin": 0.24,
+                 "fwhm_top_factor": 1.40, "enable_fwhm_top": True,
                  "enable_fwhm_max": False},
 }
 
@@ -322,6 +330,9 @@ _SCREEN_TIER_BASE = {
 _SCREEN_EXTRA_COMMON = {
     "trail_pix_sigma": 2.5, "trail_min_line_frac": 0.35, "trail_sig_mean": 1.2,
     "trail_downsample": 2, "trail_votes": 100, "trail_max_gap": 60,
+    # v2.12.0：亮星取样数（取最亮的这么多颗算 FWHM 中位）——三档同值，
+    # 它决定「怎么量」而不是「判不判」，跟 fwhm_top_factor（判的门槛）分开。
+    "fwhm_top_n": 200,
     "max_sky_bg": 0.30,
     "enable_min_stars": True, "enable_fwhm_min": True,
     "enable_sat": True, "enable_sky": True,
@@ -369,7 +380,8 @@ SCREEN_PRESETS_DEFAULT = copy.deepcopy(SCREEN_PRESETS)
 # 出处，不会出现「表里有、界面没画」或反过来的情况（下方 assert 把关）。
 # 组名与逐项中文名一律沿用识别页 PARAM_GROUPS 的措辞，不自创。
 SCREEN_PARAM_GROUPS = (
-    ("星点检测", ("min_stars", "fwhm_min", "fwhm_max", "star_sigma",
+    ("星点检测", ("min_stars", "fwhm_min", "fwhm_max", "fwhm_top_factor",
+                  "fwhm_top_n", "star_sigma",
                   "star_percentile", "min_star_area", "max_star_area",
                   "max_ghost_ratio")),
     ("曝光与拉线", ("sat_level", "max_sat_ratio", "elongated_ratio",
@@ -382,6 +394,7 @@ SCREEN_PARAM_GROUPS = (
     # 原始亮度（ADU）上算；水位与坡度是「相对本批中位数的倍数」，方向性是绝对值。
     ("背景光害", ("max_water", "max_grad", "max_lin")),
     ("判据开关", ("enable_min_stars", "enable_fwhm_min", "enable_fwhm_max",
+                  "enable_fwhm_top",
                   "enable_sat", "elong", "trail", "enable_sky",
                   "enable_water", "enable_grad", "enable_lin")),
 )
@@ -391,6 +404,8 @@ _SCREEN_SPEC_ATTR = {
     "min_stars":             ("最少星点数量",             "int",   False),
     "fwhm_min":              ("FWHM 下限 (px)",           "float", False),
     "fwhm_max":              ("FWHM 上限 (px)",           "float", True),
+    "fwhm_top_factor":       ("亮星 FWHM 倍数上限",       "float", False),
+    "fwhm_top_n":            ("亮星取样数",               "int",   False),
     "star_sigma":            ("检出灵敏度 (σ)",           "float", False),
     "star_percentile":       ("背景百分位",               "float", False),
     "min_star_area":         ("最小面积",                 "int",   False),
@@ -416,6 +431,7 @@ _SCREEN_SPEC_ATTR = {
     "enable_min_stars":      ("最少星点数量 · 启用",      "bool",  False),
     "enable_fwhm_min":       ("FWHM 下限 · 启用",         "bool",  False),
     "enable_fwhm_max":       ("FWHM 上限 · 启用",         "bool",  False),
+    "enable_fwhm_top":       ("亮星 FWHM · 启用",         "bool",  False),
     "enable_sat":            ("过曝占比上限 · 启用",      "bool",  False),
     "elong":                 ("拉线检出",                 "bool",  False),
     "trail":                 ("轨迹检出",                 "bool",  False),
@@ -463,7 +479,8 @@ SCREEN_BLANK_KEYS = frozenset(
 SCREEN_JUDGE_CARDS = (
     ("stars", "星点数量", (("enable_min_stars", ("min_stars",)),)),
     ("fwhm", "星点尺寸 (FWHM)", (("enable_fwhm_min", ("fwhm_min",)),
-                                 ("enable_fwhm_max", ("fwhm_max",)))),
+                                 ("enable_fwhm_max", ("fwhm_max",)),
+                                 ("enable_fwhm_top", ("fwhm_top_factor",)))),
     ("sat", "过曝", (("enable_sat", ("sat_level", "max_sat_ratio")),)),
     ("elong", "星点拉线", (("elong", ("elongated_ratio", "small_elongated_ratio",
                                       "big_elongated_ratio",
@@ -487,7 +504,7 @@ SCREEN_JUDGE_CARDS = (
 # 而不是「星点数量偏少」这条判据本身。
 SCREEN_BASE_CARD = ("basic", "星点检测基础",
                     ("star_sigma", "star_percentile", "min_star_area",
-                     "max_star_area", "max_ghost_ratio"))
+                     "max_star_area", "max_ghost_ratio", "fwhm_top_n"))
 
 # 卡片表展平出来的键集合（供 assert 与界面遍历共用）。
 SCREEN_CARD_SWITCH_KEYS = frozenset(
@@ -527,6 +544,9 @@ SCREEN_PARAM_RANGES = {
     "min_stars":            (0, 1000000),
     "fwhm_min":             (0.0, 100.0),
     "fwhm_max":             (0.0, 100.0),
+    # 亮星口径是「相对本批中位的倍数」，1.0 = 不允许比本批中位更糊
+    "fwhm_top_factor":      (1.0, 10.0),
+    "fwhm_top_n":           (10, 5000),
     "star_sigma":           (0.1, 100.0),
     "star_percentile":      (0.0, 100.0),
     "min_star_area":        (0, 1000000),

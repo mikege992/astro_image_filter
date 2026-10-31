@@ -12,7 +12,8 @@ from ._optional import pm
 
 
 INT_PARAM_KEYS = ("min_stars", "min_star_area", "max_star_area",
-                  "trail_downsample", "trail_votes", "trail_max_gap")
+                  "trail_downsample", "trail_votes", "trail_max_gap",
+                  "fwhm_top_n")
 
 
 def _preset_key_of(judge):
@@ -35,6 +36,15 @@ PARAM_GROUPS = [
              label="FWHM 下限 (px)", default=1.5),
         dict(judge="fwhm_max", switch=True, pkey="fwhm_max",
              label="FWHM 上限 (px)", default=6.0),
+        # v2.12.0（引擎）：亮星口径的星点大小 —— 最亮 N 颗的 FWHM 中位，按**本批
+        # 中位数 × 系数**判。全帧平均会被「检出了哪些星」带偏（噪声高→阈值高→
+        # 只剩亮星），跨帧不可比；这一项与噪声的相关只有 −0.50，可比。
+        dict(judge="fwhm_top", switch=True, pkey="fwhm_top_factor",
+             label="亮星 FWHM 倍数上限", default=1.25,
+             tip="取最亮的若干颗星算 FWHM 中位；超过本批中位数的这个倍数就判 BAD。"
+                 "不同设备/夜的对焦差异很大，所以用相对值而不是绝对像素"),
+        dict(pkey="fwhm_top_n", label="亮星取样数", default=200,
+             tip="上面那一项取最亮的多少颗星来算中位。星少的目标（<这个数）按实有颗数算"),
         # v3.1.110：这几项的默认值与「三档共用」口径见 pm.SCREEN_GLOBAL_DEFAULTS
         # （灵敏度 1.3 / 背景分位 99）。它们不分档位，改一次就对所有档位生效。
         dict(pkey="star_sigma", label="检出灵敏度 (σ)", default=1.3, global_=True),
@@ -88,9 +98,10 @@ PARAM_GROUPS = [
 ]
 
 WORKER_VALUES = ("自动", "1", "2", "3", "4", "6", "8", "12")
-TABLE_COLS = ("file", "verdict", "n_stars", "fwhm", "elong", "sat",
+TABLE_COLS = ("file", "verdict", "n_stars", "fwhm", "fwhm_top", "elong", "sat",
               "satellite", "airplane", "sky", "water", "grad", "lin", "issues")
 HEADERS = {"file": "文件", "verdict": "判定", "n_stars": "星点数", "fwhm": "FWHM",
+           "fwhm_top": "亮星FWHM",
            "elong": "拉线数", "sat": "过曝%", "satellite": "卫星", "airplane": "飞机",
            "sky": "天光", "water": "水位", "grad": "不均衡", "lin": "方向性",
            "issues": "原因"}
@@ -102,6 +113,8 @@ HEADERS = {"file": "文件", "verdict": "判定", "n_stars": "星点数", "fwhm"
 COL_JUDGE_KEYS = {
     "n_stars": ("enable_min_stars",),
     "fwhm": ("enable_fwhm_min", "enable_fwhm_max"),
+    # v2.12.0：亮星口径单独一列（它跟平均/中位不是一个量级，不能混在同一列）
+    "fwhm_top": ("enable_fwhm_top",),
     "elong": ("elong",),
     "sat": ("enable_sat",),
     "satellite": ("trail",),
@@ -126,6 +139,7 @@ FILTER_SASH_MAX = 560
 
 def col_widths():
     return {"file": 300, "issues": 220, "verdict": 60, "n_stars": 70, "fwhm": 76,
+            "fwhm_top": 88,
             "elong": 70, "sat": 70, "satellite": 58, "airplane": 58, "sky": 58,
             "water": 64, "grad": 66, "lin": 66}
 
