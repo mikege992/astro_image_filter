@@ -743,8 +743,14 @@ class ProjectLibraryPage(QWidget):
         except Exception:
             return False
 
-    def request_leave_detail(self):
+    def request_leave_detail(self, keep=False):
         """离开详情页前的统一出口（返回按钮 / 切页 / 关窗都走这里）。
+
+        Args:
+            keep: True 表示「只是把页面切走，别把详情页卸下来」。用于从详情页跳到
+                ② 筛选识别页做手动筛选 —— 那边跑完点「项目库」要直接落回这个项目的
+                详情页，详情页一旦被 `_leave_detail()` 退回清单就再也接不回去了
+                （v3.1.149 修）。仍会照常询问「是否保存」，只是不收页面。
 
         Returns:
             bool: True 表示可以离开（无改动、已保存或用户选择不保存）；
@@ -757,6 +763,8 @@ class ProjectLibraryPage(QWidget):
                 return False
         except Exception:
             traceback.print_exc()
+            return True
+        if keep:
             return True
         self._leave_detail()
         return True

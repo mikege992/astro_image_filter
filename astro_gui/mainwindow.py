@@ -430,13 +430,28 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
         if lp is not None:
             try:
                 if lp.in_detail():
-                    if not lp.request_leave_detail():
+                    # ★★ v3.1.149：从「手动筛选」跳去 ② 筛选识别 时**不许卸载详情页**。
+                    #   旧行为：这里无条件 request_leave_detail() → _leave_detail() 把库页
+                    #   退回项目清单，于是筛完再点「项目库」时 in_detail() 已是 False，
+                    #   下面由 `_manual_return_pid` 掌管的「直达详情」分支根本进不去，
+                    #   只能落到清单（用户 2026-10-31 报的就是这个）。
+                    #   现在：有改动照样问「是否保存」（不丢数据），只是不把详情页收起来。
+                    _keep = (key == "filter"
+                             and bool(getattr(self, "_manual_return_pid", "")))
+                    if not lp.request_leave_detail(keep=_keep):
                         try:
                             self.nav_seg.setCurrentItem("library")
                         except Exception:
                             pass
                         return
-                    _just_left = True
+                    _just_left = not _keep
+                    # 去了 ②/③ 就说明这趟「手动筛选」的回程约定过期了 —— 清掉，
+                    # 免得下次从同一个项目点「项目库」被误判成「刚筛完要回去」。
+                    if not _keep:
+                        self._manual_return_pid = ""
+                elif getattr(self, "_manual_return_pid", ""):
+                    # 详情页早就不在了（异常路径）→ 回程约定作废，别留着误触
+                    self._manual_return_pid = ""
             except Exception:
                 traceback.print_exc()
         if key == "stack":
