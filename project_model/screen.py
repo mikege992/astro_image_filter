@@ -52,7 +52,9 @@ def base_filter_params():
         # v2.12.0 亮星口径：最亮 fwhm_top_n 颗的 FWHM 中位，按本批中位 × 系数判。
         # 全帧平均/中位会被「检出了哪些星」带偏（噪声高→阈值高→只剩亮星），
         # 跨帧不可比；亮星口径与噪声的相关从 +0.87 降到 −0.50。
-        "fwhm_top_n": 200, "fwhm_top_factor": 1.25, "enable_fwhm_top": True,
+        "fwhm_top_n": 200, "fwhm_top_factor": 1.25, "enable_fwhm_top": False,
+        # v2.14.0：亮星 FWHM 的**绝对上限**（逐帧判，与组内构成无关）
+        "fwhm_top_abs": 6.0, "enable_fwhm_top_abs": True,
         "star_sigma": 1.3, "star_percentile": 99.0,
         "min_star_area": 6, "max_star_area": 2000,
         "sat_level": 0.95, "max_sat_ratio": 0.0005,
@@ -302,8 +304,10 @@ _SCREEN_TIER_BASE = {
                  "max_elongated_ratio": 0.02,
                  "trail": True, "trail_sig_frac": 0.60,
                  "max_water": 1.50, "max_grad": 1.30, "max_lin": 0.20,
-                 # v2.12.0：亮的星明显更糊就剔（相对本批中位 1.15 倍）
-                 "fwhm_top_factor": 1.15, "enable_fwhm_top": True,
+                 # v2.12.0 相对口径（比本组中位大多少）—— v2.14.0 起默认关
+                 "fwhm_top_factor": 1.15, "enable_fwhm_top": False,
+                 # v2.14.0 绝对口径：亮星 FWHM 超过这条线就判这一帧，不牵连别人
+                 "fwhm_top_abs": 5.5, "enable_fwhm_top_abs": True,
                  "enable_fwhm_max": False},
     "balanced": {"min_stars": 50, "fwhm_min": 1.2, "fwhm_max": 5.0,
                  "sat_level": 0.95, "max_sat_ratio": 0.05,
@@ -312,7 +316,8 @@ _SCREEN_TIER_BASE = {
                  "max_elongated_ratio": 0.05,
                  "trail": True, "trail_sig_frac": 0.50,
                  "max_water": 1.65, "max_grad": 1.50, "max_lin": 0.22,
-                 "fwhm_top_factor": 1.25, "enable_fwhm_top": True,
+                 "fwhm_top_factor": 1.25, "enable_fwhm_top": False,
+                 "fwhm_top_abs": 6.0, "enable_fwhm_top_abs": True,
                  "enable_fwhm_max": False},
     "coarse":   {"min_stars": 20, "fwhm_min": 0.5, "fwhm_max": None,
                  "sat_level": 0.98, "max_sat_ratio": 0.15,
@@ -321,7 +326,8 @@ _SCREEN_TIER_BASE = {
                  "max_elongated_ratio": 0.12,
                  "trail": False, "trail_sig_frac": 0.35,
                  "max_water": 1.80, "max_grad": 1.70, "max_lin": 0.24,
-                 "fwhm_top_factor": 1.40, "enable_fwhm_top": True,
+                 "fwhm_top_factor": 1.40, "enable_fwhm_top": False,
+                 "fwhm_top_abs": 6.5, "enable_fwhm_top_abs": True,
                  "enable_fwhm_max": False},
 }
 
@@ -380,8 +386,8 @@ SCREEN_PRESETS_DEFAULT = copy.deepcopy(SCREEN_PRESETS)
 # 出处，不会出现「表里有、界面没画」或反过来的情况（下方 assert 把关）。
 # 组名与逐项中文名一律沿用识别页 PARAM_GROUPS 的措辞，不自创。
 SCREEN_PARAM_GROUPS = (
-    ("星点检测", ("min_stars", "fwhm_min", "fwhm_max", "fwhm_top_factor",
-                  "fwhm_top_n", "star_sigma",
+    ("星点检测", ("min_stars", "fwhm_min", "fwhm_max", "fwhm_top_abs",
+                  "fwhm_top_factor", "fwhm_top_n", "star_sigma",
                   "star_percentile", "min_star_area", "max_star_area",
                   "max_ghost_ratio")),
     ("曝光与拉线", ("sat_level", "max_sat_ratio", "elongated_ratio",
@@ -394,7 +400,7 @@ SCREEN_PARAM_GROUPS = (
     # 原始亮度（ADU）上算；水位与坡度是「相对本批中位数的倍数」，方向性是绝对值。
     ("背景光害", ("max_water", "max_grad", "max_lin")),
     ("判据开关", ("enable_min_stars", "enable_fwhm_min", "enable_fwhm_max",
-                  "enable_fwhm_top",
+                  "enable_fwhm_top_abs", "enable_fwhm_top",
                   "enable_sat", "elong", "trail", "enable_sky",
                   "enable_water", "enable_grad", "enable_lin")),
 )
@@ -404,6 +410,7 @@ _SCREEN_SPEC_ATTR = {
     "min_stars":             ("最少星点数量",             "int",   False),
     "fwhm_min":              ("FWHM 下限 (px)",           "float", False),
     "fwhm_max":              ("FWHM 上限 (px)",           "float", True),
+    "fwhm_top_abs":          ("亮星 FWHM 绝对上限",      "float", False),
     "fwhm_top_factor":       ("亮星 FWHM 倍数上限",       "float", False),
     "fwhm_top_n":            ("亮星取样数",               "int",   False),
     "star_sigma":            ("检出灵敏度 (σ)",           "float", False),
@@ -431,7 +438,8 @@ _SCREEN_SPEC_ATTR = {
     "enable_min_stars":      ("最少星点数量 · 启用",      "bool",  False),
     "enable_fwhm_min":       ("FWHM 下限 · 启用",         "bool",  False),
     "enable_fwhm_max":       ("FWHM 上限 · 启用",         "bool",  False),
-    "enable_fwhm_top":       ("亮星 FWHM · 启用",         "bool",  False),
+    "enable_fwhm_top_abs":   ("亮星绝对 · 启用",         "bool",  False),
+    "enable_fwhm_top":       ("亮星相对 · 启用",         "bool",  False),
     "enable_sat":            ("过曝占比上限 · 启用",      "bool",  False),
     "elong":                 ("拉线检出",                 "bool",  False),
     "trail":                 ("轨迹检出",                 "bool",  False),
@@ -480,6 +488,7 @@ SCREEN_JUDGE_CARDS = (
     ("stars", "星点数量", (("enable_min_stars", ("min_stars",)),)),
     ("fwhm", "星点尺寸 (FWHM)", (("enable_fwhm_min", ("fwhm_min",)),
                                  ("enable_fwhm_max", ("fwhm_max",)),
+                                 ("enable_fwhm_top_abs", ("fwhm_top_abs",)),
                                  ("enable_fwhm_top", ("fwhm_top_factor",)))),
     ("sat", "过曝", (("enable_sat", ("sat_level", "max_sat_ratio")),)),
     ("elong", "星点拉线", (("elong", ("elongated_ratio", "small_elongated_ratio",
@@ -544,7 +553,9 @@ SCREEN_PARAM_RANGES = {
     "min_stars":            (0, 1000000),
     "fwhm_min":             (0.0, 100.0),
     "fwhm_max":             (0.0, 100.0),
-    # 亮星口径是「相对本批中位的倍数」，1.0 = 不允许比本批中位更糊
+    # 亮星口径的绝对上限（px）：与像元尺度绑定，换设备要重标
+    "fwhm_top_abs":         (1.0, 30.0),
+    # 亮星口径的相对倍数（对比本组中位），1.0 = 不允许比本组中位更糊
     "fwhm_top_factor":      (1.0, 10.0),
     "fwhm_top_n":           (10, 5000),
     "star_sigma":           (0.1, 100.0),

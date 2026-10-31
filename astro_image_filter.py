@@ -263,7 +263,7 @@ AstroImageFilter —— 天文摄影照片质量识别工具
 #                       两台设备星点一样大（3.7~4.7），证明差异主要是采样偏置不是画质。
 #                       旧的平均口径保留（`enable_fwhm_max`），但界面三档默认关。
 # --------------------------------------------------------------------------- #
-__version__ = "2.13.0"
+__version__ = "2.14.0"
 
 import os
 import re
@@ -1044,6 +1044,20 @@ def analyze_image(path, params):
             and ghost_ratio > params.get("max_ghost_ratio", 0.12)):
         notes.append("星点重影占比偏高: %d/%d (%.1f%%)" % (
             n_ghost, n_stars, ghost_ratio * 100.0))
+    # v2.14.0：亮星 FWHM 的**绝对上限**（用户 2026-10-31 最终口径）。
+    # 为什么用绝对线而不是「比本组中位大多少」：
+    #   中位由多数帧决定 —— 一组里多数是烂帧时，中位就跟着烂，
+    #   烂帧全是 1.0 倍「不算差」全放过去，好帧反被牵连（用户原话：
+    #   「差的帧不应该去影响好的帧，差的就应该是差的」）。
+    # 绝对线是**逐帧**判，跟组里有多少烂帧、别的夜晚多糊完全无关，
+    # 跨晚互不牵连 —— 各晚都用同一条线，各晚的水平差异自然被容纳。
+    # ⚠️ 绝对像素与**像元尺度**绑定（换设备/换像元要重标这条线）。
+    if (params.get("enable_fwhm_top_abs", True)
+            and fwhm_top > 0
+            and fwhm_top > float(params.get("fwhm_top_abs", 6.0))):
+        notes.append("星点偏大(脱焦/风): 最亮 %d 颗中位 FWHM=%.2f px"
+                     "（绝对上限 %.2f px）"
+                     % (fwhm_top_n, fwhm_top, float(params.get("fwhm_top_abs", 6.0))))
     trail_info = ""
     if enable_trail and (trail["satellite"] or trail["airplane"]):
         kinds = []
@@ -1185,8 +1199,8 @@ def make_error_row(path, reason):
             "verdict": "ERROR", "issues": reason}
 
 
-# 同夜帧数少于这个值就不单独算中位 —— 三五帧的中位抖得厉害，还不如用全批的。
-_NIGHT_MIN_FRAMES = 8
+# 一夜至少这么多帧，它的「夜中位」才纳入基准计算（1~2 帧的中位太抖）
+_NIGHT_MIN_FRAMES = 3
 
 _NAME_TS = re.compile(r"((?:19|20)\d{6})[-_ T]?(\d{2})(\d{2})(\d{2})")
 
@@ -1230,8 +1244,8 @@ def _night_of(path):
 def apply_relative_verdicts(rows, params):
     """按「相对本批中位数」的门槛回判 水位 / 坡度 / 方向性（v3.1.25）。
 
-    ⚠️ 例外：**「星点偏大」按「同夜中位」判**，不按全批（v2.13.0，见下方注释）。
-    一片天区常混好几个夜晚，各夜视宁度差 25~35%，用全批中位等于以最锐那晚为尺。
+    ⚠️ 例外：**「星点偏大」的尺子 = 各夜中位的中位**（v2.14.0），不是全帧中位。
+    一片天区常混好几个夜晚，各夜视宁度差 25~35%，用全帧中位等于以最锐那晚为尺。
 
     为什么必须放在汇总处、而不是逐帧判：门槛 = **本批全体帧的中位数 × 倍数**。
     筛选是逐帧独立并行跑的，算单帧时拿不到全体分布，所以 analyze_image 只算指标
@@ -1267,13 +1281,14 @@ def apply_relative_verdicts(rows, params):
     en_grad = bool(params.get("enable_grad", True))
     en_lin = bool(params.get("enable_lin", True))
     # v2.12.0：亮星口径的「星点偏大」——不设绝对像素门槛。
-    # v2.13.0：基准**按夜分别算**（用户 2026-10-31：「第一张图比第二张好，但都判 BAD」）。
-    # 原先拿「本批中位」当基准，而一批（一片天区）常常混了好几个夜晚，各夜视宁度
-    # 差 25~35% 很常见（实测同一组 3.74 ~ 5.47 px）。结果变成**以最锐的那一晚为尺**，
-    # 其余夜晚的帧即使完全能用也一律判掉 —— 那不是挑坏帧，是挑最好的夜。
-    # 改为同夜内部比：跨夜差异不算罪，只抓「同一晚里明显更糊的」。
-    # ⚠️ 代价：整晚都脱焦时不再报警（同夜彼此一致、不比谁差）。那种情况靠结果表
-    #    的「亮星FWHM」列自己看，不由判据替你决定。
+    # v2.13.0：基准改「同夜中位」。
+    # v2.14.0（用户 2026-10-31 最终口径）：**一把组级的尺 + 落刀按帧**。
+    #   尺子 = 各夜中位的**中位**（每夜等权，避免某晚帧多把尺子拉偏）；
+    #   落刀 = 每一帧各自跟这把尺比，超了才判这一帧。
+    # 为什么要绕这一圈：一片天区常混好几个夜晚，各夜视宁度差 25~35% 很常见
+    # （实测同一组 3.39~7.14 px）。直接取全帧中位 = 以最锐那晚为尺，其余夜晚
+    # 整批被判「偏大」；改成各夜等权的中位，跨夜差异不再只因「比最锐那晚大」
+    # 就判罪，而同一晚里真正离群的帧照样抓得出来。
     tops = np.asarray([float(r.get("fwhm_top") or 0.0) for r in live
                        if r.get("fwhm_top")])
     med_top = float(np.median(tops)) if tops.size else 0.0
@@ -1287,8 +1302,9 @@ def apply_relative_verdicts(rows, params):
             per_night.setdefault(nt, []).append(t)
     night_med = {nt: float(np.median(v)) for nt, v in per_night.items()
                  if len(v) >= _NIGHT_MIN_FRAMES}
+    base_top = float(np.median(list(night_med.values()))) if night_med else med_top
     n_ok = n_bad = 0
-    for idx, r in enumerate(live):
+    for r in live:
         notes = list(r.get("_base_issues") or [])
         a = float(r.get("sky_adu") or 0.0)
         g = float(r.get("sky_grad") or 0.0)
@@ -1303,22 +1319,11 @@ def apply_relative_verdicts(rows, params):
         if en_lin and over_grad and lin > lim_lin:
             notes.append("多区域光害(方向性): 杂乱度 %.3f（上限 %.2f）" % (lin, lim_lin))
         t = float(r.get("fwhm_top") or 0.0)
-        nt = nights[idx] if idx < len(nights) else ""
-        if not nt:
-            # 取不到日期 → 只能拿全批中位兜底
-            base, base_tag = med_top, "本批中位"
-        elif nt in night_med:
-            base, base_tag = night_med[nt], "本夜中位"
-        else:
-            # 这一夜有效帧太少（< _NIGHT_MIN_FRAMES）→ **宁可不判**。
-            # 拿全批中位代判会误伤「整夜普遍偏软但彼此一致」的情况
-            # （实测：某夜 7 帧全在 4.8~5.4，被全批中位 3.91 判掉 5 帧）。
-            base, base_tag = 0.0, ""
-        if en_top and base > 0 and t > base * k_top:
+        if en_top and base_top > 0 and t > base_top * k_top:
             notes.append("星点偏大(亮星脱焦/风): 最亮 %d 颗中位 FWHM=%.2f px"
-                         "（%s %.2f 的 %.2f 倍）"
-                         % (int(r.get("fwhm_top_n") or 0), t, base_tag, base,
-                            (t / base) if base else 0.0))
+                         "（本组中位 %.2f 的 %.2f 倍）"
+                         % (int(r.get("fwhm_top_n") or 0), t, base_top,
+                            (t / base_top) if base_top else 0.0))
         r["issues"] = "; ".join(notes)
         r["verdict"] = "BAD" if notes else "OK"
         if notes:

@@ -39,10 +39,19 @@ PARAM_GROUPS = [
         # v2.12.0（引擎）：亮星口径的星点大小 —— 最亮 N 颗的 FWHM 中位，按**本批
         # 中位数 × 系数**判。全帧平均会被「检出了哪些星」带偏（噪声高→阈值高→
         # 只剩亮星），跨帧不可比；这一项与噪声的相关只有 −0.50，可比。
+        # v2.14.0：亮星口径的**绝对上限**（默认这条为准）。
+        # 相对口径的问题：中位由多数帧决定 —— 一组里多数是烂帧时，中位跟着烂，
+        # 烂帧全按 1.0 倍「不算差」被放过，好帧反被牵连。
+        # 绝对线是逐帧判：组里有几帧烂的、别的夜晚多糊，都与这一帧无关。
+        dict(judge="fwhm_top_abs", switch=True, pkey="fwhm_top_abs",
+             label="亮星 FWHM 绝对上限", default=6.0,
+             tip="取最亮的若干颗星算 FWHM 中位；超过这条绝对线就判这一帧 BAD。"
+                 "逐帧判断，不受同组其他帧影响，各夜晚互不牵连。"
+                 "⚠️ 绝对像素与像元尺度绑定，换设备/换像元要重新标这条线"),
         dict(judge="fwhm_top", switch=True, pkey="fwhm_top_factor",
              label="亮星 FWHM 倍数上限", default=1.25,
-             tip="取最亮的若干颗星算 FWHM 中位；超过本批中位数的这个倍数就判 BAD。"
-                 "不同设备/夜的对焦差异很大，所以用相对值而不是绝对像素"),
+             tip="相对口径：超过本批中位数的这个倍数就判 BAD。"
+                 "默认关闭 —— 它的基准会被组里多数帧左右，差帧容易拖累好帧"),
         dict(pkey="fwhm_top_n", label="亮星取样数", default=200,
              tip="上面那一项取最亮的多少颗星来算中位。星少的目标（<这个数）按实有颗数算"),
         # v3.1.110：这几项的默认值与「三档共用」口径见 pm.SCREEN_GLOBAL_DEFAULTS
@@ -114,7 +123,7 @@ COL_JUDGE_KEYS = {
     "n_stars": ("enable_min_stars",),
     "fwhm": ("enable_fwhm_min", "enable_fwhm_max"),
     # v2.12.0：亮星口径单独一列（它跟平均/中位不是一个量级，不能混在同一列）
-    "fwhm_top": ("enable_fwhm_top",),
+    "fwhm_top": ("enable_fwhm_top_abs", "enable_fwhm_top"),
     "elong": ("elong",),
     "sat": ("enable_sat",),
     "satellite": ("trail",),

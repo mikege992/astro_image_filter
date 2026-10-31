@@ -90,10 +90,11 @@ def main():
     print("== 1. 内置默认 / 参数表 ==")
     chk("内置快照与 SCREEN_PRESETS 同源",
         pm.SCREEN_PRESETS_DEFAULT == pm.SCREEN_PRESETS)
-    chk("参数表 38 项（v3.0.76 扩到引擎全集，v3.0.77 补 FWHM 上限开关，"
+    chk("参数表 40 项（v3.0.76 扩到引擎全集，v3.0.77 补 FWHM 上限开关，"
         "v3.1.25 补背景光害三项 + 三个开关，v3.1.145 补星点重影占比上限，"
-        "v3.1.146 补大星拉线形状比，v3.1.150 补亮星 FWHM 倍数/取样数/开关）",
-        len(pm.SCREEN_PARAM_SPECS) == 38,
+        "v3.1.146 补大星拉线形状比，v3.1.150 补亮星 FWHM 倍数/取样数/开关，"
+        "v3.1.155 补亮星 FWHM 绝对上限 + 开关）",
+        len(pm.SCREEN_PARAM_SPECS) == 40,
         "实测 %d" % len(pm.SCREEN_PARAM_SPECS))
     chk("分组键集合 == 参数表键集合（单一出处）",
         set(k for _g, _ks in pm.SCREEN_PARAM_GROUPS for k in _ks)
@@ -126,11 +127,18 @@ def main():
                      for lv in pm.SCREEN_LEVELS})
     # v3.1.150：默认口径变了 —— 「亮星 FWHM」三档都开，「平均 FWHM 上限」三档都关
     # （平均值会被背景噪声与检出样本带偏，跨帧不可比，只留作可选）。
-    chk("亮星 FWHM 三档默认开、平均 FWHM 上限三档默认关",
-        all(pm.SCREEN_PRESETS_DEFAULT[lv]["enable_fwhm_top"]
+    chk("亮星 FWHM 绝对口径三档默认开、相对口径与平均口径三档默认关",
+        all(pm.SCREEN_PRESETS_DEFAULT[lv]["enable_fwhm_top_abs"]
             for lv in pm.SCREEN_LEVELS)
+        and not any(pm.SCREEN_PRESETS_DEFAULT[lv]["enable_fwhm_top"]
+                    for lv in pm.SCREEN_LEVELS)
         and not any(pm.SCREEN_PRESETS_DEFAULT[lv]["enable_fwhm_max"]
                     for lv in pm.SCREEN_LEVELS))
+    chk("亮星 FWHM 绝对上限逐档递减（严格 5.5 / 适中 6.0 / 粗略 6.5）",
+        [pm.SCREEN_PRESETS_DEFAULT[lv]["fwhm_top_abs"]
+         for lv in pm.SCREEN_LEVELS] == [5.5, 6.0, 6.5],
+        "实测 %r" % [pm.SCREEN_PRESETS_DEFAULT[lv]["fwhm_top_abs"]
+                     for lv in pm.SCREEN_LEVELS])
     chk("阈值留空 ⇒ 对应开关为关（不许自相矛盾）",
         all(pm.SCREEN_PRESETS_DEFAULT[lv]["fwhm_max"] is not None
             or not pm.SCREEN_PRESETS_DEFAULT[lv]["enable_fwhm_max"]
@@ -301,10 +309,10 @@ def main():
     card = page.preset_card
     cells = card.findChildren(LineEdit, "presetCell")
     # v3.1.110：检测基础四项三档共用 → 每项只一格（22×3 + 5×1 = 71）
-    chk("输入框 71 个（22 数值项 × 3 档 + 5 共用项 × 1）", len(cells) == 71,
+    chk("输入框 74 个（23 数值项 × 3 档 + 5 共用项 × 1）", len(cells) == 74,
         "实测 %d" % len(cells))
     sws = card.findChildren(SwitchButton)
-    chk("开关 33 个（11 个判据开关 × 3 档）", len(sws) == 33, "实测 %d" % len(sws))
+    chk("开关 36 个（12 个判据开关 × 3 档）", len(sws) == 36, "实测 %d" % len(sws))
     heads = [lb.text() for lb in card.findChildren(StrongBodyLabel, "presetLevelHead")]
     chk("列头是严格 / 适中 / 粗略三档",
         heads == ["严格", "适中", "粗略"], "实测 %r" % heads)
@@ -441,8 +449,8 @@ def main():
         [fpg.level_box.itemText(i) for i in range(fpg.level_box.count())]
         == ["严格", "适中", "粗略"])
     chk("首次打开默认「适中」", fpg._screen_level == "balanced")
-    chk("数值格 27 个 / 判据开关 11 个，键名全在参数表里",
-        len(fpg.params_vars) == 27 and len(fpg.judge_switches) == 11
+    chk("数值格 28 个 / 判据开关 12 个，键名全在参数表里",
+        len(fpg.params_vars) == 28 and len(fpg.judge_switches) == 12
         and set(fpg._row_by_key) <= pm.SCREEN_PARAM_KEYS,
         "格 %d 开关 %d" % (len(fpg.params_vars), len(fpg.judge_switches)))
     chk("按「适中」档整片回填（最少星点 30→50、FWHM 上限 6.0→5.0）",
