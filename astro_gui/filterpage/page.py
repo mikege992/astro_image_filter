@@ -38,6 +38,8 @@ class _FilterPageBase(QWidget):
         self.app = app
         self.rows = []
         self.files = []
+        # v3.1.156：手动改动（双击改判定 / 删帧）是否还没写回项目
+        self._manual_dirty = False
         self.running = False
         self.paused = False
         self.stop_requested = False
@@ -157,6 +159,7 @@ class _FilterPageBase(QWidget):
         try:
             self.rows = []
             self.files = []
+            self._manual_dirty = False      # v3.1.156：换了素材，旧的改动不再待写回
             self.progress.setRange(0, max(1, len(files)))
             self.progress.setValue(0)
             self.stat_lb.setText("已载入 %d 个文件，点「开始识别」即可筛选" % len(files))

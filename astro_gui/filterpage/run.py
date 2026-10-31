@@ -586,6 +586,7 @@ class _RunMixin:
             #    必须通知主窗口弹提示 + 刷新详情页。以前这里直接 return，用户切页后
             #    既看不到提示、详情页也没刷新（2026-10-26 实测正是这个：他先跑过一次
             #    一键执行把参数指纹写成别的值，之后手动筛选必然落到这条分支）。
+            self._manual_dirty = False
             self._fire_written(rows)
             return
         n_ok = sum(1 for r in rows if r.get("verdict") == "OK")
@@ -595,7 +596,30 @@ class _RunMixin:
             self.status_lb.text()
             + " ｜ 已写回项目 %d 帧（OK %d / BAD %d），别的组不受影响"
             % (len(rows), n_ok, n_bad))
+        self._manual_dirty = False
         self._fire_written(rows)
+
+    def flush_screen_to_project(self):
+        """离开本页前，把**手动改动**写回项目（v3.1.156）。
+
+        以前写回只发生在「识别跑完那一刻」—— 之后再双击改判定、删掉的帧都只停在
+        内存里，用户返回项目详情页就丢了（用户 2026-10-31 问起这件事）。
+        现在切页时补写一次：走 `_write_back_screen` 同一套逻辑（按键合并，
+        项目里没参与本批的组原样保留）。
+
+        Returns:
+            bool: 是否真的写了（没改动 / 不是项目来的批次 → False）。
+        """
+        if not getattr(self, "_manual_dirty", False):
+            return False
+        if not self.has_file_list() or not isinstance(self._list_proj, dict):
+            return False
+        try:
+            self._write_back_screen(False)
+        except Exception:
+            traceback.print_exc()
+            return False
+        return True
 
     def _fire_written(self, rows):
         """通知主窗口「这批结论已写回项目」—— 弹提示 + 让详情页刷新（v3.1.125）。

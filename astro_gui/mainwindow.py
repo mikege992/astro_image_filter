@@ -390,6 +390,18 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
         ov = getattr(self, "settings_overlay", None)
         if ov is not None and ov.isVisible():
             self._close_settings_card()
+        # ★★ v3.1.156：离开「② 筛选识别」页前，把**手动改动**（双击改的判定、
+        #    删掉的帧）一起写回项目。以前写回只发生在「识别跑完那一刻」，之后再改的
+        #    只停在内存里 —— 返回项目详情页就没了。切走前补写一次（按键合并，
+        #    别的组不受影响）。
+        if key != "filter":
+            fp = getattr(self, "filter_page", None)
+            fn = getattr(fp, "flush_screen_to_project", None)
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:
+                    traceback.print_exc()
         # v3.0.26：从「项目库详情页」切走时，若配置有改动先问是否保存；
         # 用户取消则中止本次切换（导航高亮回到项目库）。
         # v3.1.65：原条件是 `key != "library"` —— 停在详情页时点「① 项目库」既不

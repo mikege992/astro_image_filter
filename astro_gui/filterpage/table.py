@@ -201,6 +201,12 @@ class _TableMixin:
         old = row.get("verdict")
         row["verdict"] = "BAD" if old == "OK" else "OK"
         self._fill_row(idx, row)
+        # v3.1.156：手动改的判定必须跟着回项目 —— 以前写回只发生在「识别跑完那一刻」，
+        # 之后再双击改的就只停在内存里，返回详情页就没了。
+        try:
+            self._manual_dirty = True
+        except Exception:
+            pass
         n_ok = sum(1 for r in self.rows if r.get("verdict") == "OK")
         n_bad = sum(1 for r in self.rows if r.get("verdict") == "BAD")
         n_err = sum(1 for r in self.rows if r.get("verdict") == "ERROR")
@@ -304,6 +310,12 @@ class _TableMixin:
             self.pv_info.setText("")
 
         n_done = len(removed_keys)
+        # v3.1.156：删掉的帧也要跟着回项目（否则删了又冒出来）
+        try:
+            if n_done:
+                self._manual_dirty = True
+        except Exception:
+            pass
         self.status_lb.setText("已删除 %d 张（移入%s），剩余 %d 张"
                                % (n_done, TRASH_NAME, len(self.rows)))
 
