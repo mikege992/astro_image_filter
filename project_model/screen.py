@@ -44,11 +44,12 @@ def base_filter_params():
     enable_* 判据开关默认全开，与筛选页初始状态一致。
     """
     # v3.1.110：star_sigma / star_percentile 的默认值跟着「检测基础三项全局单值」
-    # 一起改（灵敏度 5.0 → 1.3，背景分位 99 → 85）。这两项不再按档位区分，见
-    # SCREEN_GLOBAL_DEFAULTS。
+    # 一起改（灵敏度 5.0 → 1.3）。这两项不再按档位区分，见 SCREEN_GLOBAL_DEFAULTS。
+    # v3.1.147：背景分位默认 85 → 99，与引擎 CLI 的 --star-percentile 默认值对齐
+    # （那边一直是 99，界面这边写 85，两边本来就不一致）。
     return {
         "min_stars": 30, "fwhm_min": 1.5, "fwhm_max": 6.0,
-        "star_sigma": 1.3, "star_percentile": 85.0,
+        "star_sigma": 1.3, "star_percentile": 99.0,
         "min_star_area": 6, "max_star_area": 2000,
         "sat_level": 0.95, "max_sat_ratio": 0.0005,
         "elongated_ratio": 2.2, "small_elongated_ratio": 1.6,
@@ -344,7 +345,7 @@ _SCREEN_EXTRA_COMMON = {
 # 默认 0.12 沿用引擎口径（正常帧实测 0~1.6%，整幅重影约 24%，留约十倍余量）。
 SCREEN_GLOBAL_DEFAULTS = {
     "star_sigma": 1.3,
-    "star_percentile": 85.0,
+    "star_percentile": 99.0,
     "min_star_area": 6,
     "max_star_area": 2000,
     "max_ghost_ratio": 0.12,
