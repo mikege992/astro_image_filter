@@ -637,7 +637,7 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.31.15"
+__version__ = "1.31.16"
 
 
 # --------------------------------------------------------------------------- #
@@ -1193,10 +1193,19 @@ def compute_bands_in_flight(n_frames, band_h, band_w, channels, avail_mb=None,
                             total_bands=None, extra_mb=0.0, frac=None):
     """并发带数 L（v1.16）：由可用内存决定「同时驻留几份带缓冲」。
 
-    单份带缓冲 = 参与帧数 × 带高 × 带宽 × 通道 × 4 字节（band_buf 本体）；合成期间
-    combine_band 另需 2~3 份同量级临时数组（分块后每块封顶 `COMBINE_CHUNK_MB`），
-    故按 ×3 估算。下限 1（= 与串行完全相同的内存口径），上限为总带数。
+    单份带缓冲 = 参与帧数 × 带高 × 带宽 × 通道 × 4 字节（band_buf 本体）。
+    下限 1（= 与串行完全相同的内存口径），上限为总带数。
     返回 (L, 单份带缓冲字节数)。
+
+    ★ v1.31.16：倍数由 **×3 改成 ×2**。原注释说「合成期间 combine_band 另需 2~3 份
+    同量级临时数组」—— 那是 v1.30.0 **分块之前**的老账：当时合成整带整通道取数，临时
+    数组确实和整带一样大。v1.30.0 起合成按列分块（每块封顶 `COMBINE_CHUNK_MB`=96MB），
+    临时数组降到**块级**，不再是整带级，×3 属于过时估算。
+    它的代价很实在：实测 257 帧 / 画幅 2106×3836 / 可用 16.7GB 这一轮，
+    L 被算成 1 → 滑动窗口只有 1 → **warp 下一带与合成上一带完全串行**，
+    11 个进程的 warp 阶段（83s）全部白等在合成后面。
+    ×2 与 `_shrink_band_h(copies=2)`（band_buf + 整带回传结果）同一口径。
+    
 
     v1.31.6：新增 `extra_mb` —— 预算里**不属于带缓冲**的那笔（调用方传
     「进程数 × 单次去马赛克峰值」，见 `_debayer_extra_mb`）。worker 进程与主进程
@@ -1216,7 +1225,7 @@ def compute_bands_in_flight(n_frames, band_h, band_w, channels, avail_mb=None,
         MEM_AUTO_FRAC_MIN, min(MEM_AUTO_FRAC_MAX, float(frac)))
     usable = max(0.0, float(int(avail_mb) - MEM_RESERVE_MB)
                  - float(extra_mb or 0.0))
-    L = max(1, int((usable * 1024 * 1024 * f) // (one * 3)))
+    L = max(1, int((usable * 1024 * 1024 * f) // (one * 2)))
     if total_bands:
         L = min(L, max(1, int(total_bands)))
     return int(L), one
@@ -5461,15 +5470,32 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                     p.get("kappa_low"), p.get("kappa_high"),   # v1.21：可分侧阈值
                     bool(p.get("robust_sigma")))              # v1.21：稳健 σ（默认关）
 
+            # v1.31.16：合成阶段补进度输出。合成是整步里最慢的一段（实测占 96%），
+            # 以前一行日志都不出，用户只能干等 —— 看着像卡死。每带内每 1/4 报一次。
+            _t_band = time.perf_counter()
+            _done = 0
+            _step_every = max(1, len(jobs) // 4)
+
+            def _report_combine(_d, _total):
+                _log("合成：第 %d/%d 带 · 本带 %d/%d 块（已用 %.0f s）"
+                     % (bi + 1, total_bands, _d, _total,
+                        time.perf_counter() - _t_band))
+
             if _cthreads > 1 and len(jobs) > 1:
                 with ThreadPoolExecutor(
                         max_workers=min(_cthreads, len(jobs))) as _ex:
                     for c, _a, _out in _ex.map(_one, jobs):
                         stack_out[yy0:yy1, _a:_a + _out.shape[1], c] = _out
+                        _done += 1
+                        if _done % _step_every == 0 or _done == len(jobs):
+                            _report_combine(_done, len(jobs))
             else:
                 for job in jobs:
                     c, _a, _out = _one(job)
                     stack_out[yy0:yy1, _a:_a + _out.shape[1], c] = _out
+                    _done += 1
+                    if _done % _step_every == 0 or _done == len(jobs):
+                        _report_combine(_done, len(jobs))
 
         if workers <= 1:
             # 串行：调用序与 v1.15.1 完全相同（逐带逐帧 warp_band → combine_band），
