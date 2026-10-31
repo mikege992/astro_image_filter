@@ -112,9 +112,11 @@ class _PreviewMixin:
         self._preview_path = path
         self._preview_info = info
         self.pv_info.setText(info)
+        # v3.1.153：本帧生效模式 = 偏好 ∧ 本帧有彩色。
+        # 旧写法「无彩色就把 _color_mode 置 False」会**永久**改掉模式，
+        # 于是删帧/清空后再点别的帧就变回黑白了。
+        self._color_mode = bool(self._color_pref) and self._preview_has_color
         self._sync_color_btn()
-        if self._color_mode and not self._preview_has_color:
-            self._color_mode = False        # 该帧无彩色，退回黑白并同步按钮文案
         self._render_preview_now(reset=True)
 
     def _on_preview_fail(self, msg, path):
@@ -143,7 +145,12 @@ class _PreviewMixin:
         return (self._preview_marked if marked else self._preview_plain)
 
     def _clear_color_cache(self):
-        """v3.0.8：丢弃彩色预览缓存并把按钮复位（换帧 / 清空预览时调用）。"""
+        """丢弃彩色预览缓存（换帧 / 清空预览 / 删帧时调用）。
+
+        v3.1.153：**只清缓存，不动 `_color_pref`** —— 用户选的黑白/彩色要记住。
+        某帧没彩色时 `_color_mode` 归 False（临时按黑白画），偏好仍在，
+        下一张有彩色的帧自动恢复。
+        """
         self._preview_plain_c = None
         self._preview_marked_c = None
         self._preview_has_color = False
@@ -153,21 +160,30 @@ class _PreviewMixin:
             self._sync_color_btn()
 
     def _sync_color_btn(self):
-        """彩色按钮：本帧有彩色才可用，文案显示当前显示模式。"""
+        """彩色按钮：本帧有彩色才可用，文案显示「当前该用哪种」。
+
+        文案口径（v3.1.153）：有彩色帧时按本帧生效模式；无彩色帧/空预览时
+        按用户偏好显示 —— 否则删完帧按钮自己变回「黑白」，看着就像模式丢了。
+        """
         has = bool(getattr(self, "_preview_has_color", False))
+        eff = self._color_mode if has else bool(getattr(self, "_color_pref", False))
         self.btn_color.setEnabled(has)
-        self.btn_color.setText("彩色" if self._color_mode else "黑白")
+        self.btn_color.setText("彩色" if eff else "黑白")
         self.btn_color.setToolTip(
             "单帧预览的显示方式：点击在彩色 / 黑白之间切换\n"
-            + ("当前：%s" % ("彩色" if self._color_mode else "黑白"))
+            + ("当前：%s" % ("彩色" if eff else "黑白"))
             + ("" if has else "\n（本帧无彩色信息，仅黑白可用）"))
 
     def toggle_color_mode(self):
-        """v3.0.8：单帧预览在彩色 / 黑白之间切换（同一帧已缓存两份，切换不重读盘）。"""
+        """单帧预览在彩色 / 黑白之间切换（同一帧已缓存两份，切换不重读盘）。
+
+        v3.1.153：翻转的是**偏好** `_color_pref`（跨帧保持），本帧生效值跟着走。
+        """
         if not getattr(self, "_preview_has_color", False):
             self.status_lb.setText("本帧无彩色信息，只能按黑白显示")
             return
-        self._color_mode = not self._color_mode
+        self._color_pref = not bool(getattr(self, "_color_pref", False))
+        self._color_mode = self._color_pref
         self._sync_color_btn()
         if self._cur_preview() is None:
             return

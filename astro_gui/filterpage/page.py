@@ -55,7 +55,11 @@ class _FilterPageBase(QWidget):
         self._preview_plain_c = None
         self._preview_marked_c = None
         self._preview_has_color = False
-        self._color_mode = False     # False=黑白（默认，与历史行为一致）
+        self._color_mode = False     # 当前这一帧**实际**显示的模式（无彩色信息时为 False）
+        # v3.1.153：用户选的模式要「记住」，不能因删帧/清空预览被抹掉。
+        #   `_color_pref`＝偏好（跨帧、跨批次保持），`_color_mode`＝本帧生效值。
+        #   有彩色的帧自动套偏好；无彩色的帧临时按黑白画，但偏好不动。
+        self._color_pref = False     # False=黑白（默认，与历史行为一致）
         self._sort_col = None
         self._sort_rev = False
         self._test_limit = 0        # 自检用：>0 时只取前 N 个文件（正常使用恒为 0）
