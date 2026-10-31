@@ -158,12 +158,14 @@ class _PreviewMixin:
             d = pm.stack_product_dir(self.proj)
             if not d or not os.path.isdir(d):
                 return out
-            for fn in os.listdir(d):
+            # v3.1.151：成品分三类落到子目录，根目录也照扫（旧成品还在根下）
+            for _dir in pm.product_dirs(d):
+              for fn in os.listdir(_dir):
                 if os.path.splitext(fn)[1].lower() not in pm.COVER_BITMAP_EXTS:
                     continue
                 if not pm.is_stack_product_file(fn):
                     continue
-                fp = os.path.join(d, fn)
+                fp = os.path.join(_dir, fn)
                 if not os.path.isfile(fp):
                     continue
                 try:

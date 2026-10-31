@@ -38,11 +38,13 @@ def auto_cover(proj):
     fits_path, fits_mt = "", -1.0     # 最新的堆栈成品 FITS
     if out_dir and os.path.isdir(out_dir):
         try:
-            for fn in os.listdir(out_dir):
+            # v3.1.151：成品分三类落到子目录，根目录也照扫（旧成品还在根下）
+            for _dir in product_dirs(out_dir):
+              for fn in os.listdir(_dir):
                 ext = os.path.splitext(fn)[1].lower()
                 if ext not in BITMAP and ext not in FITS:
                     continue
-                fp = os.path.join(out_dir, fn)
+                fp = os.path.join(_dir, fn)
                 if not os.path.isfile(fp):
                     continue
                 try:
@@ -67,6 +69,39 @@ STACK_PRODUCT_RE = re.compile(
 
 # 封面可用的位图扩展名（封面要能直接看，FITS 不算）
 COVER_BITMAP_EXTS = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp")
+
+
+def product_dirs(root):
+    """成品可能所在的目录清单：**根目录 + 分类子目录**（v3.1.151）。
+
+    引擎把三类成品分别写进 `32bit_out` / `16bit_out` / `png_out`
+    （见 `astro_stack.PRODUCT_SUBDIRS`）；改版前出的成品仍躺在根目录下。
+    所以「找成品」的地方一律遍历本函数，别直接 `os.listdir(输出目录)` ——
+    否则新产物扫不到（漂移图贴图 / 成品预览 / 封面会整片变空）。
+
+    Args:
+        root: 输出目录（项目里存的 `output.dir`）。
+
+    Returns:
+        list[str]: 实际存在的目录（根目录优先，顺序稳定）。都没有则返回 `[]`。
+    """
+    root = str(root or "").strip()
+    if not root:
+        return []
+    out = []
+    if os.path.isdir(root):
+        out.append(root)
+    try:
+        from astro_stack import PRODUCT_SUBDIRS
+        subs = list(PRODUCT_SUBDIRS.values())
+    except Exception:
+        # 引擎不在（例如只装了数据层的环境）→ 用同口径兜底，别让扫描整个失效
+        subs = ["32bit_out", "16bit_out", "png_out"]
+    for s in subs:
+        p = os.path.join(root, s)
+        if os.path.isdir(p):
+            out.append(p)
+    return out
 
 COVER_ACTION_KEEP = "keep"        # 保留现有封面（自定义封面来自项目之外）
 COVER_ACTION_SKIP = "skip"        # 不动（没有可用的新预览图）
@@ -118,12 +153,14 @@ def latest_stack_preview(proj):
         return "", -1.0
     best, best_mt = "", -1.0
     try:
-        for fn in os.listdir(d):
+        # v3.1.151：根目录 + 分类子目录都扫（PNG 现在落在 png_out）
+        for _dir in product_dirs(d):
+          for fn in os.listdir(_dir):
             if os.path.splitext(fn)[1].lower() not in COVER_BITMAP_EXTS:
                 continue
             if not is_stack_product_file(fn):
                 continue
-            fp = os.path.join(d, fn)
+            fp = os.path.join(_dir, fn)
             if not os.path.isfile(fp):
                 continue
             try:

@@ -441,30 +441,38 @@ def scan_stack_products(proj, out_dir=None):
     Raises:
         不抛：目录不存在 / 无权限一律返回空清单。
     """
-    from .cover import is_stack_product_file, stack_product_dir
+    from .cover import is_stack_product_file, stack_product_dir, product_dirs
 
     d = str(out_dir or "").strip() or stack_product_dir(proj)
     if not d or not os.path.isdir(d):
         return [], 0, 0.0
-    try:
-        names = os.listdir(d)
-    except OSError:
-        return [], 0, 0.0
+    # v3.1.151：成品分三类落到 `32bit_out` / `16bit_out` / `png_out` 子目录
+    # （引擎 `astro_stack.PRODUCT_SUBDIRS`）。这里**根目录也照扫**——改版前出的
+    # 成品都躺在根下，不认它们等于把用户已有的图弄丢。
+    scan_dirs = product_dirs(d)
+
+    entries = []                # [(所在目录, 文件名)]
+    for _d in scan_dirs:
+        try:
+            names = os.listdir(_d)
+        except OSError:
+            continue
+        entries.extend((_d, nm) for nm in names)
 
     # 1) 按 base 归并（.fits / _16bit.fits / .png 是同一次输出）
     groups = {}
-    for nm in names:
+    for _dir, nm in entries:
         if not is_stack_product_file(nm):
             continue
         base = _product_base(nm)
         mts = _PRODUCT_TS_RE.search(nm)
         ts = ("%s_%s" % (mts.group(1), mts.group(2))) if mts else ""
         slot = groups.setdefault(base, {"ts": ts, "fits": "", "any": ""})
-        slot["any"] = slot["any"] or os.path.join(d, nm)
+        slot["any"] = slot["any"] or os.path.join(_dir, nm)
         if slot["ts"] < ts:
             slot["ts"], slot["fits"] = ts, ""
         if os.path.splitext(nm)[1].lower() in (".fits", ".fit", ".fts"):
-            slot["fits"] = os.path.join(d, nm)
+            slot["fits"] = os.path.join(_dir, nm)
 
     # 2) 同一 `_g<N>` 取时间戳最新的那一份
     per_tag = {}

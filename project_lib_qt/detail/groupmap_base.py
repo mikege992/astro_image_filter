@@ -184,11 +184,12 @@ def _product_bitmap_index(d):
     out = {}
     if not d:
         return out
+    # v3.1.151：位图现在落在 png_out，根目录也照扫（旧成品还在根下）
     try:
-        names = os.listdir(d)
+        names = [(fd, fn) for fd in pm.product_dirs(d) for fn in os.listdir(fd)]
     except OSError:
         return out
-    for fn in names:
+    for fd, fn in names:
         b, ext = os.path.splitext(fn)
         if ext.lower() not in pm.COVER_BITMAP_EXTS:
             continue
@@ -199,7 +200,7 @@ def _product_bitmap_index(d):
             continue
         if b.lower().endswith("_16bit"):
             b = b[:-6]
-        out[b] = os.path.join(d, fn)
+        out[b] = os.path.join(fd, fn)
     return out
 
 

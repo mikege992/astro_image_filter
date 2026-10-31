@@ -602,6 +602,12 @@
        ⚠️ 遗留未解：低帧数（≤14 帧）成品有约 18% 像素被 `PNG_BLACK_CAP` 切成纯黑
        （黑点只离背景 0.3σ，背景噪声下半截被削），那段信息 asinh 怎么调都拉不回来。
        ⚠️ 引擎改动要**重开 GUI 进程**才生效。
+
+       v1.31.15 成品分三类落到输出目录的子文件夹（用户 2026-10-31）：
+       32bit FITS → `32bit_out/`、16bit FITS → `16bit_out/`、PNG → `png_out/`，
+       子目录按需创建（那种输出没启用就不建空文件夹）。输出目录**根下不再混放**三类文件。
+       ★ 只有「写」这一侧变了：像素、命名、指纹、缓存全部不动，已出的成品仍在根目录
+       照常可见（`project_model.cover.product_dirs()` 同时扫根与三个子目录）。
        """
 
 
@@ -631,7 +637,7 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.31.14"
+__version__ = "1.31.15"
 
 
 # --------------------------------------------------------------------------- #
@@ -3439,6 +3445,33 @@ def downsample_hwc(hwc, max_side):
     return np.ascontiguousarray(hwc[::step, ::step])
 
 
+#: 成品分类子文件夹（v1.31.15）：三种成品各自落一个子目录，输出目录根下不再混放。
+#   ⚠️ 改动这里必须同步 `project_model/stackresult.scan_stack_products()` 的扫描范围，
+#   否则漂移图贴图 / 成品预览扫不到新产物（它们靠扫目录找成品）。
+PRODUCT_SUBDIRS = {
+    "fits": "32bit_out",      # 32bit 浮点 FITS
+    "fits16": "16bit_out",    # 16bit 整数 FITS
+    "png": "png_out",         # PNG 预览
+}
+
+
+def product_path(out_dir, kind, name):
+    """成品文件名 → 落到输出目录下的分类子文件夹。
+
+    Args:
+        out_dir: 输出目录（用户设置的那个根目录）。
+        kind: `"fits"` / `"fits16"` / `"png"`。
+        name: 文件名（已含扩展名）。
+
+    Returns:
+        str: 完整路径。子目录**按需创建**——这一种输出没启用就不会建空文件夹。
+    """
+    sub = PRODUCT_SUBDIRS.get(str(kind))
+    d = os.path.join(out_dir, sub) if sub else out_dir
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, name)
+
+
 def save_fits_stack(path, data, header_extra=None):
     from astropy.io import fits
     hdu = fits.PrimaryHDU(np.asarray(data, np.float32))
@@ -5596,7 +5629,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
         except Exception as exc:
             _log("继承源帧天文头失败（不影响出图）：%s: %s" % (type(exc).__name__, exc))
         if p["save_fits"]:
-            path = os.path.join(out_dir, base + ".fits")
+            path = product_path(out_dir, "fits", base + ".fits")
             save_fits_stack(path, out_data, header)
             res["out_fits"] = path
             _log("已写出 FITS：%s" % path)
@@ -5611,7 +5644,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
             except Exception as exc:
                 _log("成品回读供预览失败（不影响出图）：%s: %s" % (type(exc).__name__, exc))
         if p["save_fits16"]:
-            path = os.path.join(out_dir, base + "_16bit.fits")
+            path = product_path(out_dir, "fits16", base + "_16bit.fits")
             save_fits_stack16(path, out_data, header, p["fits16_scale"])
             res["out_fits16"] = path
             _log("已写出 16bit FITS：%s" % path)
@@ -5622,7 +5655,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                                lo_sigma=p["png_lo_sigma"])
         res["preview8"] = img8
         if p["save_png"]:
-            path = os.path.join(out_dir, base + ".png")
+            path = product_path(out_dir, "png", base + ".png")
             save_png_preview(path, img8)
             res["out_png"] = path
             _log("已写出 PNG 预览：%s" % path)
