@@ -65,8 +65,8 @@ def base_filter_params():
         "max_water": 1.60, "max_grad": 1.50, "max_lin": 0.22,
         "enable_min_stars": True, "enable_fwhm_min": True, "enable_fwhm_max": True,
         "enable_sat": True, "enable_elong": True, "enable_trail": True,
-        "enable_sky": True, "enable_water": True, "enable_grad": True,
-        "enable_lin": True,
+        "enable_sky": True, "enable_water": True, "enable_grad": False,
+        "enable_lin": False,
     }
 
 
@@ -325,7 +325,9 @@ _SCREEN_EXTRA_COMMON = {
     "max_sky_bg": 0.30,
     "enable_min_stars": True, "enable_fwhm_min": True,
     "enable_sat": True, "enable_sky": True,
-    "enable_water": True, "enable_grad": True, "enable_lin": True,
+    # v3.1.148：「坡度（不均衡）」与「方向性」默认关闭 —— 这两项依赖「本批全体帧中位数」，
+    # 帧数少或混了不同目标/滤镜时容易误判；水位（整体亮度）保持默认开启。
+    "enable_water": True, "enable_grad": False, "enable_lin": False,
 }
 
 # v3.1.110：**检测基础三项不再分档**（用户拍板「三档合并、只留一个位置」）。
