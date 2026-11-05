@@ -630,13 +630,21 @@ def clean_screen_overrides(raw):
     - 交叉校验：合并后 fwhm_min > fwhm_max 时，把该档上下限的覆盖**一起退回**
       默认（只丢上限没用：冲突也可能来自「只改下限」+「默认上限」）。
 
-    v3.1.110：允许 `global` 段（三档共用的检测基础三项），其余档位段里若还残留
+    v3.1.110：允许 `global` 段（三档共用的检测基础项），其余档位段里若还残留
     这几个键（旧版本写下的），一律**丢弃**——它们的唯一出处已改成 global 段，
     留着会让「同一个键两处生效」的歧义重现。
+
+    v3.1.158：但丢弃前先**迁移**——文件里没有 global 段（v3.1.110 之前的存档）
+    时，把档位段里的那几个值抬进 global 段，按「适中 → 严格 → 粗略」取第一份。
+    改前这段迁移写在 `screen_globals()` 里，可那份数据已经过本函数清洗、键早被
+    丢掉，等于从来没生效；用户存过的灵敏度 / 背景分位在升级后直接变回出厂值。
     """
     out = {}
     if not isinstance(raw, dict):
         return out
+    # 有没有显式 global 段：有就以它为准，档位段里的残留不再抬上来
+    has_global = isinstance(raw.get(SCREEN_GLOBAL_SECTION), dict)
+    lifted = {}                              # {档位: {共用键: 值}}，旧格式残留
     for level, items in raw.items():
         if level != SCREEN_GLOBAL_SECTION and level not in SCREEN_LEVELS:
             continue
@@ -645,7 +653,11 @@ def clean_screen_overrides(raw):
         clean = {}
         for k, v in items.items():
             if level != SCREEN_GLOBAL_SECTION and k in SCREEN_GLOBAL_KEYS:
-                continue                     # 旧格式残留：改由 global 段唯一持有
+                if not has_global:
+                    got = _coerce_screen_value(k, v)
+                    if got is not _SCREEN_DROP:
+                        lifted.setdefault(level, {})[k] = got
+                continue                     # 唯一出口是 global 段
             got = _coerce_screen_value(k, v)
             if got is not _SCREEN_DROP:
                 clean[k] = got
@@ -667,6 +679,13 @@ def clean_screen_overrides(raw):
             clean.pop("fwhm_max", None)
         if clean:
             out[level] = clean
+    if not has_global and lifted:
+        # 「适中 → 严格 → 粗略」：后面的 update 覆盖前面的，所以倒着叠，适中优先
+        merged = {}
+        for lv in ("coarse", "strict", "balanced"):
+            merged.update(lifted.get(lv, {}))
+        if merged:
+            out[SCREEN_GLOBAL_SECTION] = merged
     return out
 
 
@@ -761,6 +780,15 @@ def save_screen_presets(data):
     """
     try:
         os.makedirs(config_dir(), exist_ok=True)
+        # v3.1.158：这次写入没提 global 段，就沿用磁盘上已有的那份。写入方
+        # （「微调写回全局该档」等）只关心档位，不能因为没点名就把用户存过的
+        # 灵敏度 / 背景分位 / 面积上下限 / 重影上限**整段删掉**——删掉后读回
+        # 就是出厂默认值（用户 2026-11-05：「改任意参数，星点检测阈值跳回默认」）。
+        if isinstance(data, dict) and SCREEN_GLOBAL_SECTION not in data:
+            prev = screen_presets().get(SCREEN_GLOBAL_SECTION)
+            if prev:
+                data = dict(data)
+                data[SCREEN_GLOBAL_SECTION] = dict(prev)
         clean = clean_screen_overrides(data)
         diff = {}
         for level, items in clean.items():
