@@ -10,7 +10,6 @@ import time
 
 from .paths import (FITS_DEVICE_KEYS, FITS_EXTS, NAME_SUFFIXES, SCAN_EXTS,
                     SCAN_SKIP_DIRS, SCAN_SKIP_EXTS)
-from .cover import is_stack_product_file
 
 
 def is_ignored_source(path, root=None):
@@ -576,12 +575,16 @@ def scan_frames(root, exts=None, on_progress=None, coord_fix=None):
             # v3.1.81：先认「外来堆栈成品」（子文件夹 + 头里 STACKCNT/NCOMBINE>1）。
             # 命中就收（以前这类文件要么被 is_stacked 按名字丢掉、要么被当 1 帧）；
             # 没命中才走原来的「已堆栈忽略」。
-            # ⚠️ **本程序自己的成品**（`stack_g10_mosaic_…_16bit.fits` 这类，
-            # `is_stack_product_file()` 认命名规则）不算「外来」—— 它们在输出
-            # 目录口径里已经是成品，以前被 is_stacked 按名字丢掉，现在照旧丢。
-            st_n = 0
-            if in_sub and not is_stack_product_file(fn):
-                st_n = stack_count_from_cards(cards)
+            # ★ v3.1.160：判据从「看名字」改成「看目录 + 看头」。
+            #   三个成品目录（`32bit_out` / `16bit_out` / `png_out`）在 walk 阶段
+            #   就整目录剪掉了；剩下的子文件夹里，**带 stack 字样的文件一律照收**，
+            #   头里有 STACKCNT/NCOMBINE>1 就按外来堆栈成品记帧数。旧口径用
+            #   `is_stack_product_file()` 把「本程序自己出的成品」挡在「外来」之外，
+            #   于是 `28p/` 里那两张被下面的名字规则丢掉 —— 用户 2026-11-07：
+            #   「除了这三个 out 文件夹里的，其他文件夹里的带 stack 的文件还是保留」。
+            #   根目录散文件维持原口径（`in_sub=False` → 不进这条，交给下面的
+            #   `is_stacked()` 按头/名字忽略）。
+            st_n = stack_count_from_cards(cards) if in_sub else 0
             if not st_n and is_stacked(cards, base):
                 continue
             _pt = pointing_from_cards(cards)   # v3.1.61：坐标随扫描一起存
