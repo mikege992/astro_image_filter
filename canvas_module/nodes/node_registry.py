@@ -72,6 +72,7 @@ from .color.color_adjust import ColorAdjustNode
 # 星点处理
 from .star.plate_solve import PlateSolveNode
 from .star.star_separate import StarSeparateNode
+from .star.star_reblend import StarReblendNode
 # 增强与降噪（v0.9.58 起有真节点：à trous 小波锐化）
 from .enhance.wavelet_sharpen import WaveletSharpenNode
 
@@ -107,6 +108,7 @@ NODE_CLASSES = [
     # 星点处理
     PlateSolveNode,
     StarSeparateNode,
+    StarReblendNode,
     # 增强与降噪
     WaveletSharpenNode,
 ]
@@ -124,8 +126,7 @@ for _cls in NODE_CLASSES:
 _PLACEHOLDER_PLAN = [
     # 星点处理：v0.9.6 起「星点检测」升级成真节点并改名「星点解析」
     # （它做的就是解算星场、得出天球坐标，叫"检测"容易和"找星点位置"混淆），
-    # 所以这里不再给它留占位；剩两个等后续阶段实现。
-    (CAT_STAR, ["星点回贴"]),
+    # 所以这里不再给它留占位（v0.9.60 起分离、回贴两个都成了真节点）。
     (CAT_ENHANCE, ["去噪", "饱和度"]),
     (CAT_GRAXPERT, ["背景提取（GraXpert）", "去噪（GraXpert）"]),
 ]
