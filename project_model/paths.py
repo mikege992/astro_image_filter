@@ -29,6 +29,11 @@ SCAN_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
 SCAN_SKIP_DIRS = frozenset((
     # 本程序自己的过程目录 / 旧成品（paths.PROCESS_SUBDIR 同名）
     "process_files", "旧成品",
+    # v3.1.159：成品子目录（`astro_stack.PRODUCT_SUBDIRS` 的三个同名目录）。
+    # 输出目录**常常就设成素材根目录本身**，于是成品（`stack_*.fits`）和 Siril 的
+    # 中间文件（`m_00001.fit`）跟原始帧混在一棵树里，扫描会把它们当素材收进来。
+    # 用户 2026-11-07 报的就是这个（J:/BNDH 的输出目录 = 素材根目录）。
+    "32bit_out", "16bit_out", "png_out",
     # 常见后期工具与人工建的工作目录
     "process", "processed", "stack", "stacked", "stacks", "stacking",
     "aligned", "registered", "converted", "debayer", "debayered",
