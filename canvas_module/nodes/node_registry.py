@@ -67,6 +67,7 @@ from .stretch.mtf import MtfStretchNode
 from .stretch.ght import GhtStretchNode
 # 色彩校准（v0.9.43 新分类：走 siril 命令、就地改写原图，与上面本地算法的拉伸分开）
 from .color.photometric_cc import PhotometricCCNode
+from .color.scnr import SCNRNode
 # 星点处理
 from .star.plate_solve import PlateSolveNode
 
@@ -97,6 +98,7 @@ NODE_CLASSES = [
     GhtStretchNode,
     # 色彩校准
     PhotometricCCNode,
+    SCNRNode,
     # 星点处理
     PlateSolveNode,
 ]
