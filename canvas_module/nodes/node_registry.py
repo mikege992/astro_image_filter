@@ -68,6 +68,7 @@ from .stretch.ght import GhtStretchNode
 # 色彩校准（v0.9.43 新分类：走 siril 命令、就地改写原图，与上面本地算法的拉伸分开）
 from .color.photometric_cc import PhotometricCCNode
 from .color.scnr import SCNRNode
+from .color.color_adjust import ColorAdjustNode
 # 星点处理
 from .star.plate_solve import PlateSolveNode
 # 增强与降噪（v0.9.58 起有真节点：à trous 小波锐化）
@@ -101,6 +102,7 @@ NODE_CLASSES = [
     # 色彩校准
     PhotometricCCNode,
     SCNRNode,
+    ColorAdjustNode,
     # 星点处理
     PlateSolveNode,
     # 增强与降噪
