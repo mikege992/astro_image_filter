@@ -70,6 +70,8 @@ from .color.photometric_cc import PhotometricCCNode
 from .color.scnr import SCNRNode
 # 星点处理
 from .star.plate_solve import PlateSolveNode
+# 增强与降噪（v0.9.58 起有真节点：à trous 小波锐化）
+from .enhance.wavelet_sharpen import WaveletSharpenNode
 
 # 全部节点类，**按工具箱里希望出现的顺序**排（同一分类内就是拖动顺序）
 NODE_CLASSES = [
@@ -101,6 +103,8 @@ NODE_CLASSES = [
     SCNRNode,
     # 星点处理
     PlateSolveNode,
+    # 增强与降噪
+    WaveletSharpenNode,
 ]
 
 # 建类索引：node_type → 类（存盘后重开工作流时靠它找回实现）
@@ -118,7 +122,7 @@ _PLACEHOLDER_PLAN = [
     # （它做的就是解算星场、得出天球坐标，叫"检测"容易和"找星点位置"混淆），
     # 所以这里不再给它留占位；剩两个等后续阶段实现。
     (CAT_STAR, ["星点去除", "星点回贴"]),
-    (CAT_ENHANCE, ["去噪", "锐化", "饱和度"]),
+    (CAT_ENHANCE, ["去噪", "饱和度"]),
     (CAT_GRAXPERT, ["背景提取（GraXpert）", "去噪（GraXpert）"]),
 ]
 
