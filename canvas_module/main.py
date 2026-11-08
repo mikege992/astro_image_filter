@@ -513,7 +513,7 @@ from canvas_module.ui.run_bar import RunBar                              # noqa:
 from canvas_module.ui.toolbox_panel import ToolboxPanel                  # noqa: E402
 
 # 模块版本（与主程序版本号解耦：本模块独立演进，接入主程序时再统一）
-__version__ = "0.9.62"
+__version__ = "0.9.63"
 
 # 页面底色（与画布 `canvas_scene.BG_COLOR` 同值）。
 # ⚠️ **必须有**：三个子控件各自铺自己的矩形，但布局缝（spacing / 状态栏上方）

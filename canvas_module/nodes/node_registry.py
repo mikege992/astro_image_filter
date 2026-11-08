@@ -57,6 +57,7 @@ from .background.manual_dbe import ManualDBENode
 from .background.mgc import MGCNode
 from .background.brightness_match import BrightnessMatchNode
 # 通道处理
+from .channel.demosaic import DemosaicNode
 from .channel.extract_ha_oiii import ExtractHaOIIINode
 from .channel.compose_color import ComposeColorNode
 from .channel.extract_luminance import ExtractLuminanceNode
@@ -93,7 +94,8 @@ NODE_CLASSES = [
     ManualDBENode,
     MGCNode,
     BrightnessMatchNode,
-    # 通道处理
+    # 通道处理（去马赛克排最前：Bayer 原始帧进任何其它节点前都得先做这步）
+    DemosaicNode,
     ExtractHaOIIINode,
     ComposeColorNode,
     ExtractLuminanceNode,
