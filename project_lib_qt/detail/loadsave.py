@@ -30,6 +30,13 @@ class _LoadSaveMixin:
             auto_scan: True 时（新建项目首次进页）自动触发一次帧组扫描。
         """
         self.proj = proj
+        # v3.1.166：贴图 / 线框按项目各记一份 —— 换项目时恢复它上次的样子。
+        # 按钮的信号只在第一次装配时连（_prod_wired），之后复用同一个页面对象，
+        # 不重新读就会把上一个项目的开关带过来。
+        try:
+            self._groupmap_restore_prod()
+        except Exception:
+            traceback.print_exc()
         self._auto_calib = bool(auto_scan)   # v3.0.57：新建项目才自动定「使用暗平」
         # v3.1.2：本次扫描要不要跑「位移门槛自适应」（用户第 5 条：只在新建项目
         # 首次扫描 / 有新素材进来时才跑；没有新素材时重新扫描不触发重新分组）

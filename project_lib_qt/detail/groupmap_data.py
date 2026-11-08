@@ -779,24 +779,65 @@ class _GroupMapMixin:
             except Exception:
                 pass
 
+    def _prod_byid_key(self):
+        """过程目录写不进去时（素材盘不在了）的兜底键：设置里按项目 id 分开记。"""
+        pid = str((self.proj or {}).get("id") or "") if isinstance(self.proj, dict) else ""
+        return (_PROD_UI_KEY + ".byid." + pid) if pid else ""
+
+    def _groupmap_prod_state(self):
+        """读**当前项目**的贴图开关（v3.1.166：不再所有项目共用一个值）。
+
+        顺序：项目自己的小文件 → 过程目录写不进去时按 id 记的那份 → 出厂默认开。
+        ★ 老的那个全局 `ui.groupmap_products` **不再读**：它本来就是「所有项目
+        串在一起」留下的产物（此刻是 False），拿它当每个项目的初值等于把毛病
+        原样固化；改成按项目记之后，没点过开关的项目一律回到出厂默认「贴图」。
+        """
+        try:
+            ui = pm.load_groupmap_ui(self.proj)
+            if "products" in ui:
+                return bool(ui["products"])
+        except Exception:
+            pass
+        byid = self._prod_byid_key()
+        if byid:
+            v = pm.get_ui_state(byid, None)
+            if v is not None:
+                return bool(v)
+        return True
+
+    def _groupmap_restore_prod(self):
+        """换项目时把按钮恢复到**这个项目**上次的样子，且不回写。
+
+        `set_products_on()` 里对按钮 `blockSignals`，所以恢复不会触发
+        `toggled` → 不会把上一个项目的状态误写进新项目。
+        """
+        view = getattr(self, "gmap", None)
+        if view is None:
+            return
+        try:
+            view.set_products_on(self._groupmap_prod_state())
+        except Exception:
+            pass
+
     def _groupmap_save_mosaic(self, on):
-        """拼接开关的状态存全局设置（与成品图开关同款，所有项目共用）。"""
+        """拼接开关仍存全局设置（所有项目共用，本次不改它）。"""
         try:
             pm.set_ui_state(_MOSAIC_UI_KEY, bool(on))
         except Exception:
             pass
 
     def _groupmap_wire_products(self):
-        """成品图开关：初始状态读全局设置、切换写回；点图跳成品预览。
+        """成品图开关：初始状态读**当前项目**、切换只写回**当前项目**；点图跳成品预览。
 
-        v3.1.109 起同时接「拼接模式」：开关初始态 / 状态写回 / 偏移写盘 / 重置删记录。
+        v3.1.166 起不再是所有项目共用一个值；v3.1.109 起同时接「拼接模式」：
+        开关初始态 / 状态写回 / 偏移写盘 / 重置删记录。
         """
         view = getattr(self, "gmap", None)
         if view is None or getattr(self, "_prod_wired", False):
             return
         self._prod_wired = True
         try:
-            view.set_products_on(bool(pm.get_ui_state(_PROD_UI_KEY, True)))
+            view.set_products_on(self._groupmap_prod_state())
         except Exception:
             pass
         view.btn_prod.toggled.connect(self._groupmap_save_prod)
@@ -882,10 +923,26 @@ class _GroupMapMixin:
         view.update()
 
     def _groupmap_save_prod(self, on):
+        """点「贴图 / 线框」→ 只记到**当前项目**名下（v3.1.166）。
+
+        项目详情没有自动保存，所以点一下就原子写项目自己的过程目录小文件；
+        过程目录写不进去（素材盘被拔了之类）才退到设置里按 id 记的那份，
+        绝不回填老的那个全局开关 —— 否则又会串到别的项目。
+        """
+        on = bool(on)
         try:
-            pm.set_ui_state(_PROD_UI_KEY, bool(on))
+            ui = pm.load_groupmap_ui(self.proj)
+            ui["products"] = on
+            if pm.save_groupmap_ui(self.proj, ui):
+                return
         except Exception:
             pass
+        key = self._prod_byid_key()
+        if key:
+            try:
+                pm.set_ui_state(key, on)
+            except Exception:
+                pass
 
     def _groupmap_open_product(self, gi):
         """点某一片的成品图 → 切到「成品图预览」页并显示那一张。"""

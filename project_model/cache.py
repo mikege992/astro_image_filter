@@ -22,6 +22,63 @@ SCREEN_CACHE_VERSION = 1
 MOSAIC_MANUAL_NAME = "mosaic_manual.json"
 MOSAIC_MANUAL_VERSION = 1
 
+# v3.1.166：漂移图「贴图 / 线框」开关按**项目**各记一份（用户：「成品预览贴图
+# 模式不应该跟着分组走的吗」）。为什么不进 projects.json：项目库全文几 MB、
+# 只在离开详情页时才问保存，点一下开关必须立刻记住；所以跟手拼偏移一样落
+# 过程目录的小 JSON，先 .tmp 再 os.replace。文件里只放少量布尔，将来拼接
+# 开关也要按项目记时可直接加键，不必另起一个文件。
+GROUPMAP_UI_NAME = "groupmap_ui.json"
+GROUPMAP_UI_VERSION = 1
+
+
+def groupmap_ui_path(proj):
+    """项目界面状态文件路径 = {过程文件目录}/groupmap_ui.json。
+
+    无过程目录返回 ""（与 `mosaic_manual_path` 同一口径）。
+    """
+    d = process_dir_of(proj)
+    return os.path.join(d, GROUPMAP_UI_NAME) if d else ""
+
+
+def load_groupmap_ui(proj):
+    """读这个项目的界面状态 → dict；没有 / 坏 / 版本不符都返回 `{}`。
+
+    返回的是**干净的一层 dict**（不带 version / saved），调用方直接按名字取值；
+    缺的键由调用方自己给默认值，别在这里补 —— 否则「没记过」与「记了 False」
+    会分不清。
+    """
+    path = groupmap_ui_path(proj)
+    data = jsonfile.read_dict(path, GROUPMAP_UI_VERSION)
+    raw = data.get("ui")
+    if not isinstance(raw, dict):
+        return {}
+    return {str(k): v for k, v in raw.items()}
+
+
+def save_groupmap_ui(proj, ui):
+    """写这个项目的界面状态（原子替换）。返回写入路径；失败返回 ""。
+
+    `ui` 是 `load_groupmap_ui()` 同形状的 dict —— 调用方应先读后改再写回，
+    免得把将来新增的键抹掉。
+    """
+    path = groupmap_ui_path(proj)
+    if not path:
+        return ""
+    data = {"version": GROUPMAP_UI_VERSION,
+            "saved": time.strftime("%Y-%m-%d %H:%M:%S"),
+            "ui": {str(k): v for k, v in (ui or {}).items()}}
+    try:
+        d = os.path.dirname(path)
+        if d:
+            os.makedirs(d, exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+    except (OSError, TypeError, ValueError):
+        return ""
+    return path
+
 
 def mosaic_manual_path(proj):
     """手拼偏移文件路径 = {过程文件目录}/mosaic_manual.json。

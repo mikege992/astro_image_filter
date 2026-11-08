@@ -170,7 +170,9 @@ def _canvas_extent(mode, span_x, span_y, fx, fy):
     return fx + span_x, fy + span_y         # 最大化：全体帧并集
 
 
-# 成品图开关存哪个键（`settings.json` 的 `ui` 段，所有项目共用，v3.1.93）
+# 成品图开关的**旧全局键**（`settings.json` 的 `ui` 段，v3.1.93 起）。
+# v3.1.166 起状态按项目各记一份（见 `pm.load_groupmap_ui`），这个键**不再读写**，
+# 只留作 byid 兜底键的命名前缀；旧设置文件里那个残留值不影响任何项目。
 _PROD_UI_KEY = "groupmap_products"
 
 
