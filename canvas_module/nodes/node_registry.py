@@ -75,6 +75,7 @@ from .star.star_separate import StarSeparateNode
 from .star.star_reblend import StarReblendNode
 # 增强与降噪（v0.9.58 起有真节点：à trous 小波锐化）
 from .enhance.wavelet_sharpen import WaveletSharpenNode
+from .enhance.denoise import DenoiseNode
 
 # 全部节点类，**按工具箱里希望出现的顺序**排（同一分类内就是拖动顺序）
 NODE_CLASSES = [
@@ -111,6 +112,7 @@ NODE_CLASSES = [
     StarReblendNode,
     # 增强与降噪
     WaveletSharpenNode,
+    DenoiseNode,
 ]
 
 # 建类索引：node_type → 类（存盘后重开工作流时靠它找回实现）
@@ -127,7 +129,7 @@ _PLACEHOLDER_PLAN = [
     # 星点处理：v0.9.6 起「星点检测」升级成真节点并改名「星点解析」
     # （它做的就是解算星场、得出天球坐标，叫"检测"容易和"找星点位置"混淆），
     # 所以这里不再给它留占位（v0.9.60 起分离、回贴两个都成了真节点）。
-    (CAT_ENHANCE, ["去噪", "饱和度"]),
+    (CAT_ENHANCE, ["饱和度"]),
     (CAT_GRAXPERT, ["背景提取（GraXpert）", "去噪（GraXpert）"]),
 ]
 
