@@ -443,8 +443,11 @@ class _LoadSaveMixin:
             p = self.collect_to_project()
             if p is None:
                 return False
+            # ★ v3.1.161：`lib` 为空时以前写的是 `save_library([p])` —— 那是
+            #   「整库只剩这一个项目」，2026-11-07 就是这样把 34 个项目的库
+            #   写成了 1 个。现在改成按 id 覆盖 / 追加，其它项目一个不动。
             ok = (self.lib._save() if self.lib is not None
-                  else pm.save_library([p]))
+                  else pm.upsert_library_project(p))
             if ok:
                 self._baseline = self._snapshot()
             return bool(ok)
@@ -457,8 +460,11 @@ class _LoadSaveMixin:
             p = self.collect_to_project()
             if p is None:
                 return
+            # ★ v3.1.161：`lib` 为空时以前写的是 `save_library([p])` —— 那是
+            #   「整库只剩这一个项目」，2026-11-07 就是这样把 34 个项目的库
+            #   写成了 1 个。现在改成按 id 覆盖 / 追加，其它项目一个不动。
             ok = (self.lib._save() if self.lib is not None
-                  else pm.save_library([p]))
+                  else pm.upsert_library_project(p))
             if ok:
                 self._baseline = self._snapshot()   # v3.0.26：保存后不再是「有改动」
                 self.onSaved.emit(p)

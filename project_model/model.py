@@ -342,19 +342,62 @@ def load_library():
 
 
 def save_library(projects):
-    """原子写库（先 .tmp 再替换）。projects 为 dict 列表。"""
+    """原子写库（先 .tmp 再替换）。projects 为 dict 列表。
+
+    v3.1.161：写之前先判「这一版是不是离奇地瘦了」—— 只要旧库 >1 MB 而新内容
+    不到它的一半，就先把旧文件另存一份 `projects.json.before-shrink-<时间>`。
+    起因是 2026-11-07 那次事故：34 个项目的库在一瞬间只剩 1 个（`loadsave.save()`
+    在 `lib is None` 时走了 `save_library([p])`，见那边的注释）。多留一份的成本
+    只有几十毫秒，丢掉的是一整晚的整理工作。
+    """
     try:
         os.makedirs(config_dir(), exist_ok=True)
         path = library_path()
         tmp = path + ".tmp"
         payload = {"schema_version": LIB_SCHEMA,
                    "projects": [normalize_project(p) for p in projects]}
+        blob = json.dumps(payload, ensure_ascii=False, indent=2)
+        try:
+            old_size = os.path.getsize(path)
+        except OSError:
+            old_size = 0
+        if old_size > (1 << 20) and len(blob.encode("utf-8")) * 2 < old_size:
+            try:
+                import shutil
+                shutil.copy2(path, "%s.before-shrink-%s"
+                             % (path, time.strftime("%Y%m%d_%H%M%S")))
+            except Exception:
+                pass
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False, indent=2)
+            f.write(blob)
         os.replace(tmp, path)
         return True
     except Exception:
         return False
+
+
+def upsert_library_project(p):
+    """把**一个**项目写进库（按 id 覆盖或追加），其它项目原样保留。
+
+    ★ 绝对不要用 `save_library([p])` 代替它 —— 那是「整库只剩这一个项目」，
+      2026-11-07 的事故就是这么把 34 个项目写没的。
+    """
+    if not isinstance(p, dict) or not p.get("id"):
+        return False
+    try:
+        projects = load_library()
+    except Exception:
+        projects = []
+    pid = str(p.get("id"))
+    for i, it in enumerate(projects):
+        if str(it.get("id")) == pid:
+            projects[i] = p
+            break
+    else:
+        projects.append(p)
+    return save_library(projects)
+
+
 def sort_projects(projects, key="modified"):
     """排序：modified / created / name / integration（总积分降序）。"""
     def kf(p):
