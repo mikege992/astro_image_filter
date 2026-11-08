@@ -24,7 +24,7 @@ from .filterpage import FilterPageQt
 from .pipeline import PipelineCard
 from .mainwindow_pipeline import _PipelineHostMixin
 from .mainwindow_selftest import _SelftestMixin
-from .theme import _apply_tooltip_style, _dark_palette, _seg_clear
+from .theme import FlatSegmented, _apply_tooltip_style, _dark_palette, _seg_clear
 from .version import __version__
 
 
@@ -324,7 +324,7 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
         """隐藏左侧 NavigationInterface，在窗口顶部自建 SegmentedWidget 切换两页。"""
         # 1) 顶部导航条
         # v3.0.11：导航增到三项，项目库在最前（没有项目库模块时自动退回两项）
-        self.nav_seg = SegmentedWidget(self)
+        self.nav_seg = FlatSegmented(self)
         if self.library_page is not None:
             self.nav_seg.addItem("library", "① 项目库",
                                  lambda: self._switch_page("library"))
@@ -342,7 +342,7 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
         # _sync_nav_highlight() 统一处理。
         self.nav_set = None
         if self.settings_page is not None:
-            self.nav_set = SegmentedWidget(self)
+            self.nav_set = FlatSegmented(self)
             # v3.1.12：设置已是悬浮卡片——这个按钮变成**开合开关**（点开再点关），
             # 不再切页；卡片打开时它高亮，关掉后高亮还给当前那一页。
             self.nav_set.addItem("settings", "设置",

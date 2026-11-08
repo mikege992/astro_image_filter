@@ -11,6 +11,7 @@ import hashlib
 import os
 import traceback
 import weakref
+from collections import OrderedDict
 
 from PySide6.QtCore import QRectF, QThread, Qt, Signal
 from PySide6.QtGui import (QColor, QImage, QImageReader, QLinearGradient, QPainter,
@@ -179,10 +180,13 @@ def _fits_pixmap(path, w=COVER_W, h=COVER_H):
     return QPixmap.fromImage(_fits_image(path, w, h))
 
 
-_COVER_CACHE = {}          # (id, modified, cover, out_dir, w, h) -> QPixmap
-# v3.0.54：64 → 32。图源提到 480×640 后每张 QPixmap 约 1.2MB（原 240×320 约 0.3MB），
-# 64 张会到 78MB；32 张约 39MB，仍够覆盖可见范围（封面流可见约 7~9 张）。
-_COVER_CACHE_MAX = 32
+_COVER_CACHE = OrderedDict()   # (id, modified, cover, out_dir, w, h) -> QPixmap
+# v3.1.162：上限 32 → 48，并把「超限整清」换成 LRU 逐条淘汰。
+#   整清是硬伤：项目数一旦超过上限（本机 34 个），每加满一次就把**全部**封面扔掉，
+#   再画时只剩占位块 —— 用户 2026-11-08 报「平铺时封面不显示」就是这个
+#   （离屏复现：34 个项目请求完，缓存里只剩 2 张）。
+#   480×640 的 QPixmap 约 1.2MB，48 张约 58MB。
+_COVER_CACHE_MAX = 48
 
 
 def _cover_cache_key(proj, w, h):
@@ -210,12 +214,24 @@ def cover_pixmap(proj, w=COVER_W, h=COVER_H):
     key = _cover_cache_key(proj, w, h)
     hit = _COVER_CACHE.get(key)
     if hit is not None:
+        _COVER_CACHE.move_to_end(key)      # 命中即提权（LRU）
         return hit
     pix = _cover_pixmap_uncached(proj, w, h)
-    if len(_COVER_CACHE) >= _COVER_CACHE_MAX:
-        _COVER_CACHE.clear()          # 容量兜底：超限整清（项目数远小于此）
-    _COVER_CACHE[key] = pix
+    _cover_cache_put(key, pix)
     return pix
+
+
+def _cover_cache_put(key, pix):
+    """写缓存并按 LRU 逐条淘汰（v3.1.162）。
+
+    ⚠️ 被淘汰的 key 必须从 `_COVER_QUEUED` 里摘掉：那个集合是「已请求过」的
+    去重标记，不摘的话这张封面再也不会重新生成，会永久停在占位块。
+    """
+    _COVER_CACHE[key] = pix
+    _COVER_CACHE.move_to_end(key)
+    while len(_COVER_CACHE) > _COVER_CACHE_MAX:
+        old_key, _old = _COVER_CACHE.popitem(last=False)
+        _COVER_QUEUED.discard(old_key)
 
 
 def _cover_pixmap_uncached(proj, w, h):
@@ -300,7 +316,11 @@ def cover_pixmap_cached(proj, w=COVER_SRC_W, h=COVER_SRC_H):
     清晰度。**必须与 `cover_request()` 用同一个尺寸**，否则缓存永不命中、
     每帧都重复入队。
     """
-    return _COVER_CACHE.get(_cover_cache_key(proj, w, h))
+    key = _cover_cache_key(proj, w, h)
+    pix = _COVER_CACHE.get(key)
+    if pix is not None:
+        _COVER_CACHE.move_to_end(key)      # 正在画它就别淘汰
+    return pix
 
 
 def _cover_image_uncached(proj, w, h):
@@ -425,12 +445,7 @@ def _on_cover_ready(key, img):
     """后台生成完一张：转 QPixmap 落缓存，并让所有在场的封面流重画。"""
     try:
         if img is not None and not img.isNull():
-            if len(_COVER_CACHE) >= _COVER_CACHE_MAX:
-                _COVER_CACHE.clear()
-                # 缓存整清后必须同步清「已入队」标记，否则这些 key 被认为
-                # 「已在队列」而永不重排，封面会一直停在占位块
-                _COVER_QUEUED.clear()
-            _COVER_CACHE[key] = QPixmap.fromImage(img)
+            _cover_cache_put(key, QPixmap.fromImage(img))
         for v in list(_COVER_VIEWS):
             try:
                 v.update()

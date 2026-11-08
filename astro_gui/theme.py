@@ -5,9 +5,50 @@
 """
 import traceback
 
-from PySide6.QtGui import QColor, QPalette
-from PySide6.QtWidgets import QApplication
-from qfluentwidgets import Theme, setTheme
+from PySide6.QtCore import QRectF, Qt
+from PySide6.QtGui import QColor, QPainter, QPalette
+from PySide6.QtWidgets import QApplication, QWidget
+from qfluentwidgets import SegmentedWidget, Theme, setTheme
+from qfluentwidgets.common.color import autoFallbackThemeColor
+
+
+class FlatSegmented(SegmentedWidget):
+    """没有圆角底框的分段导航（v3.1.162，用户 2026-11-08：「这个框不好看」）。
+
+    库自带的视觉有两层，叠起来就是截图里那个「把 ①②③ 整个圈起来」的框：
+
+    ① QSS `SegmentedWidget { background: rgba(0,0,0,.1); border: 1px solid
+       rgba(255,255,255,.08); border-radius: 6px }` —— 整块容器的底与边；
+    ② `paintEvent` 里再给**当前项**画一块白色 15/255 的圆角高亮。
+
+    两样都不要，只留文字 + 底部 16px 的青色指示条（用户认的就是那根线）。
+    做法：追加一条同名选择器规则盖掉容器的底与边（同优先级、后出现 → 生效），
+    再重写 `paintEvent` 只画指示条。**不整体替换 QSS**，子项（PivotItem）的
+    间距 / 悬停 / 按下配色仍按库里的来。
+    """
+
+    _FLAT_QSS = ("SegmentedWidget, SegmentedToolWidget {\n"
+                 "    background-color: transparent;\n"
+                 "    border: none;\n"
+                 "}\n")
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setStyleSheet(self.styleSheet() + self._FLAT_QSS)
+
+    def paintEvent(self, e):
+        QWidget.paintEvent(self, e)
+        item = self.currentItem()
+        if item is None:
+            return
+        painter = QPainter(self)
+        painter.setRenderHints(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(autoFallbackThemeColor(self.lightIndicatorColor,
+                                                self.darkIndicatorColor))
+        # 与库里的算法一致（`slideAni.value()` 就是当前项的 x），只是不画那块底
+        x = int(self.slideAni.value() + item.width() / 2 - 8)
+        painter.drawRoundedRect(QRectF(x, self.height() - 3.5, 16, 3), 1.5, 1.5)
 
 
 def _seg_clear(seg):
