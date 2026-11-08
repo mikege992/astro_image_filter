@@ -237,15 +237,24 @@ def groupmap_products(proj, aligned=False):
                 for s in ss]
     # 参考原点：与 `_project_points()` 同口径（全部帧 RA/DEC 的简单平均）——
     # 两边算法一旦不同，图上的点在框里就会整体平移，且只在某些项目上看得出来。
-    ra_l, dec_l = [], []
+    # v3.1.165：顺手记下**每片中心**与帧视场，供「成品头没有参考帧名」时按坐标兜底。
+    ra_l, dec_l, centers, fovs = [], [], [], []
     for s in ss:
+        sra, sdec = [], []
         for f in (s.get("frames") or []):
             if isinstance(f, dict) and f.get("ra") is not None:
                 try:
-                    ra_l.append(float(f["ra"]))
-                    dec_l.append(float(f["dec"]))
+                    ra, dec = float(f["ra"]), float(f["dec"])
+                    ra_l.append(ra)
+                    dec_l.append(dec)
+                    sra.append(ra)
+                    sdec.append(dec)
+                    fovs.append((float(f.get("fov_x") or 0),
+                                 float(f.get("fov_y") or 0)))
                 except (TypeError, ValueError):
                     pass
+        centers.append((sum(sra) / len(sra), sum(sdec) / len(sdec))
+                       if sra else None)
     if not ra_l:
         return out
     ra0 = sum(ra_l) / len(ra_l)
@@ -255,17 +264,11 @@ def groupmap_products(proj, aligned=False):
         bmp = _product_bitmap_index(pm.stack_product_dir(proj))
     except Exception:
         bmp = {}
-    for p in products:
-        ref = str(p.get("ref") or "")
-        if not ref:
-            continue                    # 老成品头没有 REFFRAME → 宁缺勿错
-        gi = None
-        for i, names in enumerate(names_of):
-            if ref in names:
-                gi = i
-                break
-        if gi is None:
-            continue                    # 那一片已被拆分 / 合并掉了，别再挂错位置
+    fov_max = max((max(a, b) for a, b in fovs if a > 0 and b > 0), default=0.0)
+    near_tol = fov_max * 0.25 if fov_max > 0 else 1.0   # 度
+
+    def _emit(p, gi, ref, inferred=False):
+        """把一份成品挂到第 gi 片；缺位图 / 无几何都不算失败。"""
         base = os.path.splitext(os.path.basename(str(p.get("path") or "")))[0]
         # ⚠️ `scan_stack_products()` 给的 path 常常是 **`_16bit.fits`**（同 base 里
         # 它排在后面、把 `fits` 槽占了），而位图索引的键已经去掉这个后缀 ——
@@ -274,10 +277,12 @@ def groupmap_products(proj, aligned=False):
             base = base[:-6]
         img = bmp.get(base)
         if not img:
-            continue
+            return
         # v3.1.109：`base`（成品位图基名）是手拼偏移的键，`ref`（参考帧名）供
         # 重跑堆栈后文件名变了时继承旧偏移 —— 两者都从这里带出去。
         rec = {"path": img, "base": base, "ref": ref}
+        if inferred:
+            rec["inferred"] = True
         geo = p.get("canvas") or {}
         try:
             rec["x"] = ((float(geo["ra"]) - ra0) * cosd + float(geo["dx"]))
@@ -287,6 +292,56 @@ def groupmap_products(proj, aligned=False):
         except (KeyError, TypeError, ValueError):
             pass                        # 没有几何 → 只当位图用，位置仍按估算
         out[gi] = rec
+
+    def _nearest_group(p):
+        """成品头没有参考帧名时，按**画布中心**反查属于哪一片（v3.1.165）。
+
+        中文参考帧名写不进 FITS 头（只收 ASCII），`save_fits_stack()` 里那句
+        `except: continue` 会把它静默丢掉；这类成品以前直接被跳过，漂移图上
+        永远贴不出来。画布中心 = 头里的 RA/DEC 加上 `product_canvas()` 给的
+        dx/dy，与帧记录的 RA/DEC 同口径，实测同片距离 < 0.1°、第二近 ≥ 0.2°。
+
+        两条都不满足就不贴：① 离最近片不超过四分之一片视场；② 最近片要
+        明显比第二近片近。宁可留空，也不能把图贴到别人的片上去。
+        """
+        geo = p.get("canvas") or {}
+        try:
+            ra_c = float(geo["ra"]) + float(geo["dx"]) / cosd
+            dec_c = float(geo["dec"]) + float(geo["dy"])
+        except (KeyError, TypeError, ValueError):
+            return None
+        ds = sorted((math.hypot((ra_c - c[0]) * cosd, dec_c - c[1]), i)
+                    for i, c in enumerate(centers) if c is not None)
+        if not ds:
+            return None
+        d0, g0 = ds[0]
+        if d0 > near_tol:
+            return None
+        if len(ds) > 1 and d0 > ds[1][0] * 0.75:
+            return None
+        return g0
+
+    # 有参考帧名的先挂（**优先级最高**），没名字的留给第二轮按坐标兜底，
+    # 且不允许覆盖第一轮的结果 —— 免得「猜」出来的把「认出来」的挤掉。
+    inferred = []
+    for p in products:
+        ref = str(p.get("ref") or "")
+        if not ref:
+            inferred.append(p)
+            continue
+        gi = None
+        for i, names in enumerate(names_of):
+            if ref in names:
+                gi = i
+                break
+        if gi is None:
+            continue                    # 那一片已被拆分 / 合并掉了，别再挂错位置
+        _emit(p, gi, ref)
+    for p in inferred:
+        gi = _nearest_group(p)
+        if gi is None or gi in out:
+            continue
+        _emit(p, gi, "", inferred=True)
     # ★★ v3.1.97：应用「按画面校准」的修正（`galign`）。
     #    头里的 RA/DEC 与实际画面差 0.05°~1.7°（视场 2.24°×3.99°），只按头坐标摆
     #    永远拼不齐（用户 2026-10-24 截图三次）。修正量由 `galign.compute()` 离线
