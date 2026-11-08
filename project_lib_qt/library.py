@@ -456,6 +456,11 @@ class ProjectLibraryPage(QWidget):
         for idx, p in wait:
             pix = cover_pixmap_cached(p, COVER_SRC_W, COVER_SRC_H)
             if pix is None or pix.isNull():
+                # v3.1.163：项目数超过 _COVER_CACHE_MAX 时，先生成的封面会被
+                # 逐条挤出去。补一次请求——被淘汰的 key 已从 _COVER_QUEUED 摘掉，
+                # 能重新排队；还在队列里的不会重复入队。少了这句，这几格会
+                # 永远停在占位块，_tiles_wait 不空、280ms 定时器也不停。
+                cover_request(p)
                 left.append((idx, p))
                 continue
             # 平铺格的 item 顺序 = 加入顺序，`idx` 就是当时的下标
