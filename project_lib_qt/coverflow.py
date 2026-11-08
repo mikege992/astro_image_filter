@@ -16,7 +16,7 @@ from qt_ui_kit import accent_text_color
 import project_model as pm
 
 from .cover import (_COVER_VIEWS, _cover_note, cover_pixmap_cached, cover_placeholder,
-                    cover_request, cover_round_path)
+                    cover_prefetch, cover_request, cover_round_path)
 from .style import (ANIM_DUR_FAR, ANIM_DUR_NEAR, CARD_META_COLOR, CARD_NAME_COLOR,
                     COVER_H, COVER_W, FLOW_EDGE, FLOW_OVERLAP_MAX, FLOW_OVERLAP_MIN,
                     FLOW_OVERLAP_RAMP, FLOW_OVERLAP_SCALE, FLOW_OVERLAP_SCALE_HI,
@@ -463,6 +463,10 @@ class CoverFlowView(QWidget):
             p.drawText(self.rect(), Qt.AlignCenter, "还没有项目\n点「新建项目」开始")
             p.end()
             return
+
+        # v3.1.164：屏幕外（环形焦点前后）的封面提前排队，翻过去就直接有图。
+        # 每次重画调一次很便宜：已在队列 / 已生成的 cover_request 直接返回。
+        cover_prefetch(self._items, self.current_index(), wrap=True)
 
         accent = QColor(accent_text_color())
         for i, x, cy, quad, W, H, ad, d in self._layout_rects():

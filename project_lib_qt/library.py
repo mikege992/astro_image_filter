@@ -21,7 +21,7 @@ import ui_metrics as M
 
 from .cover import (_COVER_CACHE, _COVER_FILE_SINKS, _COVER_VIEWS, COVER_SRC_H,
                     COVER_SRC_W, _cover_note, cover_file_forget, cover_file_request,
-                    cover_pixmap_cached, cover_placeholder,
+                    cover_pixmap_cached, cover_placeholder, cover_prefetch,
                     cover_request)
 from .coverflow import CoverFlowView
 from .detail import ProjectDetailView
@@ -253,6 +253,9 @@ class ProjectLibraryPage(QWidget):
         if n:
             idx = min(idx, n - 1)
             self.flow.set_current_index(idx, animate=False)
+            # v3.1.164：不等切到平铺，打开项目库就把焦点附近的封面排进后台队列。
+            # 读的是已落盘的小封面图（十几 KB），用户还没切过去基本就备好了。
+            cover_prefetch(items, idx, wrap=False)
         self._update_info()
         # v3.0.31：平铺视图不可见时不重建（切到平铺时 _set_view 会补建）。
         # 旧版无论当前在看哪种视图都建一遍全量瓷砖，等于白做一份封面。
@@ -398,6 +401,9 @@ class ProjectLibraryPage(QWidget):
         # 那是同步读盘 + 解码，几十个项目一起切到平铺会把界面冻住；现在改成
         # 缓存命中就用、没命中先画占位并请后台线程去生成，生成好再逐个补图标。
         self._tiles_wait = []
+        # v3.1.164：近焦点的先入队。_cover_pick() 算得出距离时会自己重排；
+        # 算不出时退化成先到先得，这句就决定了「先补眼前这批」。
+        cover_prefetch(items, focus_index, wrap=False)
         for idx, p in enumerate(items):
             # 与封面流用同一份固定比例（COVER_W×COVER_H = 3:4）源图，
             # 平铺仅按同比例缩放显示，保证两面封面比例/清晰度一致
