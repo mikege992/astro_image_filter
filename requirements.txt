@@ -9,6 +9,3 @@ pillow>=9.0
 PySide6>=6.6
 PySide6-Fluent-Widgets>=1.5
 send2trash>=1.8
-
-# (Generated with AI assistance; for reference only)
-（内容由AI生成，仅供参考）

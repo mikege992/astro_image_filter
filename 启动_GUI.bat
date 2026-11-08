@@ -15,7 +15,11 @@ set "PY="
 for /f "delims=" %%I in ('where python.exe 2^>nul') do (
     if not defined PY (
         echo "%%~I" | find /i "WindowsApps" >nul
-        if errorlevel 1 set "PY=%%~I"
+        if errorlevel 1 (
+            rem 跳过开发工具自带的 python（如 WorkBuddy），它没装本程序的依赖
+            echo "%%~I" | find /i "workbuddy" >nul
+            if errorlevel 1 set "PY=%%~I"
+        )
     )
 )
 set "PYARGS="
@@ -23,7 +27,11 @@ if not defined PY (
     for /f "delims=" %%I in ('where py.exe 2^>nul') do (
         if not defined PY (
             echo "%%~I" | find /i "WindowsApps" >nul
-            if errorlevel 1 set "PY=%%~I"
+            if errorlevel 1 (
+                rem 跳过开发工具自带的 python（如 WorkBuddy），它没装本程序的依赖
+                echo "%%~I" | find /i "workbuddy" >nul
+                if errorlevel 1 set "PY=%%~I"
+            )
         )
     )
     if defined PY set "PYARGS=-3"
@@ -52,6 +60,11 @@ rem ---- 2) 核心依赖库检查，缺失自动安装 ----
 "%PY%" %PYARGS% -c "import numpy, cv2, astropy, rawpy, PIL" >nul 2>nul
 if not errorlevel 1 goto :core_ok
 echo [2/4] 核心依赖库不完整，正在自动安装（需联网，约 1-3 分钟）...
+echo         缺少的模块：
+for %%M in (numpy cv2 astropy rawpy PIL) do (
+    "%PY%" %PYARGS% -c "import %%M" >nul 2>nul
+    if errorlevel 1 echo           - %%M
+)
 "%PY%" %PYARGS% -m pip install -r requirements.txt
 if errorlevel 1 goto :core_fail
 :core_ok
