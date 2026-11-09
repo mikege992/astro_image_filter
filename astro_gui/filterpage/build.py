@@ -259,6 +259,12 @@ class _BuildMixin:
         self.worker_box.addItems(list(WORKER_VALUES))
         self.worker_box.setCurrentText("自动")
         self.worker_box.setMinimumWidth(110)
+        # v3.1.167：上限不再写死 12，理由与口径写在 tooltip 里（自动＝逻辑核-1，
+        # 再按可用内存与帧数收敛）；手动档可选 1..本机逻辑核数。
+        self.worker_box.setToolTip(
+            "自动：按本机逻辑核数 -1 开进程（24 线程→23 个），"
+            "再按可用内存（每进程约 512MB）和要识别的文件数收敛。\n"
+            "手动：可选 1 到本机逻辑核数。")
         row2.addWidget(self.worker_box, 0)
         row2.addStretch(1)
         v.addLayout(row2)

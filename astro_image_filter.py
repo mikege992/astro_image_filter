@@ -262,8 +262,18 @@ AstroImageFilter —— 天文摄影照片质量识别工具
 #                       平均与噪声相关 +0.87、中位 +0.89、亮星口径只有 −0.50；且同亮度下
 #                       两台设备星点一样大（3.7~4.7），证明差异主要是采样偏置不是画质。
 #                       旧的平均口径保留（`enable_fwhm_max`），但界面三档默认关。
+#     v2.14.1 2026-11-09 解除并行进程数的写死上限（用户 2026-11-09：「筛选引擎里的进程
+#                       数量写死了上限，24 核 / 36 核的机器也只有 12 个进程」）：
+#                       `auto_worker_count()` 的封顶由**写死 8 + 物理核**改成
+#                       **逻辑核 - 预留**（与堆栈「激进档＝逻辑核-1」同口径），
+#                       24 线程→23、36 线程→35；内存探测改走新增的
+#                       `available_memory_mb()`（psutil → GlobalMemoryStatusEx →
+#                       /proc/meminfo），psutil 缺失时不再按 8 封顶（原来是这个
+#                       隐性天花板：没装 psutil 的机器无论多少核都只有 8 个进程）；
+#                       显式 `max_workers`（CLI `--max-workers`，默认由 8 改 0=不限）
+#                       仍可压上限。界面下拉同步改为按本机逻辑核数生成（不再写死到 12）。
 # --------------------------------------------------------------------------- #
-__version__ = "2.14.0"
+__version__ = "2.14.1"
 
 import os
 import re
@@ -1143,21 +1153,78 @@ def cpu_physical_cores():
     return max(1, (os.cpu_count() or 2) // 2)
 
 
-def auto_worker_count(n_files, reserved_cores=0, max_workers=8):
-    """自动并行进程数 = min(物理核数-预留, 内存许可, 上限, 帧数)，下限 1。
+def cpu_logical_cores():
+    """逻辑核数（含超线程）。"""
+    try:
+        return max(1, int(os.cpu_count() or 1))
+    except Exception:
+        return 1
 
-    实测（6 物理核 12 线程）：6 进程相对串行 4.07x，超过物理核数收益锐减，
-    故按物理核数封顶、默认上限 8；每进程按 512MB 估算内存上限。任何探测失败
-    都回退为 1（串行），保证不会因并行不可用而失败。
+
+def available_memory_mb():
+    """当前可用物理内存（MB）；探测不到返回 None（调用方跳过内存约束）。
+
+    顺序：① psutil → ② Windows kernel32.GlobalMemoryStatusEx → ③ Linux/macOS
+    `/proc/meminfo`。v2.14.1 加后两级的原因见 `auto_worker_count` 注释：psutil 不是
+    本程序的依赖，缺了它原先会按「8 进程」硬封顶，大机器等于白买。
     """
     try:
         import psutil
-        avail = int(psutil.virtual_memory().available)
-        mem_cap = max(1, avail // (512 * 1024 * 1024))
+        return max(0, int(psutil.virtual_memory().available) // (1024 * 1024))
     except Exception:
-        mem_cap = 8
-    n = min(cpu_physical_cores() - int(reserved_cores), mem_cap,
-            int(max_workers), max(1, int(n_files)))
+        pass
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            class _MEMSTATUS(ctypes.Structure):
+                _fields_ = [("dwLength", ctypes.c_ulong),
+                            ("dwMemoryLoad", ctypes.c_ulong),
+                            ("ullTotalPhys", ctypes.c_ulonglong),
+                            ("ullAvailPhys", ctypes.c_ulonglong),
+                            ("ullTotalPageFile", ctypes.c_ulonglong),
+                            ("ullAvailPageFile", ctypes.c_ulonglong),
+                            ("ullTotalVirtual", ctypes.c_ulonglong),
+                            ("ullAvailVirtual", ctypes.c_ulonglong),
+                            ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+
+            st = _MEMSTATUS()
+            st.dwLength = ctypes.sizeof(_MEMSTATUS)
+            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
+                return max(0, int(st.ullAvailPhys) // (1024 * 1024))
+        except Exception:
+            pass
+    try:
+        with open("/proc/meminfo", "r") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return max(0, int(line.split()[1]) // 1024)
+    except Exception:
+        pass
+    return None
+
+
+def auto_worker_count(n_files, reserved_cores=0, max_workers=None):
+    """自动并行进程数 = min(逻辑核数-预留, 内存许可, 帧数)，下限 1。
+
+    v2.14.1（用户反馈：24 / 36 核的机器也被压到 12 个进程）：
+      · 上限不再写死 8，改按**逻辑核数 - 预留**（24 线程给 23、36 线程给 35），
+        与堆栈引擎「激进档＝逻辑核-1」同一口径；
+      · 估算基准由物理核改成逻辑核 —— 筛选是纯计算、每进程一张图，超线程有收益
+        （实测 12 线程 / 6 物理核时，超过 6 进程仍有提升，只是递减）；
+      · 内存探测统一走 `available_memory_mb()`，psutil 缺失时不再按 8 封顶；
+        探测不到可用内存就**跳过**内存约束（宁可少一层保护，也不凭空压核数）。
+    每进程仍按 512MB 估算；显式给 max_workers（CLI `--max-workers`）时才作为上限。
+    任何探测失败都回退为 1（串行），保证不会因并行不可用而失败。
+    """
+    mem_mb = available_memory_mb()
+    mem_cap = (max(1, int(mem_mb) // 512) if mem_mb else None)
+    cores = max(1, cpu_logical_cores() - max(0, int(reserved_cores)))
+    n = min(cores, max(1, int(n_files)))
+    if mem_cap:
+        n = min(n, mem_cap)
+    if max_workers:
+        n = min(n, int(max_workers))
     return max(1, int(n))
 
 
@@ -1334,7 +1401,7 @@ def apply_relative_verdicts(rows, params):
 
 
 def analyze_batch(files, params, workers=None, use_parallel=True, reserved_cores=0,
-                  max_workers=8, on_row=None, should_stop=None, should_pause=None):
+                  max_workers=None, on_row=None, should_stop=None, should_pause=None):
     """批量分析 files，按文件顺序回调 on_row(idx, row, total)（idx 从 1 起）。
 
     返回 (rows, n_ok, n_bad, n_err, stopped, workers)。
@@ -1486,8 +1553,8 @@ def main():
                         help="要扫描的扩展名，逗号分隔")
     parser.add_argument("--workers", type=int, default=0,
                         help="并行进程数；0=自动（按物理核数/内存自适应），1=串行")
-    parser.add_argument("--max-workers", type=int, default=8,
-                        help="自动并行时的进程数上限")
+    parser.add_argument("--max-workers", type=int, default=0,
+                        help="自动并行时的进程数上限；0=不另设上限（按逻辑核数/内存自适应）")
     parser.add_argument("--no-parallel", dest="use_parallel", action="store_false",
                         help="强制串行逐帧处理（排查问题用）")
 

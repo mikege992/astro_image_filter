@@ -8,6 +8,8 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QStyledItemDelegate
 from qfluentwidgets import isDarkTheme
 
+import os
+
 from ._optional import pm
 
 
@@ -106,7 +108,21 @@ PARAM_GROUPS = [
     ]),
 ]
 
-WORKER_VALUES = ("自动", "1", "2", "3", "4", "6", "8", "12")
+def _worker_choices():
+    """并行进程下拉项：`自动` + 1..逻辑核数（按本机核数生成）。
+
+    v3.1.167（用户反馈：24 / 36 核的机器也只有 12 个进程可选）：原先写死
+    `("自动","1","2","3","4","6","8","12")`，大机器的手动档直接被 12 封顶。
+    改成按本机逻辑核数生成，本机几核就能选到几。
+    """
+    try:
+        n = max(1, int(os.cpu_count() or 1))
+    except Exception:
+        n = 1
+    return ("自动",) + tuple(str(i) for i in range(1, n + 1))
+
+
+WORKER_VALUES = _worker_choices()
 TABLE_COLS = ("file", "verdict", "n_stars", "fwhm", "fwhm_top", "elong", "sat",
               "satellite", "airplane", "sky", "water", "grad", "lin", "issues")
 HEADERS = {"file": "文件", "verdict": "判定", "n_stars": "星点数", "fwhm": "FWHM",
