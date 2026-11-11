@@ -247,12 +247,14 @@ class AlignCard(CardWidget):
 
         self.sw_debayer = self._switch_row(
             v, "高质量去马赛克",
-            "单通道拜耳原始帧转彩色时的插值算法。关闭＝OpenCV 双线性：亮度星点被撑宽约 "
-            "0.48px，而且 R/B 通道比 G 还胖（LBN 576 实测 R 3.66 / G 3.18 / B 3.52）。"
-            "开启＝Malvar-He-Cutler 5x5 核：亮度只多 0.14px、三通道齐平。"
-            "默认开；代价是每帧多约 0.3 秒。")
+            "单通道拜耳原始帧转彩色时的插值算法。关闭＝OpenCV 双线性（平滑）：星点边缘"
+            "不会出现黑点，代价是亮度星点被撑宽约 0.48px，R/B 比 G 还胖"
+            "（LBN 576 实测 R 3.66 / G 3.18 / B 3.52）。"
+            "开启＝Malvar-He-Cutler 5x5 核（更锐）：亮度只多 0.14px、三通道齐平，"
+            "但在每像素 3~4 角秒的粗采样上会把亮星边缘叠出黑点。"
+            "默认关；开启后每帧多约 0.3 秒。")
         hint_d = Lbl(CaptionLabel,
-                     "默认开（关掉更快，但星点会明显变胖）", self)
+                     "默认关（平滑，星点边缘更干净）；星点偏胖时才开", self)
         hint_d.setStyleSheet("color:%s;" % _HINT)
         hint_d.setContentsMargins(self._w_label + M.GAP_SM, 0, 0, 0)
         v.addWidget(hint_d)

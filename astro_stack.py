@@ -479,12 +479,17 @@
        配准 RMS 0.11px、逐像素相关 0.9995）——星点一点没变瘦（3.35 vs 2.76），
        说明「场旋位置相关残差致胖」不是主因。查 Siril 源码（1.4.4，librtprocess）
        后定位到两处插值：
-       ① 去马赛克（demosaic_quality，默认开）：
+       ① 去马赛克（demosaic_quality，**v1.31.18 起默认关＝双线性**，可开 MHC）：
           OpenCV 的 cvtColor(COLOR_Bayer*2BGR) 是**双线性**。合成星场实测（真值
           FWHM 2.75px）：双线性 → 亮度 3.23（+0.48px）、R +0.56、B +0.54，而 G
           只 +0.25 —— 这正是实测 V2「R 3.66 / G 3.18 / B 3.52 三通道不齐」的来源。
           改用 Malvar-He-Cutler（ICASSP 2004）固定 5x5 核 → 亮度 2.74（+0.14px），
           三通道齐平。Siril 走的是 librtprocess 的 RCD（更高阶，但 MHC 已回收大部分）。
+          ⚠️ v1.31.18 回退理由（用户 2026-11-11）：MHC 的 5x5 锐化核与 Lanczos4 叠加，
+          会在 3.7″/px 粗采样的亮星边缘压出过冲暗坑（16bit 截成纯黑点）。同一批 9 帧
+          实测，「MHC+Lanczos4」125 个、「MHC+双线性」54 个、「双线性+双线性」**0 个**。
+          星点胖 0.34px 换边缘干净，用户选定。
+
        ② 对齐重采样（warp_interp，**v1.31.17 起默认 linear**，可选 lanczos4）：
           cv2.warpAffine/remap 原来用 INTER_LINEAR，在「平移+旋转」下单次重采样
           就固定加宽 0.19~0.21px（与角度无关）；Lanczos4 只 +0.00~0.03px。
@@ -641,7 +646,7 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.31.17"
+__version__ = "1.31.18"
 
 
 # --------------------------------------------------------------------------- #
@@ -746,8 +751,12 @@ DEFAULTS = {
     # 彩色
     "debayer": True,              # 单通道 Bayer 原始帧按 BAYERPAT 去马赛克（须在 warp 前）
     "bayer_pattern": "auto",      # auto=读 FITS 头 BAYERPAT；none=关闭；也可强制 GRBG/RGGB/BGGR/GBRG
-    "demosaic_quality": True,     # v1.31.5：True=Malvar-He-Cutler 5x5 高质量核（锐）；
-                                  #           False=OpenCV 双线性（快，星点胖约 0.5px）
+    "demosaic_quality": False,    # v1.31.18（用户 2026-11-11 定）：默认关 ＝ OpenCV 双线性。
+                                  #   与 v1.31.17 的重采样回退配套：MHC 5x5 核在 3.7″/px
+                                  #   粗采样上同样会把星点边缘锐硬、叠出黑点（实测关掉后
+                                  #   亮星旁暗坑 54 → 0）。代价是星点胖约 0.48px、R/B 比 G
+                                  #   更胖（LBN 576 实测 R 3.66 / G 3.18 / B 3.52）。
+                                  #   True 仍保留可选（设置页「高质量去马赛克」）。
     "warp_interp": "linear",      # v1.31.17（用户 2026-11-11 定）：默认改回双线性 ——
                                   #   Lanczos4 在 3.7″/px 这种粗采样上会把亮星边缘锐出
                                   #   过冲暗坑（16bit 截成黑点）并加重方块感；双线性平滑，
@@ -893,7 +902,7 @@ def normalize_params(params):
         p["png_lo_mode"] = "auto_sigma"
     p["png_lo_sigma"] = max(0.0, min(10.0, p["png_lo_sigma"]))
     # v1.31.5：去马赛克质量 / 对齐重采样插值
-    p["demosaic_quality"] = bool(p.get("demosaic_quality", True))
+    p["demosaic_quality"] = bool(p.get("demosaic_quality", DEFAULTS["demosaic_quality"]))
     p["warp_interp"] = str(p.get("warp_interp") or "linear").strip().lower()
     if p["warp_interp"] not in ("lanczos4", "linear"):
         p["warp_interp"] = DEFAULTS["warp_interp"]
@@ -1649,7 +1658,7 @@ def demosaic_mhc(gray, pat):
 
 def debayer_frame(gray, pat, p):
     """单通道 Bayer → (H, W, 3) float32 RGB。高质量走 MHC，关掉则用 OpenCV 双线性。"""
-    if p.get("demosaic_quality", True):
+    if p.get("demosaic_quality", DEFAULTS["demosaic_quality"]):
         out = demosaic_mhc(gray, pat)
         if out is not None:
             return out
@@ -3224,7 +3233,7 @@ def _debayer_extra_mb(width, height, channels, bayer_pat, p):
     没算它；补进来会改变所有老项目的切分（越界），所以本次只给 v1.31.5 **新增**的
     这笔补账，不追溯旧账。
     """
-    if not bayer_pat or not bool(p.get("demosaic_quality", True)):
+    if not bayer_pat or not bool(p.get("demosaic_quality", DEFAULTS["demosaic_quality"])):
         return 0.0
     one = float(int(width) * int(height) * max(1, int(channels)) * 4) / 1048576.0
     return one * DEBAYER_PEAK_COPIES
@@ -5617,7 +5626,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
             "BAYPAT": bayer_pat or "NONE",
             "BAYMAP": "v1.11+",       # 去马赛克映射表版本（v1.10.1- 为错配，红蓝互换）
             # v1.31.5：去马赛克算法（MHC=Malvar-He-Cutler / BILINEAR=OpenCV / NONE=不转色）
-            "DEBAYALG": ("MHC" if p.get("demosaic_quality", True) else "BILINEAR")
+            "DEBAYALG": ("MHC" if p.get("demosaic_quality", DEFAULTS["demosaic_quality"]) else "BILINEAR")
                         if bayer_pat else "NONE",
             "WARPINT": str(p.get("warp_interp", DEFAULTS["warp_interp"])).upper(),   # 对齐重采样插值
             "PREVNTRL": int(bool(p["png_neutralize"])),

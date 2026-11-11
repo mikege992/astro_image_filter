@@ -935,7 +935,8 @@ ALIGN_DEFAULTS = {
     "local_warp": True,      # 残差场局部修正（治星点被抹开的根本项）
     "quality_filter": True,  # 对齐质量筛选（剔除残差超标的脏帧）
     "refine": False,         # 迭代精修（RANSAC 内部已有 LM 精修，默认关）
-    "demosaic_quality": True,   # v1.31.5：Malvar-He-Cutler 去马赛克（关闭=OpenCV 双线性）
+    "demosaic_quality": False,  # v1.31.18：默认关 ＝ OpenCV 双线性。MHC 与 Lanczos4 一起
+                                #   时会在亮星边缘叠出黑点（实测关掉后 54 → 0）；开 = MHC 5x5
     "warp_interp": "linear",    # v1.31.17：对齐重采样默认改回双线性（Lanczos4 在
                                 #   3.7″/px 粗采样上会把亮星边缘锐出过冲黑点、加重方块感）
 }
