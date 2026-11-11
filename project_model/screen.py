@@ -936,7 +936,8 @@ ALIGN_DEFAULTS = {
     "quality_filter": True,  # 对齐质量筛选（剔除残差超标的脏帧）
     "refine": False,         # 迭代精修（RANSAC 内部已有 LM 精修，默认关）
     "demosaic_quality": True,   # v1.31.5：Malvar-He-Cutler 去马赛克（关闭=OpenCV 双线性）
-    "warp_interp": "lanczos4",  # v1.31.5：对齐重采样插值（lanczos4 锐 / linear 快）
+    "warp_interp": "linear",    # v1.31.17：对齐重采样默认改回双线性（Lanczos4 在
+                                #   3.7″/px 粗采样上会把亮星边缘锐出过冲黑点、加重方块感）
 }
 ALIGN_MAX_ROT_MIN, ALIGN_MAX_ROT_MAX = 1.0, 45.0
 ALIGN_MAX_STARS_MIN, ALIGN_MAX_STARS_MAX = 50, 5000

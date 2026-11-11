@@ -485,9 +485,13 @@
           只 +0.25 —— 这正是实测 V2「R 3.66 / G 3.18 / B 3.52 三通道不齐」的来源。
           改用 Malvar-He-Cutler（ICASSP 2004）固定 5x5 核 → 亮度 2.74（+0.14px），
           三通道齐平。Siril 走的是 librtprocess 的 RCD（更高阶，但 MHC 已回收大部分）。
-       ② 对齐重采样（warp_interp，默认 lanczos4）：
+       ② 对齐重采样（warp_interp，**v1.31.17 起默认 linear**，可选 lanczos4）：
           cv2.warpAffine/remap 原来用 INTER_LINEAR，在「平移+旋转」下单次重采样
           就固定加宽 0.19~0.21px（与角度无关）；Lanczos4 只 +0.00~0.03px。
+          ⚠️ v1.31.17 回退理由（用户 2026-11-11）：Lanczos4 在 3.7″/px 这种粗采样上
+          会把亮星边缘锐出过冲暗坑（32bit 里比背景低 200+，转 16bit 截成纯黑点），
+          实测同一批 9 帧：Lanczos4 有 125 个这种点、双线性 0 个；且星点 3×3 核心
+          占比 0.473 vs 0.453，方感更重。宽 0.2px 的代价换干净的星点边缘，值。
        账目闭合：Siril 2.760 + 0.473（去马赛克）+ 0.190（重采样）= 3.423，
        实测 V2 3.460，残差 0.04px。FITS 头 DEBAYALG / WARPINT。
        ③ 已排除（均为实测）：叠加/kappa/合成（整像素输入 +0.8%）、局部残差修正
@@ -637,7 +641,7 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.31.16"
+__version__ = "1.31.17"
 
 
 # --------------------------------------------------------------------------- #
@@ -744,8 +748,11 @@ DEFAULTS = {
     "bayer_pattern": "auto",      # auto=读 FITS 头 BAYERPAT；none=关闭；也可强制 GRBG/RGGB/BGGR/GBRG
     "demosaic_quality": True,     # v1.31.5：True=Malvar-He-Cutler 5x5 高质量核（锐）；
                                   #           False=OpenCV 双线性（快，星点胖约 0.5px）
-    "warp_interp": "lanczos4",    # v1.31.5：lanczos4=对齐重采样用 Lanczos4（锐，默认）；
-                                  #           linear=双线性（快，旋转下固定加宽 0.19px）
+    "warp_interp": "linear",      # v1.31.17（用户 2026-11-11 定）：默认改回双线性 ——
+                                  #   Lanczos4 在 3.7″/px 这种粗采样上会把亮星边缘锐出
+                                  #   过冲暗坑（16bit 截成黑点）并加重方块感；双线性平滑，
+                                  #   代价是旋转帧星点固定加宽 0.19~0.21px。
+                                  #   lanczos4 仍保留可选（设置页可切回）。
     # 输出
     "out_dir": "",                # 输出目录（空=源帧所在文件夹，不另建子目录）
     "out_prefix": "stack",        # 输出文件名前缀（v3.0.96 起固定小写开头）
@@ -887,9 +894,9 @@ def normalize_params(params):
     p["png_lo_sigma"] = max(0.0, min(10.0, p["png_lo_sigma"]))
     # v1.31.5：去马赛克质量 / 对齐重采样插值
     p["demosaic_quality"] = bool(p.get("demosaic_quality", True))
-    p["warp_interp"] = str(p.get("warp_interp") or "lanczos4").strip().lower()
+    p["warp_interp"] = str(p.get("warp_interp") or "linear").strip().lower()
     if p["warp_interp"] not in ("lanczos4", "linear"):
-        p["warp_interp"] = "lanczos4"
+        p["warp_interp"] = DEFAULTS["warp_interp"]
     return p
 
 
@@ -2081,9 +2088,10 @@ def warp_band(src, M, ox, oy, ow, oh, W, H, C, p, local=None):
     """
     if src is None:
         return np.zeros((oh, ow, C), np.float32)
-    # v1.31.5：默认 Lanczos4。双线性在「平移+旋转」下单次重采样就固定加宽
-    # 0.19~0.21px（与旋转角无关，是插值核本身的损失），Lanczos4 只 +0.00~0.03px。
-    interp = cv2.INTER_LANCZOS4 if str(p.get("warp_interp", "lanczos4")).lower() == "lanczos4" \
+    # v1.31.17：默认双线性（用户 2026-11-11 定）。Lanczos4 虽锐、几乎不加宽，但在
+    # 3.7″/px 这类粗采样上会把亮星边缘锐出过冲暗坑（16bit 截成黑点）、加重方块感；
+    # 双线性平滑，代价是旋转帧星点固定加宽 0.19~0.21px。设置页可切回 lanczos4。
+    interp = cv2.INTER_LANCZOS4 if str(p.get("warp_interp", DEFAULTS["warp_interp"])).lower() == "lanczos4" \
         else cv2.INTER_LINEAR
     Minv = cv2.invertAffineTransform(np.asarray(M, np.float64))
     # 四个角点都要反投影：旋转/缩放后矩形的像不是轴对齐矩形，
@@ -5611,7 +5619,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
             # v1.31.5：去马赛克算法（MHC=Malvar-He-Cutler / BILINEAR=OpenCV / NONE=不转色）
             "DEBAYALG": ("MHC" if p.get("demosaic_quality", True) else "BILINEAR")
                         if bayer_pat else "NONE",
-            "WARPINT": str(p.get("warp_interp", "lanczos4")).upper(),   # 对齐重采样插值
+            "WARPINT": str(p.get("warp_interp", DEFAULTS["warp_interp"])).upper(),   # 对齐重采样插值
             "PREVNTRL": int(bool(p["png_neutralize"])),
             # v1.15：把本次预览口径写进头，便于事后复现同一张预览
             # （黑点=各通道中位-2.8σ 自动口径，边缘压框暗区保留不剔除）

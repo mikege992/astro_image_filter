@@ -232,14 +232,14 @@ class AlignCard(CardWidget):
         row.addWidget(lb)
         self.warp_box = ComboBox(self)
         self.warp_box.setFixedWidth(160)
-        self.warp_box.addItem("Lanczos4（锐，默认）", userData="lanczos4")
-        self.warp_box.addItem("双线性（快，偏糊）", userData="linear")
+        self.warp_box.addItem("双线性（平滑，默认）", userData="linear")
+        self.warp_box.addItem("Lanczos4（锐，略慢）", userData="lanczos4")
         self.warp_box.setToolTip(
-            "对齐时每帧都要重采样一次。双线性只要帧带一点旋转，就固定把星点加宽 "
-            "0.19~0.21px（与角度无关，是插值核本身的损失）；Lanczos4 只加 0.00~0.03px。"
-            "代价是慢约 5 倍（每帧多几十毫秒）。")
+            "对齐时每帧都要重采样一次。双线性平滑、不会在亮星边缘锐出过冲暗点，"
+            "但帧带一点旋转时会把星点固定加宽 0.19~0.21px；Lanczos4 更锐、几乎不加宽，"
+            "代价是粗采样（每像素 >3″）时亮星边缘会出现黑点式过冲。")
         row.addWidget(self.warp_box)
-        hint_w = Lbl(CaptionLabel, "默认 Lanczos4；嫌慢可换回双线性", self)
+        hint_w = Lbl(CaptionLabel, "默认双线性（星点边缘更干净）；嫌星点胖可切 Lanczos4", self)
         hint_w.setStyleSheet("color:%s;" % _HINT)
         row.addWidget(hint_w)
         row.addStretch(1)
@@ -314,6 +314,15 @@ class AlignCard(CardWidget):
         parent_layout.addLayout(row)
         return sw
 
+    def _set_warp_box(self, val):
+        """按 userData 选中（v3.1.168 起选项顺序变了，不能再按下标写死）。"""
+        idx = 0
+        for i in range(self.warp_box.count()):
+            if str(self.warp_box.itemData(i) or "") == str(val or ""):
+                idx = i
+                break
+        self.warp_box.setCurrentIndex(idx)
+
     def reload(self):
         a = pm.align_settings()
         self.rot_edit.setText(("%g" % a["max_rot_deg"]))
@@ -322,7 +331,7 @@ class AlignCard(CardWidget):
         self.sw_quality.setChecked(bool(a["quality_filter"]))
         self.sw_refine.setChecked(bool(a["refine"]))
         self.sw_debayer.setChecked(bool(a["demosaic_quality"]))
-        self.warp_box.setCurrentIndex(0 if a["warp_interp"] == "lanczos4" else 1)
+        self._set_warp_box(a["warp_interp"])
 
     def _restore(self):
         self.rot_edit.setText("%g" % pm.ALIGN_DEFAULTS["max_rot_deg"])
@@ -331,8 +340,7 @@ class AlignCard(CardWidget):
         self.sw_quality.setChecked(bool(pm.ALIGN_DEFAULTS["quality_filter"]))
         self.sw_refine.setChecked(bool(pm.ALIGN_DEFAULTS["refine"]))
         self.sw_debayer.setChecked(bool(pm.ALIGN_DEFAULTS["demosaic_quality"]))
-        self.warp_box.setCurrentIndex(
-            0 if pm.ALIGN_DEFAULTS["warp_interp"] == "lanczos4" else 1)
+        self._set_warp_box(pm.ALIGN_DEFAULTS["warp_interp"])
         self._say("已填回默认值，点「保存」后生效", ok=True)
 
     def _say(self, text, ok=False):
@@ -359,7 +367,8 @@ class AlignCard(CardWidget):
                 quality_filter=bool(self.sw_quality.isChecked()),
                 refine=bool(self.sw_refine.isChecked()),
                 demosaic_quality=bool(self.sw_debayer.isChecked()),
-                warp_interp=str(self.warp_box.currentData() or "lanczos4")):
+                warp_interp=str(self.warp_box.currentData()
+                                or pm.ALIGN_DEFAULTS["warp_interp"])):
             self._say("写入配置失败——配置目录不可写？")
             return
         self.reload()
