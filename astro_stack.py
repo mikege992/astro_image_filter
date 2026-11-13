@@ -646,7 +646,7 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.31.18"
+__version__ = "1.31.19"
 
 
 # --------------------------------------------------------------------------- #
@@ -1113,6 +1113,9 @@ def resolve_parallel_workers(p, n_tasks=None, log=None):
     使用；没给显式值时退化为物理核-1）。parallel_workers>0 时以显式值为准
     （GUI 滑块 / CLI 覆盖）；结果再按逻辑核上限与任务数收敛，parallel_enable=False
     时强制 1（串行对照实测用）。
+
+    ⚠️ v1.31.19 起，**这个函数只按核数说话，还得再过一道 `limit_workers_by_memory()`**
+    —— 12 线程的机器开 11 进程，每个进程装一整帧 + 一次去马赛克，9GB 内存根本撑不住。
     """
     lvl = str(p.get("parallel_level") or "balanced").lower()
     phys = physical_core_count()
@@ -1137,6 +1140,67 @@ def resolve_parallel_workers(p, n_tasks=None, log=None):
                "，手动指定" if explicit > 0 else
                ("，已按要求关闭并行" if want == 1 else "")))
     return int(want)
+
+
+# v1.31.19：一个 worker 进程的内存底线（MB）。以前只算「去马赛克峰值」，漏了两笔：
+#   · 解释器 + numpy/cv2/astropy 的常驻 —— 实测每个子进程 180~250MB，×11 就是 2GB 级；
+#   · 它手里那**一整帧** float32（2160×3840×3 = 95MB）+ luma / highpass 临时量。
+# 这两笔不进预算，11 个进程在 9GB 机器上必然被系统杀掉（BrokenProcessPool）。
+WORKER_BASE_MB = 220.0
+WORKER_SCRATCH_MB = 40.0
+# worker 最多吃掉总预算的这一份，剩下的留给主进程的带缓冲（2 份）+ 对齐小图 + 系统。
+# 0.55 是拿实测反推的：同一批 160 帧，11 进程崩、6 进程稳过，机器可用 9.3GB。
+WORKER_MEM_SHARE = 0.55
+
+
+def worker_mem_mb(width, height, channels, bayer_pat, p):
+    """一个 worker 进程的**完整**内存底线（MB）：常驻 + 整帧 + 去马赛克临时 + 临时量。
+
+    与 `_debayer_extra_mb()` 的区别：那个只算「去马赛克那一下的峰值」（进带高保险丝的
+    账），这里算「这个进程整个活着时要占多少」（进进程数的账）。两者用途不同，别合并。
+    """
+    one = float(int(width) * int(height) * max(1, int(channels)) * 4) / 1048576.0
+    if not bayer_pat:
+        copies = 1.0                         # 灰度/已彩色：不额外拷一份
+    else:
+        copies = (DEBAYER_PEAK_COPIES
+                  if bool(p.get("demosaic_quality", DEFAULTS["demosaic_quality"]))
+                  else DEBAYER_PEAK_COPIES_LINEAR)
+    return WORKER_BASE_MB + one * (1.0 + copies) + WORKER_SCRATCH_MB
+
+
+def limit_workers_by_memory(workers, width, height, channels, bayer_pat, p,
+                            avail_mb=None, frac=None, log=None):
+    """进程数再按内存收敛（v1.31.19）。
+
+    为什么不并进 `resolve_parallel_workers()`：那个函数不认识画幅（要等读完帧才
+    知道 W/H/C），而且它也被「星点检测」在还不知道画幅时调用 —— 两处口径不同。
+
+    返回收敛后的进程数；可用内存探测不到时原样返回（宁可按核数跑，也不乱降）。
+    """
+    try:
+        workers = int(workers)
+    except (TypeError, ValueError):
+        return workers
+    if workers <= 1:
+        return workers
+    avail = avail_mb if avail_mb else available_memory_mb()
+    if not avail or int(avail) <= 0:
+        return workers
+    f = MEM_AUTO_FRAC if frac is None else max(
+        MEM_AUTO_FRAC_MIN, min(MEM_AUTO_FRAC_MAX, float(frac)))
+    usable = max(0.0, float(int(avail) - MEM_RESERVE_MB) * f)
+    budget = usable * WORKER_MEM_SHARE
+    per = max(1.0, worker_mem_mb(width, height, channels, bayer_pat, p))
+    fit = max(1, int(budget // per))
+    if fit >= workers:
+        return workers
+    if log:
+        log("并行进程按内存收敛：%d → %d（可用 %dMB，每个进程约需 %.0fMB：常驻 %.0f "
+            "+ 整帧 %.0f + 去马赛克等）"
+            % (workers, fit, int(avail), per, WORKER_BASE_MB,
+               per - WORKER_BASE_MB - WORKER_SCRATCH_MB))
+    return int(fit)
 
 
 def probe_gpu():
@@ -3166,6 +3230,10 @@ def combine_chunk_cols(n_frames, band_h, chunk_mb=None):
 # （输出 + clip 临时 + 三个平面中间量 + 核卷积结果），双线性 ≈ 2 份。
 # 这里按 4 份估，偏保守：估多了只是带切得更碎，不影响任何像素数值。
 DEBAYER_PEAK_COPIES = 4.0
+# v1.31.19：双线性路径的份数（同一份实测里 189.8MB ≈ 2 份）。以前这里没有常量、
+# 直接返回 0（当作「历史上没算的老账」）；自从双线性变成默认去马赛克，那笔账就是
+# 每天都得付的主账 —— 不算就等于预算凭空多出 2.1GB，9.7GB 内存的机器必然 MemoryError。
+DEBAYER_PEAK_COPIES_LINEAR = 2.0
 
 COMBINE_THREADS_MAX = 4        # v1.31.9：合成并行的线程上限（实测 4 线程已饱和）
 
@@ -3228,15 +3296,24 @@ def _debayer_extra_mb(width, height, channels, bayer_pat, p):
     完全在预算之外（12 进程 × 380MB ≈ 4.6GB）。调用方乘进程数后传给
     `_shrink_band_h(extra_mb=...)`，让保险丝先把这笔让出来。
 
-    非 Bayer 帧不经过这一步。**双线性路径（`demosaic_quality=False`）刻意返回 0**：
-    它同样每次约 190MB，但那是 v1.31.5 之前就存在的固定开销，历来的预算口径也一直
-    没算它；补进来会改变所有老项目的切分（越界），所以本次只给 v1.31.5 **新增**的
-    这笔补账，不追溯旧账。
+    ★★ v1.31.19 修（用户 2026-11-13：「昨天跑的堆栈任务怎么全失败了」）：
+    **双线性路径不再返回 0**。原注释的顾虑是「v1.31.5 之前就这样、补进来会改变
+    老项目的切分」，但 v3.1.169 起双线性成了**默认**（`demosaic_quality=False`），
+    于是这笔 11 进程 × 190MB ≈ 2.1GB 的开销在所有新任务里都不进预算 →
+    可用 9.7GB 的机器上并发带数被算成 3 带，实际占用超预算约 6GB，
+    第一块合成就 MemoryError（`Unable to allocate 96.0 MiB`），整片天区全灭。
+    11-08 那批之所以能过，是因为当时走的是 MHC（预留 3810MB）→ 只并发 2 带。
+
+    比例按实测分配（2160×3840×3 单份 95.3MB）：MHC ≈ 4 份、双线性 ≈ 2 份。
+    非 Bayer 帧不经过这一步 → 0。
     """
-    if not bayer_pat or not bool(p.get("demosaic_quality", DEFAULTS["demosaic_quality"])):
+    if not bayer_pat:
         return 0.0
     one = float(int(width) * int(height) * max(1, int(channels)) * 4) / 1048576.0
-    return one * DEBAYER_PEAK_COPIES
+    copies = (DEBAYER_PEAK_COPIES
+              if bool(p.get("demosaic_quality", DEFAULTS["demosaic_quality"]))
+              else DEBAYER_PEAK_COPIES_LINEAR)
+    return one * copies
 
 
 def _shrink_band_h(n_frames, width, channels, band_h, avail_mb=None, log=None,
@@ -4286,7 +4363,11 @@ def _prepare(files, p, on_step=None, stop_flag=None, log=None):
 
         # 并行档位（v1.16）：eco=1 / balanced=物理核-1 / aggressive=逻辑核-1（可被
         # parallel_workers 覆盖）；星点缓存开启 / 复用矩阵 / 强制串行时不启进程池。
+        # v1.31.19：再按内存收敛 —— 每个 worker 要读整帧 + 去马赛克，只看核数会把
+        # 9GB 内存的机器开成 11 进程，子进程直接被系统杀掉（BrokenProcessPool）。
         workers = resolve_parallel_workers(p, n_tasks=n_files, log=_log)
+        workers = limit_workers_by_memory(workers, W, H, C, bayer, p,
+                                          avail_mb=prep.get("avail_mb"), log=_log)
         use_pool = bool(workers > 1 and n_files > 1 and not skip_detect
                         and not p["star_cache"])
         if use_pool:
@@ -5306,7 +5387,16 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
         # 并行进程数（与星点检测同口径：档位 / 显式覆盖 / 强制串行）
         # v1.31.1：提到保险丝之前 —— 并行时「一条带的全部回传结果」会在取回前一直驻留，
         # 与 band_buf 同时在内存里，故保险丝按 2 份复核（串行路径没有这份，仍是 1 份）。
+        # 并行进程数（与星点检测同口径：档位 / 显式覆盖 / 强制串行）
+        # v1.31.1：提到保险丝之前 —— 并行时「一条带的全部回传结果」会在取回前一直驻留，
+        # 与 band_buf 同时在内存里，故保险丝按 2 份复核（串行路径没有这份，仍是 1 份）。
+        # v1.31.7：这个比例先算出来，下面进程数收敛 / 带高保险丝 / 并发带数三处共用。
+        _frac = _mem_frac(p)
         workers = resolve_parallel_workers(p, n_tasks=None, log=None)
+        # v1.31.19：再按内存收敛（与星点检测同一个函数、同一套口径）。这一步必须在
+        # `_deb` 与带高保险丝之前 —— 否则进程数还是 11，预算却按 11 份去马赛克扣。
+        workers = limit_workers_by_memory(workers, cw, ch, C, prep.get("bayer"), p,
+                                          avail_mb=avail_mb, frac=_frac, log=_log)
         bh = _band_height(len(aligns), cw, C, p["mem_budget_mb"])
         # v1.30.0 保险丝：单带缓冲超过额度就减带高（只改切分，不改数值）
         # v1.31.1：并行时按 2 份算（band_buf + 整带回传结果）
@@ -5319,7 +5409,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                  % (max(1, workers), _deb / max(1, workers), _deb))
         # v1.31.7：保险丝与并发带数统一读「内存预算」比例（设置页 40%~90%，默认 90%）
         # —— 此前这两处各按写死的 40% / 50% 算，用户把预算调高也吃不到那份内存。
-        _frac = _mem_frac(p)
+        # （v1.31.19：这个比例已提到进程数收敛之前算好，这里不再重复赋值。）
         bh = _shrink_band_h(len(aligns), cw, C, bh, avail_mb=avail_mb, log=_log,
                             copies=2 if workers > 1 else 1, extra_mb=_deb,
                             frac=_frac)
