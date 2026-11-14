@@ -219,13 +219,30 @@ class _BuildMixin:
         # （13 列约需 1300px），右边几列必然看不到。中栏缩短标题、右栏按钮拆行后，
         # 中 / 右的最小值自然降下来；左栏反而要提上去（135px 连它自己 150px 的
         # 参数标签都放不下，标签被裁）。
-        left.setMinimumWidth(300)
-        table_card.setMinimumWidth(420)
-        pv_card.setMinimumWidth(380)
-        # 初值让**中栏（表格）占大头** —— 它是唯一真正需要横向空间的栏，左 / 右栏按
-        # 各自内容的最小宽度保底即可。窗口再拉大时，多出来的宽度也归中栏（stretch 1）。
-        split.setStretchFactor(1, 1)
-        split.setSizes([300, 900, 380])
+        #
+        # v3.1.171：改成「按窗口比例分 + 记住上次拖的位置」。旧写法在这里写死
+        # `setSizes([300, 900, 380])`，而 `_build()` 执行时窗口还没成型，实际退化成
+        # 「左 300 / 右 380 保底、中栏吃剩下」：1366 → 300/646/380，1152 → 300/432/380，
+        # 低于约 1120 时右栏被顶到可视区之外（看着就像只有两栏）。
+        # 现在：① 最小宽度降到 240/340/280（合计 860，1024 的窗口也放得下三栏）；
+        #       ② 首次显示时按实际宽度 × 比例算像素（见 `_apply_split_sizes`）；
+        #       ③ 拖动后把比例存进 settings.json 的 ui 段，下次进页面照原样恢复；
+        #       ④ 三栏都设为不可折叠 —— 拖到 0 宽度那一栏就彻底看不见了。
+        for i, mw in enumerate((240, 340, 280)):
+            split.widget(i).setMinimumWidth(mw)
+            split.setCollapsible(i, False)
+        split.setStretchFactor(1, 1)      # 多出来的宽度仍归中栏（表格最需要）
+        self._split_min_w = (240, 340, 280)
+        self._split_ready = False         # 首次显示才真正分配像素
+        self._split_busy = False          # 程序改尺寸时不回写设置
+        self._split_probe = QTimer(self)  # 等窗口成型再分配（见 _apply_split_sizes）
+        self._split_probe.setSingleShot(True)
+        self._split_probe.timeout.connect(self._apply_split_sizes)
+        self._split_save_timer = QTimer(self)
+        self._split_save_timer.setSingleShot(True)
+        self._split_save_timer.setInterval(400)      # 拖动停手 0.4 秒再落盘
+        self._split_save_timer.timeout.connect(self._save_split_ratio)
+        split.splitterMoved.connect(self._on_split_moved)
 
         self._splitter = split
         apply_splitter_style(self._splitter)   # v3.0.1：分栏手柄配色随主题
@@ -238,6 +255,95 @@ class _BuildMixin:
 
         self._sync_marks_state()
         self._sync_column_visibility()   # v3.1.25：未启用的判据 → 隐藏对应列
+        # v3.1.171：页面一建好就开始等窗口成型（不依赖 showEvent —— 首次创建时
+        # 页面可能还挂在 QStackedWidget 里没显示，那时宽度是假的）。
+        self._split_probe.start(0)
+
+    # ---- 三栏宽度（v3.1.171） ---- #
+    _SPLIT_DEFAULT_RATIO = (0.21, 0.56, 0.23)   # 左 : 中 : 右
+    _SPLIT_UI_KEY = "filter_split_ratio"
+
+    def showEvent(self, ev):
+        """首次显示时再补一次 —— 有些路径下页面是先创建后显示。"""
+        super().showEvent(ev)
+        if not getattr(self, "_split_ready", False):
+            probe = getattr(self, "_split_probe", None)
+            if probe is not None:
+                probe.start(0)
+
+    def _apply_split_sizes(self):
+        """按「分割器当前宽度 × 比例」算出三栏像素并应用。"""
+        sp = getattr(self, "_splitter", None)
+        if sp is None or getattr(self, "_split_ready", False):
+            return
+        w = sp.width()
+        if w < 400:            # 还没被摆到最终尺寸，过一会儿再看
+            probe = getattr(self, "_split_probe", None)
+            if probe is not None:
+                probe.start(60)
+            return
+        self._split_ready = True
+        self._split_busy = True          # 程序自己设的尺寸不要当成「用户拖动」
+        try:
+            sp.setSizes(self._sizes_from_ratio(w, self._load_split_ratio()))
+        finally:
+            self._split_busy = False
+
+    def _sizes_from_ratio(self, width, ratio):
+        """比例 → 像素，保证每栏不低于最小值、总和不超过可用宽度。"""
+        mins = getattr(self, "_split_min_w", (240, 340, 280))
+        total = float(sum(ratio)) or 1.0
+        sizes = [int(width * float(r) / total) for r in ratio]
+        for i in range(3):
+            sizes[i] = max(sizes[i], mins[i])
+        over = sum(sizes) - width
+        if over > 0:          # 先从中栏扣（它最宽），不够再动左右
+            for i in (1, 0, 2):
+                if over <= 0:
+                    break
+                cut = min(sizes[i] - mins[i], over)
+                sizes[i] -= cut
+                over -= cut
+        return sizes
+
+    def _load_split_ratio(self):
+        """上次拖动的比例；没有 / 不合法则用默认值。"""
+        r = None
+        if pm is not None:
+            try:
+                r = pm.get_ui_state(self._SPLIT_UI_KEY, None)
+            except Exception:
+                r = None
+        try:
+            if isinstance(r, (list, tuple)) and len(r) == 3:
+                vals = [float(x) for x in r]
+                if all(v > 0.02 for v in vals) and sum(vals) > 0:
+                    return vals
+        except (TypeError, ValueError):
+            pass
+        return list(self._SPLIT_DEFAULT_RATIO)
+
+    def _on_split_moved(self, *_a):
+        """用户拖动分割条：停手 0.4 秒后记下比例。"""
+        if getattr(self, "_split_busy", False):
+            return
+        t = getattr(self, "_split_save_timer", None)
+        if t is not None:
+            t.start()
+
+    def _save_split_ratio(self):
+        sp = getattr(self, "_splitter", None)
+        if sp is None or pm is None:
+            return
+        sizes = sp.sizes()
+        total = float(sum(sizes)) or 0.0
+        if total <= 0:
+            return
+        try:
+            pm.set_ui_state(self._SPLIT_UI_KEY,
+                            [round(s / total, 4) for s in sizes])
+        except Exception:
+            pass
 
     # ---- 任务设置 ---- #
     def _build_task_card(self, parent):

@@ -76,6 +76,9 @@ class PreviewWorker(QThread):
 
     sig_ok = Signal(object, object, object, object, str, str, str)
     sig_fail = Signal(str, str)
+    # v3.1.171：一阶段回报 —— 只有画面（读图 + 拉伸），星点圈还没算。
+    # 载荷：(黑白图, 路径, 一行说明)。用户点一行后约 0.3 秒就能看到图。
+    sig_base = Signal(object, str, str)
 
     def __init__(self, row, params, marks, parent=None):
         super().__init__(parent)
@@ -177,9 +180,25 @@ class PreviewWorker(QThread):
             return
         try:
             h, w = gray.shape
+            # v3.1.171：分两段回报。①先把画面发出去（只读图 + 拉伸，约 0.3 秒），
+            # ②星点圈算完再补一次（约 +0.7 秒）。点一行立刻能看到图，不必干等检测。
+            lo, hi = np.percentile(gray, 2), np.percentile(gray, 98)
+            disp = np.clip((gray - lo) / max(hi - lo, 1e-6), 0, 1)
+            mono_bgr = cv2.cvtColor((disp * 255).astype(np.uint8),
+                                    cv2.COLOR_GRAY2BGR)
+            self.sig_base.emit(
+                self._bgr_to_pil(mono_bgr), path,
+                "%s ｜ 判定=%s ｜ 尺寸 %d×%d ｜ 正在标记星点…"
+                % (os.path.basename(path), row.get("verdict", "-"), w, h))
+            if self._given_up():
+                return
+
+            # v3.1.171：星点**一律算**，不再看标记开关。旧写法开关关着就不检测，
+            # 于是「关 → 开」时手里那张带圈的图根本没生成，切过去看到的还是原图
+            # —— 表现得就像标记开关失效（开 → 关反而是好的，所以时灵时不灵）。
             stars = []
             n_elong = 0
-            if self._marks and self._params:
+            if self._params:
                 gray_u8 = np.clip(gray * 255.0, 0, 255).astype(np.uint8)
                 scale = 4
                 small = cv2.resize(gray_u8, (max(2, w // scale), max(2, h // scale)),
@@ -203,10 +222,6 @@ class PreviewWorker(QThread):
                     if self._is_elong(s):
                         n_elong += 1
 
-            lo, hi = np.percentile(gray, 2), np.percentile(gray, 98)
-            disp = np.clip((gray - lo) / max(hi - lo, 1e-6), 0, 1)
-            mono_bgr = cv2.cvtColor((disp * 255).astype(np.uint8),
-                                    cv2.COLOR_GRAY2BGR)
             color_bgr, color_note = self._color_bgr(path)
             if self._given_up():    # 彩色彩样又读一次盘，回来再确认一次
                 return

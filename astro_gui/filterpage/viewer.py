@@ -52,6 +52,7 @@ class _PreviewMixin:
         self._pv_expect = path
         w = PreviewWorker(row, params, self.marks_sw.isChecked(), self)
         self._pv_worker = w
+        w.sig_base.connect(self._on_preview_base)   # v3.1.171：先出图
         w.sig_ok.connect(self._on_preview_ok)
         w.sig_fail.connect(self._on_preview_fail)
         w.start()
@@ -97,6 +98,24 @@ class _PreviewMixin:
         except Exception:
             pass
 
+    def _on_preview_base(self, plain_mono, path, info):
+        """一阶段：先把画面摆上（v3.1.171）。
+
+        星点圈还没算出来，所以 `_preview_marked` 置空 —— `_cur_preview()` 会自动
+        退回这张原图。这样在这 0.7 秒里拨标记开关也不会「没反应」，只是暂时没圈。
+        """
+        if path != getattr(self, "_pv_expect", path):
+            return
+        self._preview_plain = plain_mono
+        self._preview_marked = None
+        self._preview_plain_c = None
+        self._preview_marked_c = None
+        self._preview_has_color = False
+        self._preview_path = path
+        self._color_mode = False
+        self.pv_info.setText(info)
+        self._render_preview_now(reset=True)
+
     def _on_preview_ok(self, plain_mono, marked_mono, plain_color, marked_color,
                        info, path, _note):
         # v3.1.65：只认「当前选中那一帧」的结果。线程已经退役时信号也断过，
@@ -117,7 +136,9 @@ class _PreviewMixin:
         # 于是删帧/清空后再点别的帧就变回黑白了。
         self._color_mode = bool(self._color_pref) and self._preview_has_color
         self._sync_color_btn()
-        self._render_preview_now(reset=True)
+        # v3.1.171：二阶段只是把星点圈补上 —— 若一阶段的图已经摆上（has_image），
+        # 保持当前缩放，别把用户刚放大的视图弹回「适应窗口」。
+        self._render_preview_now(reset=not self.view.has_image())
 
     def _on_preview_fail(self, msg, path):
         # v3.1.65：同样只认当前选中那一帧的失败，别用旧帧的错误盖掉新帧
@@ -142,7 +163,11 @@ class _PreviewMixin:
         marked = self.marks_sw.isChecked()
         if self._color_mode and getattr(self, "_preview_has_color", False):
             return (self._preview_marked_c if marked else self._preview_plain_c)
-        return (self._preview_marked if marked else self._preview_plain)
+        if marked:
+            # v3.1.171：星点圈可能还没算完（一阶段刚回来，marked 为空）——
+            # 先给原图，别让画面空着、也别让开关看着像坏了。
+            return self._preview_marked or self._preview_plain
+        return self._preview_plain
 
     def _clear_color_cache(self):
         """丢弃彩色预览缓存（换帧 / 清空预览 / 删帧时调用）。
@@ -195,7 +220,11 @@ class _PreviewMixin:
         if self._preview_plain is None:
             return
         self._render_preview_now(reset=False)
-        self.status_lb.setText("预览标记：%s" % ("显示" if self.marks_sw.isChecked() else "隐藏"))
+        on = self.marks_sw.isChecked()
+        if on and self._preview_marked is None:
+            self.pv_info.setText("星点标记：正在计算…")
+        else:
+            self.pv_info.setText("星点标记：%s" % ("显示" if on else "隐藏"))
 
     def zoom_preview(self, ratio):
         if not self.view.has_image():
