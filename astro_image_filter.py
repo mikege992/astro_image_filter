@@ -273,7 +273,7 @@ AstroImageFilter —— 天文摄影照片质量识别工具
 #                       显式 `max_workers`（CLI `--max-workers`，默认由 8 改 0=不限）
 #                       仍可压上限。界面下拉同步改为按本机逻辑核数生成（不再写死到 12）。
 # --------------------------------------------------------------------------- #
-__version__ = "2.14.1"
+__version__ = "2.14.3"
 
 import os
 import re
@@ -1161,16 +1161,17 @@ def cpu_logical_cores():
         return 1
 
 
-def available_memory_mb():
-    """当前可用物理内存（MB）；探测不到返回 None（调用方跳过内存约束）。
+# 可用内存打 85% 折再用（v2.14.3，用户 2026-11-16「内存可能会实时变动」）。
+# 只探一次就按满额派活，等于把「跑起来之后会不会变紧」全押在探测那一刻。
+MEM_SAFETY_FRAC = 0.85
 
-    顺序：① psutil → ② Windows kernel32.GlobalMemoryStatusEx → ③ Linux/macOS
-    `/proc/meminfo`。v2.14.1 加后两级的原因见 `auto_worker_count` 注释：psutil 不是
-    本程序的依赖，缺了它原先会按「8 进程」硬封顶，大机器等于白买。
-    """
+
+def _raw_available_memory_mb():
+    """原始探测（未打折）；探测不到返回 None。口径见 `available_memory_mb()`。"""
+    phys = None
     try:
         import psutil
-        return max(0, int(psutil.virtual_memory().available) // (1024 * 1024))
+        phys = max(0, int(psutil.virtual_memory().available) // (1024 * 1024))
     except Exception:
         pass
     if os.name == "nt":
@@ -1191,9 +1192,17 @@ def available_memory_mb():
             st = _MEMSTATUS()
             st.dwLength = ctypes.sizeof(_MEMSTATUS)
             if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
-                return max(0, int(st.ullAvailPhys) // (1024 * 1024))
+                if phys is None:
+                    phys = max(0, int(st.ullAvailPhys) // (1024 * 1024))
+                commit = int(st.ullAvailPageFile) // (1024 * 1024)
+                if commit > 0:
+                    return min(phys, commit)
+                return phys
         except Exception:
             pass
+        return phys
+    if phys is not None:
+        return phys
     try:
         with open("/proc/meminfo", "r") as f:
             for line in f:
@@ -1202,6 +1211,26 @@ def available_memory_mb():
     except Exception:
         pass
     return None
+
+
+def available_memory_mb():
+    """可用于分配的预算（MB）；探测不到返回 None（调用方跳过内存约束）。
+
+    顺序：① psutil → ② Windows kernel32.GlobalMemoryStatusEx → ③ Linux/macOS
+    `/proc/meminfo`。v2.14.1 加后两级的原因见 `auto_worker_count` 注释：psutil 不是
+    本程序的依赖，缺了它原先会按「8 进程」硬封顶，大机器等于白买。
+
+    ★ v2.14.2（用户 2026-11-16）：Windows 上取「物理可用」与「系统可提交额度」
+    的较小值。物理还剩 8GB 但 commit 只剩 5GB 时，真正会失败的是后者 ——
+    2026-11-16 堆栈那 24 片 MemoryError 就是只看了物理可用。
+
+    ★ v2.14.3：再乘 `MEM_SAFETY_FRAC`（0.85）留波动余量。口径与
+    `astro_stack.available_memory_mb()` 完全一致，两边算出的数必须对得上。
+    """
+    v = _raw_available_memory_mb()
+    if v is None:
+        return None
+    return max(0, int(v * MEM_SAFETY_FRAC))
 
 
 def auto_worker_count(n_files, reserved_cores=0, max_workers=None):

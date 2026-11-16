@@ -646,7 +646,7 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.31.19"
+__version__ = "1.31.21"
 
 
 # --------------------------------------------------------------------------- #
@@ -964,19 +964,30 @@ def logical_core_count():
         return 1
 
 
-def available_memory_mb():
-    """当前可用物理内存（MB）；探测不到返回 None（调用方走保守回退）。
+# 探测到的可用内存要打个折再用（v1.31.21）。理由：从「探测」到「真正分配」之间隔着
+# 几十秒到几十分钟，别的程序随时可能抢走一块 —— 用户 2026-11-16「内存可能会实时变动」。
+# 只探一次就按满额派活，等于把「跑起来之后会不会变紧」全押在探测那一刻。
+MEM_SAFETY_FRAC = 0.85
+
+
+def _raw_available_memory_mb():
+    """原始探测，返回 `(物理可用 MB, 可提交额度 MB)`；拿不到的项是 None。
 
     只读探测，不加载第三方依赖、不改动系统状态：
     ① psutil（未装则跳过）→ ② Windows kernel32.GlobalMemoryStatusEx →
     ③ Linux /proc/meminfo MemAvailable。
+
+    拆成单独函数，是为了让 `memory_pressure_note()` 在失败时能报**未打折**的真实
+    数字（打了折的数字拿去给用户看会看不懂）。
     """
+    phys = None
     try:
         import psutil
-        return max(0, int(psutil.virtual_memory().available) // (1024 * 1024))
+        phys = max(0, int(psutil.virtual_memory().available) // (1024 * 1024))
     except Exception:
         pass
     if os.name == "nt":
+        commit = None
         try:
             import ctypes
 
@@ -994,18 +1005,78 @@ def available_memory_mb():
             st = _MEMORYSTATUSEX()
             st.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
             if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(st)):
-                return max(0, int(st.ullAvailPhys) // (1024 * 1024))
+                if phys is None:
+                    phys = max(0, int(st.ullAvailPhys) // (1024 * 1024))
+                c = int(st.ullAvailPageFile) // (1024 * 1024)
+                # commit<=0 说明系统没报（异常环境），留 None 让调用方退回物理可用，
+                # 别当成「内存耗尽」把进程数压成 1。
+                if c > 0:
+                    commit = c
         except Exception:
             pass
-    else:
-        try:
-            with open("/proc/meminfo", "r") as fh:
-                for line in fh:
-                    if line.startswith("MemAvailable:"):
-                        return max(0, int(line.split()[1]) // 1024)
-        except Exception:
-            pass
-    return None
+        return phys, commit
+    if phys is not None:
+        return phys, None
+    try:
+        with open("/proc/meminfo", "r") as fh:
+            for line in fh:
+                if line.startswith("MemAvailable:"):
+                    return max(0, int(line.split()[1]) // 1024), None
+    except Exception:
+        pass
+    return None, None
+
+
+def available_memory_mb(safety=True):
+    """可用于分配的预算（MB）；探测不到返回 None（调用方走保守回退）。
+
+    ★ v1.31.20（用户 2026-11-16「修改这个判据」）：Windows 上取
+    「物理可用」与「系统可提交额度」**两者的较小值**。
+    2026-11-16 实测踩到：物理还剩 8.3GB，但系统提交额度只剩 5GB（微信一家私有
+    提交 12.4GB，数据被换进页面文件），堆栈跑到合成阶段连 24MB 的 bool 数组都
+    分配不出来，24 片连续 MemoryError、任务还一路往下跑。原因是判据只看物理可用，
+    而 Windows 上真正的天花板是 commit —— `GlobalMemoryStatusEx.ullAvailPageFile`
+    就是「还能提交多少字节」，比物理可用更贴近「这次 malloc 会不会失败」。
+    Linux / macOS 没有 commit limit 这个概念，行为不变。
+
+    ★ v1.31.21：返回值再乘 `MEM_SAFETY_FRAC`（0.85），给「探测之后的内存波动」留
+    余量。`safety=False` 取未打折的原值，只给诊断提示用，别拿它算进程数。
+    """
+    phys, commit = _raw_available_memory_mb()
+    vals = [v for v in (phys, commit) if v is not None]
+    if not vals:
+        return None
+    v = min(vals)
+    if safety:
+        v = v * MEM_SAFETY_FRAC
+    return max(0, int(v))
+
+
+def memory_pressure_note():
+    """把「内存不够」翻译成人话（v1.31.21）：还剩多少、被哪个指标卡住。
+
+    只在 MemoryError 时拼进错误信息。只读、绝不抛异常 —— 诊断信息不能反过来
+    把错误处理搞崩。
+    """
+    try:
+        phys, commit = _raw_available_memory_mb()
+        if phys is None and commit is None:
+            return ""
+        if commit is None:
+            return ("当前可用物理内存约 %.1f GB，可先关掉一些占内存的程序再重试"
+                    % (phys / 1024.0))
+        if phys is None:
+            return ("系统可提交内存只剩 %.1f GB，可先关掉一些占内存的程序再重试"
+                    % (commit / 1024.0))
+        if commit < phys * 0.8:
+            return ("系统可提交内存只剩 %.1f GB（物理其实还有 %.1f GB）—— 多半是别的"
+                    "程序占着没放（微信 / 浏览器 / 网盘最常见），关掉再试"
+                    % (commit / 1024.0, phys / 1024.0))
+        return ("内存只剩 %.1f GB（物理可用 %.1f GB，系统可提交 %.1f GB），"
+                "可先关掉一些占内存的程序再试"
+                % (min(commit, phys) / 1024.0, phys / 1024.0, commit / 1024.0))
+    except Exception:
+        return ""
 
 
 def total_memory_mb():
@@ -5838,6 +5909,12 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
     except Exception as exc:
         import traceback
         res["error"] = "%s: %s" % (type(exc).__name__, exc)
+        # v1.31.21：内存不足时补一句人话 —— 原来只报「分配不出 24MB」，
+        # 用户看不出是系统被别的程序占着（2026-11-16 实际是微信占 12.4GB）。
+        if isinstance(exc, MemoryError):
+            _note = memory_pressure_note()
+            if _note:
+                res["error"] += " ｜ " + _note
         res["traceback"] = traceback.format_exc()
         # v3.0.69：失败原因**立刻进日志**。此前只塞进返回值，而调用方不看返回值，
         # 于是「跑完却没有成品」时界面上一个字都没有，只能靠猜（内存？磁盘？）。
