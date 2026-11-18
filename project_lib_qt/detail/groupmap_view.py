@@ -9,8 +9,11 @@
 
 坐标口径见 `groupmap.py` 顶部说明与 `rect_of()` 内的注释（★ 屏幕 x 轴＝东在左）。
 """
+import bisect
 import math
 import threading
+
+import numpy as np
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (QBrush, QColor, QFont, QImage, QImageReader, QPainter,
@@ -133,6 +136,13 @@ class GroupMapView(QWidget):
         self._pbox_base = {}           # 组号 → 成品图**布局中心**（不含手动偏移）——
                                         # 可视范围用它算，拖动时才不会全图抖动
         self._s = 1.0                  # 当前缩放（度→px），拖动 / 微调换算用
+        # v3.1.173：滚轮缩放 + 中键平移（用户 2026-11-18 定）。
+        # `_fit_zoom` 是「适应窗口」那一档，滚轮在它基础上乘系数；平移是屏幕像素。
+        # 为什么必须配套平移：放大后不挪就看不了边角，等于把图砍掉一半。
+        self._zoom = 1.0
+        self._pan_x = 0.0
+        self._pan_y = 0.0
+        self._pan_drag = None          # 中键拖动：(按下 x, y, 当时 pan_x, pan_y)
         self._drag_gi = -1             # 正在拖的片（-1 = 没拖）
         self._mosaic_last_gi = -1      # v3.1.113：最后挪过的那片 → 绘制时置顶
         self._dist_on = False          # v3.1.117：「堆栈分布」网格开关
@@ -257,44 +267,89 @@ class GroupMapView(QWidget):
         return bool(self._dist_on)
 
     def _stack_dist_counts(self):
-        """网格每一格「累计堆了多少帧」—— 覆盖该格（取景矩形有交集）的帧数。
+        """按**画幅框的覆盖关系**把整片切成互不重叠的区域（v3.1.173）。
 
-        「覆盖」＝该帧的取景矩形（中心 ± 半视场）与格子相交。用**二维差分**一次算完：
-        几千帧也只是 O(帧数)，不必逐格去数。
+        用户 2026-11-17 定的口径：
+          1 片 → 1 块；2 片 → 3 块（各自独占 + 中间重叠）；
+          3 片交叉 → 7 块（3 独占 + 3 两两 + 1 三重）；以此类推。
 
-        格子大小：取较长边 ÷ 8 当目标边长，格数随画幅自己变（格子近似正方形）。
-        太少看不出分布、太多写不下「534帧」这种四五个字。
+        旧实现是「长边 ÷ 8」的等距网格，与视场毫无关系，项目越大格子越大 ——
+        巴纳德环实测一格 **2.94° × 3.14°**，比单片视场 2.24° × 3.99° 还宽，
+        一格子盖掉一整片，什么都看不出来。
+
+        算法＝矩形集合的**原子划分**：把每片画幅框的 x / y 边界收集起来排序去重，
+        切成小格 → 每格记「覆盖它的片」（位图）→ 覆盖集相同且相邻的格就是同一块。
+
+        ⚠️ 几十个框的边界两两不同，直接切会有上万格（巴纳德环 11380 格），
+        画出来全是碎线。故先把挨得极近的边界并成一条（容差 `tol_deg`，约 1/200
+        视场 ≈ 1~2 屏幕像素），格数降到千级，视觉上等价。
 
         Returns:
-            `{"nx","ny","x0","y0","cw","ch","counts","max"}`；没有数据时 `None`。
-            `counts[j][i]` 是第 j 行第 i 列那一格的帧数。
+            `{"cells": [(i, j, x0, y0, x1, y1, mask, count)], "nx", "ny",
+              "max", "lo", "hi", "nbox"}`；没有数据时 `None`。
+            `mask` 是覆盖该格的片在位图里的位（0＝不在任何画幅框内），
+            `count` 是**取景矩形与该格相交的帧数**（重叠区会把两边都算上）。
+            `lo` / `hi` 是热力深浅的映射端点（非零格的 5%/95% 分位，见下）。
         """
+        boxes = [b for b in (self._gboxes or []) if b[2] > 0 and b[3] > 0]
         pts = self._pts or []
-        if not pts:
+        if not boxes or not pts:
             return None
+
+        rects = []
+        xs_raw, ys_raw = [], []
+        for gx, gy, bw, bh, _gi, _n, _fi in boxes:
+            x0, x1 = gx - bw / 2.0, gx + bw / 2.0
+            y0, y1 = gy - bh / 2.0, gy + bh / 2.0
+            rects.append((x0, y0, x1, y1))
+            xs_raw += [x0, x1]
+            ys_raw += [y0, y1]
+
+        def _merge(vals, tol):
+            """把间距 ≤ tol 的边界并成一条（取均值），避免切出上万条碎线。"""
+            vals = sorted(vals)
+            out, grp = [], [vals[0]]
+            for v in vals[1:]:
+                if v - grp[-1] <= tol:
+                    grp.append(v)
+                else:
+                    out.append(sum(grp) / len(grp))
+                    grp = [v]
+            out.append(sum(grp) / len(grp))
+            return out
+
         fx = float(self._fx or 0.0) or 1e-6
         fy = float(self._fy or 0.0) or 1e-6
-        xs = [p[0] for p in pts]
-        ys = [p[1] for p in pts]
-        x0 = min(xs) - fx / 2.0
-        x1 = max(xs) + fx / 2.0
-        y0 = min(ys) - fy / 2.0
-        y1 = max(ys) + fy / 2.0
-        w = max(x1 - x0, 1e-6)
-        h = max(y1 - y0, 1e-6)
-        cell = max(w, h) / 8.0
-        nx = max(3, min(12, int(round(w / cell))))
-        ny = max(3, min(12, int(round(h / cell))))
-        cw, ch = w / nx, h / ny
+        tol = max(1e-6, min(fx, fy) / 200.0)
+        xs = _merge(xs_raw, tol)
+        ys = _merge(ys_raw, tol)
+        nx, ny = len(xs) - 1, len(ys) - 1
+        if nx < 1 or ny < 1:
+            return None
+
+        # ① 每格覆盖集：取格中心判断落在哪些画幅框里（格数×框数，千级×几十，够快）
+        mask = [[0] * nx for _ in range(ny)]
+        for j in range(ny):
+            cy = (ys[j] + ys[j + 1]) / 2.0
+            row = mask[j]
+            for i in range(nx):
+                cx = (xs[i] + xs[i + 1]) / 2.0
+                m = 0
+                for bi, (x0, y0, x1, y1) in enumerate(rects):
+                    if x0 <= cx <= x1 and y0 <= cy <= y1:
+                        m |= (1 << bi)
+                row[i] = m
+
+        # ② 每格帧数：帧的取景矩形与该格相交即算（与旧口径一致）
         acc = [[0] * (nx + 1) for _ in range(ny + 1)]
-        for p in pts:
-            cx, cy = float(p[0]), float(p[1])
-            fpx = float(p[5]) if len(p) > 5 and p[5] else fx
-            fpy = float(p[6]) if len(p) > 6 and p[6] else fy
-            i0 = int(math.floor((cx - fpx / 2.0 - x0) / cw))
-            i1 = int(math.floor((cx + fpx / 2.0 - x0) / cw))
-            j0 = int(math.floor((cy - fpy / 2.0 - y0) / ch))
-            j1 = int(math.floor((cy + fpy / 2.0 - y0) / ch))
+        for pt in pts:
+            cx, cy = float(pt[0]), float(pt[1])
+            fpx = float(pt[5]) if len(pt) > 5 and pt[5] else fx
+            fpy = float(pt[6]) if len(pt) > 6 and pt[6] else fy
+            i0 = bisect.bisect_right(xs, cx - fpx / 2.0) - 1
+            i1 = bisect.bisect_left(xs, cx + fpx / 2.0) - 1
+            j0 = bisect.bisect_right(ys, cy - fpy / 2.0) - 1
+            j1 = bisect.bisect_left(ys, cy + fpy / 2.0) - 1
             i0 = max(0, min(nx - 1, i0))
             i1 = max(0, min(nx - 1, i1))
             j0 = max(0, min(ny - 1, j0))
@@ -305,6 +360,7 @@ class GroupMapView(QWidget):
             acc[j0][i1 + 1] -= 1
             acc[j1 + 1][i0] -= 1
             acc[j1 + 1][i1 + 1] += 1
+
         counts = [[0] * nx for _ in range(ny)]
         for j in range(ny):                  # 先横向前缀和
             run = 0
@@ -316,9 +372,40 @@ class GroupMapView(QWidget):
             for j in range(ny):
                 run += counts[j][i]
                 counts[j][i] = run
-        mx = max((max(r) for r in counts), default=0) or 0
-        return {"nx": nx, "ny": ny, "x0": x0, "y0": y0, "cw": cw, "ch": ch,
-                "counts": counts, "max": mx}
+
+        cells = []
+        mx = 0
+        vals = []
+        for j in range(ny):
+            for i in range(nx):
+                m = mask[j][i]
+                c = counts[j][i]
+                if m == 0 and c <= 0:
+                    continue
+                cells.append((i, j, xs[i], ys[j], xs[i + 1], ys[j + 1], m, c))
+                if c > 0:
+                    vals.append(c)
+                    if c > mx:
+                        mx = c
+        # ★ 热力深浅的**对照区间**（v3.1.174）：取非零格的 5%~95% 分位，不再拿
+        #   「0 ~ 最大值」来映射。原因：几十片的马赛克里各格帧数都挤在 500~1100，
+        #   除以最大值只能用到色阶的 43%~100%，最淡那端永远用不上，整片糊成一块
+        #   暗红（用户 2026-11-18 报「看不出层次」）。
+        #   ⚠️ 只改映射区间，**颜色公式仍是原来的淡红→深红**（用户同一条要求：
+        #   「颜色只要红色和原方案一样」）。低于 lo 的格＝最淡，高于 hi 的＝最深。
+        if vals:
+            vals.sort()
+            lo = float(vals[int(len(vals) * 0.05)])
+            hi = float(vals[min(len(vals) - 1, int(len(vals) * 0.95))])
+        else:
+            lo, hi = 0.0, 0.0
+        if hi <= lo:
+            hi = lo + 1.0
+        self._dist_gen = int(getattr(self, "_dist_gen", 0)) + 1
+        return {"cells": cells, "nx": nx, "ny": ny, "max": mx,
+                "lo": lo, "hi": hi,
+                "nbox": len(boxes), "gen": self._dist_gen}
+
 
     def _paint_refresh_icon(self, p):
         """在右下角画一个「刷新」箭头（v3.1.137）。
@@ -362,49 +449,92 @@ class GroupMapView(QWidget):
         p.setBrush(Qt.NoBrush)
 
     def _paint_stack_dist(self, p, rect_of):
-        """把网格画在**所有图层之上**（paintEvent 末尾调）—— 用户 2026-10-26 定。"""
+        """把区域划分画在**所有图层之上**（paintEvent 末尾调）。
+
+        v3.1.173：从「等距热力网格」改成「按画幅框覆盖关系的区域划分」。
+        填充按帧数走热力（淡红 → 深红），边界只画在覆盖集不同的地方 ——
+        1 片独占的块与 2 片重叠的块天然被一条线隔开，一眼能数出重叠结构。
+        v3.1.174：深浅按「非零格的 5%~95% 分位」映射（原来 0~最大值只能用到
+        色阶一半，整片糊成暗红）；**配色仍是原来的淡红→深红**，没换成别的颜色。
+
+        ⚠️ 为什么先铺 numpy 再一次性 drawImage，而不是逐格 drawRect：巴纳德环
+        实测 4788 个非空格，逐格画矩形 + 逐边画线要 **78ms/次**（13fps），拖动和
+        滚轮缩放会明显发滞。改成在 RGBA 缓冲里按矩形切片赋值、边界也写像素，
+        同样的画面降到几毫秒；缓冲按「尺寸 + 缩放 + 平移」缓存，静止时连重建都省。
+        """
         d = self._dist_cache
         if d is None:
             d = self._stack_dist_counts()
             self._dist_cache = d
         if not d or d["max"] <= 0:
             return
-        nx, ny = d["nx"], d["ny"]
-        cw, ch = d["cw"], d["ch"]
-        x0, y0 = d["x0"], d["y0"]
-        mx = float(d["max"])
-        cells = []
-        for j in range(ny):
-            for i in range(nx):
-                c = int(d["counts"][j][i])
-                cx = x0 + (i + 0.5) * cw
-                cy = y0 + (j + 0.5) * ch
-                cells.append((rect_of(cx, cy, cw, ch), c, i, j))
-        # ① 底色：**淡红 → 深红**，帧数越少越淡、越多越深（用户 2026-10-26 定）。
-        #    两个维度一起走：颜色从「发白的淡红」压到「饱和的暗红」，不透明度也跟着
-        #    从 60 加到 175。只改颜色不改浓度的话，在深色底上几乎看不出层次
-        #    （实测：alpha 恒定 34 时淡红端叠出来是灰褐色，压根看不出红）。
-        #    深红端刻意停在 (185,40,35)，不用纯红——这层压在星云照片上，太鲜会抢画面。
-        p.setPen(Qt.NoPen)
-        for r, c, _i, _j in cells:
-            if c <= 0 or r.width() < 1.5 or r.height() < 1.5:
-                continue
-            t = min(1.0, c / mx)
-            fill = QColor(int(215 - 30 * t), int(130 - 90 * t), int(125 - 90 * t))
-            fill.setAlpha(int(55 + 100 * t))
-            p.setBrush(QBrush(fill))
-            p.drawRect(r)
-        # ② 网线：一格一格的细白线（只在有数据的那片区域里画，四周留白不画）
-        p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor(255, 255, 255, 72), 1.0))
-        for r, c, _i, _j in cells:
+        # 深浅映射区间＝非零格的 5%~95% 分位（见 _stack_dist_counts 的说明）。
+        # 老缓存没有这两个键时退回「0 ~ 最大值」，行为与 v3.1.173 一致。
+        lo = float(d.get("lo", 0.0))
+        hi = float(d.get("hi", 0.0))
+        if hi <= lo:
+            lo, hi = 0.0, max(1.0, float(d["max"]))
+        span = hi - lo
+        w, h = max(1, self.width()), max(1, self.height())
+
+        def _px(cell):
+            """cell → 屏幕像素范围 (x0, y0, x1, y1)，已裁到画布内。"""
+            r = rect_of((cell[2] + cell[4]) / 2.0, (cell[3] + cell[5]) / 2.0,
+                        cell[4] - cell[2], cell[5] - cell[3])
+            x0 = max(0, int(math.floor(r.left())))
+            y0 = max(0, int(math.floor(r.top())))
+            x1 = min(w, int(math.ceil(r.right())) + 1)
+            y1 = min(h, int(math.ceil(r.bottom())) + 1)
+            return x0, y0, x1, y1
+
+        key = (w, h, round(self._zoom, 4),
+               round(self._pan_x, 2), round(self._pan_y, 2), d.get("gen"))
+        buf = getattr(self, "_dist_buf", None)
+        if buf is None or getattr(self, "_dist_key", None) != key:
+            buf = np.zeros((h, w, 4), np.uint8)
+            for cell in d["cells"]:
+                c = cell[7]
+                if c <= 0:
+                    continue
+                x0, y0, x1, y1 = _px(cell)
+                if x1 <= x0 or y1 <= y0:
+                    continue
+                t = min(1.0, max(0.0, (c - lo) / span))
+                buf[y0:y1, x0:x1] = (int(215 - 30 * t), int(130 - 90 * t),
+                                     int(125 - 90 * t), int(55 + 100 * t))
+            grid = {(cc[0], cc[1]): cc for cc in d["cells"]}
+            white = (255, 255, 255, 92)
+            for (i, j), cell in grid.items():
+                m = cell[6]
+                x0, y0, x1, y1 = _px(cell)
+                if x1 <= x0 or y1 <= y0:
+                    continue
+                nb = grid.get((i + 1, j))
+                if nb is None or nb[6] != m:
+                    buf[y0:y1, x1 - 1:x1] = white
+                nb = grid.get((i, j + 1))
+                if nb is None or nb[6] != m:
+                    buf[y1 - 1:y1, x0:x1] = white
+                if i == 0:
+                    buf[y0:y1, x0:x0 + 1] = white
+                if j == 0:
+                    buf[y0:y0 + 1, x0:x1] = white
+            self._dist_buf = buf
+            self._dist_key = key
+
+        data = buf.tobytes()
+        img = QImage(data, w, h, w * 4, QImage.Format_RGBA8888)
+        p.drawImage(0, 0, img)
+
+        # 每块写「534帧」—— 格子太窄就不写（写了也是糊成一片）
+        p.setPen(QPen(QColor(245, 245, 245, 225)))
+        for cell in d["cells"]:
+            c = cell[7]
             if c <= 0:
                 continue
-            p.drawRect(r)
-        # ③ 每格写「534帧」—— 格子太窄就不写（写了也是糊成一片）
-        p.setPen(QPen(QColor(245, 245, 245, 225)))
-        for r, c, _i, _j in cells:
-            if c <= 0 or r.width() < 34.0 or r.height() < 13.0:
+            r = rect_of((cell[2] + cell[4]) / 2.0, (cell[3] + cell[5]) / 2.0,
+                        cell[4] - cell[2], cell[5] - cell[3])
+            if r.width() < 34.0 or r.height() < 13.0:
                 continue
             p.drawText(r, Qt.AlignCenter, "%d帧" % c)
 
@@ -906,6 +1036,15 @@ class GroupMapView(QWidget):
         boxes.sort(key=lambda b: b[2] * b[3], reverse=True)
         pboxes.sort(key=lambda b: b[2] * b[3], reverse=True)
         self._areas = areas
+        # v3.1.173：画幅框一变，堆栈分布的划分就得重算。但不能无脑清 —— 拼接模式
+        # 拖动贴图时每个 mousemove 都会走这里，而贴图偏移不影响画幅框，无脑清等于
+        # 每帧白算一次划分（千级格子，几十毫秒，拖起来明显发滞）。故按几何签名
+        # 比一下，只有真的变了才让缓存失效。
+        _sig = tuple((round(b[0], 4), round(b[1], 4), round(b[2], 4),
+                      round(b[3], 4), b[4]) for b in boxes)
+        if _sig != getattr(self, "_gbox_sig", None):
+            self._gbox_sig = _sig
+            self._dist_cache = None
         self._gboxes = boxes
         self._pboxes = pboxes
         self._pbox_base = pbase
@@ -983,9 +1122,11 @@ class GroupMapView(QWidget):
         # 每方向留 12% 余量，框不至于贴着边框
         s = min((w - 2 * pad) / (2.0 * max_x * 1.12),
                 (h - 2 * pad) / (2.0 * max_y * 1.12))
+        # v3.1.173：滚轮缩放叠在「适应窗口」这一档上；平移按屏幕像素偏移。
+        s *= self._zoom
         # v3.1.109：记下当前缩放 —— 拖动 / 方向键微调要把「像素」换算成「度」
         self._s = s if s > 1e-6 else 1.0
-        cx0, cy0 = w / 2.0, h / 2.0
+        cx0, cy0 = w / 2.0 + self._pan_x, h / 2.0 + self._pan_y
 
         def rect_of(x, y, bw, bh):
             """(中心, 宽, 高) → 屏幕矩形。
@@ -1285,6 +1426,15 @@ class GroupMapView(QWidget):
 
     def mouseMoveEvent(self, ev):
         pos = ev.position()
+        # ★ v3.1.173：中键拖动＝平移画面。先于一切判断 —— 平移中不该触发悬停、
+        #   也不该碰 `_drag_gi`（那是挪贴图）。
+        if self._pan_drag is not None:
+            x0, y0, px, py = self._pan_drag
+            self._pan_x = px + (pos.x() - x0)
+            self._pan_y = py + (pos.y() - y0)
+            self.update()
+            ev.accept()
+            return
         # ★ v3.1.137：右下角刷新箭头是自绘的（不是控件），悬停变亮 + 手形得自己管。
         #   放在最前面：拖动中也照常更新，不影响下面的拖动逻辑。
         _hot = self._refresh_rect.contains(pos)
@@ -1344,6 +1494,14 @@ class GroupMapView(QWidget):
         v3.1.109 拼接模式：点贴图**只选中、不起跳**（挪图时顺手点一下不该把页面
         切走），同时记住「从哪片开始拖」；Ctrl / Shift 仍走多选语义。
         """
+        # ★ v3.1.173：中键＝平移画面（用户 2026-11-18 定）。用中键是因为左键已被
+        #   「选片 / 拖贴图」占着、右键是拼接菜单、方向键是微调贴图，只有中键空着。
+        if ev.button() == Qt.MiddleButton:
+            self._pan_drag = (ev.position().x(), ev.position().y(),
+                              self._pan_x, self._pan_y)
+            self.setCursor(Qt.ClosedHandCursor)
+            ev.accept()
+            return
         # ★ v3.1.137：右下角「刷新成品」是自绘图标 —— 先判它，命中就只发刷新信号，
         #   不再往下走「选中 / 起拖 / 跳大图」那一串（否则点刷新会顺带选中一片）。
         if (ev.button() == Qt.LeftButton
@@ -1406,6 +1564,11 @@ class GroupMapView(QWidget):
 
     def mouseReleaseEvent(self, ev):
         """v3.1.109：松手收尾 —— 真拖过的才报偏移（点击在 press 里已处理完）。"""
+        if self._pan_drag is not None and ev.button() == Qt.MiddleButton:
+            self._pan_drag = None
+            self.unsetCursor()
+            ev.accept()
+            return
         if self._drag_gi >= 0 and ev.button() == Qt.LeftButton:
             gi, moved = self._drag_gi, self._moved
             self._drag_gi = -1
@@ -1423,6 +1586,43 @@ class GroupMapView(QWidget):
                     pass
             return
         super().mouseReleaseEvent(ev)
+
+    def wheelEvent(self, ev):
+        """滚轮缩放（v3.1.173）—— 以**鼠标所指的位置**为锚点。
+
+        只按画布中心缩放的话，想放大看角落就得「放大 → 拖 → 再放大」反复折腾。
+        锚点：设缩放前屏幕偏移 `pan`、本次倍数 k，要让光标下的那一点不动，
+        新偏移 = pan·k + (光标 − 画布中心)·(1 − k)。
+        范围 0.4×～8×：再小看不清结构，再大只剩几个像素。
+        """
+        d = ev.angleDelta().y()
+        if not d:
+            ev.ignore()
+            return
+        old = self._zoom
+        new = max(0.4, min(8.0, old * (1.15 if d > 0 else 1.0 / 1.15)))
+        if abs(new - old) < 1e-9:
+            ev.accept()
+            return
+        k = new / old
+        px = ev.position().x() - self.width() / 2.0
+        py = ev.position().y() - self.height() / 2.0
+        self._pan_x = self._pan_x * k + px * (1.0 - k)
+        self._pan_y = self._pan_y * k + py * (1.0 - k)
+        self._zoom = new
+        self.update()
+        ev.accept()
+
+    def mouseDoubleClickEvent(self, ev):
+        """双击＝回到「适应窗口」（v3.1.173）—— 放大 / 平移之后迷路就双击复位。"""
+        if ev.button() == Qt.LeftButton:
+            self._zoom = 1.0
+            self._pan_x = 0.0
+            self._pan_y = 0.0
+            self.update()
+            ev.accept()
+            return
+        super().mouseDoubleClickEvent(ev)
 
     def keyPressEvent(self, ev):
         """v3.1.109：拼接模式 + 只选中一片 → 方向键微调（1px，Shift 10px）。"""
