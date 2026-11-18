@@ -426,7 +426,11 @@ def product_canvas(cards):
 
 
 def scan_stack_products(proj, out_dir=None):
-    """扫输出目录里的成品 → 每个天区（`_g<N>`）只留**最新**一份。
+    """扫输出目录里的成品 → 每一片只留**最新**一份（按参考帧名认片，v3.1.168）。
+
+    ⚠️ 以前是按文件名里的 `_g<N>` 归堆。但 `_g<N>` 只是「帧数从多到少」排出来的
+    临时序号，补素材重分片后同一个号会指向另一片，按号归堆会把成品整份吃掉
+    （漂移图上就是空框）。现在优先用成品头的 `REFFRAME` 反查它属于当前第几片。
 
     Args:
         proj: 项目 dict。
@@ -474,8 +478,21 @@ def scan_stack_products(proj, out_dir=None):
         if os.path.splitext(nm)[1].lower() in (".fits", ".fit", ".fts"):
             slot["fits"] = os.path.join(_dir, nm)
 
-    # 2) 同一 `_g<N>` 取时间戳最新的那一份
-    per_tag = {}
+    # 2) 每一片只留时间戳最新的那一份
+    #    ★★ v3.1.168：认片的依据是**成品头里的参考帧名**，不再是文件名里的 `_g<N>`。
+    #    `_g<N>` 是「按帧数从多到少」排出来的临时序号：往某一片加素材后整片重排，
+    #    同一个号就落到了**另一片**身上 —— 原来按号归堆，会把被挤走那片的成品整份
+    #    吃掉（用户 2026-11-18：R1C2 / R3C4 补帧重叠后，漂移图上两片空框）。
+    #    参考帧名跟着帧走，重新分组不会变；成品头实在没记参考帧名，才退回按号归堆。
+    ref_group = {}                  # 帧文件名（小写） → 当前是第几片（0 起）
+    for _gi, _s in enumerate(((proj or {}).get("sessions") or [])):
+        if not isinstance(_s, dict):
+            continue
+        for _f in (_s.get("frames") or []):
+            if isinstance(_f, dict) and _f.get("path"):
+                ref_group.setdefault(
+                    os.path.basename(str(_f["path"])).lower(), _gi)
+    per_key = {}
     _em = None                      # 曝光兜底表：只在真的缺 EXPTIME 时才建一次
     for base, slot in groups.items():
         path = slot["fits"] or slot["any"]
@@ -492,15 +509,31 @@ def scan_stack_products(proj, out_dir=None):
             exptime = (sum(vals) / len(vals)) if vals else 0.0
         tag_m = _PRODUCT_GROUP_RE.search(base)
         tag = ("g" + tag_m.group(1)) if tag_m else base
+        ref = str((info or {}).get("ref") or "")
+        gi = ref_group.get(ref.lower()) if ref else None
+        if gi is not None:
+            key, prio = "group%d" % gi, 2   # 明确认出是哪一片 → 同片只留最新
+        elif tag_m:
+            # 认不出具体片（参考帧名没写进头 / 帧已不在项目里）：拿文件名里的号
+            # 当「它大概是第几片」的线索，但**优先级最低** —— 同一片只要有一份
+            # 靠参考帧名认出来的成品，这份就绝不会顶掉它（宁可少算，不贴错图）。
+            key = "group%d" % (int(tag_m.group(1)) - 1)
+            prio = 1 if ref else 0
+        else:
+            key = ("ref:" + ref.lower()) if ref else ("file:" + base)
+            prio = 0
         rec = {"tag": tag, "path": path, "frames": frames, "exptime": exptime,
                "seconds": round(frames * exptime, 1), "ts": slot["ts"],
-               "ref": str((info or {}).get("ref") or ""),
+               "ref": ref,
                "canvas": (info or {}).get("canvas")}
-        old = per_tag.get(tag)
-        if old is None or old["ts"] < rec["ts"]:
-            per_tag[tag] = rec
+        old = per_key.get(key)
+        if old is None or (old["_prio"], old["ts"]) < (prio, rec["ts"]):
+            rec["_prio"] = prio
+            per_key[key] = rec
 
-    products = sorted(per_tag.values(), key=lambda r: r["ts"])
+    for _r in per_key.values():
+        _r.pop("_prio", None)
+    products = sorted(per_key.values(), key=lambda r: r["ts"])
     return (products,
             sum(int(p["frames"]) for p in products),
             round(sum(float(p["seconds"]) for p in products), 1))
