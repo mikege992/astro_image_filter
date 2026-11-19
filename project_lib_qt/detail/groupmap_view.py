@@ -34,6 +34,16 @@ from .groupmap_base import (
     _MOSAIC_HOT_W, _MOSAIC_DRAG_PX, _TEXT_DIM,
     _canvas_extent, _canvas_label, _filter_color_map)
 
+# —— 成品贴图的解码尺寸（v3.1.175）——
+# 目标像素尺寸**向上对齐到 1.5 倍一档**再当缓存键。理由：缓存键原来带精确像素，
+# 滚轮每滚一格（1.15×）尺寸就变，可见的十几张图全部重新解码（每张 PNG 15~23MB，
+# 0.3~0.8 秒），滚动时贴图一片片消失再冒出来 —— 用户 2026-11-19 报的「重新加载」。
+# 1.5 倍一档：1.15³ ≈ 1.52 > 1.5，即最多滚 3 格才跨一档，其余全部命中缓存。
+_PROD_PX_STEP = 1.5     # 档位间隔
+_PROD_PX_BASE = 64.0    # 第一档（再小的框本来也不画）
+_PROD_PX_CAP = 2800.0   # 封顶：成品 PNG 最大边约 2642，再大只是把原图插值放大
+_PROD_PX_KEEP = 3       # 每个组最多留几档（缩放来回走别把内存撑爆）
+
 class GroupMapView(QWidget):
     """天区门槛漂移图：每组一个组色块（淡）+ 每个分组的成品画幅框（按**滤镜**上色）。
 
@@ -78,7 +88,7 @@ class GroupMapView(QWidget):
     #   （本控件不认识项目，也不该去读盘）
     productsRefreshRequested = Signal()
     #: 成品图后台读完一张 → (组号, (目标宽, 目标高), 图像)。跨线程，队列连接回主线程
-    _prodReady = Signal(int, object, QImage)
+    _prodReady = Signal(int, int, QImage)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -122,9 +132,13 @@ class GroupMapView(QWidget):
         self._prod_on = True    # 开关（默认开，用户 2026-10-24 选）
         self._pm = {}           # (组号, 宽, 高) → QPixmap | None（None＝读不出来，别反复重试）
         self._pm_req = set()    # 正在后台读的键，防同一张被重复排进队列
+        # v3.1.175：每个组已缓存过哪些尺寸 —— ① 缩放时拿它们顶替（图不消失）；
+        # ② 每组只留 _PROD_PX_KEEP 档，缩放来回走不会无限膨胀。
+        self._pm_by_gi = {}     # 组号 → [(宽, 高), ...]
+        self._pm_use = {}       # (组号, 宽, 高) → 最近使用序号（同组超档数时淘汰最久未用）
+        self._pm_seq = 0
         self._prod_hit = []     # [(QRectF, 组号)] —— paint 时刷新，供点击跳大图判定
         self._prod_want = []    # 最近一次绘制缺的图，由 `_prod_timer` 统一排队
-        self._prod_wh = (0, 0)  # 上次缓存的框尺寸（用来判断「真变了」还是抖了 2px）
         # v3.1.93：拖窗口时框尺寸连续变，每帧都会算出新的目标宽高 → 每帧排 22 张，
         # 拖一下能排几千次。用一个单次定时器防抖：停止变化一会儿才真正去读图。
         self._prod_timer = QTimer(self)
@@ -639,15 +653,10 @@ class GroupMapView(QWidget):
         # 它作用的对象就是图里的画幅框，眼睛不用在图和卡头之间来回找。
         # v3.1.95：几何算法收进 `_place_btns()`，换文字后那边也能重排。
         self._place_btns()
-        # v3.1.93：框尺寸**实质**变了（>24px）才作废成品位图 —— 只是抖几个像素
-        # 就别清了，否则拖窗口时每一帧都在重载 22 张图。
-        wh = (self.width(), self.height())
-        if (abs(wh[0] - self._prod_wh[0]) > 24
-                or abs(wh[1] - self._prod_wh[1]) > 24):
-            if self._prod_wh != (0, 0):
-                self._pm.clear()
-                self._pm_req.clear()
-            self._prod_wh = wh
+        # v3.1.175：窗口尺寸变化**不再整批作废**成品缓存 ——
+        # 尺寸已量化到 1.5 倍档位（_quant_long），窗口变一点多半命中同一档；
+        # 真跨档了，绘制时用已有档顶替、后台只补缺的那几张。原来这里一清就是
+        # 二十几张 PNG 全部重解码，拖一下窗口就卡一阵。
         if self._prod_on and self._prod:
             self._prod_timer.start(280)      # 拖动中一直往后延，停手才去读
 
@@ -833,8 +842,7 @@ class GroupMapView(QWidget):
         if new == self._prod and not force:
             return
         self._prod = new
-        self._pm.clear()          # 路径和框尺寸都可能变，旧位图一律作废
-        self._pm_req.clear()
+        self._clear_pixmaps()     # 路径和框尺寸都可能变，旧位图一律作废
         self._rebuild_boxes()     # 画布真值进了框尺寸 → 必须重算框
         self.update()
 
@@ -845,8 +853,7 @@ class GroupMapView(QWidget):
         外部只换了文件内容、`_prod` 数据一模一样，就靠这个方法把内存里那张旧图踢掉。
         """
         try:
-            self._pm.clear()
-            self._pm_req.clear()
+            self._clear_pixmaps()
             self.update()
         except Exception:
             traceback.print_exc()
@@ -876,19 +883,93 @@ class GroupMapView(QWidget):
     def products_on(self):
         return bool(self._prod_on)
 
-    def _on_prod_ready(self, gi, size, img):
-        """后台读完一张（队列连接 → 主线程执行）：转 QPixmap 缓存并重画。"""
-        try:
-            w, h = int(size[0]), int(size[1])
-        except (TypeError, IndexError, ValueError):
-            return
-        key = (int(gi), w, h)
+    def _clear_pixmaps(self):
+        """作废全部成品位图缓存（v3.1.175 收口）。
+
+        原先三处各自写 `_pm.clear() + _pm_req.clear()`，加了「每组的尺寸登记表」
+        后必须一起清，否则登记表里留着已经不存在的键，`_pm_nearest()` 会取到空。
+        """
+        self._pm.clear()
+        self._pm_req.clear()
+        self._pm_by_gi.clear()
+        self._pm_use.clear()
+
+    @staticmethod
+    def _quant_long(long_side):
+        """把长边像素**向上**对齐到 1.5 倍一档，返回该档的长边值（v3.1.175）。
+
+        只按**长边一维**定档，另一维由原图比例在解码时算 —— 因为宽高分别取整会
+        抖动（同一档算出 119 和 120 两个键，缓存就白存了，第一版实测 15 格跨 9 次）。
+
+        为什么取「所在区间的上界」而不是「不小于目标的最小档」：后者会把目标压
+        在档位边界上，滚一格（1.15×）就跨过去。取上界后一档覆盖 1~1.5 倍范围，
+        而 1.15³ ≈ 1.52 > 1.5 → 最多滚 3 格才跨一次。
+
+        Args:
+            long_side: 目标显示尺寸的长边（屏幕像素，整数或浮点）。
+
+        Returns:
+            档位长边（int），落在 `_PROD_PX_BASE × _PROD_PX_STEP**k` 上，封顶 2800。
+        """
+        v = float(max(4, int(long_side)))
+        if v >= _PROD_PX_CAP:
+            return int(_PROD_PX_CAP)
+        k = int(math.floor(math.log(v / _PROD_PX_BASE) / math.log(_PROD_PX_STEP)))
+        k = max(0, k)
+        return int(min(_PROD_PX_CAP, _PROD_PX_BASE * (_PROD_PX_STEP ** (k + 1))))
+
+    def _pm_nearest(self, gi, q):
+        """该组**已缓存**的、档位最接近 q 的那张（缩放时顶替用）。
+
+        没这一步的话，滚轮每动一格目标尺寸就变、缓存必落空，而落空的分支是
+        `continue`（这一帧不画）—— 缩放时贴图会一片片消失，等后台解码完才回来。
+        顶替的图由 `drawPixmap` 平滑缩放到目标矩形，所以只是「暂时略糊」，
+        不会闪、不会空。
+
+        Args:
+            gi: 组号。
+            q: 目标档位长边。
+
+        Returns:
+            QPixmap | None。同组完全没缓存时返回 None（该片这一帧确实没东西可画）。
+        """
+        gi = int(gi)
+        best, best_key = None, None
+        for q2 in self._pm_by_gi.get(gi, ()):
+            pm = self._pm.get((gi, q2))
+            if pm is None:                       # None＝读不出来的那次，跳过
+                continue
+            # 距离相同时优先**大的**：放大方向宁可清晰一点，别用更小的图硬撑
+            key = (abs(q2 - q), -q2)
+            if best_key is None or key < best_key:
+                best, best_key = pm, key
+        return best
+
+    def _on_prod_ready(self, gi, q, img):
+        """后台读完一张（队列连接 → 主线程执行）：转 QPixmap 缓存并重画。
+
+        `q` 是**档位长边**（不是解码后的实际像素）—— 缓存键只用它，
+        这样同一档内框尺寸抖几个像素也不会换键、不会重解码。
+        """
+        gi, q = int(gi), int(q)
+        key = (gi, q)
         self._pm_req.discard(key)
         # QPixmap 只能在 GUI 线程建：解码放子线程（QImage），转 QPixmap 留在这里。
         if img is None or img.isNull():
             self._pm[key] = None          # 记成读不出来，别每次重画都再排一遍队
         else:
             self._pm[key] = QPixmap.fromImage(img)
+            # 登记该档，并保证每组最多留 _PROD_PX_KEEP 档（淘汰最久未用）
+            lst = self._pm_by_gi.setdefault(gi, [])
+            if q not in lst:
+                lst.append(q)
+            self._pm_seq += 1
+            self._pm_use[key] = self._pm_seq
+            while len(lst) > _PROD_PX_KEEP:
+                lst.sort(key=lambda v: self._pm_use.get((gi, v), 0))
+                old = lst.pop(0)
+                self._pm.pop((gi, old), None)
+                self._pm_use.pop((gi, old), None)
         self.update()
 
     def _flush_products(self):
@@ -900,36 +981,48 @@ class GroupMapView(QWidget):
     def _ensure_pixmaps(self, want):
         """缺哪张就后台读哪张。
 
-        `want` ＝ [(组号, 路径, 目标宽, 目标高)]。用 `QImageReader.setScaledSize()`
+        `want` ＝ [(组号, 路径, 档位长边 q)]。用 `QImageReader.setScaledSize()`
         让 Qt **在解码阶段就缩到目标尺寸** —— 成品 PNG 动辄 2000×3700、单张十几 MB，
         先整张读进来再缩会在主线程卡好几秒，十几张一起能把窗口冻住。
+
+        ★ v3.1.175：`want` 里只有**档位长边**，另一维在这里按原图比例算 ——
+        这样缓存键 `(组号, q)` 与框的像素抖动无关，同一档永远不会重解码。
         """
         todo = []
-        for gi, path, w, h in want:
-            if w < 4 or h < 4:
+        for gi, path, q in want:
+            q = int(q)
+            if q < 4:
                 continue
-            key = (int(gi), int(w), int(h))
+            key = (int(gi), q)
             if key in self._pm or key in self._pm_req:
                 continue
             self._pm_req.add(key)
-            todo.append((int(gi), str(path), int(w), int(h)))
+            todo.append((int(gi), str(path), q))
         if not todo:
             return
 
         def _work():
-            for gi, path, w, h in todo:
+            for gi, path, q in todo:
                 img = QImage()
                 try:
                     rd = QImageReader(path)
                     rd.setAutoTransform(True)
                     sz = rd.size()
                     if sz.isValid() and sz.width() > 0 and sz.height() > 0:
+                        # 长边对齐到档位 q，短边按原图比例（不直接按屏幕矩形，
+                        # 避免框的像素抖动把同一档拆成两个缓存键）
+                        if sz.width() >= sz.height():
+                            w = q
+                            h = max(1, int(round(q * sz.height() / float(sz.width()))))
+                        else:
+                            h = q
+                            w = max(1, int(round(q * sz.width() / float(sz.height()))))
                         rd.setScaledSize(QSize(max(1, w), max(1, h)))
                     img = rd.read()
                 except Exception:
                     img = QImage()
                 try:
-                    self._prodReady.emit(gi, (w, h), img)
+                    self._prodReady.emit(gi, q, img)
                 except RuntimeError:
                     return            # 页面已销毁：静默丢弃
 
@@ -937,8 +1030,8 @@ class GroupMapView(QWidget):
             threading.Thread(target=_work, name="groupmap-products",
                              daemon=True).start()
         except Exception:
-            for gi, _p, w, h in todo:
-                self._pm_req.discard((gi, w, h))
+            for gi, _p, q in todo:
+                self._pm_req.discard((gi, q))
 
     # ---------------- 内部：分组框 ---------------- #
     def _rebuild_boxes(self):
@@ -1185,11 +1278,22 @@ class GroupMapView(QWidget):
                 iw, ih = int(round(r.width())), int(round(r.height()))
                 if iw < 4 or ih < 4:
                     continue
-                pmx = self._pm.get((gi, iw, ih))
+                # ★★ v3.1.175：缓存键只用**档位长边**，不再带精确像素。
+                #    原来键里带 (宽, 高)，滚轮每滚一格（1.15×）尺寸就变，可见的
+                #    十几张图全部重新解码（每张 PNG 15~23MB）—— 这就是「缩放时
+                #    重新加载」。按 1.5 倍一档后最多 3 格才跨一档，其余命中缓存。
+                q = self._quant_long(max(iw, ih))
+                key = (gi, q)
+                pmx = self._pm.get(key)
                 if pmx is None:
-                    if (gi, iw, ih) not in self._pm:     # None＝确定读不出来，别再排
-                        want.append((gi, path, iw, ih))
-                    continue
+                    if key not in self._pm:              # None＝确定读不出来，别再排
+                        want.append((gi, path, q))
+                    # ★★ 这一帧先拿该组**已有的**档顶着（drawPixmap 会平滑缩放到
+                    #    目标矩形）。原来未命中的分支直接 continue＝这一帧不画，
+                    #    于是缩放时贴图一片片消失再冒出来，看着就像在重新加载。
+                    pmx = self._pm_nearest(gi, q)
+                    if pmx is None:
+                        continue
                 # ★★ v3.1.114：拼接模式只分两种状态，口径统一成
                 #    「**要动的那片半透明、其余一律不透明**」：
                 #      · 选中某片（静止）→ 那一片半透明、其余不透明
