@@ -722,6 +722,72 @@ def group_size_text(key):
     return " / ".join([x for x in (size, filt) if x])
 
 
+def sky_order_index(points, fov_hint=0.0):
+    """按**天区位置**给一批片排出先后 → 下标列表（v3.1.176，编号的唯一出口）。
+
+    用户 2026-11-19 定下的口径：**从北往南分行，同一行内从东往西**。
+    也就是 g1 在最北那行的最东边，往下往西依次排。
+
+    为什么不用原来的「帧数从多到少」：那只是个临时名次。补几帧、筛掉几帧都会让
+    名次整体错位，于是**每片都会换号**——硬盘上已出好的成品名集体对不上、拼接
+    偏移对不上、用户记在心里的「R3C4 就是 g39」也失效（用户 2026-11-18 反馈）。
+    位置是这一片唯一不会随素材增减而变的东西，所以拿它当号。
+
+    Args:
+        points: 可迭代，每项前两位是 `(ra, dec)`（度）；其余字段随便带。
+        fov_hint: 一片的大致视场（度），用来判断「换没换行」。取短边。
+            不传 / 拿不到时按 0.5° 兜底。
+
+    Returns:
+        下标列表，长度与 `points` 相同。没坐标（None / NaN / 取不出数）的排在
+        最后，并保持它们原来的相对次序。
+
+    行的判定：按赤纬从北往南排好后，与**本行第一个点**的赤纬差超过半个短边
+    视场就另起一行。拼图里相邻两行至少差一整片视场（实测巴纳德环 58 片：
+    行距 1.75°、半片 1.12°），所以不会串行；单片、稀疏场同样适用。
+    """
+    pts = list(points)
+    good, bad = [], []
+    for i, p in enumerate(pts):
+        try:
+            ra = float(p[0])
+            dec = float(p[1])
+        except (TypeError, ValueError, IndexError, KeyError):
+            bad.append(i)
+            continue
+        if ra != ra or dec != dec:          # NaN
+            bad.append(i)
+            continue
+        good.append((i, ra, dec))
+    if not good:
+        return list(range(len(pts)))
+    try:
+        tol = float(fov_hint) * 0.5
+    except (TypeError, ValueError):
+        tol = 0.0
+    if not (tol > 0):
+        tol = 0.5
+    # 赤纬从北往南；同纬度用赤经（东→西）与原下标兜底，保证每次都排成一样
+    good.sort(key=lambda t: (-t[2], -t[1], t[0]))
+    rows, cur, top = [], [], None
+    for it in good:
+        if top is None or (top - it[2]) <= tol:
+            cur.append(it)
+            if top is None:
+                top = it[2]
+        else:
+            rows.append(cur)
+            cur, top = [it], it[2]
+    if cur:
+        rows.append(cur)
+    out = []
+    for r in rows:
+        r.sort(key=lambda t: (-t[1], t[0]))     # 行内从东往西
+        out.extend(t[0] for t in r)
+    out.extend(bad)
+    return out
+
+
 def group_frames(rows, tol_pct=None, max_n=None):
     """★ 三级分组的**唯一总入口**（v3.1.2）。
 
@@ -744,7 +810,9 @@ def group_frames(rows, tol_pct=None, max_n=None):
        "n_buckets": int,                    # 前两级不同的桶数
        "tol_pct": float}
 
-    `groups` 按帧数降序。**只有 1 桶且只有 1 簇**时也照常返回（是否「原样不动」
+    `groups` 按**天区位置**排序（v3.1.176：从北往南分行、行内从东往西，见
+    `sky_order_index`）—— 以前是按帧数降序，补一帧就让整片改号。**只有 1 桶且
+    只有 1 簇**时也照常返回（是否「原样不动」
     由调用方按自己的语义决定：表格要保持原 sessions，一键执行要退回整目录）。
     """
     rows = [(w, h, payload) for w, h, payload in rows]
@@ -799,7 +867,17 @@ def group_frames(rows, tol_pct=None, max_n=None):
                 "ra": (sum(ras) / len(ras)) if ras else 0.0,
                 "dec": (sum(decs) / len(decs)) if decs else 0.0,
             })
-    groups.sort(key=lambda g: -len(g["points"]))
+    # v3.1.176：按天区位置出号（用户 2026-11-19 定的方案甲）。以前按帧数降序，
+    # 补 / 删几帧就会让每片的名次整体错位，硬盘上已出好的成品名集体对不上。
+    # 视场提示取**所有桶里最小的短边**：宁可把行切细一点，也不要把两行并成一行。
+    _hint = 0.0
+    for _g in groups:
+        _fx, _fy = fovs.get(_g.get("key"), (0.0, 0.0))
+        for _v in (_fx, _fy):
+            if _v and _v > 0 and (_hint == 0.0 or _v < _hint):
+                _hint = _v
+    _ord = sky_order_index([(g.get("ra"), g.get("dec")) for g in groups], _hint)
+    groups = [groups[_i] for _i in _ord]
 
     size_text = {}
     for key in buckets:
@@ -1353,7 +1431,21 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None,
     if len(buckets) <= 1 and len(clusters) < 2 and len(sess_list) <= 1:
         return list(sess_list)
 
-    clusters.sort(key=len, reverse=True)
+    # v3.1.176：按天区位置排序（方案甲）—— 以前按帧数降序，补一帧就可能让整片
+    # 改号。这里的顺序直接决定 `_pt<N>` 与表格里的行序，必须与 `group_frames`
+    # 同一个口径，所以调同一个出口 `sky_order_index()`。
+    _pt_of = {_frame_key(p): (ra, dec) for ra, dec, p in pts}
+    _cents = []
+    for _paths in clusters:
+        _vs = [_pt_of[_frame_key(x)] for x in _paths if _frame_key(x) in _pt_of]
+        _cents.append((sum(v[0] for v in _vs) / len(_vs) if _vs else None,
+                       sum(v[1] for v in _vs) / len(_vs) if _vs else None))
+    _hint = 0.0
+    for _fx, _fy in fov_of.values():
+        for _v in (_fx, _fy):
+            if _v and _v > 0 and (_hint == 0.0 or _v < _hint):
+                _hint = _v
+    clusters = [clusters[_i] for _i in sky_order_index(_cents, _hint)]
     n_clusters = len(clusters)
 
 
@@ -1860,7 +1952,7 @@ _PT_ID_RE = re.compile(r"_pt\d+$")
 # 注意：只有**真跑过 `split_sessions_by_pointing` 并落盘**的地方才写它；
 # 扫描出来的「原始批次」不算（那是没归并过的中间态）。
 # --------------------------------------------------------------------------- #
-GROUP_ALGO = "2026-10-25.v2"   # v3.1.107：+1 —— 帧坐标可按项目的共模偏移修正
+GROUP_ALGO = "2026-11-19.v3"   # v3.1.176：+1 —— 分组按天区位置排序（编号不再随帧数变）
                             #   （`coord_fix`），修正量与门槛同量级时必须重算分组
 
 

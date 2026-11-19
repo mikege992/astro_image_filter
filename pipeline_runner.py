@@ -391,6 +391,11 @@ def _groups_of_sessions(proj, sess, manual=False):
       · 不再有「只有 1 片就退回整目录单次」的早退：用户把 5 组并成 1 组，
         要的就是「只叠这一组」，退回整目录会把别的帧也卷进来。
 
+    v3.1.176（方案甲）：**两种模式都不再按帧数重排**。帧组表本身已经按天区位置
+    拍好（`pm.sky_order_index`），出图编号 `_g<N>` 与表顺序、与漂移图组号同一个
+    序 —— 以前这里再按帧数排一次，补几帧就会把编号整体冲乱，硬盘上旧成品的名字
+    也对不上号（用户 2026-11-18 反馈）。
+
     返回字段与改造前完全一致（frames / label / note / dir / date / seq /
     n_groups / n_sessions），调用方 `_ProjectWorker.run()` 一字未改。
     """
@@ -416,8 +421,7 @@ def _groups_of_sessions(proj, sess, manual=False):
     # 只有 1 片（且不是手动划分）→ 整目录单次堆栈即可（老项目 / 单天区行为不变）
     if not manual and len(picked) < 2:
         return []
-    if not manual:
-        picked.sort(key=lambda t: -len(t[1]))
+    # v3.1.176：不再 `picked.sort(key=lambda t: -len(t[1]))` —— 表序即天区位置序
     n = len(picked)
     groups = []
     for i, (s, frames) in enumerate(picked, 1):
