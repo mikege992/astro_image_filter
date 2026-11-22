@@ -237,8 +237,9 @@ def groupmap_products(proj, aligned=False):
     names_of = [{os.path.basename(str(f.get("path") or ""))
                  for f in (s.get("frames") or []) if isinstance(f, dict)}
                 for s in ss]
-    # 参考原点：与 `_project_points()` 同口径（全部帧 RA/DEC 的简单平均）——
-    # 两边算法一旦不同，图上的点在框里就会整体平移，且只在某些项目上看得出来。
+    # 参考原点：与 `_project_points()` 同口径（赤经用圆周平均、赤纬用算术平均，
+    # 见 `_circ_mean_ra`）—— 两边算法一旦不同，图上的点在框里就会整体平移，
+    # 且只在某些项目上看得出来（RA 跨 0 点的那种最明显）。
     # v3.1.165：顺手记下**每片中心**与帧视场，供「成品头没有参考帧名」时按坐标兜底。
     ra_l, dec_l, centers, fovs = [], [], [], []
     for s in ss:
@@ -255,11 +256,11 @@ def groupmap_products(proj, aligned=False):
                                  float(f.get("fov_y") or 0)))
                 except (TypeError, ValueError):
                     pass
-        centers.append((sum(sra) / len(sra), sum(sdec) / len(sdec))
+        centers.append((_circ_mean_ra(sra), sum(sdec) / len(sdec))
                        if sra else None)
     if not ra_l:
         return out
-    ra0 = sum(ra_l) / len(ra_l)
+    ra0 = _circ_mean_ra(ra_l)
     dec0 = sum(dec_l) / len(dec_l)
     cosd = math.cos(math.radians(dec0))
     try:
@@ -287,7 +288,12 @@ def groupmap_products(proj, aligned=False):
             rec["inferred"] = True
         geo = p.get("canvas") or {}
         try:
-            rec["x"] = ((float(geo["ra"]) - ra0) * cosd + float(geo["dx"]))
+            # ★ v3.1.176：赤经差必须走环绕（`_ang_sep_signed`），不能直接相减 ——
+            #   成品头 RA=359.2°、项目中心 ra0=0.5° 时，直接减会得到 358.7°，
+            #   整片图被贴到画布外几百度的位置。用户 2026-11-22 的「宇宙问号」
+            #   项目（RA 跨 0 点）正好会踩到。
+            rec["x"] = (pm._ang_sep_signed(float(geo["ra"]), ra0) * cosd
+                        + float(geo["dx"]))
             rec["y"] = ((float(geo["dec"]) - dec0) + float(geo["dy"]))
             rec["w"] = float(geo["w"])
             rec["h"] = float(geo["h"])
@@ -308,11 +314,14 @@ def groupmap_products(proj, aligned=False):
         """
         geo = p.get("canvas") or {}
         try:
-            ra_c = float(geo["ra"]) + float(geo["dx"]) / cosd
+            # ★ v3.1.176：加完 dx 后折回 0~360，否则 ra=359.5 + 0.8 会变成 360.3，
+            #   下面再跟中心比较就多绕一圈。
+            ra_c = (float(geo["ra"]) + float(geo["dx"]) / cosd) % 360.0
             dec_c = float(geo["dec"]) + float(geo["dy"])
         except (KeyError, TypeError, ValueError):
             return None
-        ds = sorted((math.hypot((ra_c - c[0]) * cosd, dec_c - c[1]), i)
+        ds = sorted((math.hypot(pm._ang_sep_signed(ra_c, c[0]) * cosd,
+                                dec_c - c[1]), i)
                     for i, c in enumerate(centers) if c is not None)
         if not ds:
             return None
@@ -377,6 +386,34 @@ def groupmap_items(proj):
 
 
 
+def _circ_mean_ra(vals):
+    """赤经的**圆周平均**（度）—— 环形量不能用算术平均。
+
+    赤经是 0~360 的环形值：358.9° 与 2.7° 其实是同一片天区，算术平均却给出
+    180.8°，于是每帧都被判成「偏离中心 170 多度」，画布被撑成 340° 宽、
+    单片 2.24° 的框在 900px 画布上只剩十几像素。
+    用户 2026-11-22 新建「宇宙问号」项目（RA 358.9° / 2.7° 跨 0 点）时，
+    漂移图上「只有一个极小的框」就是这条。
+
+    做法：把每个赤经当单位向量，sin / cos 分别求和再 atan2 回角度。
+
+    Args:
+        vals: 赤经列表（度，0~360）。
+
+    Returns:
+        圆周平均后的赤经（度，0~360）。列表为空返回 0.0；向量和恰好抵消
+        （跨度接近 180°、真实项目不会出现）时退回第一个值，避免 atan2(0,0)。
+    """
+    vals = [float(v) for v in (vals or [])]
+    if not vals:
+        return 0.0
+    s = sum(math.sin(math.radians(v)) for v in vals)
+    c = sum(math.cos(math.radians(v)) for v in vals)
+    if abs(s) < 1e-12 and abs(c) < 1e-12:
+        return vals[0] % 360.0
+    return math.degrees(math.atan2(s, c)) % 360.0
+
+
 def _project_points(raw):
     """[(ra,dec,night,fx,fy,组号,滤镜)] → (pts, 夜名, 滤镜名, fx, fy)，以质心为原点。
 
@@ -400,8 +437,10 @@ def _project_points(raw):
     ni = {n: i for i, n in enumerate(nights)}
     fi = {n: i for i, n in enumerate(filters)}
 
-    # 质心（简单平均；指向聚簇尺度远小于球面尺度，够用）
-    ra0 = sum(r[0] for r in raw) / len(raw)
+    # 质心（★ v3.1.176：赤经用**圆周平均**，见 `_circ_mean_ra` —— 算术平均在
+    # RA 跨 0 点的项目上会把中心算到 180° 附近，画布被撑成几百度的空图。
+    # 赤纬不是环形量，仍用算术平均。）
+    ra0 = _circ_mean_ra([r[0] for r in raw])
     dec0 = sum(r[1] for r in raw) / len(raw)
     cosd = math.cos(math.radians(dec0))
     pts = []
