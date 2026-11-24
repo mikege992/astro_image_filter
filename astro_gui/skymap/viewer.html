@@ -19,7 +19,7 @@
   .tile { position: absolute; }
   .tile img {
     width: 100%; height: 100%; display: block;
-    object-fit: cover;                  /* 按拍摄视场裁切填满，不拉伸变形 */
+    object-fit: fill;                   /* 框就是拍摄视场；原图与之同比例，完整不裁 */
     border: 1px solid rgba(0, 224, 255, .72);
     box-sizing: border-box;
   }
@@ -44,7 +44,7 @@
 <script src="aladin.js"></script>
 <script>
 var aladin = null, ready = false, drawn = {}, pending = [], pendingGoto = null, tries = 0;
-var tileEls = [], tileRaf = false;
+var tileEls = [], tileRaf = false, tileById = {};
 
 function hint(text) {
   var el = document.getElementById('hint');
@@ -116,7 +116,16 @@ function addTile(p) {
   el.appendChild(tag);
   document.getElementById('tiles').appendChild(el);
   tileEls.push({ el: el, tag: tag, data: p });
+  tileById[p.id] = { el: el, im: im, tag: tag, data: p, url: p.url };
 }
+
+/* 高清贴图转好后替换掉先前顶上的缩略图（位置尺寸不变，只换图源） */
+window.aifSetTile = function (uid, url) {
+  var t = tileById[uid];
+  if (!t || !url || t.url === url) return;
+  t.url = url;
+  t.im.src = url;
+};
 
 function scheduleTiles() {
   if (tileRaf) return;
@@ -156,7 +165,13 @@ window.aifAddProjects = function (list) {
   var srcs = [];
   for (var i = 0; i < list.length; i++) {
     var p = list[i];
-    if (!p || !p.id || drawn[p.id]) continue;
+    if (!p || !p.id) continue;
+    var old = tileById[p.id];
+    if (old) {                       // 已经有这块了：只补图源，不再加一块
+      if (p.url && p.url !== old.url) { old.url = p.url; old.im.src = p.url; }
+      continue;
+    }
+    if (drawn[p.id]) continue;
     drawn[p.id] = 1;
     if (p.url) {
       addTile(p);

@@ -11,7 +11,6 @@ import json
 import math
 import os
 import traceback
-from urllib.parse import quote
 
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
@@ -21,7 +20,7 @@ import project_model as pm
 import ui_metrics as M
 from qt_ui_kit import Edit
 
-from . import coords
+from . import coords, tiles
 
 # 与「拍摄计划」工具同一个源：国内可直连，瓦片约 40KB / 0.3 秒
 SURVEY = "https://hips.china-vo.org/m/CDS_P_DSS2_color"
@@ -39,6 +38,7 @@ class SkymapPage(QWidget):
         self._view = None
         self._built = False
         self._fitted = False
+        self._warmer = None
         self._note_timer = QTimer(self)
         self._note_timer.setSingleShot(True)
         self._note_timer.timeout.connect(lambda: self.note.setText(""))
@@ -129,7 +129,7 @@ class SkymapPage(QWidget):
     def _push_projects(self):
         if self._view is None:
             return
-        rows = self._collect()
+        rows, projs = self._collect()
         if not rows:
             return
         js = "window.aifAddProjects(%s);" % json.dumps(rows, ensure_ascii=False)
@@ -141,6 +141,27 @@ class SkymapPage(QWidget):
         if not self._fitted:
             self._fitted = True
             self._fit_all(rows)
+        self._warm(projs)
+
+    def _warm(self, projs):
+        """后台把「原图 → 高清贴图」补齐；每转好一张就替换网页上那张。
+
+        首次进星图页要解二十几张原图（每张几十 MB），跑在主线程会把界面冻住，
+        所以丢后台串行做；底图本身也要几秒才铺满，这段时间正好用上。
+        """
+        todo = [(uid, p) for uid, p, hit in projs if not hit]
+        if not todo:
+            return
+        if self._warmer is None:
+            self._warmer = tiles.Warmer(self)
+        self._warmer.start(todo, self._on_tile_ready)
+
+    def _on_tile_ready(self, uid, url):
+        if self._view is None:
+            return
+        self._safe_js("window.aifSetTile(%s,%s);"
+                      % (json.dumps(uid, ensure_ascii=False),
+                         json.dumps(url, ensure_ascii=False)))
 
     def _fit_all(self, rows):
         """打开就先落在「最近改过的那个项目」上。
@@ -184,8 +205,8 @@ class SkymapPage(QWidget):
             projects = pm.load_library()
         except Exception:
             traceback.print_exc()
-            return []
-        out = []
+            return [], []
+        out, kept = [], []
         for p in projects or []:
             if not isinstance(p, dict):
                 continue
@@ -201,13 +222,17 @@ class SkymapPage(QWidget):
                 continue
             constellation = str(t.get("constellation") or "").strip()
             fw, fh = SkymapPage._fov_of(p)
-            out.append({"id": str(p.get("id") or name), "name": name,
+            uid = str(p.get("id") or name)
+            hit = tiles.quick_url(p)
+            kept.append((uid, p, bool(hit)))
+            out.append({"id": uid, "name": name,
                         "ra": round(pair[0], 5), "dec": round(pair[1], 5),
                         "info": constellation,
                         "fw": round(fw, 4), "fh": round(fh, 4),
-                        "url": SkymapPage._cover_url(p),
+                        # 命中高清缓存就直接用；没命中先拿缩略图顶上，后台补高清
+                        "url": hit or SkymapPage._thumb_url(p),
                         "mtime": str(p.get("modified") or "")})
-        return out
+        return out, kept
 
     @staticmethod
     def _where(proj):
@@ -291,15 +316,12 @@ class SkymapPage(QWidget):
         return DEFAULT_FOV_WH
 
     @staticmethod
-    def _cover_url(proj):
-        """封面缩略图给网页用。没有封面的项目返回空串（那边退回画点）。"""
+    def _thumb_url(proj):
+        """素材的 480×640 封面缩略图 —— 原图还没转好、或原图缺失时的退路。"""
         path = str(proj.get("cover_file") or "").strip()
         if not path or not os.path.isfile(path):
             return ""
-        try:
-            return "file:///" + quote(path.replace("\\", "/"))
-        except Exception:
-            return ""
+        return tiles.file_url(path)
 
     # ------------------------------------------------------------------ 搜索
     def _on_search(self):
