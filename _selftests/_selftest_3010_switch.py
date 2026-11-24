@@ -9,7 +9,7 @@ tmp = os.path.join(tempfile.gettempdir(), "aif_selftest_3010")
 os.makedirs(tmp, exist_ok=True)
 os.environ["ASTRO_FILTER_CONFIG_DIR"] = tmp
 
-ROOT = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from PySide6.QtWidgets import QApplication

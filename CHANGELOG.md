@@ -39,6 +39,14 @@ AIGC:
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
 
+### [协作] 2026-11-24 版本护栏自检收进 `_selftests/` 子目录
+
+**做了什么**：根目录 24 个 `_selftest_*.py` 移入 `_selftests/`；`dev.py` 的 `VERIFY_GLOBS` 指向新位置，`FAST_SET` 按文件名匹配、无需改动。
+
+**为什么不坏**：脚本内 `os.path.dirname(os.path.abspath(__file__))` 统一改为上溯一层，移动前后取值都等于项目根目录；`dev.py` 运行时本就设置 `PYTHONPATH=<ROOT>` 与 `cwd=ROOT`，模块导入与按路径读源码的行为完全不变。
+
+**同步**：`FILE_LAYOUT.md` 分区表、`PROJECT_MAP.md` 目录树。
+
 ### 引擎 v2.11.3 — 2026-10-30 修「稍微大一点的星点判不出拉线」
 
 **现象**（用户 2026-10-30 截图）：整幅最大那几颗已经标红，再小一档（肉眼同样有拖尾）却全是绿圈。

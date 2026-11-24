@@ -53,7 +53,7 @@ astro_image_filter/
 ├─ astro_image_filter.py   ⚠️ 引擎·筛选（冻结）
 ├─ astro_stack.py          ⚠️ 引擎·堆栈（冻结）
 │
-├─ _selftest_*.py          版本护栏自检（沿版本累积；由 dev.py 统一调度）
+├─ _selftests/              版本护栏自检（沿版本累积；由 dev.py 统一调度）
 ├─ _dev/_check_canvas_*.py 画布模块回归自检
 ├─ _archive/               历史归档（⚠️ 已 .gitignore，不进版本库）
 │    └─ refactor-20261011/  2026-10-11 架构整改归档（一次性脚本/过期护栏/停用文档）

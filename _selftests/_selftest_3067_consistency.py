@@ -26,9 +26,9 @@ import ast
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-ROOT = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # v3.0.76：加入 settings_page_qt.py（新增的全局设置页）——它是第四个界面模块，
 # 同一套「唯一入口」约定照样管它。
 # 巨石模块拆分后，`project_lib_qt` 已是**包**：下面的读取器兼容「单文件 / 包目录」，

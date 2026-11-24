@@ -36,7 +36,7 @@ atexit.register(lambda: shutil.rmtree(_TMP, ignore_errors=True))
 from PySide6.QtCore import QPoint                      # noqa: E402
 from PySide6.QtWidgets import QApplication            # noqa: E402
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import project_lib_qt as pl                            # noqa: E402
 import _srcio                                          # noqa: E402  （源码读取：兼容包）
 

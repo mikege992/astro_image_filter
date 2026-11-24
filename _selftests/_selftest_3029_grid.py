@@ -35,7 +35,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 _CFG_TMP = tempfile.mkdtemp(prefix="astr_grid_cfg_")
 os.environ.setdefault("ASTRO_FILTER_CONFIG_DIR", _CFG_TMP)
 atexit.register(shutil.rmtree, _CFG_TMP, True)
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from PySide6.QtWidgets import (QApplication, QLabel, QWidget, QScrollArea,  # noqa: E402
                                QLineEdit, QComboBox, QAbstractSpinBox)
@@ -48,7 +48,7 @@ import _srcio                 # noqa: E402  （模块源码读取：兼容单文
 
 _ok = 0
 _all = 0
-HERE = os.path.dirname(os.path.abspath(__file__))
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def chk(name, cond, detail=""):

@@ -30,7 +30,7 @@ atexit.register(lambda: shutil.rmtree(_TMP, ignore_errors=True))
 from PySide6.QtWidgets import QApplication, QWidget, QLineEdit  # noqa: E402
 from qfluentwidgets import CardWidget, ToolButton, MaskDialogBase  # noqa: E402
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import project_lib_qt as pl    # noqa: E402
 import project_model as pm     # noqa: E402
 
@@ -50,7 +50,7 @@ def chk(name, cond, detail=""):
 
 def main():
     app = QApplication.instance() or QApplication([])
-    _SRC = os.path.dirname(os.path.abspath(__file__))   # 真实存在的目录，可当素材位置
+    _SRC = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))   # 真实存在的目录，可当素材位置
 
     # ================= 1. 新建项目悬浮卡片 ================= #
     print("== 1. 新建项目卡片 NewProjectDialog ==")

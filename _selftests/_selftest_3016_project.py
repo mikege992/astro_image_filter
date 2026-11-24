@@ -3,7 +3,7 @@
 import os, sys, traceback
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ["ASTRO_FILTER_CONFIG_DIR"] = os.path.join(
-    os.path.dirname(os.path.abspath(__file__)), "_selftest_cfg_3016")
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "_selftest_cfg_3016")
 
 from PySide6.QtWidgets import QApplication
 app = QApplication(sys.argv)
@@ -20,7 +20,7 @@ def check(cond, msg):
 dv = pl.ProjectDetailView(lib=None)
 proj = pm.default_project("一键自检项目")
 proj["sessions"].append(pm.default_session("light", "L", 120, 10,
-                            os.path.join(os.path.dirname(__file__), "demo_frames")))
+                            os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "demo_frames")))
 dv.load_project(proj)
 
 # 1) 详情页底部有『一键执行本项目』按钮

@@ -18,7 +18,7 @@
 import os
 import sys
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import project_model as pm                      # noqa: E402
 import project_model.grouping as G              # noqa: E402
@@ -272,7 +272,7 @@ def main():
         shutil.rmtree(tmp, ignore_errors=True)
 
     # ⑤ 源码判据：按钮必须走后台（退回 `_resplit_by_tol` 就是又卡死了）
-    src = open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+    src = open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                             "project_lib_qt", "detail", "scan.py"),
                encoding="utf-8").read()
     body = src.split("def _resplit_pointing(self):", 1)[-1].split("\n    def ", 1)[0]

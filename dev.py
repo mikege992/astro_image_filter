@@ -4,7 +4,7 @@
 
 背景
 ----
-本项目历史上有两套零散的验证脚本：根目录 28 个 `_selftest_*.py`，以及 `_dev/` 下
+本项目历史上有两套零散的验证脚本：`_selftests/` 下 24 个 `_selftest_*.py`，以及 `_dev/` 下
 数十个 `_check_*` / `_verify_*`，靠人工挑或用 `_dev/_run_all_selftests.py` 全量串行跑
 （每个用例 180s 超时，最坏 80+ 分钟）。直接后果是「改一行代码也要等很久」。
 
@@ -72,7 +72,7 @@ def pick_python(override: str | None = None) -> str:
 # ---------------------------------------------------------------------------
 
 VERIFY_GLOBS = [
-    ("_selftest_*.py", ""),
+    ("_selftests/_selftest_*.py", "_selftests"),
     ("_dev/_check_*.py", "_dev"),
     ("_dev/_verify_*.py", "_dev"),
 ]

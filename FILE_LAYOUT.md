@@ -12,7 +12,7 @@
 | 根目录 `<模块>/` | **拆分包**：`astro_gui/` `stack_page_qt/` `project_lib_qt/` `project_model/`。原巨型单文件已由同名包顶替（包自带 `__init__.py` 做全名再导出，对外接口不变） | 长期 | ✅ |
 | 根目录 `dev.py` | **唯一开发入口**（验证 / 编译 / 冒烟 / 检查）。Agent 只需记这一条命令 | 长期 | ✅ |
 | 根目录 `*.md` | **协作入口 + 主文档**：`PROJECT_MAP.md`（首读）`REFACTOR_LOG.md` `AGENTS.md` `CHANGELOG.md` `PRD.md` `README.md` `GOTCHAS.md` `ARCHITECTURE.md` `DEV_GUIDE.md` `FILE_LAYOUT.md` | 长期 | ✅ |
-| 根目录 `_selftest_<版本>_<主题>.py` | **版本护栏自检**（如 `_selftest_3056_clickfocus.py`） | 长期，随版本累积 | ✅ |
+| `_selftests/_selftest_<版本>_<主题>.py` | **版本护栏自检**（如 `_selftest_3056_clickfocus.py`） | 长期，随版本累积 | ✅ |
 | 根目录其它 | 启动脚本 `启动_GUI.bat` / `启动_GUI.command` / `启动_命令行识别.bat`、`build_mac.sh`、`requirements.txt`、`ruff.toml` | 长期 | ✅ |
 | **`_shots/`** | **截图产物**：`_shot_*.png` `_probe_*.png` `v3.0.*_*.png` 等取证图 | 可随时清 | ❌（`.gitignore` 已忽略） |
 | **`_dev/`** | **仍然在用的**回归自检：`_check_canvas_*.py`（画布模块） | 长期 | ✅ |
