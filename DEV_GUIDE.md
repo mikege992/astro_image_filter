@@ -243,6 +243,8 @@ $py = "C:\Users\Administrator\AppData\Local\Python\bin\python.exe"
     --hidden-import astro_stack `
     --add-data "astro_gui/version.py;astro_gui" `
     --add-data "astro_gui/whatsnew.py;astro_gui" `
+    --add-data "astro_gui/skymap/viewer.html;astro_gui/skymap" `
+    --add-data "astro_gui/skymap/aladin.js;astro_gui/skymap" `
     frozen_entry.py
 ```
 

@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>星图</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #0a0b0e; overflow: hidden; }
+  #map { position: absolute; inset: 0; }
+  /* 库自带控件只留右下角视野刻度，其余全部去掉（多余标签一律不显示） */
+  .aladin-widgets-toolbar, .aladin-cooFrame, .aladin-location,
+  .aladin-projection-control, .aladin-fullScreen-control,
+  .aladin-share-control, .aladin-layersControl-container,
+  .aladin-statusbar { display: none !important; }
+  .aladin-fov { right: 14px !important; bottom: 10px !important; opacity: .75; }
+  .aladin-fov:hover { opacity: 1; }
+
+  /* 项目成品图铺在天区上：整层不吃鼠标，保证拖动缩放都由底图接管 */
+  #tiles { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+  .tile { position: absolute; }
+  .tile img {
+    width: 100%; height: 100%; display: block;
+    object-fit: cover;                  /* 按拍摄视场裁切填满，不拉伸变形 */
+    border: 1px solid rgba(0, 224, 255, .72);
+    box-sizing: border-box;
+  }
+  .tile .tag {
+    position: absolute; left: 1px; bottom: -15px;
+    font: 11px "Microsoft YaHei", sans-serif; color: #d6e8ff;
+    white-space: nowrap; text-shadow: 0 1px 3px #000, 0 0 6px #000;
+  }
+
+  #hint {
+    position: absolute; inset: 0; display: flex; align-items: center;
+    justify-content: center; pointer-events: none;
+    color: #5f6470; font: 13px "Microsoft YaHei", sans-serif;
+    transition: opacity .45s; opacity: 1;
+  }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div id="tiles"></div>
+<div id="hint">正在连接星图…</div>
+<script src="aladin.js"></script>
+<script>
+var aladin = null, ready = false, drawn = {}, pending = [], pendingGoto = null, tries = 0;
+var tileEls = [], tileRaf = false;
+
+function hint(text) {
+  var el = document.getElementById('hint');
+  if (!el) return;
+  el.textContent = text;
+  el.style.opacity = text ? 1 : 0;
+}
+
+function boot() {
+  if (typeof A === 'undefined') {
+    if (++tries > 40) { hint('星图组件没加载出来，检查程序目录是否完整'); return; }
+    setTimeout(boot, 300);
+    return;
+  }
+  A.init.then(function () {
+    try {
+      aladin = A.aladin('#map', {
+        fov: 60,
+        survey: 'https://hips.china-vo.org/m/CDS_P_DSS2_color',
+        projection: 'TAN',
+        cooFrame: 'equatorial',
+        showReticle: false,
+        showCooGrid: false,
+        showContextMenu: false,
+        showFullscreenControl: false,
+        lockNorthUp: true
+      });
+    } catch (e) {
+      hint('星图初始化失败：' + e.message);
+      return;
+    }
+    try { if (aladin.view) aladin.view.lockNorthUp = true; } catch (e) {}
+    try { if (aladin.contextMenu) aladin.contextMenu._show = function () {}; } catch (e) {}
+    ready = true;
+    setTimeout(function () { hint(''); }, 900);
+    if (pending.length) { var list = pending; pending = []; aifAddProjects(list); }
+    // 底图就绪前发来的定位指令在这里补做；没有的话回到全天视角。
+    // 延后一拍：刚 ready 时画布还没量完尺寸，这时候设的视野会被布局盖掉。
+    setTimeout(function () {
+      if (pendingGoto) {
+        var g = pendingGoto;
+        pendingGoto = null;
+        applyGoto(g[0], g[1], g[2], g[3]);
+      } else {
+        try { aladin.setFoV(60); } catch (e) {}
+      }
+    }, 500);
+    try {
+      aladin.on('positionChanged', scheduleTiles);
+      aladin.on('zoomChanged', scheduleTiles);
+    } catch (e) {}
+  }).catch(function (e) {
+    hint('星图初始化失败：' + (e && e.message ? e.message : e));
+  });
+}
+
+/* ---------------------------------------------------------------- 项目贴图 */
+
+function addTile(p) {
+  var el = document.createElement('div');
+  el.className = 'tile';
+  var im = document.createElement('img');
+  im.src = p.url;
+  im.draggable = false;
+  var tag = document.createElement('span');
+  tag.className = 'tag';
+  tag.textContent = p.name;
+  el.appendChild(im);
+  el.appendChild(tag);
+  document.getElementById('tiles').appendChild(el);
+  tileEls.push({ el: el, tag: tag, data: p });
+}
+
+function scheduleTiles() {
+  if (tileRaf) return;
+  tileRaf = true;
+  requestAnimationFrame(function () { tileRaf = false; renderTiles(); });
+}
+
+function renderTiles() {
+  if (!ready || !aladin || !tileEls.length) return;
+  var box = document.getElementById('map');
+  var W = box.clientWidth, H = box.clientHeight;
+  var fov;
+  try { fov = aladin.getFov()[0]; } catch (e) { return; }
+  if (!fov || !W) return;
+  var ppd = W / fov;                       // 屏幕每度多少像素
+  for (var i = 0; i < tileEls.length; i++) {
+    var t = tileEls[i], d = t.data, p;
+    try { p = aladin.world2pix(d.ra, d.dec); } catch (e) { p = null; }
+    if (!p || !isFinite(p[0]) || !isFinite(p[1])) { t.el.style.display = 'none'; continue; }
+    var w = d.fw * ppd, h = d.fh * ppd;
+    if (w < 6) { t.el.style.display = 'none'; continue; }        // 小到看不见就别画了
+    if (p[0] + w < 0 || p[0] - w > W || p[1] + h < 0 || p[1] - h > H) {
+      t.el.style.display = 'none'; continue;
+    }
+    t.el.style.display = 'block';
+    t.el.style.left = (p[0] - w / 2) + 'px';
+    t.el.style.top = (p[1] - h / 2) + 'px';
+    t.el.style.width = w + 'px';
+    t.el.style.height = h + 'px';
+    t.tag.style.display = (w > 74) ? 'block' : 'none';           // 放大了才显示名字，缩小不糊屏
+  }
+}
+
+window.aifAddProjects = function (list) {
+  if (!list || !list.length) return;
+  if (!ready) { pending = pending.concat(list); return; }
+  var srcs = [];
+  for (var i = 0; i < list.length; i++) {
+    var p = list[i];
+    if (!p || !p.id || drawn[p.id]) continue;
+    drawn[p.id] = 1;
+    if (p.url) {
+      addTile(p);
+    } else {
+      // 没封面的项目退回一个点，至少还知道那里有东西
+      try {
+        srcs.push(A.marker(p.ra, p.dec, {
+          popupTitle: p.name, popupDesc: p.info || '', color: '#00e0ff'
+        }));
+      } catch (e) {}
+    }
+  }
+  if (srcs.length) {
+    try {
+      var cat = A.catalog({ name: '我的项目', sourceSize: 13, color: '#00e0ff', shape: 'circle' });
+      cat.addSources(srcs);
+      aladin.addCatalog(cat);
+    } catch (e) {}
+  }
+  renderTiles();
+};
+
+/* ---------------------------------------------------------------- 定位 */
+
+function applyGoto(ra, dec, fov, delay) {
+  // 顺序上有个坑：挪中心会触发一次重新投影，库在这之后会把缩放拉回自己算的值，
+  // 单次 setFoV 常常一设就被顶掉（实测要 3° 变 24°、要 8° 变 60°）。
+  // 所以挪完中心再连续校正几次，用户此刻没有操作，不会打扰。
+  setTimeout(function () {
+    try { aladin.gotoRaDec(ra, dec); } catch (e) {}
+    if (!fov) return;
+    var n = 0;
+    var iv = setInterval(function () {
+      try { aladin.setFoV(fov); } catch (e) {}
+      if (++n >= 6) clearInterval(iv);
+    }, 350);
+  }, delay || 0);
+}
+
+window.aifGoto = function (ra, dec, fov, delay) {
+  if (!ready) { pendingGoto = [ra, dec, fov, delay]; return true; }
+  applyGoto(ra, dec, fov, delay);
+  return true;
+};
+
+window.aifCount = function () {
+  var n = 0;
+  for (var k in drawn) { if (drawn.hasOwnProperty(k)) n++; }
+  return n;
+};
+
+window.addEventListener('resize', scheduleTiles);
+
+boot();
+</script>
+</body>
+</html>

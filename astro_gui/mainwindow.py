@@ -187,6 +187,19 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
                 traceback.print_exc()
                 self.stack_page = None
 
+        # v3.1.179：④ 星图页。网页（QtWebEngine）**首次进入本页才创建**，
+        # 不参与启动恢复（见下方 _last_page 白名单），启动速度不受影响。
+        self.skymap_page = None
+        try:
+            from .skymap import SkymapPage
+            self.skymap_page = SkymapPage(self)
+            self.skymap_page.setObjectName("skymapPageQt")
+            _sky_icon = getattr(FluentIcon, "GLOBE", None) or FluentIcon.PHOTO
+            self.addSubInterface(self.skymap_page, _sky_icon, "④ 星图")
+        except Exception:
+            traceback.print_exc()
+            self.skymap_page = None
+
         # v3.0.76：全局设置。筛选参数三档预设从「项目详情 → 处理卡齿轮」搬到这里
         # ——那份配置本来就落在 config_dir()/screen_presets.json、所有项目共用一套，
         # 入口挂在单个项目里语义对不上（用户要求「入口调整为全局」）。项目详情里只
@@ -330,6 +343,8 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
                                  lambda: self._switch_page("library"))
         self.nav_seg.addItem("filter", "② 筛选识别", lambda: self._switch_page("filter"))
         self.nav_seg.addItem("stack", "③ 对齐堆栈", lambda: self._switch_page("stack"))
+        if getattr(self, "skymap_page", None) is not None:
+            self.nav_seg.addItem("skymap", "④ 星图", lambda: self._switch_page("skymap"))
         self.nav_top = QWidget(self)
         top_lay = QHBoxLayout(self.nav_top)
         top_lay.setContentsMargins(M.GAP_LG, M.GAP_SM, M.GAP_LG, M.GAP_SM)
@@ -466,7 +481,9 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
                     self._manual_return_pid = ""
             except Exception:
                 traceback.print_exc()
-        if key == "stack":
+        if key == "skymap" and getattr(self, "skymap_page", None) is not None:
+            page = self.skymap_page
+        elif key == "stack":
             page = self.stack_page if self.stack_page is not None else self.filter_page
         elif key == "library":
             page = self.library_page if self.library_page is not None else self.filter_page
