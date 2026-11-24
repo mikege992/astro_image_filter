@@ -52,6 +52,8 @@ from .crop.auto_crop import AutoCropNode
 from .crop.resize_align import ResizeAlignNode
 # 背景与校准
 from .background.background_extract import BackgroundExtractNode
+from .background.white_balance import WhiteBalanceNode
+from .background.vignette_correct import VignetteCorrectNode
 from .background.setiastro_dbe import SetiAstroDBENode
 from .background.manual_dbe import ManualDBENode
 from .background.mgc import MGCNode
@@ -90,6 +92,8 @@ NODE_CLASSES = [
     ResizeAlignNode,
     # 背景与校准
     BackgroundExtractNode,
+    WhiteBalanceNode,
+    VignetteCorrectNode,
     SetiAstroDBENode,
     ManualDBENode,
     MGCNode,

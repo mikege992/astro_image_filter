@@ -68,7 +68,7 @@ from ...graphics.port_item import GENERIC
 from ...widgets.param_widgets import ParamSpec
 from ..base import BaseNode
 from ..base_node import CAT_STAR
-from ..enhance.wavelet_sharpen import mad_sigma
+from ..enhance.wavelet_sharpen import LUM_W, mad_sigma
 from ..stretch.stretch_io import product_path, read_normalized, write_f32
 
 # 混合方式（显示文案即参数值）。顺序决定下拉里的排列。
@@ -114,6 +114,60 @@ def clean_stars(plane, k_sigma=3.0, strength=1.0):
     return out * np.float32(max(float(strength), 0.0))
 
 
+def _blur_sigma1(plane):
+    """σ≈1 的可分离高斯模糊（[1,2,1]/4 走两趟），不依赖 cv2。
+
+    用来做反向锐化：`out = x + k·(x − blur)`。σ=1 刚好对上分离时 2px 的羽化，
+    半径再大就会在星点边缘拉出黑圈。
+    """
+    p = np.asarray(plane, dtype=np.float32)
+    a = np.pad(p, ((1, 1), (0, 0)), mode="edge")
+    h = (a[:-2] + 2.0 * a[1:-1] + a[2:]) * 0.25
+    b = np.pad(h, ((0, 0), (1, 1)), mode="edge")
+    return ((b[:, :-2] + 2.0 * b[:, 1:-1] + b[:, 2:]) * 0.25).astype(np.float32)
+
+
+def star_enhance(stars, lift=0.75, sharp=1.2, sat=1.3):
+    """星点层专用处理：按自身动态范围拉伸 → 反向锐化 → 亮度加权饱和。
+
+    ★ **必须按星点层自己的动态范围归一化，不能套一个跟数据无关的参数。**
+      分离出来的星点层（`原图 − 无星图`）中位是 0、95% 的像素只有 6e-4、
+      峰值能到 0.85，跨度近 1300:1。同一张图 M31 实测：`asinh(β=10)` 在低值区
+      近似线性，等于整层除以 `asinh(10)=3`，峰值 0.845 只剩 0.051，星点全灭；
+      β=3000 时 1e-3 的暗星抬到 0.21、5e-2 的中等星到 0.66、峰值到 0.95。
+      所以这里把 β 绑在 `lift` 上：`β = 10^(2+2·lift)`，lift=0 完全不拉伸、
+      lift=0.75 约等于 3162、lift=1 是 10000。
+
+    ★ 锐化的作用是对冲分离时 2px 羽化。提亮会把软边一起放大，不提锐星点就发钝；
+      但锐化过头（k>2、半径>1）会在星点边缘拉出黑圈。
+
+    ★ 饱和按亮度加权：星点层背景是 0，全局加饱和会把暗部的色差放大成彩噪。
+
+    参数全为 0 / 1 时返回**逐像素等于输入**（自检查这条）。
+    """
+    s = as_stack(stars).astype(np.float32)
+    peak = float(np.max(s)) if s.size else 0.0
+    if not np.isfinite(peak) or peak <= 0:
+        return s
+    if float(lift) > 0:
+        x = np.clip(s / np.float32(peak), 0.0, 1.0)
+        beta = 10.0 ** (2.0 + 2.0 * float(lift))
+        x = (np.arcsinh(beta * x) / np.arcsinh(beta)).astype(np.float32) * 0.95
+        x = np.clip(x, 0.0, 1.0)
+    else:
+        x = np.clip(s, 0.0, 1.0)          # 不拉伸：原样（星点层已经拉过）
+    if float(sharp) > 1e-6:
+        x = np.stack([np.clip(c + float(sharp) * (c - _blur_sigma1(c)), 0.0, 1.0)
+                      for c in x], axis=0).astype(np.float32)
+    if x.shape[0] == 3 and abs(float(sat) - 1.0) > 1e-6:
+        lum = (np.float32(LUM_W[0]) * x[0] + np.float32(LUM_W[1]) * x[1]
+               + np.float32(LUM_W[2]) * x[2])
+        w = np.clip(lum / np.float32(0.25), 0.0, 1.0)[None, :, :]
+        gm = x.mean(axis=0, keepdims=True)
+        x = (gm + (x - gm) * (1.0 + (float(sat) - 1.0) * w)).astype(np.float32)
+    return np.clip(x, 0.0, 1.0).astype(np.float32)
+
+
 def blend_plane(base, stars, mode="滤色"):
     """单通道混合。见模块文档里的三公式。"""
     b = np.asarray(base, dtype=np.float32)
@@ -125,7 +179,8 @@ def blend_plane(base, stars, mode="滤色"):
     return b + s - b * s                     # 滤色 / screen
 
 
-def reblend(base, stars, mode="滤色", strength=1.0, k_sigma=3.0):
+def reblend(base, stars, mode="滤色", strength=1.0, k_sigma=3.0,
+            lift=0.75, sharp=1.2, sat=1.3):
     """核心：返回 `(合成图, 星点层实际贡献的像素占比)`。
 
     Args:
@@ -134,9 +189,12 @@ def reblend(base, stars, mode="滤色", strength=1.0, k_sigma=3.0):
         mode: `BLEND_MODES` 里的一种。
         strength: 星点强度倍数。
         k_sigma: 星点去底的门槛（σ 倍数）。
+        lift: 星点层拉伸力度，0 = 不拉伸（星点层已经拉过时用），默认 0.75。
+        sharp: 星点层反向锐化倍数，0 = 不锐化。
+        sat: 星点层饱和度，1 = 不动；只加在亮处，暗部不冒彩噪。
     """
     b = as_stack(base)
-    s = as_stack(stars)
+    s = star_enhance(stars, lift, sharp, sat)
     if b.shape[1:] != s.shape[1:]:
         raise ValueError("底图 %s 与星点层 %s 画幅不一致"
                          % (b.shape[1:], s.shape[1:]))
@@ -184,11 +242,18 @@ class StarReblendNode(BaseNode):
                   decimals=2, suffix=" ×"),
         ParamSpec("星点去底", "slider", default=3.0, minimum=0.0, maximum=10.0,
                   decimals=1, suffix=" σ"),
+        ParamSpec("星点亮度", "slider", default=0.75, minimum=0.0,
+                  maximum=1.0, decimals=2),
+        ParamSpec("星点锐度", "slider", default=1.2, minimum=0.0,
+                  maximum=2.0, decimals=2),
+        ParamSpec("星点饱和", "slider", default=1.3, minimum=1.0,
+                  maximum=2.0, decimals=2, suffix=" ×"),
     ]
 
     description = ("把星点层贴回无星图。第 1 口接无星图、第 2 口接星点层。"
-                   "「滤色」不会过曝，是推荐值；星点太淡加大「星点强度」，"
-                   "贴回去背景发脏加大「星点去底」")
+                   "「滤色」不会过曝，是推荐值。星点又暗又钝就加「星点亮度」，"
+                   "星点边缘发虚加「星点锐度」；星点层如果已经拉伸过，"
+                   "把「星点亮度」调到 0")
     needs_siril = False
 
     # ---------------------------------------------------------------- #
@@ -216,10 +281,14 @@ class StarReblendNode(BaseNode):
             mode = "滤色"
         strength = float(ctx.p("星点强度", 1.0) or 0.0)
         k_sigma = float(ctx.p("星点去底", 3.0) or 0.0)
+        lift = float(ctx.p("星点亮度", 0.75) or 0.0)
+        sharp = float(ctx.p("星点锐度", 1.2) or 0.0)
+        sat = float(ctx.p("星点饱和", 1.3) or 1.0)
 
         ctx.step(1, 2, "混合", 0.35)
         try:
-            merged, cover = reblend(arr_b, arr_s, mode, strength, k_sigma)
+            merged, cover = reblend(arr_b, arr_s, mode, strength, k_sigma,
+                                    lift, sharp, sat)
         except ValueError as e:
             ctx.extra["note"] = str(e)
             return None
@@ -227,19 +296,21 @@ class StarReblendNode(BaseNode):
         ctx.step(2, 2, "写成品", 0.8)
         path = product_path(ctx, "reblend")
         ok, err = write_f32(path, merged,
-                            "star_reblend mode=%s k=%.2f floor=%g sigma"
+                            "star_reblend mode=%s k=%.2f floor=%g sigma "
+                            "lift=%.2f sharp=%.2f sat=%.2f"
                             % ("screen" if mode == "滤色" else
                                ("add" if mode == "加法" else "max"),
-                               strength, k_sigma))
+                               strength, k_sigma, lift, sharp, sat))
         if not ok:
             ctx.extra["note"] = err
             return None
 
         ctx.set_outputs([path])
-        ctx.extra["note"] = ("%s · %s 强度 %.2f · 去底 %gσ · 星点覆盖 %.2f%% · "
-                             "%d×%d" % (mode, how_b, strength, k_sigma,
-                                        100.0 * cover,
-                                        merged.shape[-1], merged.shape[-2]))
+        ctx.extra["note"] = ("%s · %s 强度 %.2f · 去底 %gσ · 亮度 %.2f "
+                             "锐度 %.2f 饱和 %.2f · 星点覆盖 %.2f%% · %d×%d"
+                             % (mode, how_b, strength, k_sigma, lift, sharp, sat,
+                                100.0 * cover,
+                                merged.shape[-1], merged.shape[-2]))
         return path
 
     # ---------------------------------------------------------------- #
