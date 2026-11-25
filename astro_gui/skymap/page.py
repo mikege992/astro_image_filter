@@ -302,18 +302,43 @@ class SkymapPage(QWidget):
 
     @staticmethod
     def _fov_of(proj):
-        """这张照片占多大天区 —— 用帧记录里的视场；没记录就按本机机型实测值。"""
+        """这张照片占多大天区 = 单帧视场 + 全部帧的散布范围。
+
+        只按单帧算，拼接出来的作品会被严重低估：本机实测 NGC 6960 实际 4.1°×4.7°，
+        按单帧只有 2.24°×3.99°（不到四分之一）。所以取全部帧中心的包围盒，再加一帧。
+        单帧项目（M31、M 42 这类）帧都在原地，算出来与单帧一致，不受影响。
+        """
+        fw, fh = DEFAULT_FOV_WH
+        got = False
+        ras, decs = [], []
         for g in proj.get("sessions") or []:
             if not isinstance(g, dict):
                 continue
             for f in g.get("frames") or []:
                 if not isinstance(f, dict):
                     continue
-                fx, fy = f.get("fov_x"), f.get("fov_y")
-                if (isinstance(fx, (int, float)) and isinstance(fy, (int, float))
-                        and fx > 0 and fy > 0):
-                    return float(fx), float(fy)
-        return DEFAULT_FOV_WH
+                if not got:
+                    fx, fy = f.get("fov_x"), f.get("fov_y")
+                    if (isinstance(fx, (int, float)) and isinstance(fy, (int, float))
+                            and fx > 0 and fy > 0):
+                        fw, fh = float(fx), float(fy)
+                        got = True
+                ra, dec = f.get("ra"), f.get("dec")
+                if isinstance(ra, (int, float)) and isinstance(dec, (int, float)):
+                    ra, dec = float(ra), float(dec)
+                    # 帧头缺坐标时有些设备会写 0/0，别让它把包围盒撑到赤道去
+                    if abs(ra) < 1e-6 and abs(dec) < 1e-6:
+                        continue
+                    ras.append(ra)
+                    decs.append(dec)
+        if len(ras) < 2:
+            return fw, fh
+        cosd = math.cos(math.radians(sum(decs) / len(decs)))
+        if abs(cosd) < 1e-4:
+            return fw, fh
+        base = ras[0]
+        xs = [((r - base + 180.0) % 360.0 - 180.0) * cosd for r in ras]
+        return fw + abs(max(xs) - min(xs)), fh + abs(max(decs) - min(decs))
 
     @staticmethod
     def _thumb_url(proj):

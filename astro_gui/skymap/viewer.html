@@ -118,6 +118,7 @@ function addTile(p) {
   var im = document.createElement('img');
   im.src = p.url;
   im.draggable = false;
+  im.onload = function () { scheduleTiles(); };   // 图片尺寸到手后要重算一次框
   el.appendChild(im);
 
   var tag = document.createElement('span');
@@ -127,7 +128,7 @@ function addTile(p) {
   var host = document.getElementById('tiles');
   host.appendChild(el);
   host.appendChild(tag);            // 名字跟图片同层但不受图片变换影响
-  tileEls.push({ el: el, tag: tag, data: p });
+  tileEls.push({ el: el, tag: tag, im: im, data: p });
   tileById[p.id] = { el: el, im: im, tag: tag, data: p, url: p.url };
 }
 
@@ -163,6 +164,20 @@ function hideTile(t) {
   t.tag.style.display = 'none';
 }
 
+/* 框的尺寸以拍摄覆盖为准；若成品图比例与覆盖对不上（外部裁过、横幅成品），
+   保持较长边、另一边按图片比例 —— 宁可变框，也不把星点拉成椭圆 */
+function tileBox(t) {
+  var d = t.data, fw = d.fw, fh = d.fh;
+  var iw = t.im && t.im.naturalWidth, ih = t.im && t.im.naturalHeight;
+  if (iw > 0 && ih > 0 && fh > 0) {
+    var R = iw / ih;
+    if (Math.abs(R - fw / fh) / (fw / fh) > 0.12) {
+      if (fw >= fh) { fh = fw / R; } else { fw = fh * R; }
+    }
+  }
+  return { ra: d.ra, dec: d.dec, fw: fw, fh: fh };
+}
+
 function renderTiles() {
   if (!ready || !aladin || !tileEls.length) return;
   var box = document.getElementById('map');
@@ -170,7 +185,7 @@ function renderTiles() {
   if (!W || !H) return;
   for (var i = 0; i < tileEls.length; i++) {
     var t = tileEls[i], d = t.data;
-    var c = tileCorners(d);
+    var c = tileCorners(tileBox(t));
     if (!c) { hideTile(t); continue; }
     var q = [], bad = false;
     for (var k = 0; k < 4; k++) {
