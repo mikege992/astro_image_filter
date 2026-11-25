@@ -570,6 +570,7 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
         if card is not None:
             try:
                 card.featherSaved.connect(self._on_skymap_feather)
+                card.siteSaved.connect(self._on_skymap_site)
             except Exception:
                 traceback.print_exc()
 
@@ -580,6 +581,16 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
             return
         try:
             page.set_feather(pct)
+        except Exception:
+            traceback.print_exc()
+
+    def _on_skymap_site(self, lat, lon):
+        """把设置页保存的观测地点转给星图页（地面层要用）。"""
+        page = getattr(self, "skymap_page", None)
+        if page is None:
+            return
+        try:
+            page.set_site(lat, lon)
         except Exception:
             traceback.print_exc()
 

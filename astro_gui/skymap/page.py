@@ -96,6 +96,7 @@ class SkymapPage(QWidget):
         else:
             QTimer.singleShot(0, self._push_projects)
             QTimer.singleShot(0, self._push_feather)   # 设置里可能刚改过
+            QTimer.singleShot(0, self._push_site)      # 观测地点同上
 
     def _build_view(self):
         try:
@@ -160,6 +161,14 @@ class SkymapPage(QWidget):
                 prof.setHttpCachePath(path)
             except Exception:
                 pass
+            # 右下角两个开关（坐标网 / 地面）的状态存在网页的 localStorage 里；
+            # 不指定持久目录的话默认是「下次启动就忘」，用户每次进来都得重开。
+            try:
+                store = os.path.join(pm.config_dir(), "skymap_store")
+                os.makedirs(store, exist_ok=True)
+                prof.setPersistentStoragePath(store)
+            except Exception:
+                pass
         except Exception:
             traceback.print_exc()
 
@@ -168,6 +177,7 @@ class SkymapPage(QWidget):
             return
         self._push_projects()
         self._push_feather()
+        self._push_site()
         self._place_overlay()       # 网页接管焦点后会把自己提到前面，浮层再压一次
 
     # ---------------------------------------------------------- 贴图边缘柔化
@@ -191,6 +201,31 @@ class SkymapPage(QWidget):
         try:
             self._view.page().runJavaScript(
                 "window.aifSetFeather(%d);" % int(pm.normalize_skymap_feather(pct)))
+        except Exception:
+            traceback.print_exc()
+
+    # -------------------------------------------------------------- 观测地点
+    def _push_site(self):
+        """把「地面」层要用的观测地点发给网页（地平线画在哪儿由它算）。"""
+        if self._view is None:
+            return
+        try:
+            lat, lon = pm.skymap_site()
+            self._safe_js("window.aifSetSite(%f,%f);" % (lat, lon))
+        except Exception:
+            traceback.print_exc()
+
+    def set_site(self, lat, lon):
+        """设置页改完地点即时生效（没建网页时只记在磁盘）。
+
+        ⚠️ 同样不落盘：写配置只有 `pm.set_skymap_site()` 一个出口。
+        """
+        if self._view is None:
+            return
+        try:
+            self._safe_js("window.aifSetSite(%f,%f);"
+                          % (pm.normalize_skymap_lat(lat),
+                             pm.normalize_skymap_lon(lon)))
         except Exception:
             traceback.print_exc()
 

@@ -330,6 +330,18 @@ SKYMAP_FEATHER_DEFAULT = 14
 SKYMAP_FEATHER_MIN = 0
 SKYMAP_FEATHER_MAX = 40
 
+# 全局配置项（`settings.json` 的 `ui` 段）—— 星图页「地面」层用的观测地点（v3.1.187）。
+# 地面 = 地平线以下那块（实际看不到星空），画在哪儿取决于「站在什么纬度」和「现在几点」，
+# 所以必须知道地点。程序从来没收过地理位置，默认给北京（与「拍摄计划」工具一致）；
+# 用户可在「全局设置 → 界面与显示 → 星图贴图」里改成自己常去的地方。
+# 唯一读取口 `pm.skymap_site()` / 写入口 `pm.set_skymap_site()`。东经、北纬为正。
+SKYMAP_SITE_LAT_KEY = "skymap_site_lat"
+SKYMAP_SITE_LON_KEY = "skymap_site_lon"
+SKYMAP_SITE_LAT_DEFAULT = 39.904
+SKYMAP_SITE_LON_DEFAULT = 116.407
+SKYMAP_SITE_LAT_LIMIT = 89.9      # 别贴到极点：cos(纬度) 归零会让赤经算不出来
+SKYMAP_SITE_LON_LIMIT = 180.0
+
 
 def settings_path():
     """全局设置文件路径（`config_dir()/settings.json`）。"""
@@ -403,6 +415,53 @@ def set_skymap_feather(value):
     if value is None:
         return set_ui_state(SKYMAP_FEATHER_KEY, None)
     return set_ui_state(SKYMAP_FEATHER_KEY, normalize_skymap_feather(value))
+
+
+def normalize_skymap_lat(value):
+    """任意输入 → 合法纬度（-89.9 ~ 89.9）；认不出回默认。"""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return SKYMAP_SITE_LAT_DEFAULT
+    if v != v:                                   # NaN
+        return SKYMAP_SITE_LAT_DEFAULT
+    return max(-SKYMAP_SITE_LAT_LIMIT, min(SKYMAP_SITE_LAT_LIMIT, v))
+
+
+def normalize_skymap_lon(value):
+    """任意输入 → 合法经度（-180 ~ 180，东经为正）；认不出回默认。"""
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return SKYMAP_SITE_LON_DEFAULT
+    if v != v:
+        return SKYMAP_SITE_LON_DEFAULT
+    return max(-SKYMAP_SITE_LON_LIMIT, min(SKYMAP_SITE_LON_LIMIT, v))
+
+
+def skymap_site():
+    """星图「地面」层用的观测地点 `(纬度, 经度)` —— 该项**唯一**的读取入口。"""
+    return (normalize_skymap_lat(get_ui_state(SKYMAP_SITE_LAT_KEY,
+                                              SKYMAP_SITE_LAT_DEFAULT)),
+            normalize_skymap_lon(get_ui_state(SKYMAP_SITE_LON_KEY,
+                                              SKYMAP_SITE_LON_DEFAULT)))
+
+
+def set_skymap_site(lat, lon):
+    """写观测地点。lat / lon 传 None 表示各自回默认。
+
+    两键分两次落盘（`set_ui_state` 每次整份读改写）：这里只在设置页点「保存」时
+    调用，不存在高频写；第二次失败也只是经度没更新，不至于把文件写坏。
+    """
+    if lat is None:
+        ok_lat = set_ui_state(SKYMAP_SITE_LAT_KEY, None)
+    else:
+        ok_lat = set_ui_state(SKYMAP_SITE_LAT_KEY, normalize_skymap_lat(lat))
+    if lon is None:
+        ok_lon = set_ui_state(SKYMAP_SITE_LON_KEY, None)
+    else:
+        ok_lon = set_ui_state(SKYMAP_SITE_LON_KEY, normalize_skymap_lon(lon))
+    return bool(ok_lat and ok_lon)
 
 
 def first_frame_dir(proj):

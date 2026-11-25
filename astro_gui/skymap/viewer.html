@@ -10,12 +10,23 @@
   .aladin-widgets-toolbar, .aladin-cooFrame, .aladin-location,
   .aladin-projection-control, .aladin-fullScreen-control,
   .aladin-share-control, .aladin-layersControl-container,
+  .aladin-logo-container,
   .aladin-statusbar { display: none !important; }
-  .aladin-fov { right: 14px !important; bottom: 10px !important; opacity: .75; }
+  /* 视野刻度条自带缩放按钮，压在底部；给它抬一层，别被「地面」盖住 */
+  .aladin-fov { right: 14px !important; bottom: 10px !important; opacity: .75; z-index: 4; }
   .aladin-fov:hover { opacity: 1; }
 
+  /* 地面：地平线以下整块盖住（按观测地点的当前时间算）。
+     压在底图之上、贴图之下 —— 地是「看不见的星空」，但项目成品图始终露出来，
+     否则一看南天整个屏幕全黑，像是坏了。 */
+  #ground { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
+
   /* 项目成品图铺在天区上：整层不吃鼠标，保证拖动缩放都由底图接管 */
-  #tiles { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+  #tiles { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 2; }
+
+  /* 天球坐标网：自绘。库自带的那层配色改不动（亮白线、还带坐标文字），
+     而且它画在贴图下面，一有照片就看不见了。自绘放在贴图之上当参考线。 */
+  #grid { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
   /* 每张图按四角真实坐标做仿射变换：视图转动、大视场投影畸变都跟着底图走 */
   .tile { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
   .tile img {
@@ -39,6 +50,33 @@
     white-space: nowrap; text-shadow: 0 1px 3px #000, 0 0 6px #000;
   }
 
+  /* 右下角两个图层开关：坐标网 / 地面。让开下方库自带的视野刻度条 */
+  #layers {
+    position: absolute; right: 12px; bottom: 44px; z-index: 6;
+    display: flex; gap: 6px;
+    font: 11px "Microsoft YaHei", sans-serif;
+  }
+  .lbtn {
+    height: 26px; padding: 0 10px; box-sizing: border-box;
+    display: flex; align-items: center; gap: 5px;
+    background: rgba(18, 20, 26, .92);
+    border: 1px solid rgba(255, 255, 255, .18);
+    border-radius: 7px; color: #93a0b8; cursor: pointer;
+    user-select: none; white-space: nowrap;
+    transition: background .12s, color .12s, border-color .12s;
+  }
+  .lbtn:hover { color: #cfe0ff; border-color: rgba(255, 255, 255, .32); }
+  .lbtn.on {
+    background: rgba(44, 86, 158, .92);
+    border-color: rgba(120, 175, 255, .55);
+    color: #eaf3ff;
+  }
+  .lbtn i {
+    width: 6px; height: 6px; border-radius: 50%;
+    background: currentColor; opacity: .5; transition: opacity .12s;
+  }
+  .lbtn.on i { opacity: 1; box-shadow: 0 0 6px currentColor; }
+
   #hint {
     position: absolute; inset: 0; display: flex; align-items: center;
     justify-content: center; pointer-events: none;
@@ -49,12 +87,26 @@
 </head>
 <body>
 <div id="map"></div>
+<canvas id="ground"></canvas>
 <div id="tiles"></div>
+<canvas id="grid"></canvas>
+<div id="layers">
+  <div class="lbtn" id="btn-grid" title="天球坐标网：赤经赤纬细线，随天球一起转">
+    <i></i>天幕坐标网
+  </div>
+  <div class="lbtn" id="btn-ground" title="地平线以下整块盖成地面（该方向实际看不到星空）">
+    <i></i>地面
+  </div>
+</div>
 <div id="hint">正在连接星图…</div>
 <script src="aladin.js"></script>
 <script>
 var aladin = null, ready = false, drawn = {}, pending = [], pendingGoto = null, tries = 0;
 var tileEls = [], tileRaf = false, tileById = {};
+
+/* 观测地点：算「地平线在哪儿」要用。默认北京，程序启动后会用设置里的值覆盖。 */
+var site = { lat: 39.904, lon: 116.407 };
+var showGrid = false, showGround = false;
 
 function hint(text) {
   var el = document.getElementById('hint');
@@ -88,6 +140,8 @@ function boot() {
     }
     try { if (aladin.view) aladin.view.lockNorthUp = true; } catch (e) {}
     try { if (aladin.contextMenu) aladin.contextMenu._show = function () {}; } catch (e) {}
+    // 坐标网一律自绘（见 drawGridLines）：库自带那层配色改不动、又压在贴图下面
+    try { aladin.hideCooGrid(); } catch (e) {}
     ready = true;
     setTimeout(function () { hint(''); }, 900);
     if (pending.length) { var list = pending; pending = []; aifAddProjects(list); }
@@ -109,6 +163,11 @@ function boot() {
       aladin.on('resizeChanged', scheduleTiles);
       aladin.on('projectionChanged', scheduleTiles);
     } catch (e) {}
+    restoreLayers();      // 开关状态沿用上次（存在本机），默认两个都关
+    // 刚 ready 时投影和画布尺寸都还没定，这时候算出来的地平线会错位一大块；
+    // 等两次布局稳定后重画（用户此刻通常还在等底图，看不出来）。
+    setTimeout(function () { drawGround(); drawGridLines(); }, 700);
+    setTimeout(function () { drawGround(); drawGridLines(); }, 2600);
   }).catch(function (e) {
     hint('星图初始化失败：' + (e && e.message ? e.message : e));
   });
@@ -147,7 +206,12 @@ window.aifSetTile = function (uid, url) {
 function scheduleTiles() {
   if (tileRaf) return;
   tileRaf = true;
-  requestAnimationFrame(function () { tileRaf = false; renderTiles(); });
+  requestAnimationFrame(function () {
+    tileRaf = false;
+    renderTiles();
+    drawGround();
+    drawGridLines();
+  });
 }
 
 /* 图片四角的赤经赤纬：上边＝北、左边＝东（天球图东在左），与成品图的摆法一致 */
@@ -302,6 +366,256 @@ window.aifSetFeather = function (pct) {
   document.documentElement.style.setProperty('--feather', v + '%');
   return true;
 };
+
+/* ------------------------------------------------------------ 地面 / 坐标网 */
+
+window.aifSetSite = function (lat, lon) {
+  var a = Number(lat), b = Number(lon);
+  if (!isFinite(a) || !isFinite(b)) return false;
+  site.lat = Math.max(-89.9, Math.min(89.9, a));
+  site.lon = Math.max(-180, Math.min(180, b));
+  drawGround();
+  return true;
+};
+
+window.aifSetLayer = function (name, on) {
+  if (name === 'grid') {
+    showGrid = !!on;
+  } else if (name === 'ground') {
+    showGround = !!on;
+  } else {
+    return false;
+  }
+  saveLayerPref(name, !!on);
+  applyLayer(name);
+  return true;
+};
+
+function applyLayer(name) {
+  if (name === 'grid') {
+    paintBtn('btn-grid', showGrid);
+    drawGridLines();
+  } else if (name === 'ground') {
+    paintBtn('btn-ground', showGround);
+    drawGround();
+  }
+}
+
+function paintBtn(id, on) {
+  var el = document.getElementById(id);
+  if (!el) return;
+  if (on) { el.classList.add('on'); } else { el.classList.remove('on'); }
+}
+
+function prefGet(k) {
+  try { return localStorage.getItem(k) === '1'; } catch (e) { return false; }
+}
+function prefSet(k, on) {
+  try { localStorage.setItem(k, on ? '1' : '0'); } catch (e) {}
+}
+var PREF_GRID = 'aif.skymap.grid', PREF_GROUND = 'aif.skymap.ground';
+function saveLayerPref(name, on) {
+  prefSet(name === 'grid' ? PREF_GRID : PREF_GROUND, on);
+}
+
+function restoreLayers() {
+  showGrid = prefGet(PREF_GRID);
+  showGround = prefGet(PREF_GROUND);
+  applyLayer('grid');
+  applyLayer('ground');
+}
+
+/* ------------------------------------------------------------- 地面几何计算 */
+
+function julianDay(ms) { return ms / 86400000 + 2440587.5; }
+
+/* 当地恒星时（小时）。经度东正；用 UTC 的儒略日推格林尼治恒星时再加经度。 */
+function lstHours(ms, lonDeg) {
+  var jd = julianDay(ms);
+  var d = jd - 2451545.0;
+  var T = d / 36525;
+  var g = 280.46061837 + 360.98564736629 * d
+        + 0.000387933 * T * T - T * T * T / 38710000;
+  g = ((g % 360) + 360) % 360;
+  return (((g + lonDeg) / 15) % 24 + 24) % 24;
+}
+
+/* 高度角（度）。ra 度、dec 度、lat 度、lst 小时；正 = 在地平线以上。 */
+function altOf(ra, dec, lat, lst) {
+  var ha = (lst * 15 - ra) * Math.PI / 180;
+  var dd = dec * Math.PI / 180, la = lat * Math.PI / 180;
+  var s = Math.sin(la) * Math.sin(dd) + Math.cos(la) * Math.cos(dd) * Math.cos(ha);
+  if (s > 1) s = 1; else if (s < -1) s = -1;
+  return Math.asin(s) * 180 / Math.PI;
+}
+
+function altAtPix(x, y, lat, lst) {
+  var rd;
+  try { rd = aladin.pix2world(x, y); } catch (e) { return null; }
+  if (!rd || !isFinite(rd[0]) || !isFinite(rd[1])) return null;
+  return altOf(rd[0], rd[1], lat, lst);
+}
+
+/* 这一列地面从哪个 y 开始（y 向下增大）。null = 整列是天空；0 = 整列是地。
+   从下往上扫：地一定在下方，找到第一个在地平线以上的点就二分细化边界。 */
+function horizonY(x, lat, lst, H, stepY) {
+  var aBot = altAtPix(x, H - 1, lat, lst);
+  var aTop = altAtPix(x, 0, lat, lst);
+  if (aBot === null || aTop === null) return null;
+  if (aBot > 0 && aTop > 0) return null;
+  if (aBot < 0 && aTop < 0) return 0;
+  var prev = H - 1;
+  for (var y = H - 1 - stepY; y >= 0; y -= stepY) {
+    var a = altAtPix(x, y, lat, lst);
+    if (a === null) { prev = y; continue; }
+    if (a > 0) {
+      var lo = y, hi = prev;
+      for (var k = 0; k < 5; k++) {
+        var mid = (lo + hi) / 2;
+        var am = altAtPix(x, mid, lat, lst);
+        if (am === null) break;
+        if (am > 0) { lo = mid; } else { hi = mid; }
+      }
+      return Math.round(hi);
+    }
+    prev = y;
+  }
+  return 0;
+}
+
+function drawGround() {
+  var cv = document.getElementById('ground');
+  if (!cv) return;
+  var box = document.getElementById('map');
+  var W = box.clientWidth, H = box.clientHeight;
+  if (!W || !H) return;
+  if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+  var g = cv.getContext('2d');
+  if (!g) return;
+  g.clearRect(0, 0, W, H);
+  if (!showGround || !ready || !aladin || !aladin.pix2world) return;
+
+  var lat = site.lat, lst = lstHours(Date.now(), site.lon);
+  var stepX = 8, stepY = 14;
+  var segs = [], cur = null;
+  for (var x = 0; x <= W; x += stepX) {
+    var yy = horizonY(x, lat, lst, H, stepY);
+    if (yy === null) {                       // 整列天空：断开一段
+      if (cur && cur.length > 1) segs.push(cur);
+      cur = null;
+      continue;
+    }
+    if (!cur) cur = [];
+    cur.push([x, yy]);
+  }
+  if (cur && cur.length > 1) segs.push(cur);
+
+  g.fillStyle = 'rgba(7, 8, 12, .94)';
+  for (var i = 0; i < segs.length; i++) {
+    var s = segs[i];
+    g.beginPath();
+    g.moveTo(s[0][0], s[0][1]);
+    for (var j = 1; j < s.length; j++) g.lineTo(s[j][0], s[j][1]);
+    g.lineTo(s[s.length - 1][0], H);
+    g.lineTo(s[0][0], H);
+    g.closePath();
+    g.fill();
+  }
+
+  // 地平线本身描一道淡线：有它「地」才不像一块糊上去的黑方块
+  g.strokeStyle = 'rgba(126, 156, 210, .40)';
+  g.lineWidth = 1;
+  for (var m = 0; m < segs.length; m++) {
+    var q = segs[m], started = false;
+    g.beginPath();
+    for (var n = 0; n < q.length; n++) {
+      if (q[n][1] <= 0) { started = false; continue; }   // 整列是地的地方不描边
+      if (!started) { g.moveTo(q[n][0], q[n][1]); started = true; }
+      else { g.lineTo(q[n][0], q[n][1]); }
+    }
+    g.stroke();
+  }
+}
+
+/* ------------------------------------------------------------- 天球坐标网 */
+
+/* 赤道坐标网：赤纬圈 + 赤经圈。锚在赤道坐标上，拖动时跟着天球一起转。
+   自绘而不交给星图库：库那层颜色改不动（亮白线 + 坐标文字很抢眼），而且它画在
+   贴图下面，一有照片就看不见了 —— 参考线得在照片上面才有用。 */
+function drawGridLines() {
+  var cv = document.getElementById('grid');
+  if (!cv) return;
+  var box = document.getElementById('map');
+  var W = box.clientWidth, H = box.clientHeight;
+  if (!W || !H) return;
+  if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; }
+  var g = cv.getContext('2d');
+  if (!g) return;
+  g.clearRect(0, 0, W, H);
+  if (!showGrid || !ready || !aladin || !aladin.world2pix) return;
+
+  var fov = 60, c = [0, 0];
+  try { fov = aladin.getFov()[0] || 60; } catch (e) {}
+  try { c = aladin.getRaDec() || [0, 0]; } catch (e) {}
+
+  // 线间距按视野给：看整片天时别画成蜘蛛网，拉近时也别一根线都没有
+  var gap = fov > 90 ? 30 : (fov > 40 ? 20 : (fov > 15 ? 10 : (fov > 6 ? 5 : 2)));
+  var half = fov * 0.95;                 // 只画离视野中心这么远的范围内的线
+  var cosc = Math.cos(c[1] * Math.PI / 180);
+  var samp = Math.max(1, fov / 45);      // 每条线的采样步长（度）
+  var MARGIN = 3000;                     // 投到很远的背面就断开，不连线
+
+  function line(pts) {
+    var started = false;
+    for (var i = 0; i < pts.length; i++) {
+      var pp;
+      try { pp = aladin.world2pix(pts[i][0], pts[i][1]); } catch (e) { pp = null; }
+      if (!pp || !isFinite(pp[0]) || !isFinite(pp[1]) ||
+          pp[0] < -MARGIN || pp[0] > W + MARGIN ||
+          pp[1] < -MARGIN || pp[1] > H + MARGIN) {
+        started = false;
+        continue;
+      }
+      if (started) { g.lineTo(pp[0], pp[1]); }
+      else { g.moveTo(pp[0], pp[1]); started = true; }
+    }
+  }
+
+  g.strokeStyle = 'rgba(128, 152, 198, .32)';
+  g.lineWidth = 1;
+  g.beginPath();
+
+  // 赤纬圈（横躺的那圈圈）
+  for (var dec = -85; dec <= 85; dec += gap) {
+    if (Math.abs(dec - c[1]) > half + gap) continue;
+    var ring = [];
+    for (var a = 0; a <= 360; a += samp) ring.push([a, dec]);
+    line(ring);
+  }
+  // 赤经圈（从南天极拉到北天极的经线）
+  for (var ra = 0; ra < 360; ra += gap) {
+    var dr = ((ra - c[0] + 540) % 360) - 180;
+    if (Math.abs(dr) * Math.abs(cosc) > half + gap) continue;
+    var mer = [];
+    for (var d = -85; d <= 85; d += samp) mer.push([ra, d]);
+    line(mer);
+  }
+  g.stroke();
+}
+
+document.getElementById('btn-grid').addEventListener('click', function () {
+  showGrid = !showGrid;
+  saveLayerPref('grid', showGrid);
+  applyLayer('grid');
+});
+document.getElementById('btn-ground').addEventListener('click', function () {
+  showGround = !showGround;
+  saveLayerPref('ground', showGround);
+  applyLayer('ground');
+});
+
+/* 页面常开时地平线会随时间漂（每小时约 15°），每 5 分钟重画一次 */
+setInterval(function () { if (showGround) drawGround(); }, 300000);
 
 window.addEventListener('resize', scheduleTiles);
 
