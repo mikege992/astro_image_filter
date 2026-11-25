@@ -322,6 +322,14 @@ SETTINGS_ALIGN_REFINE = "align_refine"                # 迭代精修开关
 SETTINGS_DEMOSAIC_QUALITY = "demosaic_quality"        # 去马赛克走 Malvar-He-Cutler（vs 双线性）
 SETTINGS_WARP_INTERP = "warp_interp"                  # 对齐重采样插值：lanczos4 / linear
 
+# 全局配置项（`settings.json` 的 `ui` 段）—— 星图页贴图的边缘柔化宽度（v3.1.185）。
+# 单位是「占图片边长的百分比」：贴图落到天区上时，四周按这个宽度淡出。0 = 不留柔化
+# （硬边直切）。唯一读取口 `pm.skymap_feather()` / 写入口 `pm.set_skymap_feather()`。
+SKYMAP_FEATHER_KEY = "skymap_feather_pct"
+SKYMAP_FEATHER_DEFAULT = 14
+SKYMAP_FEATHER_MIN = 0
+SKYMAP_FEATHER_MAX = 40
+
 
 def settings_path():
     """全局设置文件路径（`config_dir()/settings.json`）。"""
@@ -373,6 +381,30 @@ def set_ui_state(key, value):
     else:
         data.pop("ui", None)
     return save_settings(data)
+
+
+def normalize_skymap_feather(value):
+    """任意输入 → 合法的柔化宽度（整数百分比，钳在 0~40）；认不出回默认 14。"""
+    try:
+        n = int(round(float(value)))
+    except (TypeError, ValueError):
+        return SKYMAP_FEATHER_DEFAULT
+    return max(SKYMAP_FEATHER_MIN, min(SKYMAP_FEATHER_MAX, n))
+
+
+def skymap_feather():
+    """星图贴图的边缘柔化宽度（%）—— 该项**唯一**的读取入口。"""
+    return normalize_skymap_feather(
+        get_ui_state(SKYMAP_FEATHER_KEY, SKYMAP_FEATHER_DEFAULT))
+
+
+def set_skymap_feather(value):
+    """写星图贴图的柔化宽度。value 传 `None` 表示删掉该项、回默认。"""
+    if value is None:
+        return set_ui_state(SKYMAP_FEATHER_KEY, None)
+    return set_ui_state(SKYMAP_FEATHER_KEY, normalize_skymap_feather(value))
+
+
 def first_frame_dir(proj):
     """返回帧组里首个亮帧（light）所在的目录，作为输出/过程目录的默认值。
 

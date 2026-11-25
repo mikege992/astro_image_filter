@@ -565,6 +565,23 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
         ov.card_layout.addWidget(self.settings_page)
         ov.closeHook = self._close_settings_card
         ov.b_close.clicked.connect(self._close_settings_card)
+        # v3.1.185：设置里改「星图贴图 → 边缘柔化」后，正在看的星图页立刻跟着变
+        card = getattr(self.settings_page, "skymap_card", None)
+        if card is not None:
+            try:
+                card.featherSaved.connect(self._on_skymap_feather)
+            except Exception:
+                traceback.print_exc()
+
+    def _on_skymap_feather(self, pct):
+        """把设置页保存的柔化宽度转给星图页（页没建过就算了，下次进去自己读）。"""
+        page = getattr(self, "skymap_page", None)
+        if page is None:
+            return
+        try:
+            page.set_feather(pct)
+        except Exception:
+            traceback.print_exc()
 
     def _toggle_settings_card(self):
         """「设置」按钮：开着就关，关着就开。"""

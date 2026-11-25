@@ -7,6 +7,7 @@
   · `screen.py`    ScreenSection / ScreenJudgeCard / ScreenPresetCard（互相引用，同文件）
   · `param.py`     IsolatedSizeCard / AlignCard / PerfCard
   · `datadir.py`   DataDirCard
+  · `skymap.py`    SkymapCard（星图贴图外观，v3.1.185）
 
 对外的取用方式不变：`import settings_page_qt as sp; sp.AlignCard` 照旧可用
 （`settings_page_qt` 会把这里全部名字再导出）。
@@ -16,7 +17,8 @@ from .screen import (ScreenSection, ScreenJudgeCard,          # noqa: F401
                      ScreenPresetCard, _ClickRow)
 from .param import (IsolatedSizeCard, AlignCard, PerfCard)    # noqa: F401
 from .datadir import DataDirCard                              # noqa: F401
+from .skymap import SkymapCard                                # noqa: F401
 
 __all__ = ["_ClickRow", "ScreenSection", "ScreenJudgeCard", "ScreenPresetCard",
-           "IsolatedSizeCard", "AlignCard", "PerfCard", "DataDirCard",
+           "IsolatedSizeCard", "AlignCard", "PerfCard", "DataDirCard", "SkymapCard",
            "_HINT", "_ERR", "_DIM", "UI_KEY_COLLAPSED"]

@@ -21,10 +21,14 @@
   .tile img {
     width: 100%; height: 100%; display: block;
     object-fit: fill;                   /* 框就是拍摄视场；原图与之同比例，完整不裁 */
-    /* 照片天光比底图亮，硬边会切出一个浅色方块；四周淡出，让它落进星空里 */
+    /* 照片天光比底图亮，硬边会切出一个浅色方块；四周淡出，让它落进星空里。
+       淡出宽度由「全局设置 → 界面与显示 → 星图贴图」给，--feather 是 0~40 的
+       百分比（0 = 不柔化，硬边直切）；两条渐变从两端同时收，取交集（source-in）。 */
     -webkit-mask-image:
-      linear-gradient(to right, transparent 0, #000 14%, #000 86%, transparent 100%),
-      linear-gradient(to bottom, transparent 0, #000 14%, #000 86%, transparent 100%);
+      linear-gradient(to right, transparent 0, #000 var(--feather, 14%),
+                      #000 calc(100% - var(--feather, 14%)), transparent 100%),
+      linear-gradient(to bottom, transparent 0, #000 var(--feather, 14%),
+                      #000 calc(100% - var(--feather, 14%)), transparent 100%);
     -webkit-mask-composite: source-in;
   }
   /* 名字单独一层：不跟图片一起变换，否则字会跟着歪、跟着拉 */
@@ -287,6 +291,16 @@ window.aifCount = function () {
   var n = 0;
   for (var k in drawn) { if (drawn.hasOwnProperty(k)) n++; }
   return n;
+};
+
+/* 贴图四周的淡出宽度（占图片边长的百分比 0~40）。由「全局设置」下发，改了即时生效；
+   0 = 不柔化，贴图就是硬边直切的矩形。 */
+window.aifSetFeather = function (pct) {
+  var v = Number(pct);
+  if (!isFinite(v)) return false;
+  v = Math.max(0, Math.min(40, v));
+  document.documentElement.style.setProperty('--feather', v + '%');
+  return true;
 };
 
 window.addEventListener('resize', scheduleTiles);

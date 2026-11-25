@@ -95,6 +95,7 @@ class SkymapPage(QWidget):
             QTimer.singleShot(0, self._build_view)
         else:
             QTimer.singleShot(0, self._push_projects)
+            QTimer.singleShot(0, self._push_feather)   # 设置里可能刚改过
 
     def _build_view(self):
         try:
@@ -166,7 +167,32 @@ class SkymapPage(QWidget):
         if not ok:
             return
         self._push_projects()
+        self._push_feather()
         self._place_overlay()       # 网页接管焦点后会把自己提到前面，浮层再压一次
+
+    # ---------------------------------------------------------- 贴图边缘柔化
+    def _push_feather(self):
+        """把「全局设置 → 界面与显示 → 星图贴图」里的柔化宽度发给网页。"""
+        if self._view is None:
+            return
+        try:
+            js = "window.aifSetFeather(%d);" % int(pm.skymap_feather())
+            self._view.page().runJavaScript(js)
+        except Exception:
+            traceback.print_exc()
+
+    def set_feather(self, pct):
+        """设置页改完即时生效（没建网页时只记在磁盘，下次进来自然读得到）。
+
+        ⚠️ 这里**不**负责落盘：写配置只有 `pm.set_skymap_feather()` 一个出口。
+        """
+        if self._view is None:
+            return
+        try:
+            self._view.page().runJavaScript(
+                "window.aifSetFeather(%d);" % int(pm.normalize_skymap_feather(pct)))
+        except Exception:
+            traceback.print_exc()
 
     # -------------------------------------------------------------- 项目上星图
     def _push_projects(self):

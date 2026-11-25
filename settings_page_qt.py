@@ -54,7 +54,8 @@ v3.0.84 改版（用户：「全局设置界面展开后，不要将全部内容
 · 「筛选与判据」：三区（星点形态 4 卡 / 画面整体 2 卡 / 检测基础 1 卡）。
 · 「项目数据与备份」（v3.1.66）：项目信息保存在哪、打开文件夹、搬家、备份/恢复、
   换电脑后批量替换素材路径前缀。
-· 其余分类（文件与路径 / 界面与显示 / 高级与诊断）目前是占位卡，写清楚将来放什么，
+· 「界面与显示」（v3.1.185）：星图贴图的边缘柔化宽度（`SkymapCard`）。
+· 其余分类（文件与路径 / 高级与诊断）目前是占位卡，写清楚将来放什么，
   后续版本逐项接入。
 · 「无限画布」同样是占位卡，但对应功能**尚未上线**（v3.1.66 起正文写明「开发中、
   暂未开放」）：`canvas_module/` 与主界面零引用，既无入口也不打包进分发版。
@@ -139,7 +140,7 @@ import ui_metrics as M
 # `settings_page_qt.AlignCard` / `settings_page_qt.ScreenPresetCard` 等老写法照旧可用。
 from settings_cards import (_ClickRow, ScreenSection, ScreenJudgeCard,       # noqa: F401
                             ScreenPresetCard, IsolatedSizeCard, AlignCard,
-                            PerfCard, DataDirCard,
+                            PerfCard, DataDirCard, SkymapCard,
                             _HINT, _ERR, _DIM, UI_KEY_COLLAPSED)
 
 
@@ -216,10 +217,8 @@ SETTINGS_SECTIONS = (
                   ("画布相关第三方程序路径",
                    "素材库 / 资源库所在位置",
                    "画布缓存目录"))),
-    ("ui", "界面与显示", "外观与显示相关",
-     _placeholder("界面与显示", "外观相关的开关与尺寸。目前产品只保留深色配色。",
-                  ("启动页与窗口恢复方式",
-                   "封面缩略图尺寸与质量"))),
+    ("ui", "界面与显示", "星图贴图的外观",
+     lambda parent: SkymapCard(parent)),
     ("adv", "高级与诊断", "日志、缓存与配置的维护入口",
      _placeholder("高级与诊断", "出问题时要看、要清、要备份的东西都在这一类。",
                   ("日志目录（运行流水 / 错误日志）",
@@ -305,6 +304,8 @@ class GlobalSettingsPage(QWidget):
 
         # `_selftest_3034_presets.py` 直接取这个属性名，别改。
         self.preset_card = self._bodies.get("screen")
+        # 星图贴图外观卡（v3.1.185）：主窗口拿它把「保存」转给星图页即时生效。
+        self.skymap_card = self._bodies.get("ui")
 
         self.nav.currentRowChanged.connect(self._on_nav)
         self.nav.setCurrentRow(0)
