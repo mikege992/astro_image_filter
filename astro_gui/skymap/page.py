@@ -13,7 +13,8 @@ import os
 import traceback
 
 from PySide6.QtCore import Qt, QTimer, QUrl
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
+from PySide6.QtGui import QColor, QPalette
+from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
 
 import catalog as cat
 import project_model as pm
@@ -27,6 +28,8 @@ SURVEY = "https://hips.china-vo.org/m/CDS_P_DSS2_color"
 DEFAULT_FOV = 3.0          # 搜到目标后拉近到多少度
 CACHE_MB = 400             # 底图瓦片本地缓存上限
 DEFAULT_FOV_WH = (2.24, 3.99)   # 帧记录没带视场时按这个贴（本机 S30 Pro 实测值）
+SEARCH_W = 216                  # 悬浮搜索框宽（够放「NGC 7000」这类编号即可）
+SEARCH_H = 35                   # 输入框自身固定 33 高，卡片再容 1px 边
 
 
 class SkymapPage(QWidget):
@@ -41,29 +44,48 @@ class SkymapPage(QWidget):
         self._warmer = None
         self._note_timer = QTimer(self)
         self._note_timer.setSingleShot(True)
-        self._note_timer.timeout.connect(lambda: self.note.setText(""))
+        self._note_timer.timeout.connect(self._clear_note)
         self._build()
 
     # ------------------------------------------------------------------ 界面
     def _build(self):
         lay = QVBoxLayout(self)
-        lay.setContentsMargins(M.GAP_LG, M.GAP_SM, M.GAP_LG, M.GAP_LG)
-        lay.setSpacing(M.GAP_SM)
-
-        bar = QHBoxLayout()
-        bar.setSpacing(M.TOOL_GAP)
-        self.search = Edit(parent=self, placeholder="搜目标名 / 编号，回车定位")
-        self.search.returnPressed.connect(self._on_search)
-        bar.addWidget(self.search, 1)
-        self.note = QLabel("", self)
-        self.note.setStyleSheet("color:#8a8a94;font-size:12px;")
-        bar.addWidget(self.note, 0)
-        lay.addLayout(bar)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
 
         self.holder = QLabel("正在连接星图…", self)
         self.holder.setAlignment(Qt.AlignCenter)
         self.holder.setStyleSheet("color:#5f6470;font-size:13px;")
         lay.addWidget(self.holder, 1)
+
+        # 搜索框做成压在地图上的小浮层：不占一行高度，整块画面交给星图。
+        # 底色由外层小卡片画（输入框自己是透明底，否则 qfluentwidgets 会把它涂回主题色）
+        self.card = QWidget(self)
+        self.card.setObjectName("skySearchCard")
+        self.card.setAttribute(Qt.WA_StyledBackground, True)
+        self.card.setStyleSheet(
+            "#skySearchCard { background: rgba(18, 20, 26, 238);"
+            " border: 1px solid rgba(255, 255, 255, 46); border-radius: 8px; }")
+        self.card.setFixedSize(SEARCH_W, SEARCH_H)
+
+        self.search = Edit(parent=self.card, placeholder="搜目标 / 编号")
+        self.search.setToolTip("输目标名或编号，回车定位；也认「赤经 赤纬」")
+        self.search.setGeometry(1, 1, SEARCH_W - 2, SEARCH_H - 2)
+        self.search.setStyleSheet(
+            "QLineEdit { background: transparent; border: none;"
+            " padding: 0 8px; color: #e6ecf6; font-size: 12px; }")
+        pal = self.search.palette()
+        pal.setColor(QPalette.PlaceholderText, QColor(150, 158, 174))
+        self.search.setPalette(pal)
+        self.search.returnPressed.connect(self._on_search)
+        self.card.hide()            # 星图建好才放出来；没有内核时不留一个空框
+
+        self.note = QLabel("", self)
+        self.note.setAttribute(Qt.WA_StyledBackground, True)
+        self.note.setStyleSheet(
+            "color:#d8e0ee;font-size:12px;background:rgba(16,18,24,228);"
+            "border-radius:6px;padding:4px 9px;")
+        self.note.hide()
 
     # -------------------------------------------------------------- 生命周期
     def showEvent(self, ev):
@@ -97,9 +119,29 @@ class SkymapPage(QWidget):
         self.holder.hide()
         lay.addWidget(view, 1)
         self._view = view
+        self.card.show()
+        self._place_overlay()       # 网页是后建的，压回去，否则浮层被盖住
 
         html = os.path.join(os.path.dirname(os.path.abspath(__file__)), "viewer.html")
         view.setUrl(QUrl.fromLocalFile(html))
+
+    # ------------------------------------------------------- 悬浮搜索框定位
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        self._place_overlay()
+
+    def _place_overlay(self):
+        x, y = M.GAP_LG, M.GAP_MD
+        self.card.move(x, y)
+        self.note.adjustSize()
+        self.note.move(x, y + SEARCH_H + M.GAP_XS)
+        self._lift_overlay()
+
+    def _lift_overlay(self):
+        """浮层必须一直在这块网页之上（网页重排会把自己提到前面）。"""
+        self.card.raise_()
+        if self.note.isVisible():
+            self.note.raise_()
 
     @staticmethod
     def _setup_profile(profile_cls):
@@ -124,6 +166,7 @@ class SkymapPage(QWidget):
         if not ok:
             return
         self._push_projects()
+        self._place_overlay()       # 网页接管焦点后会把自己提到前面，浮层再压一次
 
     # -------------------------------------------------------------- 项目上星图
     def _push_projects(self):
@@ -378,5 +421,15 @@ class SkymapPage(QWidget):
         self._say(label)
 
     def _say(self, text):
+        if not text:
+            self._clear_note()
+            return
         self.note.setText(text)
+        self._place_overlay()
+        self.note.show()
+        self.note.raise_()
         self._note_timer.start(2500)
+
+    def _clear_note(self):
+        self.note.setText("")
+        self.note.hide()
