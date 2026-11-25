@@ -16,7 +16,8 @@
 
   /* 项目成品图铺在天区上：整层不吃鼠标，保证拖动缩放都由底图接管 */
   #tiles { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
-  .tile { position: absolute; }
+  /* 每张图按四角真实坐标做仿射变换：视图转动、大视场投影畸变都跟着底图走 */
+  .tile { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
   .tile img {
     width: 100%; height: 100%; display: block;
     object-fit: fill;                   /* 框就是拍摄视场；原图与之同比例，完整不裁 */
@@ -26,8 +27,10 @@
       linear-gradient(to bottom, transparent 0, #000 14%, #000 86%, transparent 100%);
     -webkit-mask-composite: source-in;
   }
-  .tile .tag {
-    position: absolute; left: 1px; bottom: -15px;
+  /* 名字单独一层：不跟图片一起变换，否则字会跟着歪、跟着拉 */
+  .tag {
+    position: absolute; left: 0; top: 0; display: none;
+    transform: translateX(-50%);
     font: 11px "Microsoft YaHei", sans-serif; color: #d6e8ff;
     white-space: nowrap; text-shadow: 0 1px 3px #000, 0 0 6px #000;
   }
@@ -98,6 +101,9 @@ function boot() {
     try {
       aladin.on('positionChanged', scheduleTiles);
       aladin.on('zoomChanged', scheduleTiles);
+      aladin.on('rotationChanged', scheduleTiles);
+      aladin.on('resizeChanged', scheduleTiles);
+      aladin.on('projectionChanged', scheduleTiles);
     } catch (e) {}
   }).catch(function (e) {
     hint('星图初始化失败：' + (e && e.message ? e.message : e));
@@ -112,12 +118,15 @@ function addTile(p) {
   var im = document.createElement('img');
   im.src = p.url;
   im.draggable = false;
+  el.appendChild(im);
+
   var tag = document.createElement('span');
   tag.className = 'tag';
   tag.textContent = p.name;
-  el.appendChild(im);
-  el.appendChild(tag);
-  document.getElementById('tiles').appendChild(el);
+
+  var host = document.getElementById('tiles');
+  host.appendChild(el);
+  host.appendChild(tag);            // 名字跟图片同层但不受图片变换影响
   tileEls.push({ el: el, tag: tag, data: p });
   tileById[p.id] = { el: el, im: im, tag: tag, data: p, url: p.url };
 }
@@ -136,29 +145,68 @@ function scheduleTiles() {
   requestAnimationFrame(function () { tileRaf = false; renderTiles(); });
 }
 
+/* 图片四角的赤经赤纬：上边＝北、左边＝东（天球图东在左），与成品图的摆法一致 */
+function tileCorners(d) {
+  var cosd = Math.cos(d.dec * Math.PI / 180);
+  if (!isFinite(cosd) || Math.abs(cosd) < 1e-4) return null;
+  var hw = (d.fw / 2) / cosd, hh = d.fh / 2;
+  return [
+    [d.ra + hw, d.dec + hh],   // 左上
+    [d.ra - hw, d.dec + hh],   // 右上
+    [d.ra + hw, d.dec - hh],   // 左下
+    [d.ra - hw, d.dec - hh]    // 右下
+  ];
+}
+
+function hideTile(t) {
+  t.el.style.display = 'none';
+  t.tag.style.display = 'none';
+}
+
 function renderTiles() {
   if (!ready || !aladin || !tileEls.length) return;
   var box = document.getElementById('map');
   var W = box.clientWidth, H = box.clientHeight;
-  var fov;
-  try { fov = aladin.getFov()[0]; } catch (e) { return; }
-  if (!fov || !W) return;
-  var ppd = W / fov;                       // 屏幕每度多少像素
+  if (!W || !H) return;
   for (var i = 0; i < tileEls.length; i++) {
-    var t = tileEls[i], d = t.data, p;
-    try { p = aladin.world2pix(d.ra, d.dec); } catch (e) { p = null; }
-    if (!p || !isFinite(p[0]) || !isFinite(p[1])) { t.el.style.display = 'none'; continue; }
-    var w = d.fw * ppd, h = d.fh * ppd;
-    if (w < 6) { t.el.style.display = 'none'; continue; }        // 小到看不见就别画了
-    if (p[0] + w < 0 || p[0] - w > W || p[1] + h < 0 || p[1] - h > H) {
-      t.el.style.display = 'none'; continue;
+    var t = tileEls[i], d = t.data;
+    var c = tileCorners(d);
+    if (!c) { hideTile(t); continue; }
+    var q = [], bad = false;
+    for (var k = 0; k < 4; k++) {
+      var pp;
+      try { pp = aladin.world2pix(c[k][0], c[k][1]); } catch (e) { pp = null; }
+      if (!pp || !isFinite(pp[0]) || !isFinite(pp[1])) { bad = true; break; }
+      q.push(pp);
     }
+    if (bad) { hideTile(t); continue; }
+
+    var p0 = q[0], p1 = q[1], p2 = q[2], p3 = q[3];
+    var w = Math.hypot(p1[0] - p0[0], p1[1] - p0[1]);
+    var h = Math.hypot(p2[0] - p0[0], p2[1] - p0[1]);
+    if (!(w > 6) || !(h > 6)) { hideTile(t); continue; }          // 小到看不见就别画了
+    if (w > W * 20 || h > H * 20) { hideTile(t); continue; }      // 投到背面炸出来的极端值
+
+    var minx = Math.min(p0[0], p1[0], p2[0], p3[0]);
+    var maxx = Math.max(p0[0], p1[0], p2[0], p3[0]);
+    var miny = Math.min(p0[1], p1[1], p2[1], p3[1]);
+    var maxy = Math.max(p0[1], p1[1], p2[1], p3[1]);
+    if (maxx < 0 || minx > W || maxy < 0 || miny > H) { hideTile(t); continue; }
+
     t.el.style.display = 'block';
-    t.el.style.left = (p[0] - w / 2) + 'px';
-    t.el.style.top = (p[1] - h / 2) + 'px';
     t.el.style.width = w + 'px';
     t.el.style.height = h + 'px';
-    t.tag.style.display = (w > 74) ? 'block' : 'none';           // 放大了才显示名字，缩小不糊屏
+    // 仿射矩阵：让「左上→右上」「左上→左下」两条边正好落在投影后的两条边上
+    var ma = (p1[0] - p0[0]) / w, mb = (p1[1] - p0[1]) / w;
+    var mc = (p2[0] - p0[0]) / h, md = (p2[1] - p0[1]) / h;
+    t.el.style.transform = 'matrix(' + ma + ',' + mb + ',' + mc + ',' + md + ',' + p0[0] + ',' + p0[1] + ')';
+
+    var showTag = w > 74 && h > 74;              // 放大了才显示名字，缩小不糊屏
+    t.tag.style.display = showTag ? 'block' : 'none';
+    if (showTag) {
+      t.tag.style.left = ((p2[0] + p3[0]) / 2) + 'px';
+      t.tag.style.top = ((p2[1] + p3[1]) / 2 + 4) + 'px';
+    }
   }
 }
 
