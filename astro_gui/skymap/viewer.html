@@ -42,12 +42,14 @@
                       #000 calc(100% - var(--feather, 14%)), transparent 100%);
     -webkit-mask-composite: source-in;
   }
-  /* 名字单独一层：不跟图片一起变换，否则字会跟着歪、跟着拉 */
+  /* 名字单独一层：不跟图片一起变换，否则字会跟着歪、跟着拉。
+     贴在照片左上角内侧，垫一层淡黑底 —— 直接压在星云上看不清，也没有「标签」的样子 */
   .tag {
     position: absolute; left: 0; top: 0; display: none;
-    transform: translateX(-50%);
-    font: 11px "Microsoft YaHei", sans-serif; color: #d6e8ff;
-    white-space: nowrap; text-shadow: 0 1px 3px #000, 0 0 6px #000;
+    padding: 2px 6px; border-radius: 4px;
+    background: rgba(8, 10, 14, .55);
+    font: 11px "Microsoft YaHei", sans-serif; color: #dfe9f8;
+    white-space: nowrap; text-shadow: 0 1px 2px #000;
   }
 
   /* 右下角两个图层开关：坐标网 / 地面。让开下方库自带的视野刻度条 */
@@ -97,6 +99,9 @@
   <div class="lbtn" id="btn-ground" title="地平线以下整块盖成地面（该方向实际看不到星空）">
     <i></i>地面
   </div>
+  <div class="lbtn" id="btn-names" title="在每张成品图的左上角显示项目名">
+    <i></i>项目名
+  </div>
 </div>
 <div id="hint">正在连接星图…</div>
 <script src="aladin.js"></script>
@@ -106,7 +111,7 @@ var tileEls = [], tileRaf = false, tileById = {};
 
 /* 观测地点：算「地平线在哪儿」要用。默认北京，程序启动后会用设置里的值覆盖。 */
 var site = { lat: 39.904, lon: 116.407 };
-var showGrid = false, showGround = false;
+var showGrid = false, showGround = false, showNames = true;
 /* 时间：null = 跟着电脑时钟走；否则是用户拨到的某个时刻（毫秒）。
    只影响「地面」—— 地平线随恒星时转，天球坐标（赤经赤纬）跟时间无关。 */
 var timeOverride = null;
@@ -289,11 +294,22 @@ function renderTiles() {
     var mc = (p2[0] - p0[0]) / h, md = (p2[1] - p0[1]) / h;
     t.el.style.transform = 'matrix(' + ma + ',' + mb + ',' + mc + ',' + md + ',' + p0[0] + ',' + p0[1] + ')';
 
-    var showTag = w > 74 && h > 74;              // 放大了才显示名字，缩小不糊屏
+    var showTag = showNames && w > 74 && h > 74;   // 放大了才显示名字，缩小不糊屏
     t.tag.style.display = showTag ? 'block' : 'none';
     if (showTag) {
-      t.tag.style.left = ((p2[0] + p3[0]) / 2) + 'px';
-      t.tag.style.top = ((p2[1] + p3[1]) / 2 + 4) + 'px';
+      // 照片左上角内侧（tag 是独立一层，不随照片旋转/拉伸）。
+      // 边上一圈是渐隐的（羽化），贴太近等于贴在星空上；往里让一点才像压在照片上。
+      // 放大到某张图内部时那个角会跑到画面外，这时把名字收进画面，
+      // 再往下让开左上角的搜索框，别被它压住。
+      var padx = Math.max(6, Math.min(w * 0.05, 48));
+      var pady = Math.max(8, Math.min(h * 0.17, 90));
+      var lx = Math.max(p0[0] + padx, 6);
+      var ly = Math.max(p0[1] + pady, 6);
+      if (lx > W - 130) lx = Math.max(6, W - 130);
+      if (ly > H - 26) ly = Math.max(6, H - 26);
+      if (lx < 240 && ly < 56) ly = 62;
+      t.tag.style.left = lx + 'px';
+      t.tag.style.top = ly + 'px';
     }
   }
 }
@@ -400,6 +416,8 @@ window.aifSetLayer = function (name, on) {
     showGrid = !!on;
   } else if (name === 'ground') {
     showGround = !!on;
+  } else if (name === 'names') {
+    showNames = !!on;
   } else {
     return false;
   }
@@ -415,6 +433,9 @@ function applyLayer(name) {
   } else if (name === 'ground') {
     paintBtn('btn-ground', showGround);
     drawGround();
+  } else if (name === 'names') {
+    paintBtn('btn-names', showNames);
+    renderTiles();               // 只改每张图名字的显隐，重新摆一遍即可
   }
 }
 
@@ -424,22 +445,31 @@ function paintBtn(id, on) {
   if (on) { el.classList.add('on'); } else { el.classList.remove('on'); }
 }
 
-function prefGet(k) {
-  try { return localStorage.getItem(k) === '1'; } catch (e) { return false; }
+function prefGet(k, dflt) {
+  try {
+    var v = localStorage.getItem(k);
+    if (v === null) return !!dflt;      // 从没点过：用默认值（项目名默认开）
+    return v === '1';
+  } catch (e) { return !!dflt; }
 }
 function prefSet(k, on) {
   try { localStorage.setItem(k, on ? '1' : '0'); } catch (e) {}
 }
-var PREF_GRID = 'aif.skymap.grid', PREF_GROUND = 'aif.skymap.ground';
+var PREF_GRID = 'aif.skymap.grid', PREF_GROUND = 'aif.skymap.ground',
+    PREF_NAMES = 'aif.skymap.names';
+var PREF_KEYS = { grid: PREF_GRID, ground: PREF_GROUND, names: PREF_NAMES };
+
 function saveLayerPref(name, on) {
-  prefSet(name === 'grid' ? PREF_GRID : PREF_GROUND, on);
+  if (PREF_KEYS[name]) prefSet(PREF_KEYS[name], on);
 }
 
 function restoreLayers() {
   showGrid = prefGet(PREF_GRID);
   showGround = prefGet(PREF_GROUND);
+  showNames = prefGet(PREF_NAMES, true);
   applyLayer('grid');
   applyLayer('ground');
+  applyLayer('names');
 }
 
 /* ------------------------------------------------------------- 地面几何计算 */
@@ -629,6 +659,11 @@ document.getElementById('btn-ground').addEventListener('click', function () {
   showGround = !showGround;
   saveLayerPref('ground', showGround);
   applyLayer('ground');
+});
+document.getElementById('btn-names').addEventListener('click', function () {
+  showNames = !showNames;
+  saveLayerPref('names', showNames);
+  applyLayer('names');
 });
 
 /* 页面常开时地平线会随时间漂（每小时约 15°），每 5 分钟重画一次。
