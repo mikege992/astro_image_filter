@@ -10,16 +10,17 @@
 import json
 import math
 import os
+import time
 import traceback
 
 from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QPalette
-from PySide6.QtWidgets import QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
 import catalog as cat
 import project_model as pm
 import ui_metrics as M
-from qt_ui_kit import Edit
+from qt_ui_kit import Edit, PBtn
 
 from . import coords, tiles
 
@@ -30,6 +31,48 @@ CACHE_MB = 400             # 底图瓦片本地缓存上限
 DEFAULT_FOV_WH = (2.24, 3.99)   # 帧记录没带视场时按这个贴（本机 S30 Pro 实测值）
 SEARCH_W = 216                  # 悬浮搜索框宽（够放「NGC 7000」这类编号即可）
 SEARCH_H = 35                   # 输入框自身固定 33 高，卡片再容 1px 边
+BAR_W = 330                     # 底部时间条宽（「设定 2026-11-25 17:02:31」＋坐标）
+BAR_H = 28                      # 与输入控件同高
+PANEL_W = 384                   # 时间 / 地点面板宽
+
+_CSS_CLOCK = "color:#e6ecf6;background:transparent;font-size:12px;"
+_CSS_CLOCK_SET = "color:#e8b96a;background:transparent;font-size:12px;"
+_CSS_SITE = "color:#98a5bb;background:transparent;font-size:12px;"
+_CSS_TITLE = "color:#cdd6e6;background:transparent;font-size:12px;font-weight:600;"
+_CSS_MODE = "color:#7f8ba0;background:transparent;font-size:11px;"
+_CSS_FIELD = "color:#9aa6ba;background:transparent;font-size:12px;"
+_CSS_HINT = "color:#7f8ba0;background:transparent;font-size:11px;"
+_CSS_ERR = "color:#e08a6a;background:transparent;font-size:11px;"
+
+# 面板里认得的日期 / 时间写法（用户手打，宽一点没坏处）
+_DT_FMT = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d %H")
+
+
+class _Clickable(QWidget):
+    """整块卡片都能点（里面的 QLabel 不吃鼠标事件，会冒泡到这里）。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.on_click = None
+
+    def mousePressEvent(self, ev):
+        if ev.button() == Qt.LeftButton and callable(self.on_click):
+            self.on_click()
+        super().mousePressEvent(ev)
+
+
+class _Scrim(QWidget):
+    """面板打开时铺满整页的透明挡板：点空白处收起面板。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.on_click = None
+
+    def mousePressEvent(self, ev):
+        if callable(self.on_click):
+            self.on_click()
+        ev.accept()
+
 
 
 class SkymapPage(QWidget):
@@ -42,9 +85,14 @@ class SkymapPage(QWidget):
         self._built = False
         self._fitted = False
         self._warmer = None
+        self._t_override = None     # None = 跟随电脑时钟；否则是设定的毫秒时间戳
+        self._clock_mode = None     # 上次显示的是「实际」还是「设定」，只在变时改样式
         self._note_timer = QTimer(self)
         self._note_timer.setSingleShot(True)
         self._note_timer.timeout.connect(self._clear_note)
+        self._clock = QTimer(self)
+        self._clock.setInterval(1000)
+        self._clock.timeout.connect(self._refresh_clock)
         self._build()
 
     # ------------------------------------------------------------------ 界面
@@ -87,9 +135,158 @@ class SkymapPage(QWidget):
             "border-radius:6px;padding:4px 9px;")
         self.note.hide()
 
+        self._build_timebar()
+
+    # ------------------------------------------------------ 时间 / 观测地点
+    def _build_timebar(self):
+        """底部中间：一条实时时钟 + 观测地点，点开就能改。
+
+        星图里唯一跟「现在几点、站在哪儿」有关的是「地面」层（地平线会随时间转），
+        原先既没地方看也没地方调，用户只能猜地平线对不对。
+        """
+        self.timebar = _Clickable(self)
+        self.timebar.setObjectName("skyTimeBar")
+        self.timebar.setAttribute(Qt.WA_StyledBackground, True)
+        self.timebar.setStyleSheet(
+            "#skyTimeBar { background: rgba(18, 20, 26, 238);"
+            " border: 1px solid rgba(255, 255, 255, 46); border-radius: 8px; }")
+        self.timebar.setCursor(Qt.PointingHandCursor)
+        self.timebar.setFixedSize(BAR_W, BAR_H)
+        self.timebar.on_click = self._toggle_panel
+
+        hb = QHBoxLayout(self.timebar)
+        hb.setContentsMargins(M.GAP_MD, 0, M.GAP_MD, 0)
+        hb.setSpacing(M.GAP_SM)
+        self.lb_clock = QLabel("", self.timebar)
+        self.lb_clock.setStyleSheet(_CSS_CLOCK)
+        sep = QFrame(self.timebar)
+        sep.setFrameShape(QFrame.VLine)
+        sep.setFixedSize(1, 12)
+        sep.setStyleSheet("background: rgba(255, 255, 255, 40); border: none;")
+        self.lb_site = QLabel("", self.timebar)
+        self.lb_site.setStyleSheet(_CSS_SITE)
+        hb.addWidget(self.lb_clock)
+        hb.addWidget(sep)
+        hb.addWidget(self.lb_site)
+        hb.addStretch(1)
+        self.timebar.hide()
+
+        self.scrim = _Scrim(self)
+        self.scrim.on_click = self._close_panel
+        self.scrim.hide()
+
+        self.panel = QWidget(self)
+        self.panel.setObjectName("skyTimePanel")
+        self.panel.setAttribute(Qt.WA_StyledBackground, True)
+        self.panel.setStyleSheet(
+            "#skyTimePanel { background: rgba(20, 22, 28, 246);"
+            " border: 1px solid rgba(255, 255, 255, 52); border-radius: 10px; }")
+        self.panel.setFixedWidth(PANEL_W)
+
+        v = QVBoxLayout(self.panel)
+        v.setContentsMargins(M.GAP_MD, M.GAP_MD, M.GAP_MD, M.GAP_MD)
+        v.setSpacing(M.GAP_SM)
+
+        r0 = QHBoxLayout()
+        r0.setContentsMargins(0, 0, 0, 0)
+        r0.setSpacing(M.GAP_SM)
+        r0.addWidget(self._plabel("时间与观测地点", title=True))
+        r0.addStretch(1)
+        self.lb_mode = QLabel("", self.panel)
+        self.lb_mode.setStyleSheet(_CSS_MODE)
+        r0.addWidget(self.lb_mode)
+        v.addLayout(r0)
+
+        r1 = QHBoxLayout()
+        r1.setContentsMargins(0, 0, 0, 0)
+        r1.setSpacing(M.GAP_SM)
+        r1.addWidget(self._plabel("日期"))
+        self.ed_date = Edit(parent=self.panel)
+        self.ed_date.setFixedSize(112, M.CTRL_H)
+        self.ed_date.setPlaceholderText("2026-11-25")
+        r1.addWidget(self.ed_date)
+        r1.addWidget(self._plabel("时间"))
+        self.ed_time = Edit(parent=self.panel)
+        self.ed_time.setFixedSize(78, M.CTRL_H)
+        self.ed_time.setPlaceholderText("22:00")
+        r1.addWidget(self.ed_time)
+        r1.addStretch(1)
+        v.addLayout(r1)
+
+        r2 = QHBoxLayout()
+        r2.setContentsMargins(0, 0, 0, 0)
+        r2.setSpacing(M.GAP_XS)
+        self.b_now = self._pbtn("回到现在", 84)
+        self.b_now.setToolTip("丢掉设定时刻，跟回电脑时钟")
+        self.b_now.clicked.connect(lambda: self._apply_time(None, "已回到实际时间"))
+        r2.addWidget(self.b_now)
+        for text, hours in (("-1 天", -24), ("-1 时", -1), ("+1 时", 1), ("+1 天", 24)):
+            b = self._pbtn(text, 60)
+            b.clicked.connect(lambda _=False, h=hours: self._nudge(h))
+            r2.addWidget(b)
+        r2.addStretch(1)
+        v.addLayout(r2)
+
+        line = QFrame(self.panel)
+        line.setFrameShape(QFrame.HLine)
+        line.setFixedHeight(1)
+        line.setStyleSheet("background: rgba(255, 255, 255, 26); border: none;")
+        v.addWidget(line)
+
+        r3 = QHBoxLayout()
+        r3.setContentsMargins(0, 0, 0, 0)
+        r3.setSpacing(M.GAP_SM)
+        r3.addWidget(self._plabel("纬度"))
+        self.ed_lat = Edit(parent=self.panel)
+        self.ed_lat.setFixedSize(76, M.CTRL_H)
+        r3.addWidget(self.ed_lat)
+        r3.addSpacing(M.GAP_SM)
+        r3.addWidget(self._plabel("经度"))
+        self.ed_lon = Edit(parent=self.panel)
+        self.ed_lon.setFixedSize(76, M.CTRL_H)
+        r3.addWidget(self.ed_lon)
+        r3.addStretch(1)
+        v.addLayout(r3)
+
+        self.lb_msg = QLabel("北纬、东经为正；改完点「应用」", self.panel)
+        self.lb_msg.setStyleSheet(_CSS_HINT)
+        v.addWidget(self.lb_msg)
+
+        r4 = QHBoxLayout()
+        r4.setContentsMargins(0, 0, 0, 0)
+        r4.setSpacing(M.GAP_SM)
+        r4.addStretch(1)
+        self.b_cancel = self._pbtn("取消", 64)
+        self.b_cancel.clicked.connect(self._close_panel)
+        r4.addWidget(self.b_cancel)
+        self.b_apply = PBtn("应用", primary=True, parent=self.panel)
+        self.b_apply.setFixedSize(64, M.CTRL_H)
+        self.b_apply.clicked.connect(self._apply_panel)
+        r4.addWidget(self.b_apply)
+        v.addLayout(r4)
+
+        # 在任一格按回车就应用（用户改完时间习惯直接回车）
+        for w in (self.ed_date, self.ed_time, self.ed_lat, self.ed_lon):
+            w.returnPressed.connect(self._apply_panel)
+
+        self.panel.hide()
+
+    def _plabel(self, text, title=False):
+        lb = QLabel(text, self.panel)
+        lb.setStyleSheet(_CSS_TITLE if title else _CSS_FIELD)
+        return lb
+
+    def _pbtn(self, text, width):
+        b = PBtn(text, parent=self.panel)
+        b.setFixedSize(width, M.CTRL_H)
+        return b
+
     # -------------------------------------------------------------- 生命周期
     def showEvent(self, ev):
         super().showEvent(ev)
+        self._refresh_site_label()
+        self._refresh_clock()
+        self._clock.start()
         if not self._built:
             self._built = True
             QTimer.singleShot(0, self._build_view)
@@ -97,6 +294,12 @@ class SkymapPage(QWidget):
             QTimer.singleShot(0, self._push_projects)
             QTimer.singleShot(0, self._push_feather)   # 设置里可能刚改过
             QTimer.singleShot(0, self._push_site)      # 观测地点同上
+            QTimer.singleShot(0, self._push_time)      # 网页若被重建过，时间也要重发
+
+    def hideEvent(self, ev):
+        self._clock.stop()
+        self._close_panel()
+        super().hideEvent(ev)
 
     def _build_view(self):
         try:
@@ -122,6 +325,9 @@ class SkymapPage(QWidget):
         lay.addWidget(view, 1)
         self._view = view
         self.card.show()
+        self.timebar.show()
+        self._refresh_site_label()
+        self._refresh_clock()
         self._place_overlay()       # 网页是后建的，压回去，否则浮层被盖住
 
         html = os.path.join(os.path.dirname(os.path.abspath(__file__)), "viewer.html")
@@ -137,10 +343,31 @@ class SkymapPage(QWidget):
         self.card.move(x, y)
         self.note.adjustSize()
         self.note.move(x, y + SEARCH_H + M.GAP_XS)
+        self._place_bar()
         self._lift_overlay()
+
+    def _place_bar(self):
+        """底部时间条居中；面板贴在它上方（窗口太矮时改落下方）。"""
+        w = self.width()
+        self.timebar.move(max(0, (w - BAR_W) // 2),
+                          max(0, self.height() - BAR_H - M.GAP_MD))
+        if self.panel.isVisible():
+            self.panel.adjustSize()
+            pw, ph = self.panel.width(), self.panel.height()
+            px = max(M.GAP_SM, (w - pw) // 2)
+            py = self.timebar.y() - ph - M.GAP_SM
+            if py < M.GAP_SM:
+                py = max(M.GAP_SM, self.timebar.y() + BAR_H + M.GAP_SM)
+            self.panel.move(px, py)
+        self.scrim.setGeometry(self.rect())
 
     def _lift_overlay(self):
         """浮层必须一直在这块网页之上（网页重排会把自己提到前面）。"""
+        if self.scrim.isVisible():
+            self.scrim.raise_()
+        self.timebar.raise_()
+        if self.panel.isVisible():
+            self.panel.raise_()
         self.card.raise_()
         if self.note.isVisible():
             self.note.raise_()
@@ -178,6 +405,9 @@ class SkymapPage(QWidget):
         self._push_projects()
         self._push_feather()
         self._push_site()
+        self._push_time()
+        self._refresh_site_label()
+        self._refresh_clock()
         self._place_overlay()       # 网页接管焦点后会把自己提到前面，浮层再压一次
 
     # ---------------------------------------------------------- 贴图边缘柔化
@@ -220,6 +450,7 @@ class SkymapPage(QWidget):
 
         ⚠️ 同样不落盘：写配置只有 `pm.set_skymap_site()` 一个出口。
         """
+        self._refresh_site_label()
         if self._view is None:
             return
         try:
@@ -228,6 +459,168 @@ class SkymapPage(QWidget):
                              pm.normalize_skymap_lon(lon)))
         except Exception:
             traceback.print_exc()
+
+    # ------------------------------------------------- 时间（地面层要用的）
+    def _now_ms(self):
+        """当前生效的时刻：有设定就用设定，否则用电脑时钟。"""
+        return int(time.time() * 1000) if self._t_override is None else int(self._t_override)
+
+    @staticmethod
+    def _fmt_ms(ms, seconds=True):
+        fmt = "%Y-%m-%d %H:%M:%S" if seconds else "%Y-%m-%d %H:%M"
+        return time.strftime(fmt, time.localtime(ms / 1000.0))
+
+    def _refresh_clock(self):
+        """秒针每跳一次都走这里：刷新时间条文字，设定时刻用暖色区分。"""
+        over = self._t_override is not None
+        self.lb_clock.setText(("设定 " if over else "") + self._fmt_ms(self._now_ms()))
+        if self._clock_mode != over:
+            self._clock_mode = over
+            self.lb_clock.setStyleSheet(_CSS_CLOCK_SET if over else _CSS_CLOCK)
+        self.lb_mode.setText("已拨到设定时刻" if over else "跟随电脑时间")
+        self.timebar.setToolTip(
+            "点击设置星图时间与观测地点" if not over
+            else "当前是设定时刻（不是现在）；点击可改或回到现在")
+
+    def _refresh_site_label(self):
+        try:
+            lat, lon = pm.skymap_site()
+        except Exception:
+            traceback.print_exc()
+            return
+        self.lb_site.setText("%.3f°%s  %.3f°%s"
+                             % (abs(lat), "N" if lat >= 0 else "S",
+                                abs(lon), "E" if lon >= 0 else "W"))
+
+    def _push_time(self):
+        self._safe_js("window.aifSetTime(%s);"
+                      % ("null" if self._t_override is None
+                         else str(int(self._t_override))))
+
+    def _apply_time(self, ms, msg=""):
+        """把时间切成「跟随现在」（ms=None）或某个固定时刻。"""
+        self._t_override = None if ms is None else int(ms)
+        self._push_time()
+        self._refresh_clock()
+        self._close_panel()
+        if msg:
+            self._say(msg)
+
+    def _toggle_panel(self):
+        if self.panel.isVisible():
+            self._close_panel()
+        else:
+            self._open_panel()
+
+    def _open_panel(self):
+        self._fill_panel()
+        self.panel.show()
+        self.panel.adjustSize()
+        self.scrim.setGeometry(self.rect())
+        self.scrim.show()
+        self._place_bar()
+        self._lift_overlay()
+        self.ed_date.setFocus()
+
+    def _close_panel(self):
+        self.panel.hide()
+        self.scrim.hide()
+
+    def _fill_panel(self):
+        ms = self._now_ms()
+        self._set_edits(ms)
+        try:
+            lat, lon = pm.skymap_site()
+        except Exception:
+            lat, lon = pm.SKYMAP_SITE_LAT_DEFAULT, pm.SKYMAP_SITE_LON_DEFAULT
+        self.ed_lat.setText("%.3f" % lat)
+        self.ed_lon.setText("%.3f" % lon)
+        self._say_panel("北纬、东经为正；改完点「应用」", ok=True)
+        self.lb_mode.setText("已拨到设定时刻" if self._t_override is not None
+                             else "跟随电脑时间")
+
+    def _set_edits(self, ms):
+        self.ed_date.setText(time.strftime("%Y-%m-%d", time.localtime(ms / 1000.0)))
+        self.ed_time.setText(time.strftime("%H:%M:%S", time.localtime(ms / 1000.0)))
+
+    def _parse_edits(self):
+        """日期 + 时间两个框 → 毫秒时间戳；认不出返回 None。"""
+        d = (self.ed_date.text() or "").strip()
+        t = (self.ed_time.text() or "").strip() or "00:00"
+        if not d:
+            return None
+        d = (d.replace("年", "-").replace("月", "-").replace("日", "")
+              .replace("/", "-").replace(".", "-").replace(" ", ""))
+        t = (t.replace("：", ":").replace("点", ":").replace("时", ":")
+              .replace("分", "").replace(" ", ""))
+        for fmt in _DT_FMT:
+            try:
+                st = time.strptime(d + " " + t, fmt)
+            except ValueError:
+                continue
+            try:
+                return int(time.mktime(st) * 1000)
+            except (OverflowError, OSError):
+                return None
+        return None
+
+    def _nudge(self, hours):
+        """往前往后推几个小时 —— 用户多半是「看看今晚十点」这种用法。"""
+        ms = self._parse_edits()
+        if ms is None:
+            ms = self._now_ms()
+        self._set_edits(ms + int(hours * 3600000))
+
+    @staticmethod
+    def _num(widget):
+        txt = (widget.text() or "").strip().replace("，", ".").replace(",", ".")
+        for ch in ("°", "N", "E", "S", "W", "n", "e", "s", "w"):
+            txt = txt.replace(ch, "")
+        try:
+            v = float(txt)
+        except ValueError:
+            return None
+        return v if v == v else None            # NaN
+
+    def _say_panel(self, text, ok=False):
+        self.lb_msg.setStyleSheet(_CSS_HINT if ok else _CSS_ERR)
+        self.lb_msg.setText(text)
+
+    def _apply_panel(self):
+        ms = self._parse_edits()
+        if ms is None:
+            self._say_panel("日期或时间填得不对：日期像 2026-11-25，时间像 22:00")
+            return
+        lat = self._num(self.ed_lat)
+        lon = self._num(self.ed_lon)
+        if lat is None or lon is None:
+            self._say_panel("纬度和经度都要填数字，例如 39.904 / 116.407")
+            return
+        if abs(lat) > pm.SKYMAP_SITE_LAT_LIMIT:
+            self._say_panel("纬度超出范围：应在 -%.1f ~ %.1f 之间"
+                            % (pm.SKYMAP_SITE_LAT_LIMIT, pm.SKYMAP_SITE_LAT_LIMIT))
+            return
+        if abs(lon) > pm.SKYMAP_SITE_LON_LIMIT:
+            self._say_panel("经度超出范围：应在 -%.0f ~ %.0f 之间"
+                            % (pm.SKYMAP_SITE_LON_LIMIT, pm.SKYMAP_SITE_LON_LIMIT))
+            return
+        if not pm.set_skymap_site(lat, lon):
+            self._say_panel("写入配置失败——配置目录不可写？")
+            return
+        self._refresh_site_label()
+        try:
+            lat, lon = pm.skymap_site()
+            self._safe_js("window.aifSetSite(%f,%f);" % (lat, lon))
+        except Exception:
+            traceback.print_exc()
+        # 与现在差不到一分半，就当用户是想「回到现在」，别在条上留个假的设定时刻
+        real = abs(ms - int(time.time() * 1000)) < 90000
+        self._t_override = None if real else ms
+        self._push_time()
+        self._refresh_clock()
+        self._close_panel()
+        self._say("已回到实际时间" if real
+                  else "星图时间已设为 %s" % self._fmt_ms(ms, seconds=False))
 
     # -------------------------------------------------------------- 项目上星图
     def _push_projects(self):

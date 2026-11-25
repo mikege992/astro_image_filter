@@ -107,6 +107,11 @@ var tileEls = [], tileRaf = false, tileById = {};
 /* 观测地点：算「地平线在哪儿」要用。默认北京，程序启动后会用设置里的值覆盖。 */
 var site = { lat: 39.904, lon: 116.407 };
 var showGrid = false, showGround = false;
+/* 时间：null = 跟着电脑时钟走；否则是用户拨到的某个时刻（毫秒）。
+   只影响「地面」—— 地平线随恒星时转，天球坐标（赤经赤纬）跟时间无关。 */
+var timeOverride = null;
+
+function skyNow() { return timeOverride === null ? Date.now() : timeOverride; }
 
 function hint(text) {
   var el = document.getElementById('hint');
@@ -378,6 +383,18 @@ window.aifSetSite = function (lat, lon) {
   return true;
 };
 
+/* 设定时刻（毫秒）。传 null 表示跟回电脑时钟。时间变了地平线就得重画。 */
+window.aifSetTime = function (ms) {
+  if (ms === null || ms === undefined) {
+    timeOverride = null;
+  } else {
+    var v = Number(ms);
+    timeOverride = isFinite(v) ? v : null;
+  }
+  drawGround();
+  return true;
+};
+
 window.aifSetLayer = function (name, on) {
   if (name === 'grid') {
     showGrid = !!on;
@@ -495,7 +512,7 @@ function drawGround() {
   g.clearRect(0, 0, W, H);
   if (!showGround || !ready || !aladin || !aladin.pix2world) return;
 
-  var lat = site.lat, lst = lstHours(Date.now(), site.lon);
+  var lat = site.lat, lst = lstHours(skyNow(), site.lon);
   var stepX = 8, stepY = 14;
   var segs = [], cur = null;
   for (var x = 0; x <= W; x += stepX) {
@@ -614,8 +631,9 @@ document.getElementById('btn-ground').addEventListener('click', function () {
   applyLayer('ground');
 });
 
-/* 页面常开时地平线会随时间漂（每小时约 15°），每 5 分钟重画一次 */
-setInterval(function () { if (showGround) drawGround(); }, 300000);
+/* 页面常开时地平线会随时间漂（每小时约 15°），每 5 分钟重画一次。
+   拨到固定时刻时地平线不动，没必要再刷。 */
+setInterval(function () { if (showGround && timeOverride === null) drawGround(); }, 300000);
 
 window.addEventListener('resize', scheduleTiles);
 
