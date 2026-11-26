@@ -140,7 +140,7 @@ import ui_metrics as M
 # `settings_page_qt.AlignCard` / `settings_page_qt.ScreenPresetCard` 等老写法照旧可用。
 from settings_cards import (_ClickRow, ScreenSection, ScreenJudgeCard,       # noqa: F401
                             ScreenPresetCard, IsolatedSizeCard, AlignCard,
-                            PerfCard, DataDirCard, SkymapCard,
+                            PerfCard, DataDirCard, SkymapCard, SkymapSolveCard,
                             _HINT, _ERR, _DIM, UI_KEY_COLLAPSED)
 
 
@@ -219,6 +219,9 @@ SETTINGS_SECTIONS = (
                    "画布缓存目录"))),
     ("ui", "界面与显示", "星图贴图的外观",
      lambda parent: SkymapCard(parent)),
+    # v3.1.192：星图分页——贴图定位方式与在线星点解析服务
+    ("skymap", "星图", "贴图定位：帧头坐标兜底 / 在线星点解析",
+     lambda parent: SkymapSolveCard(parent)),
     ("adv", "高级与诊断", "日志、缓存与配置的维护入口",
      _placeholder("高级与诊断", "出问题时要看、要清、要备份的东西都在这一类。",
                   ("日志目录（运行流水 / 错误日志）",
@@ -306,6 +309,8 @@ class GlobalSettingsPage(QWidget):
         self.preset_card = self._bodies.get("screen")
         # 星图贴图外观卡（v3.1.185）：主窗口拿它把「保存」转给星图页即时生效。
         self.skymap_card = self._bodies.get("ui")
+        # 星图分页（v3.1.192）：在线星点解析；主窗口退出时让它把后台线程收尾。
+        self.skymap_solve_card = self._bodies.get("skymap")
 
         self.nav.currentRowChanged.connect(self._on_nav)
         self.nav.setCurrentRow(0)

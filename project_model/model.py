@@ -91,6 +91,10 @@ def default_project(name="新建项目"):
         "cover_file": "",         # 生成的封面缩略图文件（<配置目录>/project_covers/）
         "cover_origin": "",       # 来源：手动指定 / 成片导出 / 堆栈成品 / 默认封面
         "cover_error": "",        # 上次生成失败的原因（成功为空）
+        # v3.1.192：星图贴图的在线星点解析结果（见 `project_model.skymap_solve`）。
+        # 空 dict = 没解过，星图退回帧头坐标兜底。里面有 ra/dec/fw/fh/pixscale/orient
+        # 和 `sig`（哪张图+修改时间）；图换了 sig 对不上，自动当过期处理。
+        "sky_solve": {},
         "status": "进行中",        # 进行中 / 已完成 / 搁置
         "gear": {
             "camera_type": "osc",
@@ -226,6 +230,35 @@ def _fill(dst, default):
     return dst
 
 
+def normalize_sky_solve(value):
+    """星图解析结果 → 规范 dict；坏值 / 缺项一律清空（＝没解过，走兜底）。
+
+    宁可退回帧头坐标，也不拿半截数据去算贴图 —— 一个 NaN 会让贴图飞到天球另一头。
+    """
+    if not isinstance(value, dict) or not value:
+        return {}
+    out = {}
+    for k in ("ra", "dec", "fw", "fh", "pixscale", "orient"):
+        try:
+            v = float(value.get(k))
+        except (TypeError, ValueError):
+            return {}
+        if v != v or not (-1e6 < v < 1e6):      # NaN / 离谱值
+            return {}
+        out[k] = v
+    if not (out["fw"] > 0 and out["fh"] > 0):
+        return {}
+    out["ra"] = out["ra"] % 360.0
+    for k in ("w", "h", "job"):
+        try:
+            out[k] = int(value.get(k) or 0)
+        except (TypeError, ValueError):
+            out[k] = 0
+    for k in ("file", "src", "sig", "at"):
+        out[k] = str(value.get(k) or "")
+    return out
+
+
 def normalize_project(proj):
     """读盘后补齐字段 + 修正非法取值（非法值一律回退默认，不写盘）。"""
     if not isinstance(proj, dict):
@@ -242,6 +275,8 @@ def normalize_project(proj):
     # 若被写成 None / 数字，界面 `os.path.isfile(None)` 会抛，故再兜一层。
     for _k in ("cover", "cover_file", "cover_origin", "cover_error"):
         p[_k] = str(p.get(_k) or "")
+    # v3.1.192：星图在线解析结果同样收口（坏值清空 → 星图退回帧头坐标兜底）
+    p["sky_solve"] = normalize_sky_solve(p.get("sky_solve"))
     # v3.1.35：天区门槛「建议区间」只认规范 dict，其余（缺键 / 手改坏 / NaN）
     # 一律清成 None —— 界面按「没有建议」处理（不显示小字），而不是读的时候崩。
     p["pointing_tol_suggest"] = normalize_pointing_suggest(

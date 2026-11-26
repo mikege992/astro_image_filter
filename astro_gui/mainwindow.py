@@ -573,6 +573,22 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
                 card.siteSaved.connect(self._on_skymap_site)
             except Exception:
                 traceback.print_exc()
+        # v3.1.192：设置里做完星点解析 → 星图页立刻按新位置重贴
+        sc = getattr(self.settings_page, "skymap_solve_card", None)
+        if sc is not None:
+            try:
+                sc.solvedChanged.connect(self._on_skymap_solved)
+            except Exception:
+                traceback.print_exc()
+
+    def _on_skymap_solved(self):
+        page = getattr(self, "skymap_page", None)
+        if page is None:
+            return
+        try:
+            page.refresh_projects()
+        except Exception:
+            traceback.print_exc()
 
     def _on_skymap_feather(self, pct):
         """把设置页保存的柔化宽度转给星图页（页没建过就算了，下次进去自己读）。"""
@@ -1006,6 +1022,14 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
                     f()
                 except Exception:
                     traceback.print_exc()
+        # v3.1.192：设置里的星点解析是网络轮询，得先让它放下手上这张，再等线程退出
+        sc = getattr(getattr(self, "settings_page", None), "skymap_solve_card", None)
+        f = getattr(sc, "stop_worker", None) if sc is not None else None
+        if callable(f):
+            try:
+                f()
+            except Exception:
+                traceback.print_exc()
         try:
             threads = [th for th in self.findChildren(QThread) if th.isRunning()]
         except Exception:

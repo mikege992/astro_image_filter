@@ -640,6 +640,14 @@ class SkymapPage(QWidget):
             self._fit_all(rows)
         self._warm(projs)
 
+    def refresh_projects(self):
+        """设置里做完星点解析后回来：重新读库、把新的位置与大小推给网页。
+
+        `aifAddProjects` 对已存在的贴图是「改坐标、不重复加」，所以这里直接重推即可。
+        """
+        if self._view is not None:
+            self._push_projects()
+
     def _warm(self, projs):
         """后台把「原图 → 高清贴图」补齐；每转好一张就替换网页上那张。
 
@@ -734,6 +742,19 @@ class SkymapPage(QWidget):
     @staticmethod
     def _where(proj):
         t = proj.get("target") or {}
+        # v3.1.192：优先用在线星点解析的结果（真实中心）；没解过 / 图换了 → 原兜底。
+        # 解析的是"参考帧"时它只是单帧，得用帧头相对差把中心挪到整片中心。
+        res = SkymapPage._solved_of(proj)
+        if res:
+            try:
+                ra, dec = float(res["ra"]), float(res["dec"])
+            except (KeyError, TypeError, ValueError):
+                ra = dec = None
+            if ra is not None:
+                if str(res.get("src") or "") == "参考帧":
+                    dra, ddec = SkymapPage._ref_shift(proj, res.get("file") or "")
+                    ra, dec = ra + dra, dec + ddec
+                return ra % 360.0, dec
         pair = coords.parse_pair(t.get("ra"), t.get("dec"))
         if pair is not None:
             return pair
@@ -741,6 +762,38 @@ class SkymapPage(QWidget):
         if pair is not None:
             return pair
         return SkymapPage._from_catalog(t.get("name") or proj.get("name"))
+
+    @staticmethod
+    def _solved_of(proj):
+        """项目的星点解析结果；没配 / 过期 / 读崩一律 None（不影响兜底）。"""
+        try:
+            return pm.skymap_solve.solved(proj)
+        except Exception:
+            return None
+
+    @staticmethod
+    def _ref_shift(proj, ref_path):
+        """单帧解析中心 → 整片中心的偏移（帧头相对差，单位度）。"""
+        ras, decs = [], []
+        rra = rdec = None
+        want = os.path.normcase(os.path.abspath(ref_path)) if ref_path else ""
+        for g in proj.get("sessions") or []:
+            if not isinstance(g, dict):
+                continue
+            for f in g.get("frames") or []:
+                if not isinstance(f, dict):
+                    continue
+                ra, dec = f.get("ra"), f.get("dec")
+                if not (isinstance(ra, (int, float)) and isinstance(dec, (int, float))):
+                    continue
+                ras.append(float(ra))
+                decs.append(float(dec))
+                if want and os.path.normcase(os.path.abspath(str(f.get("path") or ""))) == want:
+                    rra, rdec = float(ra), float(dec)
+        if not ras or rra is None:
+            return 0.0, 0.0
+        cra, cdec = SkymapPage._circ_mean(ras, decs)
+        return ((cra - rra + 180.0) % 360.0) - 180.0, cdec - rdec
 
     @staticmethod
     def _circ_mean(ras, decs):
@@ -805,8 +858,21 @@ class SkymapPage(QWidget):
         按单帧只有 2.24°×3.99°（不到四分之一）。所以取全部帧中心的包围盒，再加一帧。
         单帧项目（M31、M 42 这类）帧都在原地，算出来与单帧一致，不受影响。
         """
-        fw, fh = DEFAULT_FOV_WH
-        got = False
+        # v3.1.192：解析过的话，单帧视场改用真实像素尺度（角秒/像素 × 像素数）。
+        # 若解析的是成品整张（封面 / 成品 PNG），那它就是**整个贴图**的大小，直接返回；
+        # 只有解析参考帧（单帧）时才接着按帧包围盒往外扩。
+        base = None
+        res = SkymapPage._solved_of(proj)
+        if res:
+            try:
+                base = (float(res["fw"]), float(res["fh"]))
+            except (KeyError, TypeError, ValueError):
+                base = None
+        if base:
+            if str(res.get("src") or "") != "参考帧":
+                return base
+        fw, fh = base if base else DEFAULT_FOV_WH
+        got = bool(base)
         ras, decs = [], []
         for g in proj.get("sessions") or []:
             if not isinstance(g, dict):

@@ -386,10 +386,12 @@ v3.0.11 2026-09-30  首次加入：项目库（管理多个深空拍摄项目及
 # `from project_model import xxx` 一律照旧可用（含下划线开头的内部名）。
 # ---------------------------------------------------------------------------
 from . import (cache, cover, datadir, frames, grouping, groupruns,  # noqa: F401
-               model, paths, screen, stackresult)
+               model, paths, screen, skymap_solve, stackresult)
 
 _SUBMODULES = (paths, screen, model, frames, grouping, cover, stackresult, cache,
                datadir, groupruns)
+# `skymap_solve` 只按 `pm.skymap_solve.xxx` 访问，**不**并进下面的扁平命名空间：
+# 里面有 `clear` / `store` / `solved` 这类通用名，摊平会覆盖别的模块的同名函数。
 
 __all__ = []
 

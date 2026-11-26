@@ -356,7 +356,12 @@ window.aifAddProjects = function (list) {
     var p = list[i];
     if (!p || !p.id) continue;
     var old = tileById[p.id];
-    if (old) {                       // 已经有这块了：只补图源，不再加一块
+    if (old) {                       // 已经有这块了：更新位置/大小，不重复加一块
+      // v3.1.192：设置里做完全星空点解析后，项目会被重新推一遍 —— 位置和大小
+      // 必须跟着改，否则解析白做（旧版只换图源）。
+      old.data.ra = p.ra; old.data.dec = p.dec;
+      old.data.fw = p.fw; old.data.fh = p.fh;
+      if (p.name) { old.data.name = p.name; old.tag.textContent = p.name; }
       if (p.url && p.url !== old.url) { old.url = p.url; old.im.src = p.url; }
       continue;
     }

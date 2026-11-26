@@ -18,7 +18,8 @@ from .screen import (ScreenSection, ScreenJudgeCard,          # noqa: F401
 from .param import (IsolatedSizeCard, AlignCard, PerfCard)    # noqa: F401
 from .datadir import DataDirCard                              # noqa: F401
 from .skymap import SkymapCard                                # noqa: F401
+from .skymap_solve import SkymapSolveCard                     # noqa: F401
 
 __all__ = ["_ClickRow", "ScreenSection", "ScreenJudgeCard", "ScreenPresetCard",
            "IsolatedSizeCard", "AlignCard", "PerfCard", "DataDirCard", "SkymapCard",
-           "_HINT", "_ERR", "_DIM", "UI_KEY_COLLAPSED"]
+           "SkymapSolveCard", "_HINT", "_ERR", "_DIM", "UI_KEY_COLLAPSED"]
