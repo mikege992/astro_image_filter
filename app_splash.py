@@ -619,13 +619,20 @@ def _paint_ops(hdc, ctypes, w, u, g):
     """
     dy = -_SCROLL_Y
     dy_fixed = (_WIN_H - _TOTAL_H) if (_WIN_H and _TOTAL_H) else 0
+    # ★ v3.1.190：内容区底边（＝底栏上沿）。越过去的一行整行不画 ——
+    #   否则会被底栏切掉半行字，看着像排版坏了。滚到底时最后一行正好露全。
+    clip_b = (_WIN_H - max(0, _TOTAL_H - _CONTENT_H)) if _WIN_H else 0
+    scrolling = True
     for op in _OPS:
         kind = op[0]
         if kind == "mark":
             dy = dy_fixed
+            scrolling = False
             continue
         if kind == "text":
             _, fkey, color, l, t, r, b, flags, txt = op
+            if scrolling and clip_b and (b + dy) > clip_b:
+                continue
             g.SelectObject(hdc, _fonts[fkey])
             g.SetTextColor(hdc, _rgb(color))
             rc = w.RECT(int(l), int(t + dy), int(r), int(b + dy))
@@ -709,6 +716,9 @@ def _build(hdc, ctypes, w, u, g, rel, ready=False):
     # ★ v3.1.144：**分界标记** —— 这之前的都进「可滚动内容区」，之后的（底栏）固定不动。
     #   窗口比内容矮时，内容可以上下滚，底栏永远贴在窗口底部。
     ops.append(("mark",))
+    # ★ v3.1.190：底栏自己填一块底色。内容一旦超高出现滚动，正文会从「作者 / 开始使用」
+    #   底下透出来（v3.1.189 起卡上条目变长，这个问题才第一次露出来）。
+    ops.append(("fill", "bg", 0, y, W, y + _BTN_H + _PAD))
     content_h = int(y)
 
     # ---- 底栏：加载期＝状态文字；就绪后＝署名（左）+ 开始使用（右）---- #

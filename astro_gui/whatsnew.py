@@ -41,7 +41,9 @@ LATEST_TITLE = "本版更新"
 
 # ★★ v3.1.143：**跨版本主题摘要**（用户 2026-10-27 给的《更新记录.txt》样式）——
 #   分主题、每条前面带版本号，比「本版 3 条」更能说明这个程序这几年做了什么。
-#   一旦这里非空，`_build()` 就**优先用它**，不再去 CHANGELOG 抓本版条目。
+#   v3.1.190 起**不再独占卡片**：卡面 = 「这一版」（自动读 CHANGELOG，最多 3 条）
+#   + 「往期重点」（下面这份主题摘要）。原先这里一非空就顶掉本版条目，
+#   结果摘要停在 v3.1.151、后面的版本全没出现在卡上（用户 2026-11-26 反馈）。
 #
 #   为什么写死在代码里而不是读文件：打包版只带了 `astro_gui/version.py` 与
 #   `astro_gui/whatsnew.py` 两个文件（见 DEV_GUIDE §5.2 的 `--add-data`），
@@ -50,6 +52,10 @@ LATEST_TITLE = "本版更新"
 #   维护口径：**发版时按主题补一行**（不是每版都改，攒一段再补）。
 #   每条控制在 ~26 个汉字以内（小窗宽 412px，超了会折行、卡片被撑高）。
 HIGHLIGHTS = (
+    ("星图", (
+        "v3.1.178~183　成品图直接贴到真实天区，随视角一起转",
+        "v3.1.184~189　时间条 + 坐标网 / 地面 / 项目名 / 天体名",
+    )),
     ("筛选判据", (
         "v3.1.145~151　新增重影、大星拉线、亮星 FWHM 三项判据",
         "v3.1.86　帧组右键「手动筛选」，结论直接写回项目",
@@ -81,6 +87,7 @@ _FALLBACK = [
 ]
 
 _MAX_ITEMS = 5         # 小窗最多摆几条（再多会顶到屏幕外）
+_MAX_CURRENT = 3       # 「这一版」最多摆几条 —— 后面还要接往期摘要，不能全给它
 _MAX_CHARS = 40        # 单条上限：一行放得下，超过就在标点处截断
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -212,18 +219,21 @@ def _items_of(sec):
 
 
 def _build():
-    # ★★ v3.1.143：有 HIGHLIGHTS 就用它（跨版本主题摘要）——
-    #   条目前缀 `# ` 表示「主题标题」，`app_splash._build()` 会把它画成小标题。
+    # ★ v3.1.190：**本版在前、往期在后**。
+    #   原来是「有 HIGHLIGHTS 就只显示 HIGHLIGHTS」，结果主题摘要在 v3.1.143 写死之后
+    #   一直没动，卡上永远停在 v3.1.151（用户 2026-11-26：「启动卡片里内容没有更新」）。
+    #   现在两段都放：先自动抓本版（读 CHANGELOG，未打包版永远是最新的），
+    #   再补一行往期主题摘要 —— 发版只写 CHANGELOG，卡片自己跟上。
+    out = []
+    sec = _pick(_sections(_read_text("CHANGELOG.md")), _version())
+    out.extend(_items_of(sec)[:_MAX_CURRENT])
     if HIGHLIGHTS:
-        out = []
+        if out:
+            out.append("# 往期重点")     # 分隔，免得把往期当成这一版的一部分
         for _theme, _rows in HIGHLIGHTS:
             out.append("# " + str(_theme))
             out.extend(str(x) for x in (_rows or ()))
-        return out
-    ver = _version()
-    sec = _pick(_sections(_read_text("CHANGELOG.md")), ver)
-    got = _items_of(sec)
-    return got or list(_FALLBACK)
+    return out or list(_FALLBACK)
 
 
 LATEST = _build()
