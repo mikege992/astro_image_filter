@@ -13,13 +13,16 @@
   .aladin-logo-container,
   .aladin-statusbar { display: none !important; }
   /* 视野刻度条自带缩放按钮，压在底部；给它抬一层，别被「地面」盖住 */
-  .aladin-fov { right: 14px !important; bottom: 10px !important; opacity: .75; z-index: 4; }
+  .aladin-fov { right: 14px !important; bottom: 10px !important; opacity: .75; z-index: 5; }
   .aladin-fov:hover { opacity: 1; }
 
   /* 地面：地平线以下整块盖住（按观测地点的当前时间算）。
      压在底图之上、贴图之下 —— 地是「看不见的星空」，但项目成品图始终露出来，
      否则一看南天整个屏幕全黑，像是坏了。 */
-  #ground { position: absolute; inset: 0; pointer-events: none; z-index: 1; }
+  /* 地面压在最上层（贴图 2 / 坐标网 3 / 贴图名 3 之下都在它下面）：
+     地平线以下是真的看不到天，网格线和照片再浮在上面就露馅了。
+     地平线上沿的地平线描边也在这张画布上画，所以它不会被自己盖住。 */
+  #ground { position: absolute; inset: 0; pointer-events: none; z-index: 4; }
 
   /* 项目成品图铺在天区上：整层不吃鼠标，保证拖动缩放都由底图接管 */
   #tiles { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 2; }
@@ -221,15 +224,28 @@ window.aifSetTile = function (uid, url) {
   t.im.src = url;
 };
 
+var groundIdle = null;
+
+/* 拖动 / 缩放时每帧都算一遍地面，用粗网格保证跟手；手停下 160ms 再补一次细的。
+   不这么做的话，地平线在画面里的视角每帧要 10ms 上下，拖起来发涩。 */
+function scheduleGroundIdle() {
+  if (groundIdle) clearTimeout(groundIdle);
+  groundIdle = setTimeout(function () {
+    groundIdle = null;
+    drawGround(false);
+  }, 160);
+}
+
 function scheduleTiles() {
   if (tileRaf) return;
   tileRaf = true;
   requestAnimationFrame(function () {
     tileRaf = false;
     renderTiles();
-    drawGround();
+    drawGround(true);
     drawGridLines();
     drawSkyLabels();
+    scheduleGroundIdle();
   });
 }
 
@@ -270,9 +286,18 @@ function renderTiles() {
   var box = document.getElementById('map');
   var W = box.clientWidth, H = box.clientHeight;
   if (!W || !H) return;
+  // 地面开着时，整块照片都埋到地平线以下就干脆不画（只露一角也不留）。
+  // 一半在天上、一半在地下的照片不在这里切，交给压在最上面的地面层盖住。
+  var gLat = site.lat, gLst = lstHours(skyNow(), site.lon);
   for (var i = 0; i < tileEls.length; i++) {
     var t = tileEls[i], d = t.data;
-    var c = tileCorners(tileBox(t));
+    var bx = tileBox(t);
+    if (showGround
+        && altOf(bx.ra, bx.dec, gLat, gLst) + 0.5 * Math.hypot(bx.fw, bx.fh) < 0) {
+      hideTile(t);
+      continue;
+    }
+    var c = tileCorners(bx);
     if (!c) { hideTile(t); continue; }
     var q = [], bad = false;
     for (var k = 0; k < 4; k++) {
@@ -405,6 +430,7 @@ window.aifSetSite = function (lat, lon) {
   site.lat = Math.max(-89.9, Math.min(89.9, a));
   site.lon = Math.max(-180, Math.min(180, b));
   drawGround();
+  renderTiles();            // 地平线挪了，哪些照片在地下也会变
   drawSkyLabels();          // 地平线变了，地下面该藏起来的字也要跟着变
   return true;
 };
@@ -418,6 +444,7 @@ window.aifSetTime = function (ms) {
     timeOverride = isFinite(v) ? v : null;
   }
   drawGround();
+  renderTiles();
   drawSkyLabels();
   return true;
 };
@@ -446,6 +473,7 @@ function applyLayer(name) {
   } else if (name === 'ground') {
     paintBtn('btn-ground', showGround);
     drawGround();
+    renderTiles();               // 地下的照片要跟着一起藏 / 放出来
   } else if (name === 'names') {
     paintBtn('btn-names', showNames);
     renderTiles();               // 只改每张图名字的显隐，重新摆一遍即可
@@ -522,34 +550,42 @@ function altAtPix(x, y, lat, lst) {
   return altOf(rd[0], rd[1], lat, lst);
 }
 
-/* 这一列地面从哪个 y 开始（y 向下增大）。null = 整列是天空；0 = 整列是地。
-   从下往上扫：地一定在下方，找到第一个在地平线以上的点就二分细化边界。 */
-function horizonY(x, lat, lst, H, stepY) {
-  var aBot = altAtPix(x, H - 1, lat, lst);
-  var aTop = altAtPix(x, 0, lat, lst);
-  if (aBot === null || aTop === null) return null;
-  if (aBot > 0 && aTop > 0) return null;
-  if (aBot < 0 && aTop < 0) return 0;
-  var prev = H - 1;
-  for (var y = H - 1 - stepY; y >= 0; y -= stepY) {
+/* 这一列哪些 y 段是地面，返回 [[y0, y1], ...]（y 向下增大）。
+   ★ 不能预设「地一定在画面下方」：南半球朝北看、或天顶落在画面下方时，
+     地会长在画面上沿、甚至上下两头都是地。旧写法从底部往上找「第一个天上点」
+     就会把整片地画反（地平线跑到顶边，几乎什么都不填）。 */
+function groundSpans(x, lat, lst, H, stepY) {
+  var spans = [], prevA = null, prevY = 0, start = null;
+  for (var y = 0; y <= H; y += stepY) {
     var a = altAtPix(x, y, lat, lst);
-    if (a === null) { prev = y; continue; }
-    if (a > 0) {
-      var lo = y, hi = prev;
-      for (var k = 0; k < 5; k++) {
-        var mid = (lo + hi) / 2;
-        var am = altAtPix(x, mid, lat, lst);
-        if (am === null) break;
-        if (am > 0) { lo = mid; } else { hi = mid; }
-      }
-      return Math.round(hi);
+    if (a === null) { prevY = y; continue; }
+    if (prevA === null) {
+      if (a < 0) start = 0;                  // 顶边就在地下
+      prevA = a; prevY = y;
+      continue;
     }
-    prev = y;
+    if ((a < 0) !== (prevA < 0)) {           // 天/地交界：二分把边界找准
+      var lo = prevY, hi = y;
+      for (var k = 0; k < 5; k++) {
+        var mid = (lo + hi) / 2, am = altAtPix(x, mid, lat, lst);
+        if (am === null) break;
+        if ((am < 0) === (prevA < 0)) lo = mid; else hi = mid;
+      }
+      var edge = Math.round(hi);
+      if (prevA < 0) {                       // 从地转天：这一段收尾
+        spans.push([start === null ? 0 : start, edge]);
+        start = null;
+      } else {                               // 从天转地：这一段开始
+        start = edge;
+      }
+    }
+    prevA = a; prevY = y;
   }
-  return 0;
+  if (prevA !== null && prevA < 0) spans.push([start === null ? 0 : start, H]);
+  return spans;
 }
 
-function drawGround() {
+function drawGround(fast) {
   var cv = document.getElementById('ground');
   if (!cv) return;
   var box = document.getElementById('map');
@@ -562,45 +598,73 @@ function drawGround() {
   if (!showGround || !ready || !aladin || !aladin.pix2world) return;
 
   var lat = site.lat, lst = lstHours(skyNow(), site.lon);
-  var stepX = 8, stepY = 14;
-  var segs = [], cur = null;
+
+  // 快判：整屏都在天上 / 都在地下，就不必逐列算（朝高赤纬看时每帧能省上万次投影）
+  var probes = [[0, 0], [W - 1, 0], [0, H - 1], [W - 1, H - 1],
+                [W / 2, 0], [W / 2, H - 1], [0, H / 2], [W - 1, H / 2], [W / 2, H / 2]];
+  var anyAbove = false, anyBelow = false;
+  for (var p = 0; p < probes.length; p++) {
+    var ap = altAtPix(probes[p][0], probes[p][1], lat, lst);
+    if (ap === null) continue;
+    if (ap > 0) anyAbove = true; else anyBelow = true;
+  }
+  // 近乎全不透明：地面以下不该再透出照片和网格（低一点会留下淡淡的方块影子，
+  // 一半埋进地里的照片会透出一层亮雾）。留 1.5% 只为别变成一块死黑，看得出是「暗下去的天」。
+  var fill = 'rgba(7, 8, 12, .985)';
+  if (!anyBelow) return;                       // 整屏是天空
+  if (!anyAbove) {                             // 整屏是地面
+    g.fillStyle = fill;
+    g.fillRect(0, 0, W, H);
+    return;
+  }
+
+  // 拖动 / 缩放时用粗网格（省一半以上开销），手一停再补一次细的
+  var stepX = fast ? 16 : 8, stepY = fast ? 32 : 20;
+  var cols = [];
   for (var x = 0; x <= W; x += stepX) {
-    var yy = horizonY(x, lat, lst, H, stepY);
-    if (yy === null) {                       // 整列天空：断开一段
-      if (cur && cur.length > 1) segs.push(cur);
-      cur = null;
-      continue;
+    cols.push([x, groundSpans(x, lat, lst, H, stepY)]);
+  }
+  if (!cols.length) return;
+
+  // 每列画成梯形、相邻列共享边，一次性 fill —— 直接铺矩形条会在斜地平线上留下台阶。
+  // 一次 fill 也算一次覆盖率，重叠部分不会叠加变深。
+  g.fillStyle = fill;
+  g.beginPath();
+  for (var i = 0; i < cols.length; i++) {
+    var cx = cols[i][0], sp = cols[i][1];
+    var nx = (i + 1 < cols.length ? cols[i + 1][0] : W);
+    var np = (i + 1 < cols.length ? cols[i + 1][1] : null);
+    for (var j = 0; j < sp.length; j++) {
+      var y0 = sp[j][0], y1 = sp[j][1], n0 = y0, n1 = y1;
+      if (np && np.length === sp.length) { n0 = np[j][0]; n1 = np[j][1]; }  // 与右列插值
+      g.moveTo(cx, y0);
+      g.lineTo(nx, n0);
+      g.lineTo(nx, n1);
+      g.lineTo(cx, y1);
+      g.closePath();
     }
-    if (!cur) cur = [];
-    cur.push([x, yy]);
   }
-  if (cur && cur.length > 1) segs.push(cur);
+  g.fill();
 
-  g.fillStyle = 'rgba(7, 8, 12, .94)';
-  for (var i = 0; i < segs.length; i++) {
-    var s = segs[i];
-    g.beginPath();
-    g.moveTo(s[0][0], s[0][1]);
-    for (var j = 1; j < s.length; j++) g.lineTo(s[j][0], s[j][1]);
-    g.lineTo(s[s.length - 1][0], H);
-    g.lineTo(s[0][0], H);
-    g.closePath();
-    g.fill();
-  }
-
-  // 地平线本身描一道淡线：有它「地」才不像一块糊上去的黑方块
+  // 地平线本身描一道淡线：有它「地」才不像一块糊上去的黑方块。
+  // 上下两条边都可能是地平线（地在上沿时是下边），按列连折线。
   g.strokeStyle = 'rgba(126, 156, 210, .40)';
   g.lineWidth = 1;
-  for (var m = 0; m < segs.length; m++) {
-    var q = segs[m], started = false;
-    g.beginPath();
-    for (var n = 0; n < q.length; n++) {
-      if (q[n][1] <= 0) { started = false; continue; }   // 整列是地的地方不描边
-      if (!started) { g.moveTo(q[n][0], q[n][1]); started = true; }
-      else { g.lineTo(q[n][0], q[n][1]); }
+  g.beginPath();
+  for (var m = 0; m + 1 < cols.length; m++) {
+    var ax = cols[m][0], a = cols[m][1];
+    var bx2 = cols[m + 1][0], b = cols[m + 1][1];
+    if (a.length !== b.length) continue;      // 段数变了（两侧下角交界）就断开
+    for (var n = 0; n < a.length; n++) {
+      if (a[n][0] > 0.5 && Math.abs(a[n][0] - b[n][0]) < 80) {
+        g.moveTo(ax, a[n][0]); g.lineTo(bx2, b[n][0]);
+      }
+      if (a[n][1] < H - 0.5 && Math.abs(a[n][1] - b[n][1]) < 80) {
+        g.moveTo(ax, a[n][1]); g.lineTo(bx2, b[n][1]);
+      }
     }
-    g.stroke();
   }
+  g.stroke();
 }
 
 /* ------------------------------------------------------------- 天球坐标网 */
@@ -857,7 +921,7 @@ document.getElementById('btn-sky').addEventListener('click', function () {
 /* 页面常开时地平线会随时间漂（每小时约 15°），每 5 分钟重画一次。
    拨到固定时刻时地平线不动，没必要再刷。 */
 setInterval(function () {
-  if (showGround && timeOverride === null) { drawGround(); drawSkyLabels(); }
+  if (showGround && timeOverride === null) { drawGround(); renderTiles(); drawSkyLabels(); }
 }, 300000);
 
 window.addEventListener('resize', scheduleTiles);
