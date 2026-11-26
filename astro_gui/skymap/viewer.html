@@ -27,6 +27,9 @@
   /* 天球坐标网：自绘。库自带的那层配色改不动（亮白线、还带坐标文字），
      而且它画在贴图下面，一有照片就看不见了。自绘放在贴图之上当参考线。 */
   #grid { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
+  /* 星名 / 星座名 / 深空天体编号：自绘一层，压在照片和网格之上（文字得看得清）。
+     字少而散，所以按视场分档放开，不是一股脑全标。 */
+  #labels { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
   /* 每张图按四角真实坐标做仿射变换：视图转动、大视场投影畸变都跟着底图走 */
   .tile { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
   .tile img {
@@ -92,6 +95,7 @@
 <canvas id="ground"></canvas>
 <div id="tiles"></div>
 <canvas id="grid"></canvas>
+<canvas id="labels"></canvas>
 <div id="layers">
   <div class="lbtn" id="btn-grid" title="天球坐标网：赤经赤纬细线，随天球一起转">
     <i></i>天幕坐标网
@@ -99,19 +103,23 @@
   <div class="lbtn" id="btn-ground" title="地平线以下整块盖成地面（该方向实际看不到星空）">
     <i></i>地面
   </div>
+  <div class="lbtn" id="btn-sky" title="恒星名、星座名、星座连线、深空天体编号（放得越大，名字越多）">
+    <i></i>天体名
+  </div>
   <div class="lbtn" id="btn-names" title="在每张成品图的左上角显示项目名">
     <i></i>项目名
   </div>
 </div>
 <div id="hint">正在连接星图…</div>
 <script src="aladin.js"></script>
+<script src="sky_names.js"></script>
 <script>
 var aladin = null, ready = false, drawn = {}, pending = [], pendingGoto = null, tries = 0;
 var tileEls = [], tileRaf = false, tileById = {};
 
 /* 观测地点：算「地平线在哪儿」要用。默认北京，程序启动后会用设置里的值覆盖。 */
 var site = { lat: 39.904, lon: 116.407 };
-var showGrid = false, showGround = false, showNames = true;
+var showGrid = false, showGround = false, showNames = true, showSky = false;
 /* 时间：null = 跟着电脑时钟走；否则是用户拨到的某个时刻（毫秒）。
    只影响「地面」—— 地平线随恒星时转，天球坐标（赤经赤纬）跟时间无关。 */
 var timeOverride = null;
@@ -176,8 +184,8 @@ function boot() {
     restoreLayers();      // 开关状态沿用上次（存在本机），默认两个都关
     // 刚 ready 时投影和画布尺寸都还没定，这时候算出来的地平线会错位一大块；
     // 等两次布局稳定后重画（用户此刻通常还在等底图，看不出来）。
-    setTimeout(function () { drawGround(); drawGridLines(); }, 700);
-    setTimeout(function () { drawGround(); drawGridLines(); }, 2600);
+    setTimeout(function () { drawGround(); drawGridLines(); drawSkyLabels(); }, 700);
+    setTimeout(function () { drawGround(); drawGridLines(); drawSkyLabels(); }, 2600);
   }).catch(function (e) {
     hint('星图初始化失败：' + (e && e.message ? e.message : e));
   });
@@ -221,6 +229,7 @@ function scheduleTiles() {
     renderTiles();
     drawGround();
     drawGridLines();
+    drawSkyLabels();
   });
 }
 
@@ -396,6 +405,7 @@ window.aifSetSite = function (lat, lon) {
   site.lat = Math.max(-89.9, Math.min(89.9, a));
   site.lon = Math.max(-180, Math.min(180, b));
   drawGround();
+  drawSkyLabels();          // 地平线变了，地下面该藏起来的字也要跟着变
   return true;
 };
 
@@ -408,6 +418,7 @@ window.aifSetTime = function (ms) {
     timeOverride = isFinite(v) ? v : null;
   }
   drawGround();
+  drawSkyLabels();
   return true;
 };
 
@@ -418,6 +429,8 @@ window.aifSetLayer = function (name, on) {
     showGround = !!on;
   } else if (name === 'names') {
     showNames = !!on;
+  } else if (name === 'sky') {
+    showSky = !!on;
   } else {
     return false;
   }
@@ -436,6 +449,9 @@ function applyLayer(name) {
   } else if (name === 'names') {
     paintBtn('btn-names', showNames);
     renderTiles();               // 只改每张图名字的显隐，重新摆一遍即可
+  } else if (name === 'sky') {
+    paintBtn('btn-sky', showSky);
+    drawSkyLabels();
   }
 }
 
@@ -456,8 +472,9 @@ function prefSet(k, on) {
   try { localStorage.setItem(k, on ? '1' : '0'); } catch (e) {}
 }
 var PREF_GRID = 'aif.skymap.grid', PREF_GROUND = 'aif.skymap.ground',
-    PREF_NAMES = 'aif.skymap.names';
-var PREF_KEYS = { grid: PREF_GRID, ground: PREF_GROUND, names: PREF_NAMES };
+    PREF_NAMES = 'aif.skymap.names', PREF_SKY = 'aif.skymap.sky';
+var PREF_KEYS = { grid: PREF_GRID, ground: PREF_GROUND, names: PREF_NAMES,
+                  sky: PREF_SKY };
 
 function saveLayerPref(name, on) {
   if (PREF_KEYS[name]) prefSet(PREF_KEYS[name], on);
@@ -467,9 +484,11 @@ function restoreLayers() {
   showGrid = prefGet(PREF_GRID);
   showGround = prefGet(PREF_GROUND);
   showNames = prefGet(PREF_NAMES, true);
+  showSky = prefGet(PREF_SKY);          // 默认关：一进来先看照片，名字要才开
   applyLayer('grid');
   applyLayer('ground');
   applyLayer('names');
+  applyLayer('sky');
 }
 
 /* ------------------------------------------------------------- 地面几何计算 */
@@ -650,6 +669,170 @@ function drawGridLines() {
   g.stroke();
 }
 
+/* --------------------------------------------------------- 天体名字层（自绘） */
+
+/* 两点的球面角距（度）。投影之前先用它粗筛画面外的点 —— 一帧几百个点全丢给
+   aladin.world2pix 会把拖动拖慢，粗筛之后只剩视野里的几十个。 */
+function angSep(ra1, dec1, ra2, dec2) {
+  var R = Math.PI / 180;
+  var s = Math.sin(dec1 * R) * Math.sin(dec2 * R)
+        + Math.cos(dec1 * R) * Math.cos(dec2 * R) * Math.cos((ra1 - ra2) * R);
+  if (s > 1) s = 1; else if (s < -1) s = -1;
+  return Math.acos(s) / R;
+}
+
+/* 星名 / 星座名 / 星座连线 / 深空天体编号。
+   数据全在本地 sky_names.js（Hipparcos 星表 + IAU 星名表 + 88 星座 + 梅西耶），
+   不联网、不额外请求。名字按视场分档放开：看整片天只留最亮的几颗，拉近才逐级
+   放暗放密 —— Stellarium、SkySafari 都是这个套路，否则满屏都是字。 */
+function drawSkyLabels() {
+  var cv = document.getElementById('labels');
+  if (!cv) return;
+  var box = document.getElementById('map');
+  var W = box.clientWidth, H = box.clientHeight;
+  if (!W || !H) return;
+  // 按屏幕像素密度放大画布，否则高分屏上字发虚
+  var dpr = window.devicePixelRatio || 1;
+  var bw = Math.round(W * dpr), bh = Math.round(H * dpr);
+  if (cv.width !== bw || cv.height !== bh) { cv.width = bw; cv.height = bh; }
+  var g = cv.getContext('2d');
+  if (!g) return;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+  if (!showSky || !ready || !aladin || !aladin.world2pix) return;
+  var D = window.AIF_SKY;
+  if (!D) return;
+
+  var fov = 60, c = [0, 0];
+  try { fov = aladin.getFov()[0] || 60; } catch (e) {}
+  try { c = aladin.getRaDec() || [0, 0]; } catch (e) {}
+  if (fov > 150) return;          // 整个天球都进了画面，字会比星还密，索性不标
+
+  // 分档：视野越小，放开越暗的星、越多的深空天体
+  var magStar = fov > 60 ? 2.8 : (fov > 30 ? 3.8 : (fov > 14 ? 4.6
+              : (fov > 6 ? 5.2 : 6.0)));
+  var magDso = fov > 24 ? 6.5 : (fov > 12 ? 8.5 : 11.0);
+  var withLines = fov <= 60;      // 再远连线就糊成一张网，不画
+
+  var half = fov * 1.15;          // 略大于画面半对角，边上的字也能进来
+  var lat = site.lat, lst = lstHours(skyNow(), site.lon);
+  var clipGround = showGround;
+
+  // 防重叠：把画面切成小格，一个字占过的格子别的字不再挤进去
+  var CW = 26, CH = 15, used = {};
+  function free(x, y, w, h) {
+    var i, j, x0 = Math.floor(x / CW), x1 = Math.floor((x + w) / CW);
+    var y0 = Math.floor(y / CH), y1 = Math.floor((y + h) / CH);
+    for (i = x0; i <= x1; i++) for (j = y0; j <= y1; j++) {
+      if (used[i + ',' + j]) return false;
+    }
+    for (i = x0; i <= x1; i++) for (j = y0; j <= y1; j++) used[i + ',' + j] = 1;
+    return true;
+  }
+
+  function project(ra, dec) {
+    if (angSep(c[0], c[1], ra, dec) > half) return null;
+    if (clipGround && altOf(ra, dec, lat, lst) < 0) return null;   // 地平线以下不标
+    var pp;
+    try { pp = aladin.world2pix(ra, dec); } catch (e) { return null; }
+    if (!pp || !isFinite(pp[0]) || !isFinite(pp[1])) return null;
+    if (pp[0] < -60 || pp[0] > W + 60 || pp[1] < -30 || pp[1] > H + 30) return null;
+    return pp;
+  }
+
+  /* 写一个字。光靠描边压不住照片上的亮星云（白底白字），所以垫一层很淡的
+     深色圆角底 —— 和项目名标签一个路子。字本身不再描粗边：11px 的汉字笔画密，
+     粗描边会把「宿」「璧」这类字填成一团黑。 */
+  function roundRect(g, x, y, w, h, r) {
+    g.beginPath();
+    g.moveTo(x + r, y);
+    g.lineTo(x + w - r, y); g.quadraticCurveTo(x + w, y, x + w, y + r);
+    g.lineTo(x + w, y + h - r); g.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+    g.lineTo(x + r, y + h); g.quadraticCurveTo(x, y + h, x, y + h - r);
+    g.lineTo(x, y + r); g.quadraticCurveTo(x, y, x + r, y);
+    g.closePath();
+  }
+
+  function put(txt, x, y, color, font, align) {
+    if (!txt) return false;
+    g.font = font;
+    g.textAlign = align || 'left';
+    g.textBaseline = 'middle';
+    var w = g.measureText(txt).width;
+    var bx = align === 'center' ? x - w / 2 : (align === 'right' ? x - w : x);
+    if (bx < 2 || bx + w > W - 2 || y < 7 || y > H - 7) return false;
+    if (!free(bx - 3, y - 8, w + 6, 16)) return false;
+    roundRect(g, bx - 3, y - 8, w + 6, 16, 4);
+    g.fillStyle = 'rgba(6, 8, 12, .52)';
+    g.fill();
+    g.fillStyle = color;
+    g.fillText(txt, x, y);
+    return true;
+  }
+
+  // 1) 星座连线（先画，垫在最下面）
+  if (withLines && D.lines) {
+    g.strokeStyle = 'rgba(104, 148, 216, .32)';
+    g.lineWidth = 1;
+    g.beginPath();
+    for (var i = 0; i < D.lines.length; i++) {
+      var seg = D.lines[i], started = false;
+      for (var k = 0; k + 1 < seg.length; k += 2) {
+        var q = project(seg[k], seg[k + 1]);
+        if (!q) { started = false; continue; }
+        if (started) g.lineTo(q[0], q[1]);
+        else { g.moveTo(q[0], q[1]); started = true; }
+      }
+    }
+    g.stroke();
+  }
+
+  var FONT_C = '13px "Microsoft YaHei", sans-serif';
+  var FONT_S = '12px "Microsoft YaHei", sans-serif';
+  var FONT_D = '11px "Microsoft YaHei", sans-serif';
+
+  // 2) 星座名：最优先占位（找星的路标，位置也最固定）
+  if (D.cons) {
+    for (var ci = 0; ci < D.cons.length; ci++) {
+      var cn = D.cons[ci];
+      var cp = project(cn[0], cn[1]);
+      if (!cp) continue;
+      put(cn[3], cp[0], cp[1], 'rgba(150, 192, 250, .92)', FONT_C, 'center');
+    }
+  }
+
+  // 3) 深空天体编号：只占一个「M42」的宽度，先给它们留位（照片拍的就是这些）
+  if (D.dso) {
+    for (var di = 0; di < D.dso.length; di++) {
+      var ds = D.dso[di];
+      if (ds[4] > magDso) break;
+      var dp = project(ds[0], ds[1]);
+      if (!dp) continue;
+      put(ds[2], dp[0] + 5, dp[1], 'rgba(255, 206, 140, .92)', FONT_D, 'left');
+    }
+  }
+
+  // 4) 恒星名：优先中文古星名，其次西名，最后退到「拜耳字母 + 星座」，
+  //    只有编号的星压暗一号 —— 名字是给人认的，编号只是位置参照
+  if (D.stars) {
+    for (var si = 0; si < D.stars.length; si++) {
+      var st = D.stars[si];
+      if (st[2] > magStar) break;
+      var sp = project(st[0], st[1]);
+      if (!sp) continue;
+      var nm = st[4] || st[3];
+      var col = 'rgba(216, 234, 255, .93)';
+      var fnt = FONT_S;
+      if (!nm && st[5]) {
+        nm = st[5] + (st[6] ? ' ' + st[6] : '');
+        col = 'rgba(184, 202, 228, .72)';
+        fnt = FONT_D;
+      }
+      if (nm) put(nm, sp[0] + 5, sp[1], col, fnt, 'left');
+    }
+  }
+}
+
 document.getElementById('btn-grid').addEventListener('click', function () {
   showGrid = !showGrid;
   saveLayerPref('grid', showGrid);
@@ -665,10 +848,17 @@ document.getElementById('btn-names').addEventListener('click', function () {
   saveLayerPref('names', showNames);
   applyLayer('names');
 });
+document.getElementById('btn-sky').addEventListener('click', function () {
+  showSky = !showSky;
+  saveLayerPref('sky', showSky);
+  applyLayer('sky');
+});
 
 /* 页面常开时地平线会随时间漂（每小时约 15°），每 5 分钟重画一次。
    拨到固定时刻时地平线不动，没必要再刷。 */
-setInterval(function () { if (showGround && timeOverride === null) drawGround(); }, 300000);
+setInterval(function () {
+  if (showGround && timeOverride === null) { drawGround(); drawSkyLabels(); }
+}, 300000);
 
 window.addEventListener('resize', scheduleTiles);
 
