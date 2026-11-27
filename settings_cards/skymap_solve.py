@@ -80,6 +80,9 @@ class SkymapSolveCard(CardWidget):
         self.setMaximumWidth(ScreenPresetCard.CARD_MAX_W)
         self._w_label = 132
         self._worker = None
+        self._ok_n = 0
+        self._fail_n = 0
+        self._fails = []          # 失败项目名（最多留 3 条，够看出病根）
 
         v = QVBoxLayout(self)
         v.setContentsMargins(*M.PAD_CARD)
@@ -255,6 +258,9 @@ class SkymapSolveCard(CardWidget):
             self._say("没有需要解析的项目（都已经解过，或还没有封面 / 成品 / 参考帧）",
                       ok=True)
             return
+        self._ok_n = 0
+        self._fail_n = 0
+        self._fails = []
         w = _SolveWorker(jobs, key, url, self)
         w.prog.connect(self._on_prog)
         w.one.connect(self._on_one)
@@ -278,6 +284,12 @@ class SkymapSolveCard(CardWidget):
             self.lb_prog.setText("")
 
     def _on_one(self, name, ok, detail):
+        if ok:
+            self._ok_n += 1
+        else:
+            self._fail_n += 1
+            if len(self._fails) < 3:
+                self._fails.append("%s：%s" % (name or "项目", detail))
         self._say("%s：%s" % (name or "项目", detail), ok=ok)
 
     def _on_finished(self):
@@ -285,7 +297,15 @@ class SkymapSolveCard(CardWidget):
         self.b_stop.hide()
         self._worker = None
         self.lb_prog.setText("")
-        self._say(self._summary() + "。回到星图页即可看到新的位置", ok=True)
+        if self._fail_n:
+            # 失败的那几条留在这里，别被下一条盖掉（批量跑 20 多个时尤其重要）
+            head = "成功 %d 个，失败 %d 个" % (self._ok_n, self._fail_n)
+            rows = "；".join(self._fails)
+            if self._fail_n > len(self._fails):
+                rows += "；另有 %d 个" % (self._fail_n - len(self._fails))
+            self._say("%s。%s。失败的项目仍按帧头坐标摆。" % (head, rows))
+        else:
+            self._say(self._summary() + "。回到星图页即可看到新的位置", ok=True)
         try:
             self.solvedChanged.emit()
         except Exception:

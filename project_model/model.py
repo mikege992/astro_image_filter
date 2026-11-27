@@ -249,7 +249,7 @@ def normalize_sky_solve(value):
     if not (out["fw"] > 0 and out["fh"] > 0):
         return {}
     out["ra"] = out["ra"] % 360.0
-    for k in ("w", "h", "job"):
+    for k in ("w", "h", "job", "up_side"):
         try:
             out[k] = int(value.get(k) or 0)
         except (TypeError, ValueError):
