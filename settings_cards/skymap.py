@@ -29,7 +29,7 @@ from .screen import ScreenPresetCard
 
 
 class SkymapCard(CardWidget):
-    """「界面与显示」分类的内容：星图贴图的边缘柔化宽度 + 地面层用的观测地点。"""
+    """「星图」分类的上半张卡：贴图外观（边缘柔化宽度 + 地面层用的观测地点）。"""
 
     featherSaved = Signal(int)
     siteSaved = Signal(float, float)
@@ -42,7 +42,7 @@ class SkymapCard(CardWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(*M.PAD_CARD)
         v.setSpacing(M.ROW_GAP)
-        v.addWidget(Lbl(StrongBodyLabel, "星图贴图", self))
+        v.addWidget(Lbl(StrongBodyLabel, "贴图外观", self))
 
         note = Lbl(CaptionLabel,
                    "「④ 星图」里贴上去的项目成品图，四周做一圈渐隐，让它落进星空里；"

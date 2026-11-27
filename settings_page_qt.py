@@ -193,6 +193,28 @@ def _placeholder(title, note, bullets):
     return build
 
 
+def _skymap_section(parent):
+    """内容工厂：「星图」一页装两张卡 —— 上「贴图外观」、下「定位方式」。
+
+    v3.1.193：这两张卡原先分在两处（外观在「界面与显示」、解析在「星图」），
+    同一个主题拆两页，用户点进来先看到的是上一页的贴图卡，容易以为没生效。
+    现合并为一页；两张卡都以 `parent` 为父，宽度各自限在 `CARD_MAX_W`，
+    由外层滚动区的顶对齐宿主负责置顶（与其它分类同一套版式）。
+    """
+    host = QWidget(parent)
+    v = QVBoxLayout(host)
+    v.setContentsMargins(0, 0, 0, 0)
+    v.setSpacing(M.SECTION_GAP)
+    look = SkymapCard(host)          # 边缘柔化 + 观测地点
+    solve = SkymapSolveCard(host)    # 解析服务地址 + API key + 批量解析
+    v.addWidget(look, 0, Qt.AlignTop)
+    v.addWidget(solve, 0, Qt.AlignTop)
+    v.addStretch(1)
+    host.appearance = look           # 主窗口取它拿 featherSaved / siteSaved
+    host.solve = solve               # 退出时取它收后台线程
+    return host
+
+
 SETTINGS_SECTIONS = (
     ("screen", "筛选与判据", "坏帧判据阈值与三档预设",
      lambda parent: ScreenPresetCard(parent)),
@@ -217,11 +239,10 @@ SETTINGS_SECTIONS = (
                   ("画布相关第三方程序路径",
                    "素材库 / 资源库所在位置",
                    "画布缓存目录"))),
-    ("ui", "界面与显示", "星图贴图的外观",
-     lambda parent: SkymapCard(parent)),
     # v3.1.192：星图分页——贴图定位方式与在线星点解析服务
-    ("skymap", "星图", "贴图定位：帧头坐标兜底 / 在线星点解析",
-     lambda parent: SkymapSolveCard(parent)),
+    # v3.1.193：同页合并「贴图外观」（柔化宽度 + 观测地点），不再单列「界面与显示」
+    ("skymap", "星图", "贴图外观与定位；定位可用在线星点解析",
+     _skymap_section),
     ("adv", "高级与诊断", "日志、缓存与配置的维护入口",
      _placeholder("高级与诊断", "出问题时要看、要清、要备份的东西都在这一类。",
                   ("日志目录（运行流水 / 错误日志）",
@@ -307,10 +328,10 @@ class GlobalSettingsPage(QWidget):
 
         # `_selftest_3034_presets.py` 直接取这个属性名，别改。
         self.preset_card = self._bodies.get("screen")
-        # 星图贴图外观卡（v3.1.185）：主窗口拿它把「保存」转给星图页即时生效。
-        self.skymap_card = self._bodies.get("ui")
-        # 星图分页（v3.1.192）：在线星点解析；主窗口退出时让它把后台线程收尾。
-        self.skymap_solve_card = self._bodies.get("skymap")
+        # 星图：贴图外观卡（v3.1.185）+ 在线解析卡（v3.1.192），v3.1.193 起同页。
+        _sec = self._bodies.get("skymap")
+        self.skymap_card = getattr(_sec, "appearance", None)
+        self.skymap_solve_card = getattr(_sec, "solve", None)
 
         self.nav.currentRowChanged.connect(self._on_nav)
         self.nav.setCurrentRow(0)

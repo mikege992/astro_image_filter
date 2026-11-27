@@ -71,7 +71,7 @@ class _SolveWorker(QThread):
 
 
 class SkymapSolveCard(CardWidget):
-    """「星图」分类的内容：解析服务地址 + API key + 批量解析。"""
+    """「星图」分类的下半张卡：解析服务地址 + API key + 批量解析。"""
 
     solvedChanged = Signal()      # 解析写回项目库后发一次，主窗口让星图页重新取数
 
@@ -84,7 +84,7 @@ class SkymapSolveCard(CardWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(*M.PAD_CARD)
         v.setSpacing(M.ROW_GAP)
-        v.addWidget(Lbl(StrongBodyLabel, "星图贴图定位", self))
+        v.addWidget(Lbl(StrongBodyLabel, "定位方式", self))
 
         note = Lbl(CaptionLabel,
                    "默认按每个项目帧头记的坐标摆贴图。设备写的是「计划目标」而不是"
