@@ -36,3 +36,8 @@ _st3035_src/
 # 内部工作记录与一次性开发检查脚本（不上传到公开仓库；本地文件保留）
 .workbuddy/
 _dev/
+
+# 本地存量：只在本机使用、不入仓的文件（2026-11-28 整理时登记）
+/combine_fast.py
+/dph_check_log.md
+canvas_module/songguo_workflow.xpsm

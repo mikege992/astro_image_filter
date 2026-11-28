@@ -39,6 +39,12 @@ AIGC:
 
 > 主线：Tkinter 版整体重置为 PySide6 + qfluentwidgets；引擎一行未改，Tkinter 版保留并存。
 
+### [协作] 2026-11-28 仓库轻整理：删残留截图、登记本地存量文件
+
+**做了什么**：删除根目录 `漂移图_重分组后同步.png`（全仓库无任何引用，101KB）；`.gitignore` 登记 `combine_fast.py`、`dph_check_log.md`、`canvas_module/songguo_workflow.xpsm` 三个本地存量文件，`git status` 恢复干净。
+
+**边界**：代码、文档、启动脚本一律未动。`帧组卡_窄窗口两行.png`、`帧组表_缺帧提示.png` 因被 `AGENTS.md`／本文件引用而保留。
+
 ### [协作] 2026-11-24 版本护栏自检收进 `_selftests/` 子目录
 
 **做了什么**：根目录 24 个 `_selftest_*.py` 移入 `_selftests/`；`dev.py` 的 `VERIFY_GLOBS` 指向新位置，`FAST_SET` 按文件名匹配、无需改动。
