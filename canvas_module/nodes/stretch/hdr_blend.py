@@ -85,7 +85,7 @@ def solve_shadow(sky, top, target=TARGET_DEFAULT, want=TOP_OUT):
 
     f(lo) 随 lo 增大而增大（黑点越靠近天空，顶部压得越狠），所以二分。
     """
-    lo_a, lo_b = 0.0, sky * 0.98
+    lo_a, lo_b = 0.0, sky * 0.995
     for _ in range(60):
         lo = (lo_a + lo_b) / 2.0
         m = solve_midtone(max(sky - lo, 1e-9) / max(1.0 - lo, 1e-9), target)
@@ -166,7 +166,7 @@ class HdrBlendNode(BaseNode):
         ParamSpec("目标背景", "slider", default=TARGET_DEFAULT,
                   minimum=0.05, maximum=0.30, step=0.005, decimals=3),
         ParamSpec("整体提亮", "slider", default=LIFT_DEFAULT,
-                  minimum=0.80, maximum=0.995, step=0.005, decimals=3),
+                  minimum=0.80, maximum=0.999, step=0.001, decimals=3),
         ParamSpec("核心余量", "slider", default=CORE_DEFAULT,
                   minimum=0.0, maximum=1.0, step=0.05, decimals=2),
         ParamSpec("蒙版起点", "slider", default=MASK_LO_DEFAULT,
