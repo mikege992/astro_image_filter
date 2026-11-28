@@ -51,6 +51,7 @@ TARGET_DEFAULT = 0.13
 CORE_DEFAULT = 0.50
 MASK_LO_DEFAULT = 0.22
 MASK_HI_DEFAULT = 0.55
+LIFT_DEFAULT = 0.95     # 「最亮 0.1%」落点：越大暗部越足、顶部余量越少
 TOP_PCT = 99.9          # 「最亮」取哪个分位
 TOP_OUT = 0.90          # 主曲线把它送到哪（剩 10% 给颜色和层次）
 
@@ -96,7 +97,8 @@ def solve_shadow(sky, top, target=TARGET_DEFAULT, want=TOP_OUT):
 
 
 def blend_curves(chans, target=TARGET_DEFAULT, core_ratio=CORE_DEFAULT,
-                 mask_lo=MASK_LO_DEFAULT, mask_hi=MASK_HI_DEFAULT):
+                 mask_lo=MASK_LO_DEFAULT, mask_hi=MASK_HI_DEFAULT,
+                 lift=TOP_OUT):
     """两遍拉伸 + 亮度蒙版合成。
 
     Args:
@@ -104,6 +106,8 @@ def blend_curves(chans, target=TARGET_DEFAULT, core_ratio=CORE_DEFAULT,
         target: 天空最终落点。
         core_ratio: 核心黑点 = 主黑点 × 该值。
         mask_lo / mask_hi: 线性亮度蒙版的起止。
+        lift: 「最亮 0.1%」落在哪（0.90~0.99）。越大整幅越亮、暗部云气越足，
+            顶部落点越高、核心可用的余量越少。
 
     Returns:
         (输出数组 (C,H,W), 说明 dict)
@@ -120,7 +124,7 @@ def blend_curves(chans, target=TARGET_DEFAULT, core_ratio=CORE_DEFAULT,
     if not np.isfinite(sky) or sky <= 0:
         raise ValueError("天空电平无效（%r）" % sky)
 
-    lo_main = solve_shadow(sky, top, target)
+    lo_main = solve_shadow(sky, top, target, want=lift)
     m_main = solve_midtone(max(sky - lo_main, 1e-9) / max(1.0 - lo_main, 1e-9),
                            target)
     ratio = float(min(max(core_ratio, 0.0), 1.0))
@@ -138,7 +142,7 @@ def blend_curves(chans, target=TARGET_DEFAULT, core_ratio=CORE_DEFAULT,
     out = np.clip(main * (1.0 - mask) + core * mask, 0.0, 1.0)
 
     return out.astype(np.float32), {
-        "sky": sky, "top": top,
+        "sky": sky, "top": top, "lift": lift,
         "lo_main": lo_main, "m_main": m_main,
         "lo_core": lo_core, "m_core": m_core,
     }
@@ -161,6 +165,8 @@ class HdrBlendNode(BaseNode):
     params = [
         ParamSpec("目标背景", "slider", default=TARGET_DEFAULT,
                   minimum=0.05, maximum=0.30, step=0.005, decimals=3),
+        ParamSpec("整体提亮", "slider", default=LIFT_DEFAULT,
+                  minimum=0.80, maximum=0.995, step=0.005, decimals=3),
         ParamSpec("核心余量", "slider", default=CORE_DEFAULT,
                   minimum=0.0, maximum=1.0, step=0.05, decimals=2),
         ParamSpec("蒙版起点", "slider", default=MASK_LO_DEFAULT,
@@ -197,10 +203,11 @@ class HdrBlendNode(BaseNode):
         ratio = float(ctx.p("核心余量", CORE_DEFAULT))
         mlo = float(ctx.p("蒙版起点", MASK_LO_DEFAULT))
         mhi = float(ctx.p("蒙版终点", MASK_HI_DEFAULT))
+        lift = float(ctx.p("整体提亮", LIFT_DEFAULT))
 
         ctx.step(1, 2, "两遍拉伸", 0.2)
         try:
-            out, info = blend_curves(chans, target, ratio, mlo, mhi)
+            out, info = blend_curves(chans, target, ratio, mlo, mhi, lift)
         except ValueError as e:
             ctx.extra["note"] = "拉伸失败：%s" % e
             return None
@@ -209,9 +216,9 @@ class HdrBlendNode(BaseNode):
         path = product_path(ctx, "hdr_blend")
         ok, err = write_f32(
             path, out,
-            "hdr_blend target=%.3f core=%.2f mask=%.2f~%.2f "
+            "hdr_blend target=%.3f lift=%.3f core=%.2f mask=%.2f~%.2f "
             "lo=%.4f/%.4f m=%.4f/%.4f"
-            % (target, ratio, mlo, mhi, info["lo_main"], info["lo_core"],
+            % (target, lift, ratio, mlo, mhi, info["lo_main"], info["lo_core"],
                info["m_main"], info["m_core"]))
         if not ok:
             ctx.extra["note"] = err
@@ -219,9 +226,9 @@ class HdrBlendNode(BaseNode):
 
         ctx.set_outputs([path])
         ctx.extra["note"] = (
-            "%s · 天空 %.5f → %.2f · 主黑点 %.4f / 核心黑点 %.4f · "
+            "%s · 天空 %.5f → %.2f · 提亮 %.3f · 黑点 %.4f / %.4f · "
             "蒙版 %.2f~%.2f · %d 通道 %d×%d"
-            % (how, info["sky"], target, info["lo_main"], info["lo_core"],
+            % (how, info["sky"], target, lift, info["lo_main"], info["lo_core"],
                mlo, mhi, out.shape[0], out.shape[-1], out.shape[-2]))
         return path
 
