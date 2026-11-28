@@ -377,4 +377,144 @@ xattr -dr com.apple.quarantine "dist/AstroImageFilter.app"
 5. 文件头已补修订记录。
 6. 引擎两份文件哈希未变（§3.4）。
 7. 若重新打包：exe 在隔离目录启动正常、标题版本号正确、退出码 0。
-*（内容由AI生成，仅供参考）*
+---
+
+## 9. 命令行用法（引擎直接调用）
+
+界面之外的完整参考。两个引擎都能独立运行；参数以本节与各引擎的 `--help` 为准。
+
+### 9.1 识别引擎 `astro_image_filter.py`
+
+```powershell
+python astro_image_filter.py D:\astro\lights                   # 递归扫描整个目录
+python astro_image_filter.py D:\astro\lights\light_001.cr2    # 单张
+python astro_image_filter.py D:\astro\lights --ext .fits,.tif  # 限定扩展名
+```
+
+只输出识别结果：不写文件、不改动原图、不复制或移动帧；是否采用某帧由拍摄者决定。
+
+**并行**：默认自动开启，取 `min(物理核数, 内存许可, 上限 8, 帧数)`。机械盘 / 网络盘建议手动降到 2~4，避免磁盘抢道。
+
+```powershell
+python astro_image_filter.py D:\astro\lights --workers 6
+python astro_image_filter.py D:\astro\lights --no-parallel --workers 1   # 排查用
+```
+
+环境变量 `ASTROFILTER_WORKERS=1` 可强制串行，优先于 `--workers`。进程池异常时自动回退串行，结果不丢帧。
+实测 219 帧 FITS（SSD）：串行 317s → 6 进程 61s。
+
+**输出字段**（控制台与界面表格同口径）：
+
+| 字段 | 说明 |
+|---|---|
+| file / path | 文件名 / 绝对路径 |
+| verdict | OK / BAD（任一异常指标即 BAD）/ ERROR（读取失败） |
+| n_stars | 检测到的星点数量 |
+| mean_fwhm / median_fwhm | 星点 FWHM 均值 / 中位数（像素） |
+| sat_ratio / n_sat_stars | 饱和像素占总像素比例 / 达到饱和的星点数 |
+| n_elongated | 长短轴比超标的星点数 |
+| satellite / airplane | 卫星（流星）线 / 飞机线标记 |
+| sky_bg | 背景天光（归一化亮度） |
+| issues | 异常提示（无异常时为空） |
+
+**参数调优示例**：
+
+```powershell
+# 长焦 / 小像素相机：星点本来就小
+python astro_image_filter.py D:\astro\lights --fwhm-min 1.2 --fwhm-max 5
+# 光害严重地区：允许更高背景
+python astro_image_filter.py D:\astro\lights --max-sky-bg 0.45
+# 对焦略松的星野镜头：拉线判据放宽
+python astro_image_filter.py D:\astro\lights --elongated-ratio 2.2
+# 全画幅高感噪点多：提高星点数量门槛、降低检出灵敏度
+python astro_image_filter.py D:\astro\lights --min-stars 50 --star-percentile 99.2
+```
+
+完整参数：`python astro_image_filter.py --help`。
+
+### 9.2 堆栈引擎 `astro_stack.py`
+
+```powershell
+python astro_stack.py "K:\seestar\NGC 7000\lights"                            # 单次堆栈
+python astro_stack.py "K:\seestar\NGC 7000\lights" --canvas cog               # 画幅＝重心
+python astro_stack.py "K:\seestar\NGC 7000\lights" --ref manual --ref-frame "#63"
+```
+
+**分段**：引擎默认 `segment_mode=largest`（自动切段、只堆最大段）。⚠️ **界面流程自 v3.1.87 起恒为不分段**（执行层固定下发 `segment_mode=off`），下列分段参数只在命令行直接调引擎时有效。
+
+| 参数 | 含义 |
+|---|---|
+| `--seg N` | 只堆第 N 段（按时间顺序，1-based） |
+| `--all-segments` | 每段各出一张成品 |
+| `--no-seg` | 不分段：全部帧对同一参考帧叠加，只出一张 |
+| `--seg-min-frac 0.5` | 段内交集门限（0＝关闭）：加入新帧后公共交集跌破「门限 × 原图尺寸」就在此处切开 |
+
+**参考帧**（直接决定最终有多少帧能叠进去）：
+
+| 方式 | CLI | 含义 |
+|---|---|---|
+| 星点最多（默认） | `--ref best` | 星点最多者；数量相同时取帧级 FWHM 更小（更锐）者 |
+| 覆盖优先 | `--ref cover` | 先取帧数最多的段，再在该段内取星点最多者 |
+| 首帧 / 中间帧 | `--ref first` / `--ref middle` | 按时间顺序取 |
+| 手动指定 | `--ref manual --ref-frame "#63"` | 整批 1-based 序号（`#` 可省）或文件名片段；可指向不参与叠加的帧作锚点 |
+
+已知坑：「星点最多」在**不分段**时可能恰好落在小段里，导致其余段落整段丢失。NGC 7000 的 104 帧分属 5 段（24/22/16/25/17），旧行为只出 24 帧；改用「覆盖优先」后 25 帧全部对齐。
+
+**画幅**：
+
+| 策略 | CLI | 画幅 | 适用 |
+|---|---|---|---|
+| 最小化（默认） | `--canvas min` | 全部参与帧的公共交集，最窄 | 边缘像素也由全部帧叠加，信噪比均匀 |
+| 重心 | `--canvas cog` | 交集内以有效区重心为中心的最大全覆盖矩形 | 想多留画幅又不想边缘掉帧 |
+| 最大化 | `--canvas max` | 并集，逐像素按实际覆盖帧数合成 | 要更大画幅；配 `--min-cover` 滤掉覆盖过少的边缘 |
+
+其他常用：`--align similarity|translation`、`--stack-mode kappa|mean|median`、`--kappa`、`--keep-failed`、`--no-crop`、`--mem-mb`、`--prefix`、`--out-dir`。
+
+### 9.3 缓存与过程文件
+
+```powershell
+# 星点缓存：首次写 npz，之后同批数据跳过读盘与星点检测
+python astro_stack.py "..." --star-cache --star-cache-path "D:\cache\ngc7000.npz"
+# 只算对齐矩阵，之后换画幅 / 堆栈方式直接复用
+python astro_stack.py "..." --compute-only --save-reg "D:\cache\reg.csv"
+python astro_stack.py "..." --use-reg "D:\cache\reg.csv" --stack-mode median --canvas cog
+# 换过程文件目录 + 跑完自动删
+python astro_stack.py "..." --process-dir "D:\cache\proc" --clean-process
+```
+
+- 过程文件（星点缓存 / 对齐数据 CSV / 对齐报告 CSV）统一写**过程文件目录**，默认 `<素材目录>\process_files`，不跟随 `--out-dir`。
+- 缓存按「文件名 + 大小 + 修改时间 + 检测参数签名」校验；帧增删改名或改检测参数即自动作废重算。
+- `--use-reg` 时不必再传 `--ref` / `--no-seg` / 对齐参数，段划分与参考帧一律以 CSV 为准。
+- 三项默认全关：不显式给参数就不产生任何额外文件。
+- `--clean-process` 只删本次运行写出的过程文件；`--compute-only` 下自动忽略（唯一产物就是那份 CSV）。
+
+### 9.4 成品与预览口径
+
+输出三件套：`<前缀>_seg4_25frames_<时间戳>.fits`（float32 保真）、同名 `.png`、对齐报告 CSV；单段数据文件名不带 `seg`。
+FITS 轴序为标准 RGB 立方体 `NAXIS1=W / NAXIS2=H / NAXIS3=3`（v1.7.0 起）。更早版本写成 `(H,W,3)`，旧成品需重跑。
+
+PNG 与界面预览共用同一套拉伸口径：
+
+| 参数 | 默认 | 含义 |
+|---|---|---|
+| `--png-lo-mode` | `auto_sigma` | 黑点口径：各通道中位数 − σ × 稳健噪声（`pct` 为旧的低分位口径） |
+| `--png-lo-sigma` | `2.8` | 越小背景越黑 |
+| `--png-hi` | `99.0` | 白点分位 |
+| `--png-asinh` | `10` | 抬暗部强度 |
+| `--png-gain` | `1.0` | 亮度增益 |
+
+口径会写进 FITS 头 `PREVLOMD / PREVSIG / PREVLO / PREVHI / PREVASIN / PREVGAIN`，事后可查当时用的什么口径。
+黑点用稳健噪声 σ（1.4826×MAD）而非标准差：亮星与星云会把 std 抬得很高（实测某成品整体 std 725，而背景噪声 σ 仅约 11），直接用 std 会把黑点压成负数、预览整体发灰。
+
+### 9.5 实测数据
+
+NGC 7000（106 帧，60s / LP 滤镜）：
+
+| 场景 | 结果 |
+|---|---|
+| 段划分 | 5 段，24 / 23 / 16 / 25 / 18 帧，段间视场不重叠 |
+| v1.0.x 不分段全量堆栈 | 仅 24 帧对齐成功，82 帧因与参考帧不重叠被丢弃 |
+| v1.1.0 分段逐段堆栈 | 5 段全部成功，段内基本全对齐 |
+| v1.9.0 不分段 + 覆盖优先 | 参考帧落在 25 帧的最大段内，25 帧全部对齐 |
+
+NGC 6960（707 帧，Seestar + LP 滤镜，60s；画幅最小化、门限 0.5）：8 段（3 / 104 / 148 / 92 / 126 / 117 / 114 / 3），逐段输出全部成功；最大段 148 帧走最大化画幅得 2160×3840 满幅，耗时 367.8s；读盘 + 星点检测 + 分段只做一次（764.1s），各段与最大化复用同一份缓存。
