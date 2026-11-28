@@ -35,8 +35,12 @@
   #labels { position: absolute; inset: 0; pointer-events: none; z-index: 3; }
   /* 每张图按四角真实坐标做仿射变换：视图转动、大视场投影畸变都跟着底图走 */
   .tile { position: absolute; left: 0; top: 0; transform-origin: 0 0; will-change: transform; }
+  /* 贴图透明度只作用在照片和名字上（--tile-a，由右下角那颗图标调）。
+     容器自己的 opacity 不动 —— 从项目库跳进来时那圈蓝色描边要始终看得见。 */
+  #tiles { --tile-a: 1; }
   .tile img {
     width: 100%; height: 100%; display: block;
+    opacity: var(--tile-a, 1);
     object-fit: fill;                   /* 框就是拍摄视场；原图与之同比例，完整不裁 */
     /* 照片天光比底图亮，硬边会切出一个浅色方块；四周淡出，让它落进星空里。
        淡出宽度由「全局设置 → 界面与显示 → 星图贴图」给，--feather 是 0~40 的
@@ -52,6 +56,7 @@
      贴在照片左上角内侧，垫一层淡黑底 —— 直接压在星云上看不清，也没有「标签」的样子 */
   .tag {
     position: absolute; left: 0; top: 0; display: none;
+    opacity: var(--tile-a, 1);
     padding: 2px 6px; border-radius: 4px;
     background: rgba(8, 10, 14, .55);
     font: 11px "Microsoft YaHei", sans-serif; color: #dfe9f8;
@@ -113,6 +118,52 @@
   .lrow.on { color: #eaf3ff; }
   .lrow.on b { background: #5c9dff; border-color: #7fb4ff; }
 
+  /* 右下角「贴图透明度」：平时缩成一个圆盘图标，鼠标移上去向左展开成滑块。
+     展开宽度按「图标 26 + 数字 34 + 滑块 92」定死，过渡时才不会左右抖。
+     收缩态靠 overflow 把滑块和数字裁掉，只剩最右边那颗图标（v3.1.196）。 */
+  #alpha {
+    position: absolute; right: 12px; bottom: 78px; z-index: 6;
+    height: 26px; width: 28px; box-sizing: border-box;
+    display: flex; flex-direction: row-reverse; align-items: center;
+    background: rgba(18, 20, 26, .92);
+    border: 1px solid rgba(255, 255, 255, .18);
+    border-radius: 7px; overflow: hidden;
+    transition: width .16s ease, border-color .12s;
+  }
+  #alpha.open { width: 158px; border-color: rgba(255, 255, 255, .32); }
+  /* 调过（不足 100%）时图标偏亮：收起后也能一眼看出现在的贴图被调淡了 */
+  #alpha.dim { border-color: rgba(120, 175, 255, .45); }
+  #alpha .aicon {
+    flex: 0 0 26px; height: 24px; color: #93a0b8;
+    display: flex; align-items: center; justify-content: center;
+  }
+  #alpha.open .aicon, #alpha.dim .aicon { color: #b7d4ff; }
+  /* 滑块自绘：-webkit-appearance 去掉系统外观，轨道与按钮同一种蓝。
+     已走过的那段用 --p（0~100%）做渐变截断，比 accent-color 在各版本内核下都稳。 */
+  #alpha input[type=range] {
+    flex: 0 0 92px; width: 92px; height: 24px; margin: 0;
+    -webkit-appearance: none; appearance: none;
+    background: transparent; cursor: pointer; outline: none;
+  }
+  #alpha input[type=range]::-webkit-slider-runnable-track {
+    height: 4px; border-radius: 2px;
+    background: linear-gradient(to right, #6aa6ff var(--p, 100%),
+                rgba(255, 255, 255, .22) var(--p, 100%));
+  }
+  #alpha input[type=range]::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none;
+    width: 12px; height: 12px; margin-top: -4px; box-sizing: border-box;
+    border-radius: 50%; background: #7db0ff;
+    border: 1px solid rgba(255, 255, 255, .75);
+  }
+  #alpha input[type=range]:hover::-webkit-slider-thumb { background: #9cc4ff; }
+  #alpha .aval {
+    flex: 0 0 38px; width: 38px; box-sizing: border-box; padding-right: 8px;
+    font: 11px "Microsoft YaHei", sans-serif; color: #93a0b8;
+    text-align: right; white-space: nowrap;
+  }
+  #alpha.open .aval { color: #cfe0ff; }
+
   #hint {
     position: absolute; inset: 0; display: flex; align-items: center;
     justify-content: center; pointer-events: none;
@@ -127,6 +178,16 @@
 <div id="tiles"></div>
 <canvas id="grid"></canvas>
 <canvas id="labels"></canvas>
+<div id="alpha" title="贴图透明度：鼠标移上去拖动，移开自动收起">
+  <svg class="aicon" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+    <rect x="2.2" y="2.2" width="11.6" height="11.6" rx="2.6" fill="none"
+          stroke="currentColor" stroke-width="1.25"/>
+    <path d="M8 2.2 H11.2 A2.6 2.6 0 0 1 13.8 4.8 V11.2 A2.6 2.6 0 0 1 11.2 13.8 H8 Z"
+          fill="currentColor" opacity=".85"/>
+  </svg>
+  <span class="aval" id="alpha-val">100%</span>
+  <input type="range" id="alpha-range" min="10" max="100" step="1" value="100">
+</div>
 <div id="layers">
   <div id="layerPanel">
     <div class="lrow" data-k="grid"><b></b>天幕坐标网</div>
@@ -1118,6 +1179,68 @@ function drawSkyLabels() {
     applyLayer(k);
   });
   document.addEventListener('click', function () { panel.classList.remove('show'); });
+})();
+
+/* 贴图透明度：平时缩成右下角那颗图标，鼠标移上去向左展开滑块，移开自动收起。
+   值存本机（与图层开关同一种存法），下次进星图照旧。1.00 = 原样，0.10 = 几乎隐形。
+   只压照片和项目名（#tiles 的 --tile-a），容器和跳转时的描边保持原样（v3.1.196）。 */
+(function () {
+  var box = document.getElementById('alpha');
+  var rng = document.getElementById('alpha-range');
+  var val = document.getElementById('alpha-val');
+  var host = document.getElementById('tiles');
+  if (!box || !rng || !val || !host) return;
+  var KEY = 'aif.skymap.tile_alpha';
+  var hideTimer = null;
+
+  function paint(v) {
+    host.style.setProperty('--tile-a', (v / 100).toFixed(2));
+    val.textContent = v + '%';
+    rng.style.setProperty('--p', v + '%');   /* 轨道「已走过」的蓝色到这儿为止 */
+    if (v < 100) box.classList.add('dim');
+    else box.classList.remove('dim');
+  }
+  function remember(v) {
+    try { localStorage.setItem(KEY, String(v)); } catch (e) {}
+  }
+
+  var start = 100;
+  try {
+    var saved = localStorage.getItem(KEY);
+    if (saved !== null && isFinite(+saved)) start = +saved;
+  } catch (e) {}
+  if (!(start >= 10)) start = 10;
+  if (start > 100) start = 100;
+  rng.value = start;
+  paint(start);
+
+  function open() {
+    if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+    box.classList.add('open');
+  }
+  function closeSoon() {
+    if (hideTimer) clearTimeout(hideTimer);
+    /* 拖到边上手一抖就收起来会很烦，等一会儿再收 */
+    hideTimer = setTimeout(function () {
+      box.classList.remove('open');
+      hideTimer = null;
+    }, 320);
+  }
+
+  /* 拖动中只重画，松手才落盘 —— 免得拖一次写几十遍本机存储 */
+  rng.addEventListener('input', function () {
+    open();
+    paint(+rng.value);
+  });
+  rng.addEventListener('change', function () { remember(+rng.value); });
+
+  box.addEventListener('mouseenter', open);
+  box.addEventListener('mouseleave', closeSoon);
+  /* 触屏没有 hover：点图标也能展开 */
+  box.addEventListener('click', function (e) {
+    if (e.target === rng) return;
+    open();
+  });
 })();
 
 /* 页面常开时地平线会随时间漂（每小时约 15°），每 5 分钟重画一次。
