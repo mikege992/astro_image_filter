@@ -8,7 +8,7 @@ import time
 
 from PySide6.QtCore import QPointF, QRectF, QTimer, Qt, Signal
 from PySide6.QtGui import (QColor, QCursor, QFont, QFontMetricsF, QLinearGradient,
-                           QPainter, QPen, QPixmap, QPolygonF, QTransform)
+                           QPainter, QPainterPath, QPen, QPixmap, QPolygonF, QTransform)
 from PySide6.QtWidgets import QSizePolicy, QWidget
 from qfluentwidgets import isDarkTheme
 from qt_ui_kit import accent_text_color
@@ -34,6 +34,7 @@ class CoverFlowView(QWidget):
     itemActivated = Signal(int)      # 双击 / 点中间项 → 打开详情
     currentChanged = Signal(int)     # 当前项变化
     contextRequested = Signal(int)   # v3.1.10：右键某张卡 → 索引（<0 表示空白处）
+    skyRequested = Signal(int)       # v3.1.195：点中卡右下角圆钮 → 在星图里看
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -442,6 +443,37 @@ class CoverFlowView(QWidget):
                     bd, best = abs(d), i
         return best
 
+    # ---------------- 星图圆钮（v3.1.195） ---------------- #
+    SKY_BTN = 26                     # 圆钮直径（封面流的卡比平铺大，钮也放大一档）
+    SKY_INSET = 12                   # 圆钮离封面右下角的内缩距离
+
+    def _sky_btn_rect(self, quad):
+        """中卡右下角的圆钮矩形。quad 的四角顺序是 TL/TR/BR/BL，取 BR。"""
+        br = quad[2]
+        d = self.SKY_BTN
+        return QRectF(br.x() - self.SKY_INSET - d, br.y() - self.SKY_INSET - d, d, d)
+
+    def _paint_sky_btn(self, p, quad):
+        """深色圆底 + 一颗四角星。和平铺视图同一个造型，不依赖图标资源。"""
+        r = self._sky_btn_rect(quad)
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setPen(QPen(QColor(255, 255, 255, 80), 1.2))
+        p.setBrush(QColor(14, 16, 22, 210))
+        p.drawEllipse(r)
+        cx, cy = r.center().x(), r.center().y()
+        rad = r.width() * 0.30
+        path = QPainterPath()
+        path.moveTo(cx, cy - rad)
+        path.quadTo(cx, cy, cx + rad, cy)
+        path.quadTo(cx, cy, cx, cy + rad)
+        path.quadTo(cx, cy, cx - rad, cy)
+        path.quadTo(cx, cy, cx, cy - rad)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(150, 205, 255, 240))
+        p.drawPath(path)
+        p.restore()
+
     # ---------------- 绘制 ---------------- #
     def paintEvent(self, ev):
         p = QPainter(self)
@@ -540,6 +572,11 @@ class CoverFlowView(QWidget):
                 p.setPen(QPen(edge, 1.5))
                 p.setBrush(Qt.NoBrush)
                 p.drawPath(rpath_dev)
+
+            # 悬停中卡：右下角浮出「在星图里看」圆钮（v3.1.195）。
+            # 只给中间那张画 —— 侧卡是透视梯形，圆钮贴上去会跟着变形（见 _sky_btn_rect）。
+            if ad < 0.5 and hot:
+                self._paint_sky_btn(p, quad)
 
             # 倒影（v3.0.40：只画中卡与紧邻，远处的倒影会连成一片暗 smear）
             if ad < 1.5:
@@ -762,6 +799,12 @@ class CoverFlowView(QWidget):
             super().keyPressEvent(ev)
 
     def mousePressEvent(self, ev):
+        # 先看是不是点了中卡右下角的星图圆钮（v3.1.195）：它是卡上的一个热区，
+        # 命中就跳星图，不再走「点卡片翻页」的老逻辑。
+        for i, x, cy, quad, W, H, ad, d in self._layout_rects():
+            if ad < 0.5 and self._sky_btn_rect(quad).contains(ev.pos()):
+                self.skyRequested.emit(i)
+                return
         i = self._hit_test(ev.pos())
         if i >= 0:
             # v3.0.56：单击**只负责翻页**（含中卡：已在中间就什么都不做），

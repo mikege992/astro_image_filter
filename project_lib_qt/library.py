@@ -114,6 +114,8 @@ class ProjectLibraryPage(QWidget):
         self.flow = CoverFlowView(self)
         self.flow.currentChanged.connect(self._on_current_changed)
         self.flow.itemActivated.connect(self.open_detail)
+        # v3.1.195：封面右下角圆钮 → 在星图里看这个项目
+        self.flow.skyRequested.connect(self._open_sky_index)
         # v3.1.10：封面流里右键某张卡 → 项目菜单（重命名 / 复制 / 删除）
         self.flow.contextRequested.connect(self._flow_menu)
         self.view_stack.addWidget(self.flow)
@@ -134,7 +136,11 @@ class ProjectLibraryPage(QWidget):
         self.tiles.currentItemChanged.connect(self._on_tile_current_changed)
         # v3.0.85：选中高亮的唯一出口 —— 不再是「铺一层填充」，
         # 而是「在外圈描一圈边」，封面与文字一个像素都不被盖住。
-        self.tiles.setItemDelegate(TileItemDelegate(self.tiles))
+        _tile_dlg = TileItemDelegate(self.tiles)
+        # v3.1.195：平铺卡片封面右下角的星图圆钮（悬停才出现）
+        _tile_dlg.skyRequested.connect(self._open_sky_index)
+        self.tiles.setItemDelegate(_tile_dlg)
+        self.tiles.setMouseTracking(True)     # 圆钮要跟 hover 一起出现
         self.view_stack.addWidget(self.tiles)
         self._apply_tiles_theme()   # v3.0.15：平铺底色与 GUI 主题统一（去掉白底）
         # v3.0.68：平铺是 Qt 原生 QListWidget，自带系统粗滚动条（与另两页的
@@ -1007,6 +1013,38 @@ class ProjectLibraryPage(QWidget):
                 else:
                     page.src_dir_edit.setText(d)
                 app._switch_page("stack")
+        except Exception:
+            traceback.print_exc()
+
+    # ------------------------------------------------- 在星图里看（v3.1.195）
+    def _open_sky_index(self, idx):
+        """封面右下角圆钮 / 封面流圆钮 → 索引。两种视图共用这一条路。
+
+        索引与 `set_projects` 下的顺序一致（平铺存在 UserRole、封面流是列表下标）。
+        """
+        items = self.flow.projects() or []
+        if not (0 <= idx < len(items)):
+            return
+        self.open_in_skymap(items[idx])
+
+    def open_in_skymap(self, proj=None):
+        """切到 ④ 星图，并把视野收到这个项目的贴图上。
+
+        没有位置的就不去 —— 星图那边不会猜位置，跳过去只会是一片空白，
+        反而不如留在原地（圆钮本身也只在有位置时才有意义，见 _sky_ready）。
+        """
+        proj = proj if isinstance(proj, dict) else self._selected_project()
+        app = self.app
+        if proj is None or app is None:
+            return
+        page = getattr(app, "skymap_page", None)
+        if page is None:
+            return
+        try:
+            app._switch_page("skymap")
+            fn = getattr(page, "focus_project", None)
+            if callable(fn):
+                fn(proj)
         except Exception:
             traceback.print_exc()
 

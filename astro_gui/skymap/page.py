@@ -34,6 +34,7 @@ SEARCH_H = 35                   # 输入框自身固定 33 高，卡片再容 1p
 BAR_W = 330                     # 底部时间条宽（「设定 2026-11-25 17:02:31」＋坐标）
 BAR_H = 28                      # 与输入控件同高
 PANEL_W = 384                   # 时间 / 地点面板宽
+SPEED_STEPS = (1, 60, 600)      # 时间快进倍率；1 = 不动（v3.1.195）
 
 _CSS_CLOCK = "color:#e6ecf6;background:transparent;font-size:12px;"
 _CSS_CLOCK_SET = "color:#e8b96a;background:transparent;font-size:12px;"
@@ -43,6 +44,8 @@ _CSS_MODE = "color:#7f8ba0;background:transparent;font-size:11px;"
 _CSS_FIELD = "color:#9aa6ba;background:transparent;font-size:12px;"
 _CSS_HINT = "color:#7f8ba0;background:transparent;font-size:11px;"
 _CSS_ERR = "color:#e08a6a;background:transparent;font-size:11px;"
+_CSS_SPEED = ("QPushButton:checked { background: rgba(44, 86, 158, 235);"
+              " border: 1px solid rgba(120, 175, 255, 150); color: #eaf3ff; }")
 
 # 面板里认得的日期 / 时间写法（用户手打，宽一点没坏处）
 _DT_FMT = ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d %H")
@@ -93,6 +96,11 @@ class SkymapPage(QWidget):
         self._clock = QTimer(self)
         self._clock.setInterval(1000)
         self._clock.timeout.connect(self._refresh_clock)
+        # 快进：每秒把设定时刻往前推 speed 秒（v3.1.195）。1 = 不走表
+        self._speed = 1
+        self._speed_timer = QTimer(self)
+        self._speed_timer.setInterval(1000)
+        self._speed_timer.timeout.connect(self._tick_speed)
         self._build()
 
     # ------------------------------------------------------------------ 界面
@@ -227,6 +235,22 @@ class SkymapPage(QWidget):
         r2.addStretch(1)
         v.addLayout(r2)
 
+        r2b = QHBoxLayout()
+        r2b.setContentsMargins(0, 0, 0, 0)
+        r2b.setSpacing(M.GAP_XS)
+        r2b.addWidget(self._plabel("快进"))
+        self._speed_btns = {}
+        for k in SPEED_STEPS:
+            b = self._pbtn("1×" if k == 1 else "%d×" % k, 50)
+            b.setCheckable(True)
+            b.setStyleSheet(_CSS_SPEED)
+            b.setToolTip("每秒往前走 %d 秒" % k if k > 1 else "正常速度，时间不动")
+            b.clicked.connect(lambda _=False, sp=k: self._set_speed(sp))
+            self._speed_btns[k] = b
+            r2b.addWidget(b)
+        r2b.addStretch(1)
+        v.addLayout(r2b)
+
         line = QFrame(self.panel)
         line.setFrameShape(QFrame.HLine)
         line.setFixedHeight(1)
@@ -298,6 +322,7 @@ class SkymapPage(QWidget):
 
     def hideEvent(self, ev):
         self._clock.stop()
+        self._set_speed(1)           # 离开星图页就停表，别让它在后台转一夜
         self._close_panel()
         super().hideEvent(ev)
 
@@ -406,9 +431,17 @@ class SkymapPage(QWidget):
         self._push_feather()
         self._push_site()
         self._push_time()
+        self._replay_focus()        # 第一次进页时那条定位指令在这里补做
         self._refresh_site_label()
         self._refresh_clock()
         self._place_overlay()       # 网页接管焦点后会把自己提到前面，浮层再压一次
+
+    def _replay_focus(self):
+        """重发上次「从项目库跳进来」的定位（页面刚建好时原来那条会丢掉）。"""
+        g = getattr(self, "_focus_goto", None)
+        if not g:
+            return
+        self._safe_js("window.aifGoto(%.5f, %.5f, %.3f);" % g)
 
     # ---------------------------------------------------------- 贴图边缘柔化
     def _push_feather(self):
@@ -477,10 +510,16 @@ class SkymapPage(QWidget):
         if self._clock_mode != over:
             self._clock_mode = over
             self.lb_clock.setStyleSheet(_CSS_CLOCK_SET if over else _CSS_CLOCK)
-        self.lb_mode.setText("已拨到设定时刻" if over else "跟随电脑时间")
+        if self._speed > 1:
+            self.lb_mode.setText("快进 ×%d" % self._speed)
+        elif over:
+            self.lb_mode.setText("已拨到设定时刻")
+        else:
+            self.lb_mode.setText("跟随电脑时间")
         self.timebar.setToolTip(
             "点击设置星图时间与观测地点" if not over
-            else "当前是设定时刻（不是现在）；点击可改或回到现在")
+            else ("快进中；点击可改时刻或回到现在" if self._speed > 1
+                  else "当前是设定时刻（不是现在）；点击可改或回到现在"))
 
     def _refresh_site_label(self):
         try:
@@ -499,12 +538,39 @@ class SkymapPage(QWidget):
 
     def _apply_time(self, ms, msg=""):
         """把时间切成「跟随现在」（ms=None）或某个固定时刻。"""
+        self._set_speed(1)               # 手动拨时间就先停表，免得刚设好就往前跑
         self._t_override = None if ms is None else int(ms)
         self._push_time()
         self._refresh_clock()
         self._close_panel()
         if msg:
             self._say(msg)
+
+    def _set_speed(self, k):
+        """切快进倍率。1× 就是停表 —— 时间停在设好的那一刻不动。"""
+        self._speed = k if k in SPEED_STEPS else 1
+        for kk, b in (getattr(self, "_speed_btns", None) or {}).items():
+            b.setChecked(kk == self._speed)
+        if self._speed > 1:
+            # 快进得挂在一个具体时刻上：还没设过就现在这一刻开始
+            if self._t_override is None:
+                self._t_override = int(time.time() * 1000)
+                self._push_time()
+            self._speed_timer.start()
+        else:
+            self._speed_timer.stop()
+        self._refresh_clock()
+
+    def _tick_speed(self):
+        """每秒把时刻往前推 speed 秒。地平线、贴图、月亮都跟着重算。"""
+        if self._speed <= 1:
+            self._speed_timer.stop()
+            return
+        if self._t_override is None:
+            self._t_override = int(time.time() * 1000)
+        self._t_override += self._speed * 1000
+        self._push_time()
+        self._refresh_clock()
 
     def _toggle_panel(self):
         if self.panel.isVisible():
@@ -536,8 +602,9 @@ class SkymapPage(QWidget):
         self.ed_lat.setText("%.3f" % lat)
         self.ed_lon.setText("%.3f" % lon)
         self._say_panel("北纬、东经为正；改完点「应用」", ok=True)
-        self.lb_mode.setText("已拨到设定时刻" if self._t_override is not None
-                             else "跟随电脑时间")
+        for kk, b in (getattr(self, "_speed_btns", None) or {}).items():
+            b.setChecked(kk == self._speed)
+        self._refresh_clock()
 
     def _set_edits(self, ms):
         self.ed_date.setText(time.strftime("%Y-%m-%d", time.localtime(ms / 1000.0)))
@@ -570,6 +637,33 @@ class SkymapPage(QWidget):
         if ms is None:
             ms = self._now_ms()
         self._set_edits(ms + int(hours * 3600000))
+
+    # ------------------------------------------------- 从项目库跳进来（v3.1.195）
+    def focus_project(self, proj):
+        """把视野收到这个项目的贴图上，并给它描一圈边。
+
+        走的是搜索框同一条 `aifGoto`（前端会连续校正几次 FoV）。
+        没有位置的项目星图本来就不画，这里直说，不让用户对着空白找。
+        """
+        if not isinstance(proj, dict):
+            return False
+        pair = self._where(proj)
+        if pair is None:
+            self._say("这个项目没有位置信息，星图上不显示它")
+            return False
+        try:
+            fw, fh = self._fov_of(proj)
+        except Exception:
+            fw = fh = 0.0
+        span = max(fw or 0.0, fh or 0.0)
+        fov = max(2.0, min(140.0, span * 1.8)) if span > 0 else 30.0
+        uid = str(proj.get("id") or (proj.get("target") or {}).get("name") or "")
+        self._focus_uid = uid
+        self._focus_goto = (pair[0], pair[1], fov)
+        self._safe_js("window.aifGoto(%.5f, %.5f, %.3f);" % (pair[0], pair[1], fov))
+        if uid:
+            self._safe_js("window.aifFocusTile(%s);" % json.dumps(uid))
+        return True
 
     @staticmethod
     def _num(widget):
@@ -639,6 +733,10 @@ class SkymapPage(QWidget):
             self._fitted = True
             self._fit_all(rows)
         self._warm(projs)
+        # 从项目库跳进来的那次：贴图刚加上，补一次高亮（v3.1.195）
+        uid = getattr(self, "_focus_uid", "")
+        if uid:
+            self._safe_js("window.aifFocusTile(%s);" % json.dumps(uid))
 
     def refresh_projects(self):
         """设置里做完星点解析后回来：重新读库、把新的位置与大小推给网页。
@@ -734,6 +832,8 @@ class SkymapPage(QWidget):
                         "ra": round(pair[0], 5), "dec": round(pair[1], 5),
                         "info": constellation,
                         "fw": round(fw, 4), "fh": round(fh, 4),
+                        # 星点解析给的倾斜角（0 = 图像上方正对天球北）；兜底算法一律 0
+                        "rot": round(SkymapPage._rot_of(p), 2),
                         # 命中高清缓存就直接用；没命中先拿缩略图顶上，后台补高清
                         "url": hit or SkymapPage._thumb_url(p),
                         "mtime": str(p.get("modified") or "")})
@@ -770,6 +870,26 @@ class SkymapPage(QWidget):
             return pm.skymap_solve.solved(proj)
         except Exception:
             return None
+
+    @staticmethod
+    def _rot_of(proj):
+        """贴图的倾斜角（度）。只有「整张图」解析出来的角度才算数。
+
+        解析的是参考帧时，那个角度属于单帧：马赛克里各片朝不同方向，拿一帧的角度
+        去转整片只会更歪，所以这种情况一律当 0（保持正南北）。
+        """
+        res = SkymapPage._solved_of(proj)
+        if not res:
+            return 0.0
+        if str(res.get("src") or "") == "参考帧":
+            return 0.0
+        try:
+            v = float(res.get("orient") or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+        if not math.isfinite(v):
+            return 0.0
+        return v % 360.0
 
     @staticmethod
     def _ref_shift(proj, ref_path):

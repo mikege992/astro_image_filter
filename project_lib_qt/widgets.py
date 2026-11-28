@@ -6,7 +6,7 @@
 
 （自原单文件 `project_lib_qt.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
-from PySide6.QtCore import QPointF, QRectF, QSize, QThread, Qt, Signal
+from PySide6.QtCore import (QEvent, QPointF, QRectF, QSize, QThread, Qt, Signal)
 from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QIcon, QPainter, QPainterPath,
                            QPen, QPixmap)
 from PySide6.QtWidgets import (QApplication, QFrame, QGridLayout, QHBoxLayout,
@@ -85,6 +85,11 @@ class TileItemDelegate(QStyledItemDelegate):
     LINE_GAP = 3                    #  3  行距
     RADIUS = M.TILE_CARD_RADIUS     #  7  卡片圆角（常态卡片底 / 悬停 / 选中，三处同值）
     EDGE_W = 1.0                    # 1px 选中底板的高光边
+    SKY_BTN = 22                    # 22 封面右下角「在星图里看」圆钮直径（v3.1.195）
+    SKY_INSET = 8                   #  8 圆钮离封面右下角的内缩距离
+
+    # 点了圆钮 → 项目索引（与 QListWidget 的 UserRole 同一口径）
+    skyRequested = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -209,6 +214,54 @@ class TileItemDelegate(QStyledItemDelegate):
                              fm.elidedText(txt, Qt.ElideRight, iw))
             ty += h + self.LINE_GAP
         painter.restore()
+
+        # ⑤ 悬停时封面右下角浮出「在星图里看」（v3.1.195）。
+        #    平时不画，鼠标移到格子上才出现 —— 封面是用户最想看清的东西，
+        #    常驻一个圆钮等于在每张照片上贴标记。
+        if option.state & QStyle.State_MouseOver:
+            self._paint_sky_btn(painter, self.sky_btn_rect(rect))
+
+    # ---------------- 星图圆钮 ---------------- #
+    def sky_btn_rect(self, rect):
+        """圆钮矩形（绘制与点击判定共用同一份几何，避免两处数值对不上）。"""
+        iw, ih = self._icon_size().toTuple()
+        d = self.SKY_BTN
+        right = rect.left() + self.PAD + iw - self.SKY_INSET
+        bottom = rect.top() + self.PAD + ih - self.SKY_INSET
+        return QRectF(right - d, bottom - d, d, d)
+
+    def _paint_sky_btn(self, p, r):
+        """深色圆底 + 一颗四角星。自绘而不引图标资源：图标在不同版本里名字会变。"""
+        p.save()
+        p.setRenderHint(QPainter.Antialiasing, True)
+        p.setPen(QPen(QColor(255, 255, 255, 70), 1.0))
+        p.setBrush(QColor(14, 16, 22, 205))
+        p.drawEllipse(r)
+        cx, cy = r.center().x(), r.center().y()
+        rad = r.width() * 0.30
+        path = QPainterPath()
+        path.moveTo(cx, cy - rad)
+        path.quadTo(cx, cy, cx + rad, cy)
+        path.quadTo(cx, cy, cx, cy + rad)
+        path.quadTo(cx, cy, cx - rad, cy)
+        path.quadTo(cx, cy, cx, cy - rad)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(150, 205, 255, 235))
+        p.drawPath(path)
+        p.restore()
+
+    def editorEvent(self, event, model, option, index):
+        """圆钮上的左键抬起 → 发索引；吃掉事件，别让视图当成选中/激活。"""
+        if (event.type() == QEvent.MouseButtonRelease
+                and event.button() == Qt.LeftButton
+                and self.sky_btn_rect(option.rect).contains(event.pos())):
+            try:
+                self.skyRequested.emit(int(index.data(Qt.UserRole)))
+            except (TypeError, ValueError):
+                pass
+            return True
+        return super().editorEvent(event, model, option, index)
+
 def _icon(name):
     """取 FluentIcon 成员，取不到返回 None（不同版本图标名可能不同，不硬崩）。"""
     return getattr(FluentIcon, name, None)
