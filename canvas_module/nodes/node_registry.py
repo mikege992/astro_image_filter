@@ -67,6 +67,7 @@ from .channel.extract_luminance import ExtractLuminanceNode
 from .stretch.asinh import AsinhStretchNode
 from .stretch.curve import CurveStretchNode
 from .stretch.mtf import MtfStretchNode
+from .stretch.hdr_blend import HdrBlendNode
 from .stretch.ght import GhtStretchNode
 # 色彩校准（v0.9.43 新分类：走 siril 命令、就地改写原图，与上面本地算法的拉伸分开）
 from .color.photometric_cc import PhotometricCCNode
@@ -107,6 +108,7 @@ NODE_CLASSES = [
     AsinhStretchNode,
     CurveStretchNode,
     MtfStretchNode,
+    HdrBlendNode,
     GhtStretchNode,
     # 色彩校准
     PhotometricCCNode,
