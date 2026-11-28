@@ -41,3 +41,23 @@ _dev/
 /combine_fast.py
 /dph_check_log.md
 canvas_module/songguo_workflow.xpsm
+_tmp_*
+
+# 仓库只保留运行代码（2026-11-28 用户要求）：文档与开发辅助移出版本库，本地保留
+/README.md
+/AGENTS.md
+/ARCHITECTURE.md
+/PRD.md
+/DEV_GUIDE.md
+/FILE_LAYOUT.md
+/GOTCHAS.md
+/PROJECT_MAP.md
+/REFACTOR_LOG.md
+/CHANGELOG.md
+/macOS 使用说明.md
+/_selftests/
+/dev.py
+/ruff.toml
+/build_mac.sh
+/帧组卡_窄窗口两行.png
+/帧组表_缺帧提示.png
