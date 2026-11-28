@@ -54,6 +54,7 @@ from ...graphics.port_item import GENERIC
 from ...widgets.param_widgets import ParamSpec
 from ..base import BaseNode
 from ..base_node import CAT_BG
+from ..stretch.stretch_io import product_path
 from .brightness_match import (
     _np, channel_views, frame_stats, read_fits, sky_level, write_fits,
 )
@@ -428,13 +429,22 @@ class BackgroundExtractNode(BaseNode):
                 buf_views[i][...] = nv.astype(buf.dtype)
 
             report(fi, nf, name, 0.95)
-            ok, werr = write_fits(path, buf, hdr, rest)
+            # ★ 写**过程文件**，不再原地覆盖源图（v0.9.67）。
+            # 原来这里直接 `write_fits(path, ...)` 把源帧改写掉：单帧串在流程中间
+            # 时，下游拿到的是"被改过的源图"，而节点本身不产生产物 —— 引擎按
+            # 产物判断就说这个节点没输出；更糟的是**源素材被静默改写**，重跑一次
+            # 就再扣一次背景。其余节点（白平衡/去噪/锐化…）早就统一写
+            # `n<序号>_<名字>.fit`，这里跟着改，行为与它们一致。
+            dst = product_path(ctx, "background_extract")
+            if nf > 1:
+                dst = dst[:-4] + "_%03d.fit" % fi
+            ok, werr = write_fits(dst, buf, hdr, rest)
             if not ok:
                 logs.append("%s：写回失败（%s）" % (name, werr))
                 report(fi, nf, name, 1.0, "fail")
                 del arr, buf, new_views
                 continue
-            out_paths.append(path)
+            out_paths.append(dst)
 
             worst_now = max([f[2] for f in flats if f] or [-1.0])
             if worst_now > worst:
@@ -453,6 +463,11 @@ class BackgroundExtractNode(BaseNode):
                         "最差 %.2f%%（%s）；跨度 ≤1%% 算达标"
                         % (worst, worst_name or "—"))
         ctx.extra["output_path"] = out_paths[0] if out_paths else None
+        if out_paths:
+            try:
+                ctx.set_outputs(out_paths)
+            except Exception:                        # noqa: BLE001
+                pass          # 脚本里自造的简化 ctx 没有这个方法，不影响处理
         ctx.extra["note"] = "背景提取：处理 %d 帧" % len(out_paths)
         return out_paths
 
