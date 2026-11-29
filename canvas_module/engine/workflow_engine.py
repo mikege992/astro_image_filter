@@ -525,7 +525,7 @@ class WorkflowEngine(QObject):
         if proc is not None:
             sr.terminate(proc)
 
-    def run_async(self, scene, only=None, until=None):
+    def run_async(self, scene, only=None, until=None, force=False):
         """在工作线程里跑流程（界面调这个，不会卡）。
 
         Args:
@@ -533,7 +533,10 @@ class WorkflowEngine(QObject):
                 （v0.9.35，右键「单独运行一次」）。
             until: 跑到这个节点为止（key）——实际只跑它 + 它全部上游
                 （v0.9.35，右键「运行到此节点块」）。
-            两者都为 None = 整图跑一遍（老行为，一模一样的代码路径）。
+            两者都为 None = 整图跑一遍。
+            force: 忽略上一轮的产物，从头全部重跑（v0.9.73）。
+                **默认 False**：连整图运行也先问一句「参数变没变、文件还在不在」，
+                没变的节点直接复用，只补变过的那一个和它的下游。
 
         Returns:
             True 表示已启动；False 表示上一轮还没跑完 / 参数不对。
@@ -542,22 +545,22 @@ class WorkflowEngine(QObject):
             return False
         self._cancel.clear()
         t = threading.Thread(target=self._thread_main,
-                             args=(scene, only, until),
+                             args=(scene, only, until, force),
                              name="workflow-engine", daemon=True)
         self._thread = t
         t.start()
         return True
 
-    def run(self, scene, only=None, until=None):
+    def run(self, scene, only=None, until=None, force=False):
         """**同步**跑一次（自检脚本 / 命令行工具用）。
 
         Returns:
             `(是否成功, 一句话总结)`
         """
-        return self._thread_main(scene, only, until)
+        return self._thread_main(scene, only, until, force)
 
     # ---------------- 主流程（工作线程） ---------------- #
-    def _thread_main(self, scene, only=None, until=None):
+    def _thread_main(self, scene, only=None, until=None, force=False):
         t0 = time.time()
         try:
             graph = Graph.from_scene(scene)
@@ -573,29 +576,39 @@ class WorkflowEngine(QObject):
             return False, plan
         # 本阶段"源路径"从哪来：图里最上游、且自己有文件属性的节点。
         src_hint = self._guess_source(scene)
+        target = only if only is not None else until
 
-        # ---- 已经有能用的产物就别重跑（v0.9.37）----
+        # ---- 已经有能用的产物就别重跑（v0.9.37；整图运行也走这里，v0.9.73）----
         # 用户口径：「前面的节点已经运行过了，参数也没改，产物也在，
-        # 为什么必须全部重跑一遍？」—— 确实不该。所以跑子范围时先问一句
-        # 「这个上游节点上一轮的产物还在不在、还是不是同一套参数」，
-        # 能用的直接拿来当输入，只补真正缺的那几个。
+        # 为什么必须全部重跑一遍？」—— 确实不该。**点「运行全流程」也一样**：
+        # 只改了「色彩微调」的饱和度，却要等前面九个节点重算十来分钟，
+        # 是所有用户的痛点。所以跑之前先问一句「这个节点上一轮的产物还在不在、
+        # 还是不是同一套参数」，能用的直接拿来当输入，只补真正缺的那几个。
         produced, reused = {}, []
         produced_extra = {}          # key → 该节点交出来的白名单键（v0.9.41）
-        if only is not None or until is not None:
-            target = only if only is not None else until
+        if not force:
             produced, produced_extra, plan, reused = self._plan_incremental(
                 graph, src_hint, target)
 
+        # 状态表要**包含被复用的节点**：只列待跑的，它们会一直停在灰色，
+        # 用户看到"前面几个没跑"会以为结果没了（v0.9.73）。
+        scope = (graph.upstream_closure(target) if target is not None
+                 else set(graph.nodes))
+        entries = [(k, _name_of(graph.node_of.get(k)))
+                   for k in graph.nodes if k in scope]
+        plan_set = set(plan)
         total = len(plan)
-        self.status.reset([(k, _name_of(graph.node_of.get(k))) for k in plan])
+        self.status.reset(entries)
         self.status.begin()
+        for key, _name in entries:
+            if key not in plan_set:
+                self.status.mark_done(key, "复用上一轮产物")
         self.started.emit(total)
 
-        target = only if only is not None else until
-        if reused and target is not None:
+        if reused:
             self.node_log.emit(
-                target, "复用上一轮产物（参数没变、文件还在）：%s"
-                % "、".join(reused))
+                target or (plan[0] if plan else ""),
+                "复用上一轮产物（参数没变、文件还在）：%s" % "、".join(reused))
 
         ok = True
         msg = ""
@@ -637,8 +650,11 @@ class WorkflowEngine(QObject):
             self.status.end(ok)
 
         elapsed = time.time() - t0
-        summary = "%s（用时 %.1f 秒）" % (msg or self.status.summary_text(),
-                                        elapsed)
+        base = msg or self.status.summary_text()
+        if reused:
+            # 不复用的节点数才是真正算了多久的依据，用户要一眼看出"省了什么"
+            base += "，复用 %d 个" % len(reused)
+        summary = "%s（用时 %.1f 秒）" % (base, elapsed)
         self.finished.emit(ok, summary)
         return ok, summary
 
@@ -662,6 +678,10 @@ class WorkflowEngine(QObject):
         v0.9.37 之前靠 `_seed_from_disk()` 补这一步，但它按「序号+节点名」
         猜文件名，而产物名是节点自己定的，永远猜不中（用户报的正是这个错）。
 
+        **target=None 表示整图运行**（v0.9.73）：范围 = 全部节点，没有"用户点
+        的那个"。此时**汇点（没有下游的节点，通常是「保存图像」）永远跑** ——
+        否则"什么都没改就点运行"会 0 个节点执行，用户点完没反应、也拿不到新文件。
+
         返回 `(produced, extras, plan, reused)`：
             produced  已经能用的上游产物（key → 文件列表，按输出口顺序）
             extras    这些节点上一轮交出来的白名单键（key → {键: 值}）。
@@ -671,7 +691,12 @@ class WorkflowEngine(QObject):
         """
         folder = tm.process_dir(src_hint, override=self.process_dir_override,
                                 create=False)
-        scope = graph.upstream_closure(target)
+        if target is None:
+            scope = set(graph.nodes)
+            sinks = {k for k in graph.nodes if not graph.downstreams(k)}
+        else:
+            scope = graph.upstream_closure(target)
+            sinks = set()
         produced, extras, plan, reused = {}, {}, [], []
         # `stale` = 这一轮已经确定要重跑的节点。它们的下游**也**必须重跑：
         # 上游参数一改，下游那份产物的输入就变了，拿旧图接着算出来的是
@@ -680,8 +705,9 @@ class WorkflowEngine(QObject):
         for key in graph.nodes:             # 拓扑序 → 上下游关系已经就位
             if key not in scope:
                 continue
-            if key == target:               # 用户点的就是它，永远跑
+            if key == target or key in sinks:   # 用户点的 / 汇点，永远跑
                 plan.append(key)
+                stale.add(key)
                 continue
             ups = [e[0] for e in graph.upstream_edges(key)]
             if any(u in stale for u in ups):
@@ -1539,9 +1565,15 @@ class WorkflowController(QObject):
     def status(self):
         return self.engine.status
 
-    def run(self):
-        """开始执行整张图。返回 False 表示已经在跑了。"""
-        return self.engine.run_async(self.scene)
+    def run(self, force=False):
+        """开始执行整张图。返回 False 表示已经在跑了。
+
+        Args:
+            force: True = 忽略上一轮产物、从头全部重跑；False（默认）
+                = 参数没变、产物还在的节点直接复用，只重跑变过的那一个
+                和它下游（v0.9.73）。
+        """
+        return self.engine.run_async(self.scene, force=force)
 
     def run_until(self, key):
         """跑到某个节点为止：只跑它 + 它全部的**上游**（v0.9.35）。

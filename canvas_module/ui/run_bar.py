@@ -87,10 +87,12 @@ class RunBar(QWidget):
     对外信号：
         run_requested()     点了「运行全流程」
         stop_requested()    点了「停止」
+        full_run_requested() 运行按钮**右键**菜单里点了「全部重跑」（v0.9.73）
     """
 
     run_requested = Signal()
     stop_requested = Signal()
+    full_run_requested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -111,6 +113,13 @@ class RunBar(QWidget):
         self.btn_run.setFixedHeight(CTRL_H)
         self.btn_run.setMinimumWidth(110)
         self.btn_run.setCursor(Qt.PointingHandCursor)
+        # 默认只补"参数变过的那一段"（v0.9.73）。这个行为跟"全跑"不一样，
+        # 不写清楚用户会以为按钮坏了 —— 所以提示直接写进 tooltip。
+        self.btn_run.setToolTip(
+            "只重跑参数变过的节点和它下游；前面没改的直接用上次结果\n"
+            "右键：全部重跑（忽略上一次的结果）")
+        self.btn_run.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.btn_run.customContextMenuRequested.connect(self._show_run_menu)
         self.btn_run.setStyleSheet(
             "QPushButton { background:%s; color:#ffffff; border:none;"
             " border-radius:4px; font-weight:bold; padding:0 14px; }"
@@ -332,3 +341,28 @@ class RunBar(QWidget):
         if on:
             self.log.verticalScrollBar().setValue(
                 self.log.verticalScrollBar().maximum())
+
+    def _build_run_menu(self):
+        """造运行按钮的右键菜单（**不弹出**，方便自检直接验）。
+
+        为什么要有它：默认已经改成"只补变过的那一段"，但有些情况必须整跑 ——
+        手工删过过程文件、改过节点算法、或者就是怀疑上次结果不对。留一个明说
+        的入口，比让用户自己去找"改一个参数骗过缓存"强。
+        """
+        from PySide6.QtWidgets import QMenu
+
+        menu = QMenu(self)
+        act = menu.addAction("全部重跑（忽略上一次的结果）")
+        act.triggered.connect(lambda *_: self.full_run_requested.emit())
+        # 配色统一走 theme（所有 QMenu 都必须过这一道，见 ui/theme.py 顶部说明）
+        try:
+            from .theme import style_menu
+        except Exception:                       # noqa: BLE001  单独运行本模块时
+            style_menu = None
+        if style_menu is not None:
+            style_menu(menu)
+        return menu
+
+    def _show_run_menu(self, pos):
+        """右键落点处弹出运行菜单（v0.9.73）。"""
+        self._build_run_menu().exec(self.btn_run.mapToGlobal(pos))

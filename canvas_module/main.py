@@ -513,7 +513,7 @@ from canvas_module.ui.run_bar import RunBar                              # noqa:
 from canvas_module.ui.toolbox_panel import ToolboxPanel                  # noqa: E402
 
 # 模块版本（与主程序版本号解耦：本模块独立演进，接入主程序时再统一）
-__version__ = "0.9.72"
+__version__ = "0.9.73"
 
 # 页面底色（与画布 `canvas_scene.BG_COLOR` 同值）。
 # ⚠️ **必须有**：三个子控件各自铺自己的矩形，但布局缝（spacing / 状态栏上方）
@@ -690,6 +690,8 @@ class CanvasPage(QWidget):
         bar = self.run_bar
         bar.run_requested.connect(self.run_workflow)
         bar.stop_requested.connect(self.stop_workflow)
+        # 运行按钮右键「全部重跑」：忽略上一轮产物（v0.9.73）
+        bar.full_run_requested.connect(lambda: self.run_workflow(force=True))
         bar.set_summary("就绪（拖入节点后点「运行全流程」）")
 
         # 引擎 → 控制条
@@ -761,8 +763,14 @@ class CanvasPage(QWidget):
             bar.btn_log.setChecked(True)        # 失败时自动把日志摊开
 
     # ---------------- 供主程序 / 界面调用 ---------------- #
-    def run_workflow(self):
-        """开始执行（控制条「运行全流程」）。"""
+    def run_workflow(self, force=False):
+        """开始执行（控制条「运行全流程」）。
+
+        Args:
+            force: True = 忽略上一轮产物、从头全部重跑（运行按钮右键菜单）。
+                默认 False：参数没变、产物还在的节点直接复用 —— 只改了
+                「色彩微调」的饱和度，就不该把前面九个节点重算一遍（v0.9.73）。
+        """
         if self.controller is None:
             self.run_bar.set_summary("执行引擎未就绪", "err")
             return False
@@ -773,7 +781,7 @@ class CanvasPage(QWidget):
         self.run_bar.set_progress(0, 1)
         self.controller.reset_nodes()           # 先把节点刷回灰
         self.run_bar.set_running(True)
-        started = self.controller.run()
+        started = self.controller.run(force=force)
         if not started:
             self.run_bar.set_running(False)
             self.run_bar.set_summary("上一轮还没结束", "err")
