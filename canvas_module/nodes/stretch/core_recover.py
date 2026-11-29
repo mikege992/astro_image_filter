@@ -203,8 +203,8 @@ class CoreRecoverNode(BaseNode):
             note = ("%s · 天空→%.2f · 黑点 %.4f · 核心 (%.0f,%.0f) 半径 %.0f 压 %.0f%% · "
                     "%d 通道 %d×%d"
                     % (how, target, info["lo"], info["center"][0], info["center"][1],
-                       info["radius"], drop * 100, out.shape[0], out.shape[-1],
-                       out.shape[-2]))
+                       info["radius"], drop * 100, out.shape[0],
+                       out.shape[-1], out.shape[-2]))
         ctx.extra["note"] = note
         return path
 
