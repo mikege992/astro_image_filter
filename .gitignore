@@ -43,8 +43,7 @@ _dev/
 canvas_module/songguo_workflow.xpsm
 _tmp_*
 
-# 仓库只保留运行代码（2026-11-28 用户要求）：文档与开发辅助移出版本库，本地保留
-/README.md
+# 仓库只保留运行代码 + README（2026-11-28 用户要求）：其余文档与开发辅助移出版本库，本地保留
 /AGENTS.md
 /ARCHITECTURE.md
 /PRD.md
