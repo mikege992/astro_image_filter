@@ -207,6 +207,8 @@
 <script>
 var aladin = null, ready = false, drawn = {}, pending = [], pendingGoto = null, tries = 0;
 var tileEls = [], tileRaf = false, tileById = {};
+/* 没有封面的项目退成一个圆点：这里记着每颗点属于谁，删项目时好一起撤掉 */
+var dotById = {}, projectCat = null;
 
 /* 观测地点：算「地平线在哪儿」要用。默认北京，程序启动后会用设置里的值覆盖。 */
 var site = { lat: 39.904, lon: 116.407 };
@@ -316,6 +318,42 @@ window.aifSetTile = function (uid, url) {
   t.url = url;
   t.im.src = url;
 };
+
+/* 撤掉一块贴图（照片 + 名字标签 + 记录）。项目在库里被删掉之后走这儿，
+   不留空标签，也不让 tileEls 里留着指向已移除节点的死条目。 */
+function removeTile(uid) {
+  var t = tileById[uid];
+  if (t) {
+    if (t.el.parentNode) t.el.parentNode.removeChild(t.el);
+    if (t.tag.parentNode) t.tag.parentNode.removeChild(t.tag);
+    for (var i = tileEls.length - 1; i >= 0; i--) {
+      if (tileEls[i].el === t.el) tileEls.splice(i, 1);
+    }
+    delete tileById[uid];
+  }
+  delete drawn[uid];
+  return !!t;
+}
+
+/* 圆点那层整个重建：留下来的还在，撤掉的自然就没了。
+   逐点删得靠库的接口，而这版库只给到「整层移除」，重建比绕过它可靠。 */
+function rebuildDots() {
+  if (projectCat) {
+    try { aladin.removeLayer(projectCat); } catch (e) {}
+    projectCat = null;
+  }
+  var srcs = [];
+  for (var k in dotById) {
+    if (dotById.hasOwnProperty(k)) srcs.push(dotById[k]);
+  }
+  if (!srcs.length) return;
+  try {
+    var cat = A.catalog({ name: '我的项目', sourceSize: 13, color: '#00e0ff', shape: 'circle' });
+    cat.addSources(srcs);
+    aladin.addCatalog(cat);
+    projectCat = cat;
+  } catch (e) { projectCat = null; }
+}
 
 /* 从项目库跳进来：给对应贴图描一圈边。8 秒后自己褪掉，
    免得它看起来像「这张被选中了」而一直亮着。 */
@@ -463,11 +501,29 @@ function renderTiles() {
 }
 
 window.aifAddProjects = function (list) {
-  if (!list || !list.length) return;
-  if (!ready) { pending = pending.concat(list); return; }
-  var srcs = [];
-  for (var i = 0; i < list.length; i++) {
-    var p = list[i];
+  if (!ready) { pending = pending.concat(list || []); return; }
+  list = list || [];
+  // 清单按「对齐」处理：里面没有的项目就连贴图带圆点一起撤掉。
+  // 旧版只加和改，删掉项目后再进星图，那一块还挂在天上（v3.1.197）。
+  var keep = {}, i, p, k;
+  for (i = 0; i < list.length; i++) {
+    if (list[i] && list[i].id) keep[list[i].id] = 1;
+  }
+  var gone = [], dotsGone = false;
+  var keys = Object.keys(drawn || {});
+  for (i = 0; i < keys.length; i++) {
+    if (!keep[keys[i]]) gone.push(keys[i]);
+  }
+  for (i = 0; i < gone.length; i++) {
+    removeTile(gone[i]);                                   // 有图就一并撤掉；只有点也不报错
+    if (dotById[gone[i]]) { delete dotById[gone[i]]; dotsGone = true; }
+    delete drawn[gone[i]];                                 // 只有点没有图的项目，这里的记号也要划掉
+  }
+  if (dotsGone) rebuildDots();
+
+  var newDots = false;
+  for (i = 0; i < list.length; i++) {
+    p = list[i];
     if (!p || !p.id) continue;
     var old = tileById[p.id];
     if (old) {                       // 已经有这块了：更新位置/大小，不重复加一块
@@ -482,7 +538,10 @@ window.aifAddProjects = function (list) {
     if (drawn[p.id]) {
       // 原来只画了一个点（没封面），后来用户设了封面 → 升级成贴图。
       // 不补这一步的话，重推多少次都只是个点，非重开程序不可。
-      if (p.url && !tileById[p.id]) addTile(p);
+      if (p.url && !tileById[p.id]) {
+        addTile(p);
+        if (dotById[p.id]) { delete dotById[p.id]; rebuildDots(); }   // 点升级成图，点要撤掉
+      }
       continue;
     }
     drawn[p.id] = 1;
@@ -491,19 +550,14 @@ window.aifAddProjects = function (list) {
     } else {
       // 没封面的项目退回一个点，至少还知道那里有东西
       try {
-        srcs.push(A.marker(p.ra, p.dec, {
+        dotById[p.id] = A.marker(p.ra, p.dec, {
           popupTitle: p.name, popupDesc: p.info || '', color: '#00e0ff'
-        }));
+        });
+        newDots = true;
       } catch (e) {}
     }
   }
-  if (srcs.length) {
-    try {
-      var cat = A.catalog({ name: '我的项目', sourceSize: 13, color: '#00e0ff', shape: 'circle' });
-      cat.addSources(srcs);
-      aladin.addCatalog(cat);
-    } catch (e) {}
-  }
+  if (newDots) rebuildDots();
   renderTiles();
 };
 

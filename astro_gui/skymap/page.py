@@ -721,15 +721,14 @@ class SkymapPage(QWidget):
         if self._view is None:
             return
         rows, projs = self._collect()
-        if not rows:
-            return
+        # 空清单也要下发：项目全删光时，网页正是靠这一条把残影清掉的
         js = "window.aifAddProjects(%s);" % json.dumps(rows, ensure_ascii=False)
         try:
             self._view.page().runJavaScript(js)
         except Exception:
             traceback.print_exc()
             return
-        if not self._fitted:
+        if rows and not self._fitted:
             self._fitted = True
             self._fit_all(rows)
         self._warm(projs)
