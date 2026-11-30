@@ -130,18 +130,19 @@ class SkymapSolveCard(CardWidget):
         self.key_edit = LineEdit(self)
         self.key_edit.setFixedWidth(300)
         self.key_edit.setFixedHeight(M.CTRL_H)
-        self.key_edit.setPlaceholderText("在解析网站注册后，个人资料页里能看到")
+        self.key_edit.setPlaceholderText("")
+        self.key_edit.textChanged.connect(self._refresh_hint)
         row2.addWidget(self.key_edit)
         row2.addStretch(1)
         v.addLayout(row2)
 
-        hint2 = Lbl(CaptionLabel,
-                    "解析时会把选中的那张图上传到该网站（设为不公开）；图只用来算位置，"
-                    "不会替你保存成作品", self)
-        hint2.setWordWrap(True)
-        hint2.setStyleSheet("color:%s;" % _HINT)
-        hint2.setContentsMargins(self._w_label + M.GAP_SM, 0, 0, 0)
-        v.addWidget(hint2)
+        # 一行提示，按有没有 key 换内容：没填时告诉他去哪申请，填了才说明上传的事。
+        # 两段各写一条会堆成三行说明，这句换文比加行干净。
+        self.lb_hint = Lbl(CaptionLabel, "", self)
+        self.lb_hint.setWordWrap(True)
+        self.lb_hint.setStyleSheet("color:%s;" % _HINT)
+        self.lb_hint.setContentsMargins(self._w_label + M.GAP_SM, 0, 0, 0)
+        v.addWidget(self.lb_hint)
 
         v.addSpacing(M.GAP_SM)
 
@@ -180,7 +181,17 @@ class SkymapSolveCard(CardWidget):
     def reload(self):
         self.url_edit.setText(pm.skymap_solve.api_url())
         self.key_edit.setText(pm.skymap_solve.api_key())
+        self._refresh_hint()
         self._say(self._summary(), ok=True)
+
+    def _refresh_hint(self):
+        """没填 key 时告诉他去哪申请；填了才讲上传那档事。"""
+        if self.key_edit.text().strip():
+            self.lb_hint.setText("解析时会把选中的那张图上传到该网站（设为不公开）；"
+                                 "图只用来算位置，不会替你保存成作品")
+        else:
+            self.lb_hint.setText("还没有 API Key：到 nova.astrometry.net 注册（免费），"
+                                 "登录后进 My Profile 页复制")
 
     def _summary(self):
         try:
@@ -228,7 +239,7 @@ class SkymapSolveCard(CardWidget):
             return
         key = self.key_edit.text().strip()
         if not key:
-            self._say("先在「API key」里填上解析网站给的字符串")
+            self._say("还没有 API Key，填上才能解析")
             return
         url = self.url_edit.text().strip()
         # 点按钮即视为确认这一份配置，先落盘，免得解析完发现没保存
