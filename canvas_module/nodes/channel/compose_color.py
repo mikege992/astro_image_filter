@@ -64,11 +64,16 @@ from ..base_node import CAT_CHANNEL
 from .extract_ha_oiii import (mad_median, match_level, read_image, rgb_split,
                               zero_mean_scaled)
 
-# 模式名（纯 ASCII 键，存盘稳定；界面上直接显示这三个词）
+# 模式名（纯 ASCII 键，存盘稳定；界面上直接显示这几个词）
 MODE_HARG_B = "HaRGB"
 MODE_HOO = "HOO"
 MODE_RGB = "RGB"
-MODES = (MODE_HARG_B, MODE_HOO, MODE_RGB)
+# v0.9.75：Ha 也分一份进绿通道 → 星云出暖金色而不是纯红。
+# ★ 模式键必须是 **ASCII**：它会被写进 FITS 头注释（`composite: Bicolor`），
+#   astropy 遇到中文直接抛 "header must be printable ASCII"——写成"双色"时
+#   整条链从这里断掉，下游五个节点全报"没有输入素材"。
+MODE_BICOLOR = "Bicolor"
+MODES = (MODE_HARG_B, MODE_HOO, MODE_RGB, MODE_BICOLOR)
 
 # 五路在端口表里的位置 —— 全模块只认这个顺序，绝不写魔法数字
 PORT_R, PORT_G, PORT_B, PORT_HA, PORT_OIII = 0, 1, 2, 3, 4
@@ -84,6 +89,7 @@ USED_PORTS = {
     MODE_HARG_B: (PORT_R, PORT_G, PORT_B, PORT_HA, PORT_OIII),
     MODE_HOO: (PORT_HA, PORT_OIII),
     MODE_RGB: (PORT_R, PORT_G, PORT_B),
+    MODE_BICOLOR: (PORT_HA, PORT_OIII),
 }
 
 U16_MAX = 65535.0
@@ -192,6 +198,32 @@ def compose_ha_rgb(red, green, blue, ha, oiii, k_ha, k_o3, balance=True):
     return r, g, b
 
 
+def compose_bicolor(ha, oiii, w_green=0.65, k_blue=1.25, k_green=1.0):
+    """双色：红=Ha，绿=w×Ha+(1-w)×OIII，蓝=k_blue×OIII。
+
+    与 HOO 的差别就一处：**Ha 也分一份进绿**。
+    HOO 是红=Ha、绿蓝都取 OIII，星云出来是"红 + 淡青"；把 Ha 掺进绿以后，
+    红和绿同时高、蓝被压 → 暖金色，这正是窄带作品里那种"金 + 青"的双色调。
+
+    为什么不在这里做亮度匹配：HOO 的绿蓝是「中位 + 偏移」，天生和红同电平；
+    这里三路是**直接加权**，各自的背景电平差异本身就是要保留的色彩信息
+    （Ha 背景偏高、OIII 偏低 → 背景自然偏暖）。抹平了反而变回中性灰。
+
+    Args:
+        ha: 拉伸后的 Ha（0~1 或 16 位口径）。
+        oiii: 拉伸后的 OIII，同一口径。
+        w_green: Ha 进绿的比例，0 = 纯 HOO，1 = 全金。
+        k_blue: 蓝通道对 OIII 的倍率，>1 出青。
+        k_green: 绿通道整体倍率（<1 压绿 → 红显出来偏暖金，>1 偏黄绿）。
+    """
+    r = np.asarray(ha, np.float32)
+    o = np.asarray(oiii, np.float32)
+    w = float(w_green)
+    g = np.float32(k_green) * (w * r + (1.0 - w) * o)
+    b = np.float32(k_blue) * o
+    return r, g, b
+
+
 def compose_hoo(ha, oiii, k_o3, k_blue, balance=True):
     """HOO：红=Ha，绿=OIII，蓝=OIII×蓝端系数。三通道共用 Ha 的背景电平。"""
     r = np.asarray(ha, np.float32)
@@ -293,13 +325,19 @@ class ComposeColorNode(BaseNode):
                   maximum=3.0, step=0.05, decimals=2,
                   show_when=("模式", (MODE_HARG_B, MODE_HOO))),
         ParamSpec("蓝端系数", "slider", default=0.9, minimum=0.0,
+                  maximum=1.5, step=0.05, decimals=2,
+                  show_when=("模式", (MODE_HOO, MODE_BICOLOR))),
+        ParamSpec("Ha 进绿", "slider", default=0.65, minimum=0.0,
                   maximum=1.0, step=0.05, decimals=2,
-                  show_when=("模式", (MODE_HOO,))),
+                  show_when=("模式", (MODE_BICOLOR,))),
+        ParamSpec("绿端系数", "slider", default=1.0, minimum=0.2,
+                  maximum=1.4, step=0.05, decimals=2,
+                  show_when=("模式", (MODE_BICOLOR,))),
         ParamSpec("亮度匹配", "check", default=True),
     ]
 
     description = ("把 R/G/B/Ha/OIII 合成一张彩色图：HaRGB 保真实星色、"
-                   "HOO 突出气体结构、纯 RGB 只看三通道")
+                   "HOO 突出气体结构、双色把 Ha 掺进绿出暖金、纯 RGB 只看三通道")
 
     # 三个模式用到的口不同 → 把不用的画灰（口数不能变，见 NodeSpec.port_modes）
     port_modes = {"模式": USED_PORTS}
@@ -327,6 +365,8 @@ class ComposeColorNode(BaseNode):
         k_ha = float(ctx.p("Ha 强度", 0.5) or 0.0)
         k_o3 = float(ctx.p("OIII 强度", 0.5) or 0.0)
         k_blue = float(ctx.p("蓝端系数", 0.9))
+        w_green = float(ctx.p("Ha 进绿", 0.65))
+        k_green = float(ctx.p("绿端系数", 1.0))
         balance = bool(ctx.p("亮度匹配", True))
 
         got = {}
@@ -353,15 +393,16 @@ class ComposeColorNode(BaseNode):
             ctx.extra["note"] = ("%s 模式需要 R、G、B 三路都接上，缺 %s"
                                  % (mode, "、".join(missing))) + unused_tip
             return None
-        if mode == MODE_HOO and (got[PORT_HA] is None or got[PORT_OIII] is None):
+        if mode in (MODE_HOO, MODE_BICOLOR) and (
+                got[PORT_HA] is None or got[PORT_OIII] is None):
             lack = "Ha" if got[PORT_HA] is None else ""
             lack += "、OIII" if got[PORT_OIII] is None else ""
-            ctx.extra["note"] = ("HOO 模式需要 Ha 和 OIII 两路，缺 %s"
-                                 % lack.strip("、")) + unused_tip
+            ctx.extra["note"] = ("%s 模式需要 Ha 和 OIII 两路，缺 %s"
+                                 % (mode, lack.strip("、"))) + unused_tip
             return None
 
         # ---- 用到哪几路，就只让哪几路参与裁画幅 ----
-        if mode == MODE_HOO:
+        if mode in (MODE_HOO, MODE_BICOLOR):
             used = [got[PORT_HA], got[PORT_OIII]]
             keys = [PORT_HA, PORT_OIII]
         else:
@@ -377,7 +418,12 @@ class ComposeColorNode(BaseNode):
         got.update(dict(zip(keys, used)))
 
         # ---- 合成 ----
-        if mode == MODE_HOO:
+        if mode == MODE_BICOLOR:
+            r, g, b = compose_bicolor(got[PORT_HA], got[PORT_OIII],
+                                      w_green, k_blue, k_green)
+            how = ("双色（红=Ha、绿=(Ha×%.2f+OIII×%.2f)×%.2f、蓝=OIII×%.2f）"
+                   % (w_green, 1.0 - w_green, k_green, k_blue))
+        elif mode == MODE_HOO:
             r, g, b = compose_hoo(got[PORT_HA], got[PORT_OIII], k_o3, k_blue,
                                   balance)
             how = "HOO（红=Ha、绿=OIII、蓝=OIII×%.2f）" % k_blue
