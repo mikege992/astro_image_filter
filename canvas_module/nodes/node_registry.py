@@ -66,6 +66,7 @@ from .channel.extract_luminance import ExtractLuminanceNode
 # 拉伸处理（v0.9.38 起有了真节点，同分类的灰占位全部撤掉）
 from .stretch.asinh import AsinhStretchNode
 from .stretch.curve import CurveStretchNode
+from .stretch.masked_curve import MaskedCurveNode
 from .stretch.mtf import MtfStretchNode
 from .stretch.hdr_blend import HdrBlendNode
 from .enhance.highlight_rolloff import HighlightRolloffNode
@@ -109,6 +110,7 @@ NODE_CLASSES = [
     # 拉伸处理（顺序对应用户点的四个模块：反双曲正弦 / 曲线 / 直方图 / 广义双曲）
     AsinhStretchNode,
     CurveStretchNode,
+    MaskedCurveNode,
     MtfStretchNode,
     HdrBlendNode,
     HighlightRolloffNode,
