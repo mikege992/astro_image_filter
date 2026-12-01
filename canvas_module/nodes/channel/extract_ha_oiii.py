@@ -275,7 +275,12 @@ def to_u16(arr):
         return np.zeros((1, 1), np.uint16)
     finite = arr[np.isfinite(arr)]
     peak = float(finite.max()) if finite.size else 0.0
-    if peak <= 1.5:
+    # 判"是不是 0~1 口径"**不能只看峰值上限**：亮度匹配会把 OIII 缩放到 Ha 的
+    # 离散度，峰值可能到 1.8（仍是 0~1 口径，只是超了 1）。v0.9.74 之前判据是
+    # `peak <= 1.5`，超了就不乘 65535 —— 0.023 的像素直接截成 0，整张 OIII
+    # 变成全零空白，而 Ha 一路正常，界面上一声不响（用户看到的是"只有红色"）。
+    # 16 位天文图的峰值总在几万，用"峰值 > 100 才算 16 位"就够分辨。
+    if peak <= 100.0:
         arr = arr * np.float32(65535.0)
     return np.clip(arr, 0.0, 65535.0).astype(np.uint16)
 
