@@ -79,7 +79,10 @@ def apply_masked_curve(chans, curves, algo, lo, hi, protect_bright=True):
         curved.append(curve_math.apply_lut(np.clip(ch, 0.0, 1.0), lut))
     out = np.stack(curved, 0)
     w = mask_weight(lum, lo, hi, protect_bright)[None]
-    return np.clip(stack * (1.0 - w) + out * w, 0.0, 1.0)
+    res = np.clip(stack * (1.0 - w) + out * w, 0.0, 1.0)
+    # 单通道必须还原成 (H,W)：下游「合成彩色」按 2D 认通道布局，
+    # 给它 (1,H,W) 会报「通道布局认不出来」（接在 Ha/OIII 分支上时必踩）。
+    return res[0] if res.shape[0] == 1 else res
 
 
 class MaskedCurveNode(BaseNode):
@@ -154,9 +157,11 @@ class MaskedCurveNode(BaseNode):
             return None
 
         ctx.set_outputs([path])
+        ch_n = 1 if out.ndim == 2 else out.shape[0]
+        hh, ww = (out.shape[0], out.shape[1]) if out.ndim == 2 else out.shape[-2:]
         ctx.extra["note"] = "%s · %s · 蒙版 %.2f~%.2f（%s） · %d 通道 %d×%d" % (
             how, algo, lo, hi, "保亮部" if protect_hi else "保暗部",
-            out.shape[0], out.shape[-1], out.shape[-2])
+            ch_n, ww, hh)
         return path
 
     # ---------------------------------------------------------------- #
