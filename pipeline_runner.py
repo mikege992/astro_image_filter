@@ -465,12 +465,16 @@ RUN_MODE_CHANGED = "changed"
 RUN_MODE_ONLY = "only"
 
 
-def _group_state(rec, screened_at="", legacy=False):
+def _group_state(rec, screened_at="", legacy=False, frames=None):
     """这一组现在走到哪一步 → `"ok"` / `"failed"` / `"manual"` / `"none"`（v3.1.201）。
 
     帧组表备注列只显示**当前那一步**（用户 2026-12-02 定），所以这里是唯一的
     优先级出口，界面不再自己判：
 
+      · **帧集合变了**（多一帧 / 少一帧 / 换了几帧）→ `none`（显示「未堆栈」）。
+        用户 2026-12-02 定：只要素材变了，旧成品就不是这组现在的样子，不能再报
+        「已堆栈」。判据用**集合**而不是数字 —— 删 3 帧又补 3 帧，数字一样但素材
+        换了，跟「要不要重堆」同一个口径，否则会出现「说已堆栈却让你重跑」；
       · 台账最后一次是失败 → `failed`（哪怕更早成功过：用户现在关心的是"这组坏了"）；
       · 有成品且文件还在（老项目的反推记录也算）→ `ok`；
       · 以上都没有、但手动筛过 → `manual`；
@@ -478,8 +482,16 @@ def _group_state(rec, screened_at="", legacy=False):
 
     ⚠️ 与 `group_changed()` 共用同一份台账 / 同一个"成品还在不在"口径 —— 两处
        各判一套的话，会出现「备注说已堆栈、按钮说该重做」这种自相矛盾的画面。
+    ⚠️ 老项目的**反推记录**（`legacy`）不参与帧集合比较：那种记录的 `frames` 只是
+       与项目级台账的交集，天然与当前组不完全一致，一比就会把跑过的项目全标成
+       「未堆栈」。
     """
     if rec:
+        if frames is not None and not legacy and not rec.get("_legacy"):
+            cur = {pm._frame_key(p) for p in frames if p}
+            old = {pm._frame_key(p) for p in (rec.get("frames") or []) if p}
+            if cur and old and cur != old:
+                return "none"
         if str(rec.get("last") or "") == "failed":
             return "failed"
         outs = [p for p in (rec.get("outs") or []) if p]
@@ -578,7 +590,8 @@ def plan_groups(proj, mode=RUN_MODE_ALL, only=None):
                                         screened_at=_screened)
         plan.append({"group": g, "rec": rec, "changed": bool(changed),
                      "why": why, "legacy": legacy,
-                     "state": _group_state(rec, _screened, legacy=legacy)})
+                     "state": _group_state(rec, _screened, legacy=legacy,
+                                           frames=g.get("frames") or [])})
     return {"groups": groups, "plan": plan, "params": params, "sp_base": sp_base,
             "filter_key": fkey, "stack_key": skey, "runs": runs}
 
