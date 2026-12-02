@@ -473,6 +473,34 @@ class _ScanMixin:
         # 一键执行还会照已经过时的划分出图）。提示文案里会说明这一点。
         self.proj["sessions_manual"] = False
         self.proj["scan_manifest"] = new_manifest
+        # ★★ v3.1.179：记下「这轮每个组新增了几帧」—— 用户 2026-12-02：往素材夹
+        #    里加了不少料、重扫之后，看不出来是哪几个组多了。帧组表「帧数」列
+        #    会显示成 `1015（新增 120）`，保留到下一次扫描。
+        #    键用 `pm.session_key`（目录+日期+类型）而不是下标 —— `renumber_sessions`
+        #    会按天区位置重排组号，用下标存就会把标记挂到别的组头上。
+        try:
+            # 首次扫描没有「上次」可比 —— added 是全部帧，标成「新增」等于每组都挂
+            # 一个标记，纯噪音。只有真做过一轮扫描、这轮又多出帧时才有意义。
+            add_keys = set(added or []) if not is_first else set()
+            book = {}
+            if add_keys:
+                for s in sessions:
+                    mine = 0
+                    for f in (s.get("frames") or []):
+                        p = str(f.get("path") or "") if isinstance(f, dict) else ""
+                        if not p:
+                            continue
+                        try:
+                            k = pm._frame_key(p)
+                        except Exception:
+                            k = os.path.normcase(os.path.abspath(p))
+                        if k in add_keys:
+                            mine += 1
+                    if mine:
+                        book[pm.session_key(s)] = mine
+            self.proj["scan_added"] = book
+        except Exception:
+            traceback.print_exc()
         self.proj["pointing_tol_pct"] = use_pct
         self.proj["group_tol_pct"] = use_pct
         # v3.0.57：新建项目首次扫描后按帧组自动定「使用暗平」（一次性）

@@ -114,6 +114,10 @@ def default_project(name="新建项目"):
             "filters": [],         # 本次用到的滤镜（多选项，界面用复选）
         },
         "sessions": [],            # 帧组：见 default_session()
+        # v3.1.179：本轮扫描「每个组新增了几帧」→ {session_key: 帧数}。
+        # 帧组表把它显示成 `1015（新增 120）`，保留到下一次扫描；
+        # 某组堆出图后由 `_clear_scan_added()` 删掉它那一项。
+        "scan_added": {},
         "calib": {
             "mode": "library",     # library=用主校准库 / session=用同批帧 / off=不校准
             "dark_lib": "",
@@ -289,6 +293,9 @@ def normalize_project(proj):
     # 而 `pipeline_runner.stackable_groups()` 要靠它决定「要不要重算分组」，
     # 非空字符串一律会被当 True，所以这里必须收口。
     p["sessions_manual"] = bool(p.get("sessions_manual"))
+    # v3.1.179：「本轮扫描每组新增帧数」只认 dict（{组身份键: 帧数}），手改坏 / None 清空
+    _sa2 = p.get("scan_added")
+    p["scan_added"] = _sa2 if isinstance(_sa2, dict) else {}
     g = p["gear"]
     if g.get("camera_type") not in CAMERA_TYPES:
         g["camera_type"] = "osc"

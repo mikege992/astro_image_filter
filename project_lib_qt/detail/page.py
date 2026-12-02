@@ -309,6 +309,14 @@ class _DetailBase(QWidget):
         """
         if str(pid or "") != self._run_pid():
             return
+        # v3.1.179：这一片真出了图 → 撤掉它的「本轮新增 N 帧」标记
+        #   （`sig_group_done` 只在 `outs` 非空时才发，所以失败不会走到这里）
+        try:
+            fn_clr = getattr(self, "_clear_scan_added", None)
+            if callable(fn_clr):
+                fn_clr(seq)
+        except Exception:
+            traceback.print_exc()
         fn = getattr(self, "refresh_groupmap_products", None)
         if not callable(fn):
             return

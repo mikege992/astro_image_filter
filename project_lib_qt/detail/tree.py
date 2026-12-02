@@ -370,12 +370,40 @@ class _TreeMixin:
         except (IndexError, TypeError, ValueError):
             return 0
 
+    def _added_of(self, gi):
+        """分组下标 → 本轮扫描新增帧数（v3.1.179；没标记 / 越界 → 0）。
+
+        标记存在 `proj["scan_added"]`，键是 `pm.session_key`（目录+日期+类型）。
+        扫描时写入，**堆栈完这一组就删掉**（用户 2026-12-02：堆过的组不该再挂着
+        「新增」）；手动合并 / 拆分后键对不上，自然不再显示。
+        """
+        try:
+            book = (self.proj or {}).get("scan_added") or {}
+            s = ((self.proj or {}).get("sessions") or [])[gi]
+            if not isinstance(book, dict) or not isinstance(s, dict):
+                return 0
+            return int(book.get(pm.session_key(s), 0) or 0)
+        except (IndexError, TypeError, ValueError, AttributeError):
+            return 0
+
     def _count_text(self, gi, n):
-        """「帧数」列文字 —— 缺帧时是 `盘上实际（缺 N）`（v3.1.42）。"""
+        """「帧数」列文字 —— 缺帧 / 本轮新增（v3.1.42 / v3.1.179）。
+
+        缺帧时前面那个数是**盘上实际可用**（`n - 缺`），与 v3.1.42 一致。
+        两种标记可能同时出现（既有文件被移走、又加了新帧），这时写成
+        `盘上实际（缺 3、新增 120）`。
+        """
+        n = int(n or 0)
         miss = self._miss_of(gi)
-        if not miss:
-            return str(int(n or 0))
-        return "%d（缺 %d）" % (int(n or 0) - miss, miss)
+        add = self._added_of(gi)
+        bits = []
+        if miss:
+            bits.append("缺 %d" % miss)
+        if add:
+            bits.append("新增 %d" % add)
+        if not bits:
+            return str(n)
+        return "%d（%s）" % (n - miss if miss else n, "、".join(bits))
 
     def _source_root(self):
         """当前「原始素材目录」（帧组卡目录框里的值）——目录列短写法的基准。"""
@@ -550,6 +578,35 @@ class _TreeMixin:
             return
         self._miss_by_gi = [int(x or 0) for x in (miss or [])]
         self._apply_miss()
+
+    def _clear_scan_added(self, seq):
+        """去掉这一组的「本轮新增」标记（v3.1.179）。
+
+        用户 2026-12-02：标记要留到下一次扫描，但**已经堆出来图的组不该再挂着**
+        「新增」—— 否则下次进来还以为它没处理。
+
+        Args:
+            seq: 组序号（`pipeline_runner.plan_groups` 给的 1 起始、与表行序一致）。
+                 越界时静默返回（比如中途重新分组过，这一片的序号已经不存在了）。
+        """
+        proj = self.proj or {}
+        book = proj.get("scan_added")
+        if not isinstance(book, dict) or not book:
+            return
+        ss = proj.get("sessions") or []
+        try:
+            idx = int(seq) - 1
+        except (TypeError, ValueError):
+            return
+        if not (0 <= idx < len(ss)):
+            return
+        key = pm.session_key(ss[idx])
+        if key and key in book:
+            book.pop(key, None)
+            try:
+                self._apply_miss()      # 只重画帧数列，不动树的展开状态
+            except Exception:
+                traceback.print_exc()
 
     def _apply_miss(self):
         """缺帧结果刷到界面：帧数列 + 「扫描」按钮 + 卡尾提示（v3.1.42）。"""
