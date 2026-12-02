@@ -331,10 +331,41 @@ class _TreeMixin:
         else:
             shown = self._dir_display(dirv)
         item.setText(8, shown)
-        item.setText(9, str(s.get("note") or ""))
+        item.setText(9, self._note_text(s, gi))
         item.setData(0, Qt.UserRole, dict(s))
         # v3.1.74：这一组有变化（新增/减少帧、参数改了、成品不在了）→ 整行淡红。
         self._paint_row(item, gi)
+
+    def _stack_state(self, gi):
+        """这一组**堆栈过没有** → `"已堆栈"` / `"未堆栈"` / `""`（v3.1.200）。
+
+        判据不另起一套，直接读 `_group_flags`（与「只做有变化的」「执行这一组」
+        同一个来源 `plr.plan_groups`）：
+
+          · `没有运行记录` / `成品不在了` → 未堆栈（后者是台账记着、文件却被删了，
+            与库首页 v3.0.71 的口径一致，不误报「已堆栈」）；
+          · 其余（已是最新 / 新增了帧 / 参数改了）→ 已堆栈：后两种成果还在，
+            只是过期，重跑才对，但「堆过」这件事是事实。
+
+        对不上计划的行（没参与分组的杂项、空组）留空，不瞎标。
+        """
+        flag = (getattr(self, "_group_flags", None) or {}).get(gi)
+        if not flag:
+            return ""
+        return "未堆栈" if str(flag[1] or "") in ("没有运行记录", "成品不在了") \
+            else "已堆栈"
+
+    def _note_text(self, s, gi):
+        """备注列文字 = 「第几片 / 共几片」+「是否堆栈过」（v3.1.200）。
+
+        编号由 `pm.renumber_sessions()` 写进 `note`，堆栈状态在**显示时**拼上 ——
+        状态会随每次运行变化，写进存档只会过期（老项目还带着旧状态）。
+        """
+        note = str((s or {}).get("note") or "")
+        st = self._stack_state(gi)
+        if note and st:
+            return "%s · %s" % (note, st)
+        return note or st
 
     def _paint_row(self, item, gi):
         """给一行上 / 清「有变化」底色（v3.1.74）。
@@ -348,20 +379,28 @@ class _TreeMixin:
         for c in range(self.tree.columnCount()):
             item.setBackground(c, br)
         if on:
-            item.setToolTip(9, "这一组有变化：%s\n点底部「只做有变化的」会重做它，"
+            item.setToolTip(9, "%s\n\n这一组有变化：%s\n点底部「只做有变化的」会重做它，"
                                "或在右键菜单里「执行这一组」。"
-                            % (flag[1] or "内容变了"))
+                            % (item.text(9), flag[1] or "内容变了"))
         else:
-            item.setToolTip(9, str(
-                (item.data(0, Qt.UserRole) or {}).get("note") or ""))
+            # v3.1.200：备注列现在是「第N片 / 共M片 · 已堆栈」，提示直接用同一串
+            item.setToolTip(9, item.text(9))
 
     def _paint_group_flags(self):
-        """跑完之后按新的 `_group_flags` 重刷顶层行底色（不重建树，v3.1.74）。"""
+        """跑完之后按新的 `_group_flags` 重刷顶层行（底色 + 备注列的堆栈状态）。
+
+        v3.1.200：堆栈状态是显示时拼的，跑完一组就必须连文字一起重写 ——
+        只刷底色的话，刚堆完的那行还挂着「未堆栈」。
+        """
         n = self.tree.topLevelItemCount()
         for gi in range(n):
             it = self.tree.topLevelItem(gi)
-            if it is not None:
-                self._paint_row(it, gi)
+            if it is None:
+                continue
+            s = it.data(0, Qt.UserRole) or {}
+            if isinstance(s, dict):
+                it.setText(9, self._note_text(s, gi))
+            self._paint_row(it, gi)
 
     def _miss_of(self, gi):
         """分组下标 → 该组缺帧数（核对结果还没到 / 下标越界 → 0）。"""

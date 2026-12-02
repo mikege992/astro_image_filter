@@ -1527,22 +1527,13 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None,
         # v3.0.62：跨文件夹的组，`dir` 是给人看的概览串（不是真路径）；
         # 另存 `open_dir` = 第一个真实文件夹，供右键「打开文件夹」用。
         t["open_dir"] = dirs[0] if dirs else (base.get("dir") or "")
-        # v3.1.0：备注按「尺寸 → 滤镜」把分组规律写清楚（原来是 RA/DEC 为主）
-        _tag = " / ".join([x for x in (size_txt, filt_txt) if x])
-        # v3.1.14：只有一片天区时谈不上「第几片」——直接说清楚是单天区，
-        # 免得表格备注里出现「第1片 / 共1片」这种别扭串。
+        # v3.1.200：备注只留「第几片 / 共几片」。原来这里是「第3片 / 共11片，120 帧
+        # （2160×3840 / LP；RA 05.123 DEC -34.567）」，备注列被撑满，用户 2026-12-02
+        # 要求把这些字撤掉 —— 画幅 / 滤镜本来就是独立列、帧数在「帧数」列、坐标看
+        # 漂移图，都在，备注列只放位置编号（外加界面追加的「是否堆栈过」）。
+        # v3.1.14：只有一片天区时不硬凑「第1片 / 共1片」，直接说「单天区」。
         _single = (n_clusters < 2 and len(buckets) <= 1)
-        if _single:
-            t["note"] = (("单天区，%d 帧（%s；RA %.3f DEC %.3f）"
-                          % (len(fr), _tag, ra_c, dec_c)) if _tag
-                         else ("单天区，%d 帧（RA %.3f DEC %.3f）"
-                               % (len(fr), ra_c, dec_c)))
-        elif _tag:
-            t["note"] = ("第%d片 / 共%d片，%d 帧（%s；RA %.3f DEC %.3f）"
-                         % (i, n_clusters, len(fr), _tag, ra_c, dec_c))
-        else:
-            t["note"] = ("第%d片 / 共%d片，%d 帧（RA %.3f DEC %.3f）"
-                         % (i, n_clusters, len(fr), ra_c, dec_c))
+        t["note"] = "单天区" if _single else ("第%d片 / 共%d片" % (i, n_clusters))
         out.append(t)
 
     # 5) 没有坐标的帧、被当「孤立加工产物」剔掉的帧、以及 keep 的组
@@ -1662,7 +1653,8 @@ def renumber_sessions(sess):
 
       · 编号 = 帧组表从上到下的顺序，与漂移图组号**同一个序、同一个叫法**；
       · 只剩一组 → 仍写「单天区」，不硬凑「第1片 / 共1片」（v3.1.14 的口径）；
-      · 合并 / 拆分留下的来历（`edit` 字段）附在括号末，用户仍看得到是怎么来的；
+      · **只写编号**（v3.1.200）：画幅×滤镜、RA/DEC、帧数、合并来历一律不进备注，
+        那几项各有自己的列 / 图，备注列留给「第几片 + 是否堆栈过」；
       · 「未参与分组」的杂项行不参与编号，保留它自己的说明。
 
     Args:
@@ -1677,7 +1669,6 @@ def renumber_sessions(sess):
     groups = [s for s in rows if not _is_stray_row(s)]
     total = len(groups)
     for k, s in enumerate(groups, 1):
-        cnt = int(s.get("count") or len(s.get("frames") or []) or 0)
         # v3.1.63：老项目没有 `edit` 字段，但旧备注开头就写着来历（「手动合并 2 组」
         # /「手动拆分：…」）—— 先把这段搬到 `edit`，再重写备注，否则用户升级后
         # 第一次打开项目，来历就凭空消失了。
@@ -1686,26 +1677,13 @@ def renumber_sessions(sess):
             _m = _EDIT_RE.match(_old)
             if _m:
                 s["edit"] = _m.group(1)
-        tag = " / ".join([x for x in (str(s.get("size_text") or "").strip(),
-                                      str(s.get("filter") or "").strip()) if x])
-        pos = ""
-        try:
-            ra, dec = s.get("ra"), s.get("dec")
-            if ra is not None and dec is not None:
-                pos = "RA %.3f DEC %.3f" % (float(ra), float(dec))
-        except (TypeError, ValueError):
-            pos = ""
-        inner = "；".join([x for x in (tag, pos, str(s.get("edit") or "").strip()) if x])
-        # v3.1.81：外来堆栈成品组，备注里点明来历 —— 否则「764 帧」摆在那，
-        # 用户翻遍文件夹只有 1 个文件，以为统计错了。
-        if s.get("foreign_stack"):
-            inner = "；".join([x for x in ("外来堆栈成品", inner) if x])
+        # v3.1.200：备注**只留编号**（用户 2026-12-02：「备注的文字太多了，像素大小
+        # 的去掉、LP IR 去掉、帧数也不需要，只第几片共几片」）。画幅 / 滤镜是独立列、
+        # 帧数在「帧数」列、坐标看漂移图，都不丢；「是否堆栈过」由界面追加在这句后面。
         if total < 2:
-            s["note"] = ("单天区，%d 帧（%s）" % (cnt, inner)) if inner \
-                else ("单天区，%d 帧" % cnt)
+            s["note"] = "单天区"
         else:
-            head = "第%d片 / 共%d片，%d 帧" % (k, total, cnt)
-            s["note"] = ("%s（%s）" % (head, inner)) if inner else head
+            s["note"] = "第%d片 / 共%d片" % (k, total)
     return sess
 
 
