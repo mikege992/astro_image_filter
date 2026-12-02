@@ -559,6 +559,10 @@ class _RunMixin:
         if not rows:
             return
         params = getattr(self, "_batch_params", None) or {}
+        # v3.1.201：**有人真的动过结论**（双击切 OK/BAD、删过帧）才记「已手动筛选」，
+        # 只是进本页点了一遍开始、看了一遍不算（用户 2026-12-02 定）。必须在写回前
+        # 取：本函数末尾会把 `_manual_dirty` 清掉。
+        was_manual = bool(getattr(self, "_manual_dirty", False))
         try:
             key = pm.screen_params_key(params)
             # 先看盘上原来的参数指纹，用于下面判断「这次是不是换了参数」。
@@ -577,6 +581,14 @@ class _RunMixin:
             self.status_lb.setText(
                 self.status_lb.text() + " ｜ ⚠ 写回项目失败（过程文件目录不可写）")
             return
+        # v3.1.201：记「这组的手动筛选时间」—— 帧组表显示「已手动筛选」，
+        # 堆栈时抄进台账；之后这个时间变了，那组就会被判「有变化、该重堆」。
+        if was_manual:
+            try:
+                pm.mark_manual_screened(self._list_proj,
+                                        [r.get("path") for r in rows])
+            except Exception:
+                traceback.print_exc()
         if old_key and old_key != key:
             self.status_lb.setText(
                 self.status_lb.text()

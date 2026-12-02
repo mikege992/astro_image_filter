@@ -118,6 +118,11 @@ def default_project(name="新建项目"):
         # 帧组表把它显示成 `1015（新增 120）`，保留到下一次扫描；
         # 某组堆出图后由 `_clear_scan_added()` 删掉它那一项。
         "scan_added": {},
+        # v3.1.201：哪些组被**手动筛过**（人真的改过结论 / 删过帧）→
+        # {session_key: "YYYY-MM-DD HH:MM:SS"}。帧组表显示成「已手动筛选」；
+        # 堆栈时把这个时间抄进台账（`screened_at`），之后时间变了就判「有变化、
+        # 该重堆」。只进筛选页点了一遍开始、没动手的组不会记。
+        "manual_screened": {},
         "calib": {
             "mode": "library",     # library=用主校准库 / session=用同批帧 / off=不校准
             "dark_lib": "",
@@ -296,6 +301,11 @@ def normalize_project(proj):
     # v3.1.179：「本轮扫描每组新增帧数」只认 dict（{组身份键: 帧数}），手改坏 / None 清空
     _sa2 = p.get("scan_added")
     p["scan_added"] = _sa2 if isinstance(_sa2, dict) else {}
+    # v3.1.201：手动筛选记录只认 dict，且值必须是字符串（键是组身份键）。
+    # 手改坏 / None 一律清空 —— 读的时候 `manual_screened_at()` 只按字符串比较。
+    _ms = p.get("manual_screened")
+    p["manual_screened"] = ({str(k): str(v) for k, v in _ms.items()}
+                            if isinstance(_ms, dict) else {})
     g = p["gear"]
     if g.get("camera_type") not in CAMERA_TYPES:
         g["camera_type"] = "osc"

@@ -7,6 +7,7 @@ import math
 import os
 import re
 import shutil
+import time
 
 from .frames import (pointing_from_cards, read_fits_cards,
                      remember_size, size_from_cards)
@@ -193,6 +194,69 @@ def session_key(s):
         return ""
     return "|".join((str(s.get("dir") or ""), str(s.get("date") or ""),
                      str(s.get("kind") or "")))
+
+
+def manual_screened_at(proj, s):
+    """这一组**上次手动筛选的时间**（v3.1.201）→ 字符串；没有就 `""`。
+
+    为什么记时间而不是布尔：堆栈时要把它抄进台账（`screened_at`），之后拿"项目里
+    现在的时间"和台账里的比 —— 不同就说明**这组又被手动筛过、但还没重堆**，
+    该判成「有变化」。布尔做不到这一点（改两次都是 True，看不出新的那次）。
+
+    键仍用 `session_key`（目录|日期|类型）：合并 / 拆分之后键对不上，旧标记自动
+    失效 —— 语义正确，那确实是一个没手动筛过的新组。
+    """
+    if not isinstance(proj, dict):
+        return ""
+    book = proj.get("manual_screened") or {}
+    if not isinstance(book, dict):
+        return ""
+    return str(book.get(session_key(s)) or "")
+
+
+def mark_manual_screened(proj, paths, when=""):
+    """把「这一组被手动筛过」记进项目（v3.1.201）→ 记下的组键；找不到组 → `""`。
+
+    用户口径（2026-12-02）：**只有人真的改过结论才算**（双击切 OK/BAD、删帧），
+    只是进筛选页点了一遍开始不算 —— 所以调用方（筛选页）只在脏标记为真时调它。
+
+    组的定位按**帧集合覆盖最多**的那一组算：筛选页手里只有一批路径，组号会因
+    `renumber_sessions()` 重排而不可靠。一组手动筛选本来就只装一组素材，覆盖率
+    最高的就是它。
+
+    Args:
+        proj : 归属项目 dict（原地改 `proj["manual_screened"]`）。
+        paths: 这批参与筛选的帧路径。
+        when : 时间串（空 → 取当前时间）。只用于和台账里的值比对。
+
+    Returns:
+        str：`session_key(group)`；没有命中任何组 / 项目不是 dict → `""`。
+    """
+    if not isinstance(proj, dict):
+        return ""
+    keys = {_frame_key(p) for p in (paths or []) if p}
+    if not keys:
+        return ""
+    best, best_hit = None, 0
+    for s in (proj.get("sessions") or []):
+        if not isinstance(s, dict):
+            continue
+        fk = {_frame_key(f.get("path") if isinstance(f, dict) else f)
+              for f in (s.get("frames") or [])}
+        hit = len(keys & fk)
+        if hit > best_hit:
+            best, best_hit = s, hit
+    if best is None:
+        return ""
+    k = session_key(best)
+    if not k:
+        return ""
+    book = proj.get("manual_screened")
+    if not isinstance(book, dict):
+        book = {}
+        proj["manual_screened"] = book
+    book[k] = str(when or time.strftime("%Y-%m-%d %H:%M:%S"))
+    return k
 
 
 def scan_manifest(sessions):

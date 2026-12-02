@@ -131,18 +131,26 @@ def match_entries(runs, groups):
     return out
 
 
-def group_changed(rec, frames, filter_key, stack_key, check_outs=True):
+def group_changed(rec, frames, filter_key, stack_key, check_outs=True,
+                  screened_at=""):
     """这一组要不要重做 → (True/False, 给人看的原因)。
 
     判据（用户 2026-10-22 定：素材变 **或** 参数变都要重做）：
       ① 没有台账记录 → 要（第一次 / 上次跑完之前的老项目）；
       ② 帧集合变了（加帧 / 减帧）→ 要；
       ③ 筛选参数或堆叠参数的指纹变了 → 要（参数改了还跳过，出的是按老参数做的图）；
-      ④ 台账记的成品全都不在了（被手工删 / 挪走）→ 要，否则界面上会一直没有图。
+      ④ 台账记的成品全都不在了（被手工删 / 挪走）→ 要，否则界面上会一直没有图；
+      ⑤ **手动筛选改过结论**（v3.1.201）→ 要：同一个帧集合，但你把人手改掉的那批
+         BAD 帧重新算进去了，用的根本不是同一批素材，跳过就等于忽略你刚做的筛选。
+
+    ⚠️ ⑤ 的兜底（用户最怕的那件事）：**老记录没有 `screened_at` 键时一律当没变**。
+       否则升级后第一次打开，整个项目每组都被判「有变化」→ 全量重跑一遍。
+       老记录会在下一次跑完后由 `update_entry()` 补上这个键，从那时起 ⑤ 才生效。
 
     Args:
         check_outs: False 时跳过 ④。给「由项目级台账反推出来的伪记录」用 ——
             那种记录没有按组的成品清单（`outs`），一查必然报「成品不在了」。
+        screened_at: 项目里这一组当前的手动筛选时间（`pm.manual_screened_at()`）。
     """
     if not rec:
         return True, "没有运行记录"
@@ -157,6 +165,9 @@ def group_changed(rec, frames, filter_key, stack_key, check_outs=True):
         return True, "筛选参数改了"
     if str(rec.get("stack_key") or "") != str(stack_key or ""):
         return True, "堆叠参数改了"
+    if "screened_at" in rec and str(rec.get("screened_at") or "") \
+            != str(screened_at or ""):
+        return True, "手动筛选改过结论"
     if not check_outs:
         return False, "已是最新"
     outs = [p for p in (rec.get("outs") or []) if p]
@@ -177,8 +188,15 @@ def new_key(runs):
 
 
 def update_entry(runs, key, frames, filter_key, stack_key, outs=None,
-                 reg_csv="", ts=""):
-    """把「这组刚跑完」写进台账（原地改 `runs`，调用方负责 `save_group_runs`）。"""
+                 reg_csv="", ts="", screened_at=""):
+    """把「这组刚跑完」写进台账（原地改 `runs`，调用方负责 `save_group_runs`）。
+
+    v3.1.201 新增两项：
+      · `screened_at`：跑的时候这组的手动筛选时间（`pm.manual_screened_at()`）。
+        之后项目里这个时间变了 → `group_changed()` 判「手动筛选改过结论」。
+      · `last` = `"ok"`：覆盖掉上一次可能的失败记录（`last_why` / `last_ts` 一并清掉），
+        帧组表的备注才会从「堆栈失败」改回「已堆栈」。
+    """
     if not isinstance(runs, dict):
         return
     g = runs.setdefault("groups", {})
@@ -189,7 +207,42 @@ def update_entry(runs, key, frames, filter_key, stack_key, outs=None,
         "outs": [str(p) for p in (outs or []) if p],
         "reg_csv": str(reg_csv or ""),
         "ts": ts or "",
+        "screened_at": str(screened_at or ""),
+        "last": "ok",
     }
+
+
+def mark_group_failed(runs, key, frames, filter_key, stack_key, why, ts=""):
+    """记下「这组这次跑挂了」 → 帧组表备注显示「堆栈失败」（v3.1.201）。
+
+    **保留**上一次成功的 `outs` 与 `ts`：图还在成品目录里，用户随时能打开；
+    这次只是没出新的。整条记录重写会把这些抹掉，等于骗用户「什么都没跑过」。
+
+    判失败的口径（用户 2026-12-02 定）：**一张成品都没出**才算；出了图但有帧被
+    丢弃算成功；自己点停止不算失败（调用方不调本函数）。
+
+    键不存在时（从没成功过）也照样建一条 —— 否则第一次就失败的组在表里永远
+    显示「未堆栈」，看不出是「跑失败了」还是「压根没跑」。
+    """
+    if not isinstance(runs, dict):
+        return
+    g = runs.setdefault("groups", {})
+    k = str(key)
+    old = g.get(k)
+    if not isinstance(old, dict):
+        old = {}
+    rec = dict(old)
+    rec["frames"] = [str(p) for p in (frames or []) if p]
+    rec["filter_key"] = str(filter_key or "")
+    rec["stack_key"] = str(stack_key or "")
+    rec.setdefault("outs", [])
+    rec.setdefault("reg_csv", "")
+    rec.setdefault("ts", "")
+    rec.setdefault("screened_at", "")
+    rec["last"] = "failed"
+    rec["last_why"] = str(why or "")
+    rec["last_ts"] = str(ts or "")
+    g[k] = rec
 
 
 def archive_old_outputs(proj, rec, keep=()):

@@ -465,6 +465,30 @@ RUN_MODE_CHANGED = "changed"
 RUN_MODE_ONLY = "only"
 
 
+def _group_state(rec, screened_at="", legacy=False):
+    """这一组现在走到哪一步 → `"ok"` / `"failed"` / `"manual"` / `"none"`（v3.1.201）。
+
+    帧组表备注列只显示**当前那一步**（用户 2026-12-02 定），所以这里是唯一的
+    优先级出口，界面不再自己判：
+
+      · 台账最后一次是失败 → `failed`（哪怕更早成功过：用户现在关心的是"这组坏了"）；
+      · 有成品且文件还在（老项目的反推记录也算）→ `ok`；
+      · 以上都没有、但手动筛过 → `manual`；
+      · 其余 → `none`（显示「未堆栈」）。
+
+    ⚠️ 与 `group_changed()` 共用同一份台账 / 同一个"成品还在不在"口径 —— 两处
+       各判一套的话，会出现「备注说已堆栈、按钮说该重做」这种自相矛盾的画面。
+    """
+    if rec:
+        if str(rec.get("last") or "") == "failed":
+            return "failed"
+        outs = [p for p in (rec.get("outs") or []) if p]
+        if legacy or rec.get("_legacy") \
+                or (outs and any(os.path.isfile(p) for p in outs)):
+            return "ok"
+    return "manual" if str(screened_at or "") else "none"
+
+
 def plan_groups(proj, mode=RUN_MODE_ALL, only=None):
     """算出「每组跑不跑、为什么」—— 界面着色与后台跳过共用这一份判断。
 
@@ -548,10 +572,13 @@ def plan_groups(proj, mode=RUN_MODE_ALL, only=None):
                 rec = {"frames": hit, "filter_key": fkey, "stack_key": skey,
                        "outs": [], "_key": "", "_legacy": True}
                 legacy = True
+        _screened = pm.manual_screened_at(proj, g)
         changed, why = pm.group_changed(rec, g.get("frames") or [], fkey, skey,
-                                        check_outs=not legacy)
+                                        check_outs=not legacy,
+                                        screened_at=_screened)
         plan.append({"group": g, "rec": rec, "changed": bool(changed),
-                     "why": why, "legacy": legacy})
+                     "why": why, "legacy": legacy,
+                     "state": _group_state(rec, _screened, legacy=legacy)})
     return {"groups": groups, "plan": plan, "params": params, "sp_base": sp_base,
             "filter_key": fkey, "stack_key": skey, "runs": runs}
 
@@ -938,6 +965,18 @@ class _ProjectWorker(QThread):
                         self.sig_log.emit("%s 失败：%s（继续下一组）"
                                           % (g["label"], err))
                         group_fail.append(g["label"])
+                        # v3.1.201：一帧都没出 → 记「这组最后一次是失败的」，
+                        # 帧组表备注显示「堆栈失败」。**保留**上次成功的成品记录，
+                        # 图还在、用户随时能打开；下次成功会被 `update_entry` 覆盖。
+                        try:
+                            _fk2 = (rec or {}).get("_key") or pm.new_key(_runs)
+                            pm.mark_group_failed(_runs, _fk2,
+                                                 g.get("frames") or [],
+                                                 _fkey, _skey, err,
+                                                 ts=time.strftime("%Y-%m-%d %H:%M"))
+                            pm.save_group_runs(proj, _runs)
+                        except Exception:
+                            traceback.print_exc()
                         continue
                     self.sig_log.emit("%s 完成：OK %d / BAD %d"
                                       % (g["label"], n_ok, n_bad))
@@ -971,7 +1010,8 @@ class _ProjectWorker(QThread):
                         _key = (rec or {}).get("_key") or pm.new_key(_runs)
                         pm.update_entry(_runs, _key, g.get("frames") or [],
                                         _fkey, _skey, outs, reg_csv,
-                                        ts=time.strftime("%Y-%m-%d %H:%M"))
+                                        ts=time.strftime("%Y-%m-%d %H:%M"),
+                                        screened_at=pm.manual_screened_at(proj, g))
                         pm.save_group_runs(proj, _runs)
                     except Exception:
                         traceback.print_exc()

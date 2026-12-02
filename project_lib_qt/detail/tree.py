@@ -35,6 +35,9 @@ _SCAN_W_ALERT = 96           # 「重新扫描」四字要的宽度（8pt 栅格
 # 2026-10-22 定：「整行改个颜色最醒目，比如淡红色」）。深色主题下的淡红：
 # 比页面底 #202020 亮一档、明显偏红，又不至于压掉文字（文字仍是常规亮灰）。
 _NEW_MAT_BG = "#3a2224"
+# v3.1.201：备注列的「堆栈失败」用暗红 —— 与缺帧的暖橙（`_MISS_COLOR`）分开，
+# 一眼能认出"这组跑挂了"而不是"盘上少了几帧"。
+_FAIL_COLOR = "#e06c75"
 
 
 class _MissReader(QObject):
@@ -287,14 +290,14 @@ class _TreeMixin:
             sig = frozenset(pm._frame_key(p) for p in (g.get("frames") or []))
             if sig:
                 by_sig[sig] = (bool(it.get("changed")), it.get("why") or "",
-                               int(g.get("seq") or 0))
+                               int(g.get("seq") or 0), str(it.get("state") or ""))
         for gi, s in enumerate(sessions or []):
             sig = frozenset(
                 pm._frame_key(f.get("path") if isinstance(f, dict) else f)
                 for f in (s.get("frames") or []))
             got = by_sig.get(sig)
             if got:
-                flags[gi] = (got[0], got[1])
+                flags[gi] = (got[0], got[1], got[3])
                 if got[2]:
                     self._group_seq[gi] = got[2]
 
@@ -337,23 +340,26 @@ class _TreeMixin:
         self._paint_row(item, gi)
 
     def _stack_state(self, gi):
-        """这一组**堆栈过没有** → `"已堆栈"` / `"未堆栈"` / `""`（v3.1.200）。
+        """这一组现在走到哪一步 → `"已堆栈"` / `"堆栈失败"` / `"已手动筛选"` /
+        `"未堆栈"` / `""`（v3.1.200 起；v3.1.201 扩成三步）。
 
-        判据不另起一套，直接读 `_group_flags`（与「只做有变化的」「执行这一组」
-        同一个来源 `plr.plan_groups`）：
+        判据不在这里另写一套：`_group_flags` 的第 3 项就是
+        `pipeline_runner.plan_groups()` 算出的 `state`（与「只做有变化的」
+        同一个来源），优先级也在那边定死 ——
 
-          · `没有运行记录` / `成品不在了` → 未堆栈（后者是台账记着、文件却被删了，
-            与库首页 v3.0.71 的口径一致，不误报「已堆栈」）；
-          · 其余（已是最新 / 新增了帧 / 参数改了）→ 已堆栈：后两种成果还在，
-            只是过期，重跑才对，但「堆过」这件事是事实。
+          · 台账最后一次失败 → 堆栈失败（哪怕更早成功过，用户现在关心"这组坏了"）；
+          · 有成品且文件还在 → 已堆栈；
+          · 手动筛过但没堆 → 已手动筛选；
+          · 其余 → 未堆栈。
 
         对不上计划的行（没参与分组的杂项、空组）留空，不瞎标。
         """
         flag = (getattr(self, "_group_flags", None) or {}).get(gi)
         if not flag:
             return ""
-        return "未堆栈" if str(flag[1] or "") in ("没有运行记录", "成品不在了") \
-            else "已堆栈"
+        state = flag[2] if len(flag) > 2 else ""
+        return {"ok": "已堆栈", "failed": "堆栈失败",
+                "manual": "已手动筛选"}.get(str(state or ""), "未堆栈")
 
     def _note_text(self, s, gi):
         """备注列文字 = 「第几片 / 共几片」+「是否堆栈过」（v3.1.200）。
@@ -378,6 +384,18 @@ class _TreeMixin:
         br = QBrush(QColor(_NEW_MAT_BG)) if on else QBrush()
         for c in range(self.tree.columnCount()):
             item.setBackground(c, br)
+        # v3.1.201：失败的组，备注那一格用暗红 —— 底色已经被「有变化」占了，
+        # 文字色是唯一还能区分「跑挂了」的信号。
+        try:
+            bad = bool(flag and len(flag) > 2 and str(flag[2]) == "failed")
+            if bad:
+                item.setForeground(9, QBrush(QColor(_FAIL_COLOR)))
+            else:
+                # ⚠️ 清成 None，不要传空 QBrush()：空刷子在某些 Qt 版本里会被当成
+                #    「黑色实心」，深色主题下备注直接看不见。
+                item.setData(9, Qt.ForegroundRole, None)
+        except Exception:
+            traceback.print_exc()
         if on:
             item.setToolTip(9, "%s\n\n这一组有变化：%s\n点底部「只做有变化的」会重做它，"
                                "或在右键菜单里「执行这一组」。"
