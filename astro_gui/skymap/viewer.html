@@ -396,15 +396,21 @@ function scheduleTiles() {
 }
 
 /* 图片四角的赤经赤纬：上边＝北、左边＝东（天球图东在左），与成品图的摆法一致。
+   「左边＝东」是有实测依据的：把封面送去 astrometry.net 解析后取回 WCS，两张不同
+   来源的图（用户自带 jpg、本程序成品 png）都是 CD1_1<0，即像素列号增大 → 赤经减小。
+   所以图像左上角落在天球**东北**角（ΔRA 为正、ΔDec 为正）。此前这里给了负的 ΔRA，
+   整张贴图左右镜像，星点跑到对侧。
    rot 是星点解析给出的倾斜角（度，0 = 图像上方正对天球北）。
+   orientation 的定义是「图像上方从北向东量」，而 (东, 北) 平面里从北向东是顺时针，
+   与数学逆时针差一个负号，所以旋转取 −rot。
    先在切平面里把四个角转一下再换回赤经赤纬：直接对赤经加减角度会在高赤纬被拉伸。 */
 function tileCorners(d) {
   var cosd = Math.cos(d.dec * Math.PI / 180);
   if (!isFinite(cosd) || Math.abs(cosd) < 1e-4) return null;
   var hw = d.fw / 2, hh = d.fh / 2;
-  var rot = (d.rot || 0) * Math.PI / 180;
+  var rot = -(d.rot || 0) * Math.PI / 180;
   var cr = Math.cos(rot), sr = Math.sin(rot);
-  var base = [[-hw, hh], [hw, hh], [-hw, -hh], [hw, -hh]];   // 左上 右上 左下 右下
+  var base = [[hw, hh], [-hw, hh], [hw, -hh], [-hw, -hh]];   // 左上(东,北) 右上(西,北) 左下(东,南) 右下(西,南)
   var out = [];
   for (var i = 0; i < 4; i++) {
     var xr = base[i][0] * cr - base[i][1] * sr;
