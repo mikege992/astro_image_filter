@@ -11,8 +11,10 @@
 
 （自 `project_lib_qt/detail.py` 拆分后的新模块；对外接口由包 `__init__` 统一再导出。）
 """
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QAbstractItemView, QHeaderView
+import traceback
+
+from PySide6.QtCore import Qt, QTimer
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QHeaderView)
 
 from qfluentwidgets import (BodyLabel, CaptionLabel, MessageBoxBase,
                             SubtitleLabel, TableWidget)
@@ -135,6 +137,7 @@ class ProjectSummaryDialog(MessageBoxBase):
     def __init__(self, data, parent=None):
         super().__init__(parent)
         d = data or {}
+        self._data = d              # v3.1.203：「复制」按钮用，别再算一遍
         self.viewLayout.setSpacing(8)
         self.viewLayout.addWidget(SubtitleLabel("项目信息摘要", self))
 
@@ -146,6 +149,8 @@ class ProjectSummaryDialog(MessageBoxBase):
                int(st.get("frames") or 0), fmt_span(st.get("seconds")),
                int(d.get("groups") or 0)), self)
         head.setWordWrap(True)
+        # v3.1.203：总览这一行允许鼠标拖蓝选中 —— 用户只要一两个数时不用整份复制
+        head.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.viewLayout.addWidget(head)
 
         self.viewLayout.addWidget(
@@ -179,13 +184,48 @@ class ProjectSummaryDialog(MessageBoxBase):
             self.viewLayout.addWidget(note)
 
         self.yesButton.setText("关闭")
-        self.cancelButton.hide()
+        # v3.1.203：「复制」按钮（用户 2026-12-03：弹窗里的字是程序画的、选不中，
+        # 要能把拍摄者 / 帧数 / 素材时长 / 堆栈时长拷出来）。
+        # ⚠️ 不新建按钮再 insert 到 `buttonLayout`：`MessageBoxBase` 初始化时会把
+        #    buttonGroup 的布局重建一遍，外来控件实测被带走（`already deleted`）。
+        #    直接复用自带那个「取消」按钮 —— 断开它原本的 reject，改连复制。
+        try:
+            self.copyButton = self.cancelButton
+            self.copyButton.setText("复制")
+            self.copyButton.show()
+            try:
+                self.copyButton.clicked.disconnect()
+            except Exception:
+                pass
+            self.copyButton.clicked.connect(self._copy_all)
+        except Exception:
+            traceback.print_exc()
         # 宽度定死：概述是自动换行的长文本，QLabel 的 sizeHint 按「一行」算，
         # 不设上限会把弹窗撑到整屏宽（`_SplitReportDialog` 踩过同样的坑）。
         try:
             self.widget.setFixedWidth(760)
         except Exception:
             pass
+
+    def _copy_all(self):
+        """把整份摘要复制到剪贴板（制表符分隔）→ 按钮闪一下「已复制」（v3.1.203）。
+
+        为什么是制表符而不是纯文字：用户要拿这些数去核对 / 发人，粘 Excel 能直接
+        分列，粘微信或 Word 也是一行一行的整齐文字，一份内容两种用途都够。
+        """
+        try:
+            QApplication.clipboard().setText(summary_export_text(self._data))
+        except Exception:
+            traceback.print_exc()
+            return
+        btn = getattr(self, "copyButton", None)
+        if btn is None:
+            return
+        try:
+            btn.setText("已复制")
+            QTimer.singleShot(1500, lambda: btn.setText("复制"))
+        except Exception:
+            traceback.print_exc()
 
     # ---- 表格 ---- #
     @staticmethod
@@ -242,3 +282,58 @@ def _cell(text):
     it.setTextAlignment(Qt.AlignLeft | Qt.AlignVCenter)
     it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
     return it
+
+
+def summary_export_text(data):
+    """整份摘要 → **制表符分隔**的纯文本（v3.1.203）。
+
+    用户 2026-12-03：「这个位置的信息无法选择文字拷贝，我需要复制出拍摄者、帧数、
+    素材时长、堆栈时长等项目信息」。弹窗里的字是 QLabel 画的、表格又只能整行单选，
+    所以给一个一键复制的整份文本。
+
+    格式（三段，空行分隔）：
+
+    ```
+    素材累计：9557 帧 · 159h17m<TAB>堆栈累计：7480 帧 · 101h45m<TAB>7 片天区
+
+    天区<TAB>素材帧数<TAB>素材时长<TAB>堆栈帧数<TAB>堆栈时长<TAB>滤镜<TAB>拍摄日期
+    第 1 片<TAB>1886<TAB>31h26m<TAB>1518<TAB>25h18m<TAB>LP<TAB>2026-11-17~2026-11-30
+
+    拍摄者<TAB>帧数<TAB>素材时长
+    葛<TAB>2792<TAB>45h32m
+    ```
+
+    为什么用制表符：粘到 Excel 自动分列（用户常拿这些数去核对），粘到微信 / Word
+    也只是一行一行的整齐文字 —— 同一份内容兼顾两种用途。
+
+    Args:
+        data: `pm.project_summary()` 的返回值。
+
+    Returns:
+        str: 可直接写进剪贴板的文本；没有任何素材时只有一行「素材累计：0 帧 · —」。
+    """
+    d = data or {}
+    mat = d.get("material") or {}
+    st = d.get("stack") or {}
+    out = ["\t".join([
+        "素材累计：%d 帧 · %s" % (int(mat.get("frames") or 0),
+                                  fmt_span(mat.get("seconds"))),
+        "堆栈累计：%d 帧 · %s" % (int(st.get("frames") or 0),
+                                  fmt_span(st.get("seconds"))),
+        "%d 片天区" % int(d.get("groups") or 0),
+    ])]
+    out.append("")
+    out.append("\t".join(_GROUP_COLS))
+    for row in ProjectSummaryDialog._group_rows(d.get("per_group") or []):
+        out.append("\t".join(str(x) for x in row))
+    ppl = list(d.get("contributors") or [])
+    if ppl:
+        out.append("")
+        out.append("\t".join(_PERSON_COLS))
+        for p in ppl:
+            out.append("\t".join([
+                str(p.get("name") or ""),
+                "%d" % int(p.get("frames") or 0),
+                fmt_span(p.get("seconds")),
+            ]))
+    return "\n".join(out)
