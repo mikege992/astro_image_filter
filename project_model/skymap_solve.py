@@ -173,6 +173,20 @@ def solved(proj):
     return None
 
 
+def outdated(proj):
+    """解过、但这张图已经换了 / 没了 → True。
+
+    `solved()` 只答「现在能不能用」，界面上还要区分「从没解过」与「解过但作废了」：
+    后者要提示用户重新解一次，而不是当成没解过悄悄退回帧头坐标。
+    """
+    if not isinstance(proj, dict):
+        return False
+    res = proj.get("sky_solve")
+    if not isinstance(res, dict) or not res:
+        return False
+    return solved(proj) is None
+
+
 def clear(proj):
     """清掉一个项目的解析结果（改回兜底）。"""
     if isinstance(proj, dict):

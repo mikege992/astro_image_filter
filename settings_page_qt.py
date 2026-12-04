@@ -212,6 +212,9 @@ def _skymap_section(parent):
     v.addStretch(1)
     host.appearance = look           # 主窗口取它拿 featherSaved / siteSaved
     host.solve = solve               # 退出时取它收后台线程
+    # 设置页每次显示都会调各分区的 reload()；这张 host 原先没有，
+    # 于是换过封面后重进设置页，解析摘要还停在旧数字。转给解析卡自己重算。
+    host.reload = solve.reload
     return host
 
 

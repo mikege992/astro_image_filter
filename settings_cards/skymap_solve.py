@@ -82,6 +82,7 @@ class SkymapSolveCard(CardWidget):
         self._worker = None
         self._ok_n = 0
         self._fail_n = 0
+        self._stale_n = 0         # 解过但来源图已换的项目数（摘要里标红用）
         self._fails = []          # 失败项目名（最多留 3 条，够看出病根）
 
         v = QVBoxLayout(self)
@@ -182,7 +183,7 @@ class SkymapSolveCard(CardWidget):
         self.url_edit.setText(pm.skymap_solve.api_url())
         self.key_edit.setText(pm.skymap_solve.api_key())
         self._refresh_hint()
-        self._say(self._summary(), ok=True)
+        self._say(self._summary(), ok=not self._stale_n)
 
     def _refresh_hint(self):
         """没填 key 时告诉他去哪申请；填了才讲上传那档事。"""
@@ -200,16 +201,30 @@ class SkymapSolveCard(CardWidget):
             return ""
         total = len(lib)
         done = 0
+        stale = []            # 解过、但当初那张图换了（换了自定义封面最常见）
         for p in lib:
             try:
                 if pm.skymap_solve.solved(p) is not None:
                     done += 1
+                elif pm.skymap_solve.outdated(p):
+                    stale.append(str((p.get("target") or {}).get("name")
+                                     or p.get("name") or "未命名"))
             except Exception:
                 pass
+        self._stale_n = len(stale)
         if not total:
             return "项目库还是空的"
+        names = ""
+        if stale:
+            names = "、".join(stale[:3]) + ("等" if len(stale) > 3 else "")
         if not done:
+            if stale:
+                return ("共 %d 个项目，其中 %d 个的来源图已换、需重新解析（%s）"
+                        % (total, len(stale), names))
             return "共 %d 个项目，都还没做星点解析" % total
+        if stale:
+            return ("共 %d 个项目，其中 %d 个已解析；%d 个的来源图已换，需重新解析（%s）"
+                    % (total, done, len(stale), names))
         return "共 %d 个项目，其中 %d 个已解析（其余走帧头坐标兜底）" % (total, done)
 
     def _say(self, text, ok=False):
@@ -316,7 +331,8 @@ class SkymapSolveCard(CardWidget):
                 rows += "；另有 %d 个" % (self._fail_n - len(self._fails))
             self._say("%s。%s。失败的项目仍按帧头坐标摆。" % (head, rows))
         else:
-            self._say(self._summary() + "。回到星图页即可看到新的位置", ok=True)
+            self._say(self._summary() + "。回到星图页即可看到新的位置",
+                      ok=not self._stale_n)
         try:
             self.solvedChanged.emit()
         except Exception:
