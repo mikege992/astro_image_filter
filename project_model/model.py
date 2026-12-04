@@ -265,6 +265,23 @@ def normalize_sky_solve(value):
             out[k] = 0
     for k in ("file", "src", "sig", "at"):
         out[k] = str(value.get(k) or "")
+    # v3.1.207：图像四角的天球坐标（左上 右上 左下 右下），标定文件直接算的。
+    # 形状不对就整项丢掉 —— 宁可退回旧算法，也不能拿坏点去画图。
+    cs = value.get("corners")
+    if isinstance(cs, list) and len(cs) == 4:
+        ok = True
+        for pt in cs:
+            try:
+                a, d = float(pt[0]), float(pt[1])
+            except (TypeError, ValueError, IndexError):
+                ok = False
+                break
+            if a != a or d != d or not (-720.0 < a < 720.0 and -90.0 < d < 90.0):
+                ok = False
+                break
+        if ok:
+            out["corners"] = [[round(float(pt[0]) % 360.0, 6), round(float(pt[1]), 6)]
+                              for pt in cs]
     return out
 
 

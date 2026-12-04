@@ -402,6 +402,14 @@ function scheduleTiles() {
    —— 否则位置会偏，甚至整幅翻过去（v3.1.206 之前的 M31）。
    先在切平面里把角点算出来再换回赤经赤纬：直接对赤经加减角度会在高赤纬被拉伸。 */
 function tileCorners(d) {
+  // 有解析时算好的四角就直接用（左上 右上 左下 右下）。这一份是标定文件算出来的，
+  // 不受「倾角是量在哪一点」「赤经能不能当平面加减」这两件事影响 —— 大视场、高赤纬
+  // 的图靠下面那套推法会偏几百角秒（v3.1.207）。
+  if (d.corners && d.corners.length === 4) {
+    var c4 = [];
+    for (var i4 = 0; i4 < 4; i4++) c4.push([d.corners[i4][0], d.corners[i4][1]]);
+    return c4;
+  }
   var cosd = Math.cos(d.dec * Math.PI / 180);
   if (!isFinite(cosd) || Math.abs(cosd) < 1e-4) return null;
   var hw = d.fw / 2, hh = d.fh / 2;
@@ -431,6 +439,10 @@ function hideTile(t) {
 function tileBox(t) {
   var d = t.data, fw = d.fw, fh = d.fh;
   var iw = t.im && t.im.naturalWidth, ih = t.im && t.im.naturalHeight;
+  // 有精确四角时框的大小以四角为准，别再按图片比例去改（改了就对不上四角）
+  if (d.corners && d.corners.length === 4) {
+    return { ra: d.ra, dec: d.dec, fw: fw, fh: fh, corners: d.corners };
+  }
   if (iw > 0 && ih > 0 && fh > 0) {
     var R = iw / ih;
     if (Math.abs(R - fw / fh) / (fw / fh) > 0.12) {
@@ -538,6 +550,9 @@ window.aifAddProjects = function (list) {
       // 必须跟着改，否则解析白做（旧版只换图源）。
       old.data.ra = p.ra; old.data.dec = p.dec;
       old.data.fw = p.fw; old.data.fh = p.fh;
+      // 重新解析之后倾角、手性、四角都可能变；少更新一项，贴图就还停在旧方位
+      old.data.rot = p.rot; old.data.par = p.par;
+      old.data.corners = p.corners || null;
       if (p.name) { old.data.name = p.name; old.tag.textContent = p.name; }
       if (p.url && p.url !== old.url) { old.url = p.url; old.im.src = p.url; }
       continue;

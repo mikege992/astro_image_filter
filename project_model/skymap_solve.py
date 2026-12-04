@@ -580,6 +580,48 @@ def _calibration(url, job_id):
     return ra % 360.0, dec, pix, c
 
 
+def _wcs_corners(url, job_id):
+    """取回这次解析的标定文件，算出图像四角的天球坐标 → [[ra, dec] × 4]，失败给 None。
+
+    为什么不用服务返回的 `orientation`：那是**参考点**处的倾角，参考点常常不在图像
+    中心。高赤纬上子午线收敛，两点能差好几度 —— 宇宙问号这张参考点离中心 3.7°，
+    倾角差 3.4°，照它摆图，底边就偏了 700 角秒。四角是标定文件直接算出来的，
+    没有这层近似，也没有「赤经当平面加减」的误差。
+    """
+    try:
+        import io
+        import math
+        import warnings
+        import urllib.request
+        from astropy.io import fits
+        from astropy.wcs import WCS
+    except ImportError:
+        return None
+    try:
+        with urllib.request.urlopen("%s/wcs_file/%d" % (url, int(job_id)), timeout=30) as r:
+            raw = r.read()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            hdr = fits.getheader(io.BytesIO(raw))
+            wcs = WCS(hdr)
+            iw = int(hdr.get("IMAGEW") or hdr.get("NAXIS1") or 0)
+            ih = int(hdr.get("IMAGEH") or hdr.get("NAXIS2") or 0)
+            if iw <= 0 or ih <= 0:
+                return None
+            out = []
+            for x, y in ((0, 0), (iw - 1, 0), (0, ih - 1), (iw - 1, ih - 1)):
+                ra, dec = wcs.all_pix2world(float(x), float(y), 0)
+                ra, dec = float(ra), float(dec)
+                if not (math.isfinite(ra) and math.isfinite(dec)):
+                    return None
+                if not (-360.0 <= dec <= 90.0):
+                    return None
+                out.append([round(ra % 360.0, 6), round(dec, 6)])
+        return out
+    except Exception:
+        return None
+
+
 def solve_file(path, key=None, url=None, timeout=JOB_TIMEOUT, should_stop=None):
     """把一张图送去解析 → (结果 dict, 错误串)。成功时错误串为空。"""
     key = api_key() if key is None else str(key or "").strip()
@@ -634,6 +676,11 @@ def solve_file(path, key=None, url=None, timeout=JOB_TIMEOUT, should_stop=None):
            "fw": round(fw, 5), "fh": round(fh, 5),
            "file": path, "sig": signature_of(path),
            "at": time.strftime("%Y-%m-%d %H:%M:%S"), "job": int(job_id)}
+    # 四角（左上 右上 左下 右下）：贴图直接照它摆，不再靠「中心+倾角」推。
+    # 拿不到标定文件就算了 —— 网页会退回旧算法，只是位置会差一点（v3.1.207）。
+    corners = _wcs_corners(url, job_id)
+    if corners:
+        res["corners"] = corners
     return res, ""
 
 

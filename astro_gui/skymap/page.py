@@ -835,6 +835,10 @@ class SkymapPage(QWidget):
                         "rot": round(SkymapPage._rot_of(p), 2),
                         # 左右手性：-1 = 这张图是镜像的（东在右），0/+1 按正常（东在左）
                         "par": SkymapPage._par_of(p),
+                        # 图像四角的天球坐标（解析时从标定文件直接算的）。有它网页就照
+                        # 四角摆，不再靠「中心+倾角」推 —— 高赤纬大视场那套推法会偏
+                        # 几百角秒。解析的是参考帧时不给：那一帧代表不了整片马赛克。
+                        "corners": SkymapPage._corners_of(p),
                         # 命中高清缓存就直接用；没命中先拿缩略图顶上，后台补高清
                         "url": hit or SkymapPage._thumb_url(p),
                         "mtime": str(p.get("modified") or "")})
@@ -906,6 +910,31 @@ class SkymapPage(QWidget):
             return -1 if int(res.get("parity") or 0) < 0 else 0
         except (TypeError, ValueError):
             return 0
+
+    @staticmethod
+    def _corners_of(proj):
+        """贴图四角的天球坐标 [[ra, dec] × 4]（左上 右上 左下 右下）；没有就给 None。
+
+        解析时从标定文件直接算出来的，比「中心 + 倾角」推的准得多。老结果没有这
+        一项，网页会退回旧推法（位置会差一点，不影响使用）。
+        """
+        res = SkymapPage._solved_of(proj)
+        if not res:
+            return None
+        # 解析的是单帧参考帧时，那一帧代表不了整片马赛克（中心另做过偏移），
+        # 四角会给错，宁可不给。
+        if str(res.get("src") or "") == "参考帧":
+            return None
+        cs = res.get("corners")
+        if isinstance(cs, list) and len(cs) == 4:
+            out = []
+            for pt in cs:
+                try:
+                    out.append([round(float(pt[0]), 5), round(float(pt[1]), 5)])
+                except (TypeError, ValueError, IndexError):
+                    return None
+            return out
+        return None
 
     @staticmethod
     def _ref_shift(proj, ref_path):
