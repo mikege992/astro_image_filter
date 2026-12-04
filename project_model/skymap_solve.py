@@ -101,14 +101,29 @@ def _ref_frame_path(proj):
 
 
 def pick_image(proj):
-    """按用户定的顺序挑一张送去解析 → (路径, 中文来源)；都没有返回 ("", "")。"""
+    """挑一张送去解析 → (路径, 中文来源)；都没有返回 ("", "")。
+
+    ★★ 必须与星图贴图选**同一张**。贴图走 `tiles.source_of()` → `pm.auto_cover()`，
+    解析给出的中心 / 视场 / 倾斜角 / 左右手性都是「这张图」自己的属性；两边不是
+    同一张时，位置会偏，甚至整幅翻过去 —— M31 就是解析走参考帧（那张原始 FITS
+    是倒的）、贴的却是成片导出的 jpg（v3.1.206 修）。
+    """
     if not isinstance(proj, dict):
         return "", ""
-    # ① 自定义封面（只认位图 / FITS，别把奇怪后缀送去）
+    # ① 与贴图同一个出口：用户手选的封面，否则输出目录里最新的成片
+    try:
+        from .cover import auto_cover
+        path, origin = auto_cover(proj)
+    except Exception:
+        path, origin = "", ""
+    path = str(path or "").strip()
+    if path and os.path.isfile(path) and os.path.splitext(path)[1].lower() in IMG_EXT + FIT_EXT:
+        return path, str(origin or "") or "项目原图"
+    # ② 兜底：自定义封面（只认位图 / FITS，别把奇怪后缀送去）
     p = str(proj.get("cover") or "").strip()
     if p and os.path.isfile(p) and os.path.splitext(p)[1].lower() in IMG_EXT + FIT_EXT:
         return p, "自定义封面"
-    # ② 成品堆栈的 PNG 预览图：取记录里还存在的、最新的那张
+    # ③ 成品堆栈的 PNG 预览图：取记录里还存在的、最新的那张
     try:
         from .stackresult import live_stack_outputs
         alive, _miss = live_stack_outputs(proj)
@@ -125,7 +140,7 @@ def pick_image(proj):
     if pngs:
         pngs.sort()
         return pngs[-1][1], "成品预览"
-    # ③ 参考帧
+    # ④ 参考帧
     ref = _ref_frame_path(proj)
     if ref and os.path.isfile(ref):
         return ref, "参考帧"
@@ -163,14 +178,22 @@ def solved(proj):
     sig = str(res.get("sig") or "")
     if not sig:
         return None
-    # sig 形如 `<路径>|<mtime>`：直接核文件，不重新扫输出目录（34 个项目也不卡）
+    # ① sig 形如 `<路径>|<mtime>`：直接核文件，不重新扫输出目录（34 个项目也不卡）
     path, _, mt = sig.rpartition("|")
     try:
-        if os.path.isfile(path) and int(mt) == int(os.path.getmtime(path)):
-            return res
+        if not (os.path.isfile(path) and int(mt) == int(os.path.getmtime(path))):
+            return None
     except (OSError, TypeError, ValueError):
         return None
-    return None
+    # ② 而且它仍是「现在贴的那张」：换了自定义封面、出了新成品就作废。
+    #    此前只核①（那张旧文件还在不在），换了封面照样按旧图的位置贴 —— 宇宙问号
+    #    就这么偏了 3~6 角分（v3.1.206）。
+    try:
+        if signature(proj) != sig:
+            return None
+    except Exception:
+        return None
+    return res
 
 
 def outdated(proj):
@@ -304,11 +327,32 @@ def _lanczos():
 
 
 def _fits_to_image(path):
-    """FITS → 8 位 RGB 图（1%~99.7% 拉伸 + asinh 抬暗部，让星点跳出来）。"""
+    """FITS → 8 位 RGB 图。
+
+    ★★ 先走**引擎的读帧链路**（`astro_stack.read_frame_hwc` + `stretch_to_8bit`），
+    与星图贴图渲染 FITS 用的是同一份代码 —— 解析看到的朝向必须和画面上贴出去的
+    朝向一字不差，否则左右手性 / 旋转角会整体错开（v3.1.206）。引擎不可用时才
+    退回下面这套自己读数、自己拉伸的老办法。
+    """
     try:
         import numpy as np
-        from astropy.io import fits
         from PIL import Image
+    except ImportError as e:
+        raise RuntimeError("这台机器缺 %s，读不了 FITS。改用封面或成品 PNG 再试"
+                           % (getattr(e, "name", "") or "图像库"))
+    try:
+        import astro_stack as astack
+        hwc, _layout = astack.read_frame_hwc(path, {"debayer": True,
+                                                    "bayer_pattern": "auto"})
+        img8 = astack.stretch_to_8bit(hwc, 0.5, 99.6, 2.5)
+        if img8.ndim == 2:
+            img8 = np.repeat(img8[:, :, None], 3, axis=2)
+        h0, w0 = int(img8.shape[0]), int(img8.shape[1])
+        return Image.fromarray(np.ascontiguousarray(img8)).convert("RGB"), w0, h0
+    except Exception:
+        pass                                  # 引擎不在 / 读不了，走下面的老路
+    try:
+        from astropy.io import fits
     except ImportError as e:
         raise RuntimeError("这台机器缺 %s，读不了 FITS。改用封面或成品 PNG 再试"
                            % (getattr(e, "name", "") or "图像库"))
@@ -566,6 +610,11 @@ def solve_file(path, key=None, url=None, timeout=JOB_TIMEOUT, should_stop=None):
         orient = float(c.get("orientation") or 0.0)
     except (TypeError, ValueError):
         orient = 0.0
+    # 左右手性：+1 = 正常（东在左），-1 = 镜像（处理过程中翻过面）。0 = 服务没给。
+    try:
+        parity = int(round(float(c.get("parity") or 0)))
+    except (TypeError, ValueError):
+        parity = 0
     # 视场用「缩图像素数 × 缩图像素尺度」算，等价于原图口径，且不受取整误差影响
     fw = (pw * pix / 3600.0) if pw > 0 else 0.0
     fh = (ph * pix / 3600.0) if ph > 0 else 0.0
@@ -580,6 +629,7 @@ def solve_file(path, key=None, url=None, timeout=JOB_TIMEOUT, should_stop=None):
     res = {"ra": round(ra, 6), "dec": round(dec, 6),
            # pix 是缩图的角秒/像素；原图每像素对应更小的角度 → 除以放大倍数
            "pixscale": round(pix / max(scale, 1e-6), 5), "orient": round(orient, 3),
+           "parity": parity,
            "w": int(w), "h": int(h), "up_side": int(max(pw, ph)),
            "fw": round(fw, 5), "fh": round(fh, 5),
            "file": path, "sig": signature_of(path),

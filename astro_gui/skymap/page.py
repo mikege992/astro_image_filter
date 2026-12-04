@@ -833,6 +833,8 @@ class SkymapPage(QWidget):
                         "fw": round(fw, 4), "fh": round(fh, 4),
                         # 星点解析给的倾斜角（0 = 图像上方正对天球北）；兜底算法一律 0
                         "rot": round(SkymapPage._rot_of(p), 2),
+                        # 左右手性：-1 = 这张图是镜像的（东在右），0/+1 按正常（东在左）
+                        "par": SkymapPage._par_of(p),
                         # 命中高清缓存就直接用；没命中先拿缩略图顶上，后台补高清
                         "url": hit or SkymapPage._thumb_url(p),
                         "mtime": str(p.get("modified") or "")})
@@ -889,6 +891,21 @@ class SkymapPage(QWidget):
         if not math.isfinite(v):
             return 0.0
         return v % 360.0
+
+    @staticmethod
+    def _par_of(proj):
+        """贴图的左右手性：-1 = 镜像（东在右），0 / +1 = 正常（东在左）。
+
+        老结果没有这个字段（v3.1.206 之前解析的不存），一律返回 0 按正常处理；
+        那些项目的解析结果本来就该作废重解。
+        """
+        res = SkymapPage._solved_of(proj)
+        if not res:
+            return 0
+        try:
+            return -1 if int(res.get("parity") or 0) < 0 else 0
+        except (TypeError, ValueError):
+            return 0
 
     @staticmethod
     def _ref_shift(proj, ref_path):
