@@ -761,8 +761,12 @@ def _ensure_align(proj, files, sp, log=None):
     if not path:
         return ""
     book = (pm.read_align_offsets(pm.process_dir_of(proj)) or {}).get("frames") or {}
+    # 判据＝**本次要堆的每一帧在对齐表里都有记录**（子集关系），不看百分比。
+    # 用户 2026-12-08：「素材库或筛选条件一变，参与堆栈的帧就变了，这种情况本来
+    # 就要重算对齐；能用才复用」。少一帧都不行 —— 引擎吃 reg_in 时，CSV 里没有的
+    # 帧会被直接判对齐失败（见 `_build_reg_hint`）；而剔掉几帧留下**子集**是安全的。
     hit = sum(1 for p in files if os.path.basename(p) in book)
-    if hit >= max(3, int(len(files) * 0.5)):
+    if files and hit == len(files):
         return path if os.path.isfile(path) else ""
     p2 = dict(sp)
     p2.update({"compute_only": True, "reg_out": path, "reg_in": "",
@@ -880,7 +884,9 @@ class _ProjectWorker(QThread):
             if (str(sp.get("canvas_mode")) == "min"
                     and float(sp.get("auto_drop_pct") or 0) > 0):
                 _reg = _ensure_align(proj, ok_frames, sp, log=self.sig_log.emit)
-                _keep, _drop = pm.pick_outlier_frames(
+                # ⚠️ 拿不到可用对齐表就**不剔**：否则会拿一份过期的表判断，
+                #    剔掉的可能不是真离群帧。宁可不剔，也不能剔错。
+                _keep, _drop = ([], []) if not _reg else pm.pick_outlier_frames(
                     proj, ok_frames, pct=sp.get("auto_drop_pct", 20.0))
                 if _drop:
                     ok_frames = _keep
