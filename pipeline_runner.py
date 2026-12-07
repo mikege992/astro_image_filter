@@ -168,6 +168,12 @@ def stack_params_for_project(proj):
         p["min_cover"] = max(1, int(float(pr.get("min_cover") or 1)))
     except (TypeError, ValueError):
         p["min_cover"] = 1
+    # v3.1.210：自动跳过离群帧的门槛（%，0=关闭）。进 `p` 是为了让它进堆栈指纹 ——
+    # 用户改了门槛，这一组应该被判「有变化」重跑。
+    try:
+        p["auto_drop_pct"] = max(0.0, float(pr.get("auto_drop_pct") or 3))
+    except (TypeError, ValueError):
+        p["auto_drop_pct"] = 3.0
 
     od = (out.get("dir") or "").strip() or (pr.get("out_dir") or "").strip()
     p["out_dir"] = od
@@ -811,6 +817,21 @@ class _ProjectWorker(QThread):
         if not ok_frames:
             return [], [], n_ok, n_bad, False, \
                 "筛选完成但没有 OK 帧可堆栈（OK 0 / BAD %d）" % n_bad
+        # v3.1.210：一键执行时**自动跳过**「偏到明显拖累画幅」的帧（用户口径：
+        # 「不能因为漂移过大导致画幅太小」）。只跳本次堆栈：原始帧不删、分组不动、
+        # 台账里记的仍是全量帧（下次判「有没有变化」不受影响）。
+        try:
+            _keep, _drop = pm.pick_outlier_frames(
+                proj, ok_frames, pct=sp_base.get("auto_drop_pct", 3.0))
+            if _drop:
+                ok_frames = _keep
+                _mx = max(max(abs(d[1]), abs(d[2])) for d in _drop)
+                self.sig_log.emit(
+                    "自动跳过 %d 帧偏移过大的素材（最大 %.0f px）—— 不跳过的话画幅"
+                    "会被它们压窄。门槛在处理卡「自动跳过门槛」里改，填 0 关闭"
+                    % (len(_drop), _mx))
+        except Exception:
+            traceback.print_exc()
 
         # ② 对齐 → ③ 叠加输出
         sp = dict(sp_base)

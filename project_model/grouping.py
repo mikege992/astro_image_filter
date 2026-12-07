@@ -3,6 +3,8 @@
 
 （自原单文件 `project_model.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
+import csv
+import json
 import math
 import os
 import re
@@ -11,7 +13,8 @@ import time
 
 from .frames import (pointing_from_cards, read_fits_cards,
                      remember_size, size_from_cards)
-from .paths import SETTINGS_ISOLATED_SIZE_MAX_N, load_settings, save_settings
+from .paths import (SETTINGS_ISOLATED_SIZE_MAX_N, load_settings,
+                    process_dir_of, save_settings)
 from .stackresult import _frame_key, _size_filter_key
 
 DEFAULT_HALF_FOV_DEG = 1.0        # 取不到 FOCALLEN/XPIXSZ 时的半视场兜底（度）
@@ -257,6 +260,148 @@ def mark_manual_screened(proj, paths, when=""):
         proj["manual_screened"] = book
     book[k] = str(when or time.strftime("%Y-%m-%d %H:%M:%S"))
     return k
+
+
+def read_align_offsets(proc_dir):
+    """读「上次对齐结果」里的每帧真实位移（v3.1.208 起，v3.1.210 挪到数据层）。
+
+    为什么要它：帧头 RA/DEC 对 Seestar 这类设备是**计划指向**——同一批素材几十帧
+    的坐标几乎一模一样（SH2-273 实测：帧头横向跨度 40px，实际偏移 737px）。
+    对齐结果（`reg_data.csv`）里的 `dx/dy` 才是逐帧真实位移，漂移图与自动剔除
+    都以它为准。
+
+    Args:
+        proc_dir: 过程文件目录（`process_dir_of(proj)`）。
+
+    Returns:
+        dict | None：`{"ref": 参考帧文件名, "W": 宽, "H": 高,
+        "frames": {文件名: (dx, dy)}}`；文件不在 / 读不出 → None。
+    """
+    path = os.path.join(proc_dir, "reg_data.csv") if proc_dir else ""
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8-sig") as f:
+            lines = f.readlines()
+    except OSError:
+        return None
+    if len(lines) < 2:
+        return None
+    meta = {}
+    head = lines[0].strip()
+    if head.startswith("#") and "=" in head:
+        try:
+            meta = json.loads(head.split("=", 1)[1].strip()) or {}
+        except (ValueError, TypeError):
+            meta = {}
+    if not isinstance(meta, dict):
+        meta = {}
+    frames = {}
+    try:
+        for row in csv.DictReader(lines[1:]):
+            if str(row.get("状态") or "").strip().upper() != "OK":
+                continue
+            name = os.path.basename(str(row.get("文件") or "").strip())
+            if not name:
+                continue
+            try:
+                frames[name] = (float(row.get("dx") or 0.0),
+                                float(row.get("dy") or 0.0))
+            except (TypeError, ValueError):
+                continue
+    except Exception:
+        return None
+    if not frames:
+        return None
+    try:
+        W = int(float(meta.get("W") or 0))
+        H = int(float(meta.get("H") or 0))
+    except (TypeError, ValueError):
+        W = H = 0
+    return {"ref": os.path.basename(str(meta.get("ref") or "")),
+            "W": W, "H": H, "frames": frames}
+
+
+def pick_outlier_frames(proj, frames, pct=3.0, max_frac=0.05, min_frames=20):
+    """挑出「跳过它画幅能明显变大」的帧（v3.1.210）→ `(保留列表, 被跳过的[(路径,dx,dy)])`。
+
+    用户 2026-12-07：「一键自动堆栈的时候，不能因为漂移过大导致画幅太小」。
+    最小化画幅要求**每一帧都覆盖**，所以一帧偏 370px 就能把宽度砍掉三分之一。
+    判据不按「偏了多少像素」——不同焦距差太远；按**边际收益**：跳过这一帧后，
+    交集外接矩形面积能多出 `pct`% 才跳，否则停。
+
+    SH2-273 实测（792 帧）：跳第 1 帧 +18%、第 3 帧 +35%、第 4 帧只 +0.2%
+    → 自动停在 3 帧，与人工判断一致。正常项目两端只差几十像素，增益 <1%
+    → 一帧都不跳，行为与以前逐像素相同。
+
+    ⚠️ 只用于「本次堆栈跳过」：原始帧不删、分组不动、台账里记的仍是全量帧
+       （下次判「有没有变化」不受影响）。没有对齐数据的项目直接原样返回。
+
+    Args:
+        proj: 项目 dict（用来找过程目录）。
+        frames: 本次准备堆的帧路径列表（已按筛选结果过滤过）。
+        pct: 增益门槛（百分比，默认 3；0 或负 → 关闭）。
+        max_frac: 最多跳过总帧数的这个比例（默认 5%），防止把项目剔空。
+        min_frames: 帧数少于这个值不做判断（样本太少，「极端」没有意义）。
+
+    Returns:
+        tuple：`(keep, dropped)`；`keep` 顺序与入参一致，`dropped` 里的项是
+        `(路径, dx, dy)`，供日志说明跳过的是哪几帧、偏了多少。
+    """
+    paths = [str(p) for p in (frames or []) if p]
+    n = len(paths)
+    try:
+        pct = float(pct)
+    except (TypeError, ValueError):
+        pct = 3.0
+    if pct <= 0 or n < min_frames:
+        return paths, []
+    amap = read_align_offsets(process_dir_of(proj))
+    if not amap:
+        return paths, []
+    W, H = int(amap.get("W") or 0), int(amap.get("H") or 0)
+    if W <= 0 or H <= 0:
+        return paths, []
+    book = amap.get("frames") or {}
+    pts = []
+    for p in paths:
+        d = book.get(os.path.basename(p))
+        if d is not None:
+            pts.append((p, float(d[0]), float(d[1])))
+    if len(pts) < min_frames:
+        return paths, []
+    xs = [q[1] for q in pts]
+    ys = [q[2] for q in pts]
+    cx = sum(xs) / len(xs)
+    cy = sum(ys) / len(ys)
+
+    def _area(ss, tt):
+        return max(1, W - (max(ss) - min(ss))) * max(1, H - (max(tt) - min(tt)))
+
+    cur = _area(xs, ys)
+    # 先找「离群候选」：到中心的距离超过中位数的 5 倍，且超过短边视场的 2%。
+    # ⚠️ 不能逐帧试剔除：SH2-273 那两帧是 -371 和 -370，几乎重合，剔掉其中一个
+    #    另一帧还顶着边界，单帧收益只有 0.1% → 逐帧判据会在第 2 帧就停住，只跳到
+    #    1 帧。必须**整簇**一起算收益。
+    ds = [math.hypot(q[1] - cx, q[2] - cy) for q in pts]
+    med = sorted(ds)[len(ds) // 2]
+    thr = max(med * 5.0, min(W, H) * 0.02)
+    cand = [i for i, d in enumerate(ds) if d > thr]
+    if not cand:
+        return paths, []
+    limit = max(1, int(n * max_frac))
+    if len(cand) > limit:
+        cand = sorted(cand, key=lambda i: -ds[i])[:limit]
+    drop_idx = set(cand)
+    rest = [q for i, q in enumerate(pts) if i not in drop_idx]
+    if len(rest) < max(4, int(n * 0.5)):
+        return paths, []
+    a2 = _area([q[1] for q in rest], [q[2] for q in rest])
+    if a2 < cur * (1.0 + pct / 100.0):
+        return paths, []           # 剔了也不够划算：宁可不剔，别毁掉正常项目
+    dropped = [pts[i] for i in cand]
+    drop_set = {q[0] for q in dropped}
+    return [p for p in paths if p not in drop_set], dropped
 
 
 def scan_manifest(sessions):

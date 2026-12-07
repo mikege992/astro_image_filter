@@ -14,8 +14,6 @@
 上游：`project_model`（项目数据）+ `galign`（天区校准）。
 下游：`groupmap_view`（绘制）、`groupmap_data`（读缓存 / 与表格联动）。
 """
-import csv
-import json
 import math
 import os
 import traceback
@@ -504,70 +502,6 @@ def _project_points(raw):
     return pts, nights, filters, fx, fy
 
 
-def read_align_offsets(proc_dir):
-    """读「上次对齐结果」里的每帧真实位移（v3.1.208）→ dict / None。
-
-    为什么要它：漂移图原来只看帧头 RA/DEC，而 Seestar 这类设备写的是**计划
-    指向**——同一批素材几十帧的坐标几乎一模一样（SH2-273 实测：帧头横向跨度
-    40px，实际偏移 737px），图上自然挤成一个小点，用户看不出「哪几帧跑偏了」。
-    对齐结果（`reg_data.csv`）里的 `dx/dy` 才是逐帧真实位移。
-
-    Args:
-        proc_dir: 过程文件目录（`pm.process_dir_of(proj)`）。
-
-    Returns:
-        dict | None：`{"ref": 参考帧文件名, "W": 宽, "H": 高,
-        "frames": {文件名: (dx, dy)}}`；文件不在 / 读不出 → None。
-
-    ⚠️ 只用于**漂移图显示**：分组仍按帧头坐标（`pm.group_frames`），
-       改这里不会动 `GROUP_ALGO`，也不会改变已有分组。
-    """
-    path = os.path.join(proc_dir, "reg_data.csv") if proc_dir else ""
-    if not path or not os.path.isfile(path):
-        return None
-    try:
-        with open(path, "r", encoding="utf-8-sig") as f:
-            lines = f.readlines()
-    except OSError:
-        return None
-    if len(lines) < 2:
-        return None
-    meta = {}
-    head = lines[0].strip()
-    if head.startswith("#") and "=" in head:
-        try:
-            meta = json.loads(head.split("=", 1)[1].strip()) or {}
-        except (ValueError, TypeError):
-            meta = {}
-    if not isinstance(meta, dict):
-        meta = {}
-    frames = {}
-    try:
-        for row in csv.DictReader(lines[1:]):
-            if str(row.get("状态") or "").strip().upper() != "OK":
-                continue
-            name = os.path.basename(str(row.get("文件") or "").strip())
-            if not name:
-                continue
-            try:
-                frames[name] = (float(row.get("dx") or 0.0),
-                                float(row.get("dy") or 0.0))
-            except (TypeError, ValueError):
-                continue
-    except Exception:
-        traceback.print_exc()
-        return None
-    if not frames:
-        return None
-    try:
-        W = int(float(meta.get("W") or 0))
-        H = int(float(meta.get("H") or 0))
-    except (TypeError, ValueError):
-        W = H = 0
-    return {"ref": os.path.basename(str(meta.get("ref") or "")),
-            "W": W, "H": H, "frames": frames}
-
-
 def apply_align_points(out, paths, proc_dir):
     """把对齐结果的真实位移换进帧头坐标（v3.1.208）→ 新的 `out`（原地不动原表）。
 
@@ -587,7 +521,7 @@ def apply_align_points(out, paths, proc_dir):
     Returns:
         list：换了坐标的新列表；没有可用对齐数据时返回原列表。
     """
-    amap = read_align_offsets(proc_dir)
+    amap = pm.read_align_offsets(proc_dir)
     if not amap or not out or len(paths) != len(out):
         return out
     fr = amap.get("frames") or {}

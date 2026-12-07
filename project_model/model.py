@@ -169,6 +169,11 @@ def default_project(name="新建项目"):
             "seg_min_frac": "0",
             "canvas": CANVAS_VALUES["max"],   # v3.0.15：画幅默认最大化
             "min_cover": "1",                  # v3.0.15：最小覆盖帧数（整数；引擎语义，非百分比）
+            # v3.1.210：**自动跳过离群帧**的门槛（百分比，默认 3；"0" = 关闭）。
+            # 一键执行堆栈前，按上次对齐数据逐帧试跳：跳过它后交集画幅面积能多出
+            # 这个百分比才跳，否则停。不删原始帧、不改分组，只影响本次堆栈。
+            # 用户 2026-12-07：「一键自动堆栈时不能因为漂移过大导致画幅太小」。
+            "auto_drop_pct": "3",
             # v3.1.11：并行档位 / GPU 已改为**全局设置**（`settings.json` 的 perf 段，
             # 所有项目共用）—— 详情页不再有入口、一键执行也不读这两个键。此处保留
             # 新建默认值只为「存档字段完整」（下方 normalize 也会补），改它们不再有效果；
@@ -332,6 +337,14 @@ def normalize_project(proj):
     pr = p["process"]
     if pr.get("canvas") not in CANVAS_VALUES.values():
         pr["canvas"] = CANVAS_VALUES["min"]
+    # v3.1.210：自动跳过离群帧的门槛，缺键补 "3"（关闭＝"0"）；脏值也退回 3，
+    # 免得界面里出现空框、一键执行拿到 None。
+    _ad = str(pr.get("auto_drop_pct") or "").strip()
+    try:
+        _adv = float(_ad)
+    except (TypeError, ValueError):
+        _adv = 3.0
+    pr["auto_drop_pct"] = "0" if _adv <= 0 else ("%g" % _adv)
     if pr.get("stack") not in STACK_VALUES:
         pr["stack"] = "kappa"
     # v3.0.23：kappa 在数据层统一清洗——旧项目库里遗留的 "3.0,2.5" / "3.0"
