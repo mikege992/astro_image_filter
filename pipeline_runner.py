@@ -742,6 +742,44 @@ def _build_reg_hint(proj, ok_frames, want_reg_out):
     return {"reg_out": reg_out, "reg_in": prev_reg}
 
 
+def _ensure_align(proj, files, sp, log=None):
+    """这批帧有没有可复用的对齐表；没有就**先算一遍**（只对齐、不出图）。
+
+    v3.1.212：用户 2026-12-07「运行没堆栈过的项目也不能用吗？第一次对齐之后不就
+    有数据了吗」—— 所以不再要求「以前跑过」，而是没数据就当场算一份。
+
+    Args:
+        proj: 项目 dict（找对齐表的落点）。
+        files: 本次要堆的帧（已按筛选过滤）。
+        sp: 堆栈参数（会复制一份改造成「只对齐」，不动原字典）。
+        log: 日志回调。
+
+    Returns:
+        str：可用对齐表的路径；算不出来 → `""`（调用方退回「不剔帧、正常堆」）。
+    """
+    path = default_reg_out(proj)
+    if not path:
+        return ""
+    book = (pm.read_align_offsets(pm.process_dir_of(proj)) or {}).get("frames") or {}
+    hit = sum(1 for p in files if os.path.basename(p) in book)
+    if hit >= max(3, int(len(files) * 0.5)):
+        return path if os.path.isfile(path) else ""
+    p2 = dict(sp)
+    p2.update({"compute_only": True, "reg_out": path, "reg_in": "",
+               "save_png": False, "save_fits": False, "save_fits16": False,
+               "save_report": False})
+    if callable(log):
+        log("先算一遍对齐数据（只对齐、不出图），用来找出偏移过大的帧…")
+    try:
+        res = ast.run_stack(files, p2, log=log)
+    except Exception:
+        traceback.print_exc()
+        return ""
+    if not isinstance(res, dict) or res.get("error"):
+        return ""
+    return path if os.path.isfile(path) else ""
+
+
 def default_reg_out(proj):
     """一键执行默认的对齐数据落点：过程文件目录下的 reg_data.csv。
 
@@ -817,21 +855,6 @@ class _ProjectWorker(QThread):
         if not ok_frames:
             return [], [], n_ok, n_bad, False, \
                 "筛选完成但没有 OK 帧可堆栈（OK 0 / BAD %d）" % n_bad
-        # v3.1.210：一键执行时**自动跳过**「偏到明显拖累画幅」的帧（用户口径：
-        # 「不能因为漂移过大导致画幅太小」）。只跳本次堆栈：原始帧不删、分组不动、
-        # 台账里记的仍是全量帧（下次判「有没有变化」不受影响）。
-        try:
-            _keep, _drop = pm.pick_outlier_frames(
-                proj, ok_frames, pct=sp_base.get("auto_drop_pct", 20.0))
-            if _drop:
-                ok_frames = _keep
-                _mx = max(max(abs(d[1]), abs(d[2])) for d in _drop)
-                self.sig_log.emit(
-                    "自动跳过 %d 帧偏移过大的素材（最大 %.0f px）—— 不跳过的话画幅"
-                    "会被它们压窄。门槛在处理卡「自动跳过门槛」里改，填 0 关闭"
-                    % (len(_drop), _mx))
-        except Exception:
-            traceback.print_exc()
 
         # ② 对齐 → ③ 叠加输出
         sp = dict(sp_base)
@@ -846,6 +869,31 @@ class _ProjectWorker(QThread):
             if hint.get("reg_in"):
                 self.sig_log.emit("复用上次的对齐数据：%s"
                                   % os.path.basename(hint["reg_in"]))
+        except Exception:
+            traceback.print_exc()
+
+        # v3.1.212：**只在「最小化」档**做自动跳过 —— 用户口径「只在最小画幅的
+        # 时候使用」。最大化是并集（剔帧只会让画幅变小、还少曝光）；重心不要求
+        # 四角全满。没有对齐数据就当场算一份（只对齐、不出图），不再要求「以前
+        # 堆过」—— 一键执行本来就要判有没有对齐结果，这里顺着它走。
+        try:
+            if (str(sp.get("canvas_mode")) == "min"
+                    and float(sp.get("auto_drop_pct") or 0) > 0):
+                _reg = _ensure_align(proj, ok_frames, sp, log=self.sig_log.emit)
+                _keep, _drop = pm.pick_outlier_frames(
+                    proj, ok_frames, pct=sp.get("auto_drop_pct", 20.0))
+                if _drop:
+                    ok_frames = _keep
+                    if _reg:
+                        sp["reg_in"] = _reg
+                        # ★ 不写回对齐表：保留**全量**记录。否则下次只剩剔后那批，
+                        #   再判离群就看不到那几帧了（越剔越窄的死循环）。
+                        sp["reg_out"] = ""
+                    _mx = max(max(abs(d[1]), abs(d[2])) for d in _drop)
+                    self.sig_log.emit(
+                        "自动跳过 %d 帧偏移过大的素材（最大 %.0f px）—— 最小化画幅"
+                        "不再被它们压窄；门槛在处理卡「自动跳过门槛」里改，0 = 关闭"
+                        % (len(_drop), _mx))
         except Exception:
             traceback.print_exc()
 
