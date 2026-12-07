@@ -321,8 +321,8 @@ class _LoadSaveMixin:
         w["canvas"].setCurrentText(cv if cv in pm.CANVAS_VALUES.values()
                                    else pm.CANVAS_VALUES["min"])
         w["min_cover"].setText(str(pr.get("min_cover") or ""))
-        # v3.1.210：自动跳过离群帧的门槛（老项目缺键 → 默认 3）
-        w["auto_drop_pct"].setText(str(pr.get("auto_drop_pct") or "3"))
+        # v3.1.210：自动跳过离群帧的门槛（老项目缺键 → 默认 20）
+        w["auto_drop_pct"].setText(str(pr.get("auto_drop_pct") or "20"))
         # v3.1.11：并行档位 / GPU 已改为全局设置（不再存项目里）——本页不再回填。
         w["kappa_low"].setText(str(pr.get("kappa_low") or ""))
         w["kappa_high"].setText(str(pr.get("kappa_high") or ""))

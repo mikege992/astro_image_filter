@@ -322,7 +322,7 @@ def read_align_offsets(proc_dir):
             "W": W, "H": H, "frames": frames}
 
 
-def pick_outlier_frames(proj, frames, pct=3.0, max_frac=0.05, min_frames=20):
+def pick_outlier_frames(proj, frames, pct=20.0, max_frac=0.05, min_frames=20):
     """挑出「跳过它画幅能明显变大」的帧（v3.1.210）→ `(保留列表, 被跳过的[(路径,dx,dy)])`。
 
     用户 2026-12-07：「一键自动堆栈的时候，不能因为漂移过大导致画幅太小」。
@@ -331,8 +331,8 @@ def pick_outlier_frames(proj, frames, pct=3.0, max_frac=0.05, min_frames=20):
     交集外接矩形面积能多出 `pct`% 才跳，否则停。
 
     SH2-273 实测（792 帧）：跳第 1 帧 +18%、第 3 帧 +35%、第 4 帧只 +0.2%
-    → 自动停在 3 帧，与人工判断一致。正常项目两端只差几十像素，增益 <1%
-    → 一帧都不跳，行为与以前逐像素相同。
+    → 默认门槛 20% 会跳前 3 帧、停在第 4 帧。正常项目两端只差几十像素，增益
+    <1% → 一帧都不跳，行为与以前逐像素相同。
 
     ⚠️ 只用于「本次堆栈跳过」：原始帧不删、分组不动、台账里记的仍是全量帧
        （下次判「有没有变化」不受影响）。没有对齐数据的项目直接原样返回。
@@ -340,7 +340,7 @@ def pick_outlier_frames(proj, frames, pct=3.0, max_frac=0.05, min_frames=20):
     Args:
         proj: 项目 dict（用来找过程目录）。
         frames: 本次准备堆的帧路径列表（已按筛选结果过滤过）。
-        pct: 增益门槛（百分比，默认 3；0 或负 → 关闭）。
+        pct: 增益门槛（百分比，默认 20；0 或负 → 关闭）。
         max_frac: 最多跳过总帧数的这个比例（默认 5%），防止把项目剔空。
         min_frames: 帧数少于这个值不做判断（样本太少，「极端」没有意义）。
 
@@ -353,7 +353,7 @@ def pick_outlier_frames(proj, frames, pct=3.0, max_frac=0.05, min_frames=20):
     try:
         pct = float(pct)
     except (TypeError, ValueError):
-        pct = 3.0
+        pct = 20.0
     if pct <= 0 or n < min_frames:
         return paths, []
     amap = read_align_offsets(process_dir_of(proj))

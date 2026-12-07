@@ -171,9 +171,9 @@ def stack_params_for_project(proj):
     # v3.1.210：自动跳过离群帧的门槛（%，0=关闭）。进 `p` 是为了让它进堆栈指纹 ——
     # 用户改了门槛，这一组应该被判「有变化」重跑。
     try:
-        p["auto_drop_pct"] = max(0.0, float(pr.get("auto_drop_pct") or 3))
+        p["auto_drop_pct"] = max(0.0, float(pr.get("auto_drop_pct") or 20))
     except (TypeError, ValueError):
-        p["auto_drop_pct"] = 3.0
+        p["auto_drop_pct"] = 20.0
 
     od = (out.get("dir") or "").strip() or (pr.get("out_dir") or "").strip()
     p["out_dir"] = od
@@ -822,7 +822,7 @@ class _ProjectWorker(QThread):
         # 台账里记的仍是全量帧（下次判「有没有变化」不受影响）。
         try:
             _keep, _drop = pm.pick_outlier_frames(
-                proj, ok_frames, pct=sp_base.get("auto_drop_pct", 3.0))
+                proj, ok_frames, pct=sp_base.get("auto_drop_pct", 20.0))
             if _drop:
                 ok_frames = _keep
                 _mx = max(max(abs(d[1]), abs(d[2])) for d in _drop)
