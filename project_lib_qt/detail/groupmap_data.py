@@ -25,7 +25,8 @@ from qt_ui_kit import warn
 
 from . import galign
 from .groupmap_base import (_CACHE_NAME, _CACHE_V, _MOSAIC_UI_KEY, _PROD_UI_KEY,
-                            _project_points, groupmap_items, groupmap_products)
+                            _project_points, apply_align_points, groupmap_items,
+                            groupmap_products)
 from .groupmap_view import GroupMapView
 
 class _MapReader(QObject):
@@ -570,7 +571,7 @@ class _GroupMapMixin:
         self._groupmap_reader = reader        # 持引用，别让 GC 收掉
 
         def _work():
-            out, keys = [], []
+            out, keys, paths = [], [], []
             for r in rows:
                 path, night, gi, ft = r[0], r[1], r[2], r[3]
                 # v3.1.104：帧记录里已有坐标就用它，只有缺的才开文件 —— 这样即使
@@ -595,6 +596,14 @@ class _GroupMapMixin:
                 out.append((float(ra), float(dec), night,
                             float(fx or 0.0), float(fy or 0.0), gi, ft))
                 keys.append(self._gmap_key(path))     # v3.1.44：坐标↔帧的对应表
+                paths.append(path)
+            # v3.1.208：有「上次对齐结果」就按真实位移摆点 —— Seestar 的帧头写的是
+            # 计划指向，同一批几十帧几乎重合（SH2-273 实测帧头 40px / 实际 737px），
+            # 不换的话漂移图上永远看不出哪几帧跑偏。分组不受影响（仍按帧头）。
+            try:
+                out = apply_align_points(out, paths, pm.process_dir_of(self.proj))
+            except Exception:
+                traceback.print_exc()
             try:
                 reader.done.emit((out, keys))
             except RuntimeError:

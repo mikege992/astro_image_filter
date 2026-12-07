@@ -14,6 +14,8 @@
 上游：`project_model`（项目数据）+ `galign`（天区校准）。
 下游：`groupmap_view`（绘制）、`groupmap_data`（读缓存 / 与表格联动）。
 """
+import csv
+import json
 import math
 import os
 import traceback
@@ -39,7 +41,12 @@ _CACHE_NAME = "group_map.json"
 #           正确应是 ±1）。**缓存不失效的话，点用旧坐标、贴图用新坐标，两者差
 #           65 度 —— 屏幕上就是「贴图和漂移框相距甚远」**（用户 2026-11-23 报的
 #           正是这个）。版本 +1，让所有旧缓存重算一次。
-_CACHE_V = 6
+# ★★ v3.1.208：漂移图坐标优先用**上次对齐的真实位移**（reg_data.csv），帧头坐标
+#           只在没有对齐结果时兜底。Seestar 一类设备的帧头写的是**计划指向**，
+#           同一晚几十帧的 RA/DEC 几乎一样（实测 SH2-273：帧头跨度 40px，实际
+#           偏移 737px）—— 旧缓存里那些「挤成一团」的坐标必须作废，否则图上
+#           永远看不出偏离。版本 +1。
+_CACHE_V = 7
 # 滤镜色：**一个滤镜一个荧光色**（用户 2026-10-17 定：「不同滤镜用不同的颜色，不要统一
 # 用亮蓝的，可以用荧光紫」）。已知滤镜名固定映射 —— 同一个滤镜在哪个项目里都是同一个
 # 颜色；没登记的滤镜按出现顺序从后备色板取，同一个项目内保持稳定。
@@ -246,13 +253,39 @@ def groupmap_products(proj, aligned=False):
     # 见 `_circ_mean_ra`）—— 两边算法一旦不同，图上的点在框里就会整体平移，
     # 且只在某些项目上看得出来（RA 跨 0 点的那种最明显）。
     # v3.1.165：顺手记下**每片中心**与帧视场，供「成品头没有参考帧名」时按坐标兜底。
+    # ★★ v3.1.208：坐标口径必须与漂移图一致 —— 漂移图现在优先用「上次对齐的
+    #     真实位移」（`apply_align_points`），成品框若还按帧头坐标算原点，两者
+    #     会差出几百像素，贴图整体错位（Seestar 这类帧头写「计划指向」的尤其明显）。
+    #     做法：先摊平所有帧 → 统一替换 → 再按组回填。
+    _flat, _paths, _pos = [], [], []
+    for _si, _s in enumerate(ss):
+        for _fi, _f in enumerate(_s.get("frames") or []):
+            if not (isinstance(_f, dict) and _f.get("ra") is not None):
+                continue
+            try:
+                _flat.append((float(_f["ra"]), float(_f["dec"]), "",
+                              float(_f.get("fov_x") or 0),
+                              float(_f.get("fov_y") or 0), 0, ""))
+                _paths.append(str(_f.get("path") or ""))
+                _pos.append((_si, _fi))
+            except (TypeError, ValueError):
+                pass
+    try:
+        _fixed = apply_align_points(_flat, _paths, pm.process_dir_of(proj))
+    except Exception:
+        traceback.print_exc()
+        _fixed = _flat
+    _coord = {k: (float(v[0]), float(v[1])) for k, v in zip(_pos, _fixed)}
     ra_l, dec_l, centers, fovs = [], [], [], []
-    for s in ss:
+    for si, s in enumerate(ss):
         sra, sdec = [], []
-        for f in (s.get("frames") or []):
+        for fi, f in enumerate(s.get("frames") or []):
             if isinstance(f, dict) and f.get("ra") is not None:
                 try:
                     ra, dec = float(f["ra"]), float(f["dec"])
+                    _c = _coord.get((si, fi))
+                    if _c is not None:
+                        ra, dec = _c
                     ra_l.append(ra)
                     dec_l.append(dec)
                     sra.append(ra)
@@ -466,6 +499,126 @@ def _project_points(raw):
     if fx <= 0 or fy <= 0:
         return None
     return pts, nights, filters, fx, fy
+
+
+def read_align_offsets(proc_dir):
+    """读「上次对齐结果」里的每帧真实位移（v3.1.208）→ dict / None。
+
+    为什么要它：漂移图原来只看帧头 RA/DEC，而 Seestar 这类设备写的是**计划
+    指向**——同一批素材几十帧的坐标几乎一模一样（SH2-273 实测：帧头横向跨度
+    40px，实际偏移 737px），图上自然挤成一个小点，用户看不出「哪几帧跑偏了」。
+    对齐结果（`reg_data.csv`）里的 `dx/dy` 才是逐帧真实位移。
+
+    Args:
+        proc_dir: 过程文件目录（`pm.process_dir_of(proj)`）。
+
+    Returns:
+        dict | None：`{"ref": 参考帧文件名, "W": 宽, "H": 高,
+        "frames": {文件名: (dx, dy)}}`；文件不在 / 读不出 → None。
+
+    ⚠️ 只用于**漂移图显示**：分组仍按帧头坐标（`pm.group_frames`），
+       改这里不会动 `GROUP_ALGO`，也不会改变已有分组。
+    """
+    path = os.path.join(proc_dir, "reg_data.csv") if proc_dir else ""
+    if not path or not os.path.isfile(path):
+        return None
+    try:
+        with open(path, "r", encoding="utf-8-sig") as f:
+            lines = f.readlines()
+    except OSError:
+        return None
+    if len(lines) < 2:
+        return None
+    meta = {}
+    head = lines[0].strip()
+    if head.startswith("#") and "=" in head:
+        try:
+            meta = json.loads(head.split("=", 1)[1].strip()) or {}
+        except (ValueError, TypeError):
+            meta = {}
+    if not isinstance(meta, dict):
+        meta = {}
+    frames = {}
+    try:
+        for row in csv.DictReader(lines[1:]):
+            if str(row.get("状态") or "").strip().upper() != "OK":
+                continue
+            name = os.path.basename(str(row.get("文件") or "").strip())
+            if not name:
+                continue
+            try:
+                frames[name] = (float(row.get("dx") or 0.0),
+                                float(row.get("dy") or 0.0))
+            except (TypeError, ValueError):
+                continue
+    except Exception:
+        traceback.print_exc()
+        return None
+    if not frames:
+        return None
+    try:
+        W = int(float(meta.get("W") or 0))
+        H = int(float(meta.get("H") or 0))
+    except (TypeError, ValueError):
+        W = H = 0
+    return {"ref": os.path.basename(str(meta.get("ref") or "")),
+            "W": W, "H": H, "frames": frames}
+
+
+def apply_align_points(out, paths, proc_dir):
+    """把对齐结果的真实位移换进帧头坐标（v3.1.208）→ 新的 `out`（原地不动原表）。
+
+    只换 `ra` / `dec` 两项，夜序号 / 组号 / 滤镜 / 视场全部沿用原值 —— 这样
+    「哪一帧归哪一组」还是分组时定的，图上只是把点摆到它**实际**在的位置。
+
+    覆盖率低于 90% 就整批不动：对齐结果可能是上次跑的、帧集合已经变了，
+    硬套会把没跑过的帧摆到错误位置。
+
+    Args:
+        out: `[(ra, dec, night, fx, fy, gi, ft), ...]`（`_groupmap_read_async` 的产物）。
+        paths: 与 `out` 一一对应的帧路径。
+        proc_dir: 过程文件目录。
+
+    Returns:
+        list：换了坐标的新列表；没有可用对齐数据时返回原列表。
+    """
+    amap = read_align_offsets(proc_dir)
+    if not amap or not out or len(paths) != len(out):
+        return out
+    fr = amap.get("frames") or {}
+    hit = sum(1 for p in paths if os.path.basename(str(p)) in fr)
+    if hit < max(3, int(len(out) * 0.9)):
+        return out
+    # 参考帧：对齐时那一帧的位移恒为 0，用它当原点最准；找不到就退回第一条
+    ri = 0
+    for i, p in enumerate(paths):
+        if os.path.basename(str(p)) == amap.get("ref"):
+            ri = i
+            break
+    try:
+        ref_ra, ref_dec = float(out[ri][0]), float(out[ri][1])
+        fx, fy = float(out[ri][3] or 0.0), float(out[ri][4] or 0.0)
+    except (TypeError, ValueError, IndexError):
+        return out
+    W, H = int(amap.get("W") or 0), int(amap.get("H") or 0)
+    if fx <= 0 or fy <= 0 or W <= 0 or H <= 0:
+        return out
+    sx, sy = fx / float(W), fy / float(H)
+    cosd = max(0.05, math.cos(math.radians(ref_dec)))
+    fixed = list(out)
+    for i, p in enumerate(paths):
+        d = fr.get(os.path.basename(str(p)))
+        if d is None:
+            continue
+        dx, dy = d
+        # FITS 列号增大 = 赤经减小（CD1_1<0）；行号增大 = 赤纬减小。
+        # 与 `_project_points` 的 (dRA·cosδ, dDec) 同一口径，符号不能反。
+        x_east = -dx * sx
+        y_north = -dy * sy
+        old = out[i]
+        fixed[i] = (ref_ra + x_east / cosd, ref_dec + y_north,
+                    old[2], old[3], old[4], old[5], old[6])
+    return fixed
 
 
 def _mode_fov(vals):

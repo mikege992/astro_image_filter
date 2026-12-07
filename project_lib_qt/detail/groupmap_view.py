@@ -17,7 +17,7 @@ import numpy as np
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (QBrush, QColor, QFont, QImage, QImageReader, QPainter,
-                           QPen, QPixmap, QPolygonF)
+                           QPainterPath, QPen, QPixmap, QPolygonF)
 from PySide6.QtWidgets import QSizePolicy, QWidget
 
 from qfluentwidgets import Action, RoundMenu
@@ -1055,8 +1055,10 @@ class GroupMapView(QWidget):
         """
         acc = {}
         gfov = {}                    # 组号 → 该组自己的视场（取组内最大的一幅）
+        by_gi = {}                   # v3.1.208：组号 → [(x, y, 滤镜序号)]（画单帧点用）
         for pt in self._pts:
             x, y, _ni, gi, fi = pt[0], pt[1], pt[2], pt[3], pt[4]
+            by_gi.setdefault(gi, []).append((x, y, fi))
             if len(pt) > 6:
                 _pfx, _pfy = float(pt[5] or 0.0), float(pt[6] or 0.0)
                 if _pfx > 0.0 and _pfy > 0.0:
@@ -1142,6 +1144,41 @@ class GroupMapView(QWidget):
         self._pboxes = pboxes
         self._pbox_base = pbase
         self._below = below
+        self._pt_marks = self._outlier_marks(by_gi)
+
+    @staticmethod
+    def _outlier_marks(by_gi):
+        """每帧一个标记 → `[(x, y, gi, fi, 是否离群), ...]`（v3.1.208）。
+
+        为什么需要它：组框只表达「这一组拍在哪儿、范围多大」，框里哪几帧跑偏了
+        完全看不出来。用户 2026-12-06 就是靠这个找离群帧的（SH2-273 有 3 帧偏了
+        370px，把最小化画幅从 1990 压到 1409）。
+
+        离群判据：按到**本组质心**的距离排序，只把最远的 `max(3, 1%)` 帧标红。
+        为什么不用「95% 分位」：792 帧里那是 39 帧，密集区边缘全被标红，图上糊成
+        一片，反而看不出真正跑偏的那几帧。固定取最远的极少数，永远可辨认。
+        组内帧数太少（<20）时不标 —— 十几帧里「偏得远」没有统计意义。
+
+        Args:
+            by_gi: `{组号: [(x, y, 滤镜序号), ...]}`。
+
+        Returns:
+            list：可直接按屏幕坐标画的点标记。
+        """
+        marks = []
+        for gi, items in (by_gi or {}).items():
+            n = len(items)
+            if n < 20:
+                marks.extend((x, y, gi, fi, False) for x, y, fi in items)
+                continue
+            cx = sum(p[0] for p in items) / float(n)
+            cy = sum(p[1] for p in items) / float(n)
+            ds = [math.hypot(p[0] - cx, p[1] - cy) for p in items]
+            k = max(3, int(n * 0.01))
+            hot = set(sorted(range(n), key=lambda i: -ds[i])[:k])
+            for i, (x, y, fi) in enumerate(items):
+                marks.append((x, y, gi, fi, i in hot))
+        return marks
 
     # ---------------- 绘制 ---------------- #
     def _fcol(self, fi):
@@ -1366,6 +1403,26 @@ class GroupMapView(QWidget):
                           else _STROKE_W))
             p.drawRect(rect_of(cx, cy, bw, bh))
         self._hit = hit
+
+        # ①b 单帧位置（v3.1.208）：每帧一个小点，最远的 1% 标红放大。
+        #     为什么要有：组框只说明「这一组拍在哪儿、范围多大」，框里哪几帧跑偏
+        #     完全看不出来 —— 用户 2026-12-06 想靠它找离群帧、再调门槛把帧拆开。
+        #     792 帧用两条 QPainterPath 批量画，比逐个 drawEllipse 快一个量级。
+        marks = getattr(self, "_pt_marks", None) or []
+        if marks:
+            path_n, path_o = QPainterPath(), QPainterPath()
+            for x, y, _gi, _fi, bad in marks:
+                sx = cx0 - x * s
+                sy = cy0 - y * s
+                if bad:
+                    path_o.addEllipse(QPointF(sx, sy), 3.2, 3.2)
+                else:
+                    path_n.addEllipse(QPointF(sx, sy), 1.4, 1.4)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(236, 236, 236, 85))
+            p.drawPath(path_n)
+            p.setBrush(QColor("#e06c75"))     # 与帧组表「堆栈失败」同一支暗红
+            p.drawPath(path_o)
 
         # ② 成品画幅框：**每个分组都画**（v3.1.41，用户 2026-10-17 定）。
         #    边长＝按处理卡「画幅」档折算的成品大小；颜色＝该组的滤镜色 ——
