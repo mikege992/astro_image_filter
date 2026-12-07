@@ -79,6 +79,7 @@ from .color.color_adjust import ColorAdjustNode
 # 星点处理
 from .star.plate_solve import PlateSolveNode
 from .star.star_separate import StarSeparateNode
+from .star.star_reduce import StarReduceNode
 from .star.star_reblend import StarReblendNode
 # 增强与降噪（v0.9.58 起有真节点：à trous 小波锐化）
 from .enhance.wavelet_sharpen import WaveletSharpenNode
@@ -123,6 +124,7 @@ NODE_CLASSES = [
     # 星点处理
     PlateSolveNode,
     StarSeparateNode,
+    StarReduceNode,
     StarReblendNode,
     # 增强与降噪
     WaveletSharpenNode,
