@@ -646,7 +646,7 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.31.21"
+__version__ = "1.31.22"
 
 
 # --------------------------------------------------------------------------- #
@@ -4367,10 +4367,32 @@ def _prepare(files, p, on_step=None, stop_flag=None, log=None):
         geom = (H, W, C, str(layout), str(bayer or ""))
         reg_in = str(p.get("reg_in") or "").strip()
         cache_in = load_star_cache(p, files, geom=geom, log=_log) if p["star_cache"] else {}
-        # 只有「拿现成矩阵重跑 warp」且缓存缺失时才彻底跳过检测；缓存齐全则照常检测
-        skip_detect = bool(reg_in) and not cache_in
+        # v3.1.214（用户 2026-12-08）：「增加了素材，不能只算新的吗」——复用对齐
+        # 数据不再要求「整批都对得上」：表里有的帧直接取矩阵（不读盘不检测），
+        # 表里没有的帧（新增素材）现场对**旧参考帧**补算一次。这样加素材后，
+        # 旧的几百帧不必重跑检测与匹配，只算新增那几十帧。
+        # 全部都对得上时行为与以前逐位一致（`skip_detect` 仍为 True）。
+        _reg_names = set()
+        if reg_in:
+            try:
+                _rp = (reg_in if os.path.isabs(reg_in)
+                       else process_file(p, files, reg_in))
+                if os.path.isfile(_rp):
+                    _rr, _rm, _re = load_reg_csv(_rp)
+                    if not _re:
+                        _reg_names = set(_rr)
+            except Exception:
+                _reg_names = set()
+        _missing = [i for i, f in enumerate(files)
+                    if os.path.basename(f) not in _reg_names]
+        _missing_set = set(_missing)
+        prep["reg_missing"] = list(_missing)      # v3.1.214：主流程补算要用
+        skip_detect = bool(reg_in) and not cache_in and not _missing
         if skip_detect:
             _log("复用对齐数据：本轮不做星点检测（段划分与参考帧由数据文件给出）")
+        elif reg_in and _missing:
+            _log("复用对齐数据：%d 帧沿用现成矩阵，%d 帧新增 / 无记录 → 现场补算"
+                 % (len(files) - len(_missing), len(_missing)))
 
         n_files = len(files)
         # v1.16：结果先按帧序落到槽位，收池后再统一展开 —— 并行也不打乱
@@ -4420,7 +4442,8 @@ def _prepare(files, p, on_step=None, stop_flag=None, log=None):
                         raise ValueError("帧尺寸不一致：%s" % ((src.H, src.W, src.C),))
                 if hit is not None:
                     return src, hit[0], hit[1], hit[2], hit[3], None
-                if skip_detect:
+                if reg_in and i not in _missing_set:
+                    # 表里有这帧：直接沿用矩阵，连像素都不用读（v3.1.214 混合模式）
                     return (src, np.zeros((0, 2), np.float32),
                             np.zeros(0, np.float32), 0.0, None, None)
                 hwc = src.full(p)
@@ -4440,7 +4463,7 @@ def _prepare(files, p, on_step=None, stop_flag=None, log=None):
         workers = limit_workers_by_memory(workers, W, H, C, bayer, p,
                                           avail_mb=prep.get("avail_mb"), log=_log)
         use_pool = bool(workers > 1 and n_files > 1 and not skip_detect
-                        and not p["star_cache"])
+                        and not p["star_cache"] and not reg_in)
         if use_pool:
             _log("星点检测并行：%d 进程（子进程内 cv2 单线程，像素不回传）" % workers)
         prep["workers"] = int(workers if use_pool else 1)
@@ -4914,6 +4937,20 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
             ref_i = int(reg_meta.get("ref_index", 0)) - 1
             if not (0 <= ref_i < len(files)):
                 ref_i = int(sel[0])
+            # v3.1.214：补算新增帧必须**相对旧参考帧**。参考帧文件不在本批里时，
+            # 它的矩阵成了孤儿，任何补算都会错位 → 标记不可补算，照旧判失败。
+            _ref_name = os.path.basename(str(reg_meta.get("ref") or ""))
+            ref_ok = True
+            if _ref_name:
+                _hit = [k for k, ff in enumerate(files)
+                        if os.path.basename(ff) == _ref_name]
+                if _hit:
+                    ref_i = _hit[0]
+                else:
+                    ref_ok = False
+                    ref_i = int(sel[0])
+                    _log("参考帧 %s 不在本批素材里 → 新增帧无法补算（退回逐帧判失败）"
+                         % _ref_name)
             res["ref_mode"] = p["ref_mode"]
             _log("参考帧（来自对齐数据）：#%d %s"
                  % (ref_i + 1, os.path.basename(files[ref_i])))
@@ -4947,10 +4984,14 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                     REF_MODE_TEXT.get(p["ref_mode"], p["ref_mode"])))
 
         # ---------------- ② 逐帧估计变换 ---------------- #
+        # v3.1.214：准备阶段算好的「表里没有的帧」拿到主流程来（补算判据）
+        _missing = list(prep.get("reg_missing") or [])
+        _missing_set = set(_missing)
         ref_pts = (star_pts[ref_i] if ref_i < len(star_pts)
                    else np.zeros((0, 2), np.float32))
         ref_small = None
-        if not reg_in:
+        if (not reg_in) or _missing:
+            # v3.1.214：有新增帧要补算时，参考帧小图必须现算（复用矩阵那批不需要）
             ref_small = _small_or_recompute(smalls, ref_i, sources, p)
         # v1.17 对齐全并行档位：先把全段帧的「独立对参考帧」解算批量提交进程池，再走
         # 同一套记账循环。chain 档位不进入（par_infos 保持 None → 与 v1.16.1 完全一致）。
@@ -4982,6 +5023,57 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
             if reg_in:
                 # 复用对齐数据：直接取现成矩阵，不读像素、不重算匹配
                 r = reg_rows.get(name)
+                if (r is None and ref_ok and i in _missing_set
+                        and ref_small is not None):
+                    # v3.1.214：新增素材 → 现场对**旧参考帧**补算一次，只补这一帧，
+                    # 别的帧照旧取现成矩阵。补不上就按老规矩判失败（不伪造单位阵）。
+                    _log("对齐数据里没有这帧 → 现场对参考帧 #%d 补算：%s"
+                         % (ref_i + 1, name))
+                    try:
+                        _small_i = _small_or_recompute(smalls, i, sources, p)
+                        _info = solve_pair(ref_pts, ref_small,
+                                           star_pts[i], _small_i, p)
+                    except Exception as _exc:
+                        _info = {"ok": False, "M": None, "pairs": 0,
+                                 "rms": float("nan"), "ncc": 0.0,
+                                 "method": "补算失败",
+                                 "note": "%s: %s" % (type(_exc).__name__, _exc)}
+                    _M2 = _info.get("M")
+                    _dx = _dy = _rot = _scale = float("nan")
+                    if _M2 is not None:
+                        _a, _b = float(_M2[0, 0]), float(_M2[1, 0])
+                        _scale = float(np.hypot(_a, _b))
+                        _rot = float(np.degrees(np.arctan2(_b, _a)))
+                        _dx, _dy = float(_M2[0, 2]), float(_M2[1, 2])
+                    _ok2 = bool(_info.get("ok")) and _M2 is not None
+                    rows.append({
+                        "file": name, "path": f,
+                        "status": "OK" if _ok2 else "FAIL",
+                        "seg": seg_no,
+                        "stars": int(len(star_pts[i])) if i < len(star_pts) else 0,
+                        "fwhm": (float(star_fwhm[i])
+                                 if i < len(star_fwhm) else 0.0),
+                        "pairs": int(_info.get("pairs") or 0),
+                        "rms": _info.get("rms", float("nan")),
+                        "ncc": float(_info.get("ncc") or 0.0),
+                        "dx": _dx, "dy": _dy, "rot": _rot, "scale": _scale,
+                        "method": _info.get("method") or "现场补算",
+                        "note": _info.get("note") or "",
+                        "M": _M2,
+                    })
+                    _log(_align_detail_line(rows[-1], _k + 1, len(sel),
+                                            bool(p["drop_failed"])))
+                    if _ok2:
+                        aligns.append((i, _M2))
+                        usable.append(i)
+                        rms_of[i] = float(_info.get("rms") or 0.0)
+                    elif not p["drop_failed"]:
+                        aligns.append((i, np.array(
+                            [[1, 0, 0], [0, 1, 0]], np.float64)))
+                        usable.append(i)
+                    else:
+                        _log("丢弃帧：%s（%s）" % (name, _info.get("note")))
+                    continue
                 M = r["M"] if r else None
                 ok = M is not None
                 if r is None:
