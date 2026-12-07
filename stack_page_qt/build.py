@@ -134,6 +134,8 @@ class _BuildMixin:
         self.log_txt.setReadOnly(True)
         self.log_txt.setMaximumBlockCount(3000)
         self.log_txt.setMinimumHeight(96)
+        self.log_txt.setPlaceholderText(
+            "运行后这里会逐行显示：读盘 → 星点检测 → 对齐 → 分带合成 → 落盘（每行带时间戳）")
         # v3.0.2：日志改为右栏下分区后，取消原来的 150px 高度上限，
         # 否则拖动上下分栏时日志框无法长高；高度由分栏与最小高度共同约束。
         lc.addWidget(self.log_txt)
@@ -709,15 +711,16 @@ class _BuildMixin:
         self.frame_list.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.frame_list.setSelectionMode(QAbstractItemView.SingleSelection)
         self.frame_list.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.frame_list.setWordWrap(False)   # v3.1.214：文件名一律单行，省略号兜底
         self.frame_list.verticalHeader().setVisible(False)
         hh = self.frame_list.horizontalHeader()
-        # v3.0.4：文件名列维持 Stretch 自适应（窄了由 Qt 省略号兜底、悬停可见全名），
-        # 初始宽度略收一点，把空间让给「星点数 / FWHM / 判定」等窄列，避免相邻列被挤。
-        for i, (wdt, mode) in enumerate([(44, QHeaderView.Fixed),
+        # v3.0.4：文件名列维持 Stretch 自适应（窄了由 Qt 省略号兜底、悬停可见全名）。
+        # v3.1.214：收窄三个数字列 + 序号列，把宽度让给文件名，避免折成两行。
+        for i, (wdt, mode) in enumerate([(36, QHeaderView.Fixed),
                                          (200, QHeaderView.Stretch),
-                                         (74, QHeaderView.Fixed),
-                                         (74, QHeaderView.Fixed),
-                                         (58, QHeaderView.Fixed)]):
+                                         (54, QHeaderView.Fixed),
+                                         (54, QHeaderView.Fixed),
+                                         (44, QHeaderView.Fixed)]):
             hh.setSectionResizeMode(i, mode)
             self.frame_list.setColumnWidth(i, wdt)
         self.frame_list.itemSelectionChanged.connect(self._on_list_select)

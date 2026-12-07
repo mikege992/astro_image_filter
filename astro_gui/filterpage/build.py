@@ -9,7 +9,7 @@
 """
 import astro_image_filter as af
 from PySide6.QtCore import QTimer, Qt
-from PySide6.QtGui import QKeySequence, QShortcut
+from PySide6.QtGui import QKeySequence, QPainter, QShortcut, QTextDocument
 from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView,
                                QMenu, QSplitter, QVBoxLayout, QWidget)
 from qfluentwidgets import (BodyLabel, CaptionLabel, CardWidget, ComboBox,
@@ -26,6 +26,36 @@ from ..preview import PvView
 from ..styles import (HEADERS, TABLE_COLS, VerdictDelegate, WORKER_VALUES,
                       _preset_key_of, col_widths)
 from ..trash import TRASH_NAME
+
+
+class _EmptyHintTable(TableWidget):
+    """空表时在视口正中画三步引导；一旦有行就完全交给正常绘制。
+
+    v3.1.214：只覆盖 paintEvent，不碰 rowCount / 数据流，也不额外挂控件，
+    所以窗口缩放、分栏拖动时提示会跟着视口自动居中。
+    """
+    _EMPTY_HTML = (
+        '<div style="color:#d9d9d9;font-size:16px;font-weight:600;margin-bottom:8px;">'
+        '还没有识别结果</div>'
+        '<div style="color:#a8a8a8;font-size:15px;line-height:190%;">'
+        '① 左侧填好「输入目录 / 文件」<br>'
+        '② 点下方「开始识别」<br>'
+        '③ 识别完逐帧列在这里，双击可改判定</div>'
+    )
+
+    def paintEvent(self, e):
+        super().paintEvent(e)
+        if self.rowCount():
+            return
+        vp = self.viewport()
+        doc = QTextDocument(self)
+        doc.setHtml(self._EMPTY_HTML)
+        doc.setTextWidth(340)
+        w, h = doc.size().width(), doc.size().height()
+        p = QPainter(vp)
+        p.translate(max(0, (vp.width() - w) / 2), max(0, (vp.height() - h) / 2))
+        doc.drawContents(p)
+        p.end()
 
 
 class _BuildMixin:
@@ -123,7 +153,7 @@ class _BuildMixin:
         self.stat_lb = Lbl(CaptionLabel, "进度 0/0 ｜ 已用 0.0s ｜ 单帧均 - ｜ 预计剩余 -")
         tv.addWidget(self.stat_lb)
 
-        self.table = TableWidget()
+        self.table = _EmptyHintTable()
         self.table.setColumnCount(len(TABLE_COLS))
         self.table.setHorizontalHeaderLabels([HEADERS[c] for c in TABLE_COLS])
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
