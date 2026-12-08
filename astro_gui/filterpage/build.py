@@ -209,7 +209,10 @@ class _BuildMixin:
         ph.addWidget(self.zoom_lb, 0)
         pvv.addLayout(ph)
 
-        ph2 = QHBoxLayout()          # 第二行：缩放三键
+        # v3.1.223：缩放三键与「色彩 / 黑白 / 显示标记」**并成一行**（用户 2026-12-08
+        # 截图要求「色彩那一行按钮移动到上面去」）。原来第三行只放这两个控件，
+        # 白白多占 28px 高度，预览区就矮一截。
+        ph2 = QHBoxLayout()          # 第二行：缩放三键 + 色彩 + 显示标记
         self.btn_zoom_out = PBtn("－ 缩小")
         self.btn_zoom_out.clicked.connect(lambda: self.zoom_preview(0.8))
         self.btn_zoom_in = PBtn("＋ 放大")
@@ -218,23 +221,21 @@ class _BuildMixin:
         self.btn_fit.clicked.connect(self.fit_preview)
         for w in (self.btn_zoom_out, self.btn_zoom_in, self.btn_fit):
             ph2.addWidget(w, 0)
-        ph2.addStretch(1)
-        pvv.addLayout(ph2)
-
-        ph3 = QHBoxLayout()          # 第三行：色彩 + 显示标记
-        ph3.addWidget(Lbl(CaptionLabel, "色彩"), 0)
+        ph2.addSpacing(M.GAP_SM * 2)   # 与缩放键拉开一点，两组操作不糊在一起
+        ph2.addWidget(Lbl(CaptionLabel, "色彩"), 0)
         self.btn_color = PBtn("黑白")
         self.btn_color.setEnabled(False)
+        self.btn_color.setToolTip("切换彩色 / 黑白显示")
         self.btn_color.clicked.connect(self.toggle_color_mode)
-        ph3.addWidget(self.btn_color, 0)
+        ph2.addWidget(self.btn_color, 0)
         self.marks_sw = SwitchButton()
         self.marks_sw.setOnText("显示标记")
         self.marks_sw.setOffText("显示标记")
         self.marks_sw.setChecked(True)
         self.marks_sw.checkedChanged.connect(lambda _b: self.toggle_marks())
-        ph3.addWidget(self.marks_sw, 0)
-        ph3.addStretch(1)
-        pvv.addLayout(ph3)
+        ph2.addWidget(self.marks_sw, 0)
+        ph2.addStretch(1)
+        pvv.addLayout(ph2)
         self.view = PvView()
         self.view.setMinimumHeight(220)
         self.view.clear("点击左侧表格行，查看该帧星点检测结果")
@@ -290,7 +291,7 @@ class _BuildMixin:
         self._split_probe.start(0)
 
     # ---- 三栏宽度（v3.1.171） ---- #
-    _SPLIT_DEFAULT_RATIO = (0.21, 0.56, 0.23)   # 左 : 中 : 右
+    _SPLIT_DEFAULT_RATIO = (0.30, 0.48, 0.22)   # 左 : 中 : 右（2026-12-08 左栏加宽，参数值不再被裁）
     _SPLIT_UI_KEY = "filter_split_ratio"
 
     def showEvent(self, ev):
