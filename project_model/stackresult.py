@@ -738,27 +738,42 @@ def project_summary(proj, out_dir=None):
                 pass
 
     products, sf, ssec = scan_stack_products(proj, out_dir)
-    # v3.1.81：外来成品也是「已经堆掉的素材」，堆栈累计要加上它们的量
+    # ★★ v3.1.222（用户 2026-12-08）：「累计堆栈的时间应该从报告里读」——本程序的
+    # 记录（`stack_result.json`）才是**堆过**的事实：成品删了、PNG 没有头，都不改变
+    # 历史。所以改成**记录优先**，成品头只在「没有记录（外来成品）」时兜底。
+    # 记录里的 `frame_count` 是名义参与（793），`stack_seconds` 是实际（792×60）——
+    # 帧数按「秒数 ÷ 单帧曝光」自洽，免得摘要出现「793 帧 × 60s ≠ 13h12m」。
+    rec = load_stack_result(proj)
+    rf, rsec = 0, 0.0
+    if rec:
+        rf = int(rec.get("frame_count") or len(rec.get("frames") or []) or 0)
+        rsec = float(rec.get("stack_seconds") or 0.0)
+        if rf and not rsec:
+            rsec = stack_integration_seconds(rec.get("frames") or [], proj)
+    if rf and rsec:
+        # 单帧曝光取项目帧的中位数（`rec["frames"]` 是**路径列表**，没有曝光字段）
+        try:
+            _exps = sorted(float(f.get("exposure") or 0)
+                           for s in ((proj or {}).get("sessions") or [])
+                           if isinstance(s, dict)
+                           for f in (s.get("frames") or [])
+                           if isinstance(f, dict)
+                           and float(f.get("exposure") or 0) > 0)
+            if _exps:
+                rf = int(round(rsec / _exps[len(_exps) // 2]))
+        except (TypeError, ValueError):
+            pass
+    if rf or rsec:
+        sf, ssec = rf, round(rsec, 1)
+        source = "record"
+    else:
+        source = "products" if products else "none"
+    # v3.1.81：外来成品（外来堆栈组）也是「已经堆掉的素材」，累计要加上它们的量
     if foreign_frames:
         sf += foreign_frames
         ssec = round(float(ssec) + foreign_seconds, 1)
-    if products:
-        source = "products"
-    elif foreign_frames:
-        source = "foreign"            # 还没在本程序里堆过，但手上有外来成品
-    else:
-        source = "none"
-    if not products:
-        rec = load_stack_result(proj)
-        if rec:
-            rf = int(rec.get("frame_count") or len(rec.get("frames") or []) or 0)
-            rsec = float(rec.get("stack_seconds") or 0.0)
-            if rf and not rsec:
-                rsec = stack_integration_seconds(rec.get("frames") or [], proj)
-            if rf or rsec:
-                sf += rf
-                ssec = round(float(ssec) + rsec, 1)
-                source = source if source != "none" else "record"
+        if source == "none":
+            source = "foreign"        # 还没在本程序里堆过，但手上有外来成品
 
     # 成品 → 当前分组：靠参考帧文件名反查（`_g<N>` 是历史序号，不等于当前第几片）
     if products:

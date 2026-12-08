@@ -113,8 +113,10 @@ def summary_tooltip(data):
     src = st.get("source")
     if src == "record":
         lines.append("")
-        lines.append("堆栈累计取自过程目录的堆栈记录（stack_result.json）；"
-                     "输出目录里当前没有成品文件。")
+        # v3.1.222：记录现在是**优先**来源（不再只是「成品没了」的兜底），
+        # 所以不能再写「输出目录里没有成品」。
+        lines.append("堆栈累计取自过程目录的堆栈记录（stack_result.json），"
+                     "按实际参与堆栈的帧数 × 单帧曝光累计。")
     elif src == "products":
         lines.append("")
         lines.append("堆栈累计按输出目录里的成品统计：每个天区取最新一份，"
@@ -172,8 +174,9 @@ class ProjectSummaryDialog(MessageBoxBase):
 
         txt_note = ""
         if st.get("source") == "record":
-            txt_note = ("堆栈累计取自过程目录里的堆栈记录（成品文件当前不在输出目录里，"
-                        "所以「堆栈帧数」这一列对不上具体天区）。")
+            # v3.1.222：记录优先（见 `pm.project_summary`）—— 成品在不在都用它
+            txt_note = ("堆栈累计取自过程目录里的堆栈记录（stack_result.json），"
+                        "按实际参与帧数 × 单帧曝光累计。")
         elif st.get("source") == "foreign":
             txt_note = ("堆栈累计取自帧组里的外来堆栈成品（别人交来的整文件成品）。")
         elif st.get("source") == "none":
