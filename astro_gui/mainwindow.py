@@ -208,13 +208,8 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
         # ——不再 addSubInterface，改成覆盖在窗口上的一层浮层；设置内容原样搬进卡片。
         self.settings_page = None
         self.settings_overlay = None
-        if settings_page_qt is not None:
-            try:
-                self._build_settings_overlay()
-            except Exception:
-                traceback.print_exc()
-                self.settings_page = None
-                self.settings_overlay = None
+        # v3.1.216：全局设置浮层**第一次打开时才建** —— 构造它要 2.3 秒，而启动时
+        # 绝大多数人不看设置，白等这几秒不值得。懒建入口在 `_open_settings_card()`。
 
         # v3.0.1：页面切换导航从「左侧导航栏」改为「窗口顶部横向导航栏」
         self._setup_top_navigation()
@@ -623,6 +618,13 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
     def _open_settings_card(self):
         """打开设置卡片（不切页）：底下那一页保持原样，只是被遮罩压暗一档。"""
         ov = getattr(self, "settings_overlay", None)
+        if ov is None and settings_page_qt is not None:
+            # v3.1.216：懒建（构造里不建，省 2.3 秒启动时间）
+            try:
+                self._build_settings_overlay()
+            except Exception:
+                traceback.print_exc()
+            ov = getattr(self, "settings_overlay", None)
         if ov is None:
             return
         # 从「项目库详情页」浮起卡片时，有未保存改动先问一句（与切页同一口径）。

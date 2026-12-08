@@ -111,6 +111,11 @@ def _apply_tooltip_style(app, dark=True):
         # 幂等：可能被多次调用，先摘掉旧规则再挂新的，
         # 否则样式表里会逐次堆积同样的 QToolTip 段（实测重复 3 次）。
         old = app.styleSheet() or ""
+        # ★★ v3.1.216：内容没变就**别调 setStyleSheet** —— 主窗口建好之后调一次，
+        #    Qt 要把几千个控件重新 polish 一遍，实测单次 5 秒、启动时被调 2 次就是
+        #    10 秒。启动前 `prime_dark_theme()` 已经设过同一条规则，这里直接跳过。
+        if rule in old:
+            return
         keep = "".join(
             seg + "}" for seg in old.split("}")
             if seg.strip() and "QToolTip{" not in seg)

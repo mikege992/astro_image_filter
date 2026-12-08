@@ -3,6 +3,7 @@
 
 （自原单文件 `project_model.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
+import copy
 import json
 import os
 import time
@@ -409,17 +410,38 @@ def normalize_project(proj):
 # --------------------------------------------------------------------------- #
 # 库读写
 # --------------------------------------------------------------------------- #
+_LIB_CACHE = {"key": None, "data": None}
+
+
 def load_library():
-    """读取项目库；文件不存在 / 损坏时返回空库（调用方按空列表处理）。"""
+    """读取项目库；文件不存在 / 损坏时返回空库（调用方按空列表处理）。
+
+    v3.1.216：按「文件修改时间 + 字节数」缓存**标准化之后**的结果。库有 52 MB 时
+    一次 `load_library()` 要 2 秒（大头是 34 个项目的 `normalize_project`），
+    而启动过程中主窗口、项目库页、星图页会各读一次 —— 实测白花 4 秒。
+    命中缓存时走 `deepcopy`（52 MB 约 0.4 秒），调用方拿到的是**独立副本**，
+    改了也不会污染缓存；`save_library` 写完文件 mtime 一变，缓存自动失效。
+    """
+    path = library_path()
     try:
-        with open(library_path(), "r", encoding="utf-8-sig") as f:
+        st = os.stat(path)
+        key = (path, int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        return []
+    cache = _LIB_CACHE
+    if cache.get("key") == key and cache.get("data") is not None:
+        return copy.deepcopy(cache["data"])
+    try:
+        with open(path, "r", encoding="utf-8-sig") as f:
             data = json.load(f)
         if not isinstance(data, dict):
             return []
         items = data.get("projects")
         if not isinstance(items, list):
             return []
-        return [normalize_project(p) for p in items if isinstance(p, dict)]
+        result = [normalize_project(p) for p in items if isinstance(p, dict)]
+        cache["key"], cache["data"] = key, result
+        return copy.deepcopy(result)
     except Exception:
         return []
 
