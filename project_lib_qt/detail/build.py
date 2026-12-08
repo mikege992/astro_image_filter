@@ -870,7 +870,13 @@ class _BuildMixin:
         # 传 box 会把 QWidget 当成 True 塞进去，parent 必须用关键字。
         b_detail = PBtn("详细", _icon("INFO"), parent=box)
         b_detail.setObjectName("btnSummaryDetail")
-        b_detail.setFixedWidth(FORM_BTN_W_SUMMARY_DETAIL)
+        # v3.1.218：常量 72 是按「两字约 13px」估的，实测 qfw 要 78 —— 改用
+        # sizeHint 兜底，免得换字体 / 缩放后把字裁掉。
+        try:
+            _dw = int(b_detail.sizeHint().width())
+        except Exception:
+            _dw = 0
+        b_detail.setFixedWidth(max(FORM_BTN_W_SUMMARY_DETAIL, _dw))
         b_detail.setToolTip("按天区看素材与堆栈时长、按拍摄者看帧数")
         b_detail.clicked.connect(lambda: self._open_summary_detail())
         self._w["btn_summary_detail"] = b_detail

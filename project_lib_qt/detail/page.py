@@ -556,9 +556,18 @@ class _DetailBase(QWidget):
         return card
 
     def _btn(self, text, icon, width, primary=False, tip=None):
-        """行内文字按钮：固定尺寸，绝不参与拉伸（旧版按钮被抻成条的根因）。"""
+        """行内文字按钮：固定尺寸，绝不参与拉伸（旧版按钮被抻成条的根因）。
+
+        v3.1.218：宽度给一个「按控件自己的 sizeHint」的下限 —— 各调用点传的常量是
+        照**最初那两个字**估的，一旦按钮在运行时改名（「扫描」→「重新扫描」）或换
+        字体 / 缩放，就裁字。只放宽不缩窄：原来够宽的按钮尺寸一个像素都不变。
+        """
         b = PBtn(text, _icon(icon), primary=primary, parent=self)
-        b.setFixedSize(int(width), FORM_CTRL_H)
+        try:
+            _want = int(b.sizeHint().width())
+        except Exception:
+            _want = 0
+        b.setFixedSize(max(int(width), _want), FORM_CTRL_H)
         if tip:
             b.setToolTip(tip)
         return b

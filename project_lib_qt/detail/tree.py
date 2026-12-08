@@ -703,7 +703,14 @@ class _TreeMixin:
         try:
             if int(total or 0) > 0:
                 b.setText("重新扫描")
-                b.setFixedWidth(_SCAN_W_ALERT)
+                # v3.1.218：96 是「四个字大约 13px」的估算，实测 qfw 按钮带图标要
+                # 106px（左右内边距比估算大）—— 差这 10px 就把「扫」字裁掉了。
+                # 改成按控件自己的 sizeHint 兜底，换字体/缩放也不裁。
+                try:
+                    _want = int(b.sizeHint().width())
+                except Exception:
+                    _want = 0
+                b.setFixedWidth(max(_SCAN_W_ALERT, _want))
                 b.setToolTip("有 %d 帧素材已不在原目录 —— 按当前素材重新扫描并分组"
                              % int(total))
             else:
