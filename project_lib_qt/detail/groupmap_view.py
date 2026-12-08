@@ -1404,25 +1404,21 @@ class GroupMapView(QWidget):
             p.drawRect(rect_of(cx, cy, bw, bh))
         self._hit = hit
 
-        # ①b 单帧位置（v3.1.208）：每帧一个小点，最远的 1% 标红放大。
-        #     为什么要有：组框只说明「这一组拍在哪儿、范围多大」，框里哪几帧跑偏
-        #     完全看不出来 —— 用户 2026-12-06 想靠它找离群帧、再调门槛把帧拆开。
-        #     792 帧用两条 QPainterPath 批量画，比逐个 drawEllipse 快一个量级。
-        marks = getattr(self, "_pt_marks", None) or []
-        if marks:
-            path_n, path_o = QPainterPath(), QPainterPath()
-            for x, y, _gi, _fi, bad in marks:
-                sx = cx0 - x * s
-                sy = cy0 - y * s
-                if bad:
-                    path_o.addEllipse(QPointF(sx, sy), 3.2, 3.2)
-                else:
-                    path_n.addEllipse(QPointF(sx, sy), 1.4, 1.4)
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(236, 236, 236, 85))
-            p.drawPath(path_n)
-            p.setBrush(QColor("#e06c75"))     # 与帧组表「堆栈失败」同一支暗红
-            p.drawPath(path_o)
+        # ①b 单帧位置：**v3.1.220 起默认不画**（用户 2026-12-08：「漂移框里的点，
+        #     不要绘制」）。v3.1.208 曾画过每帧一个小点、最远的 1% 标红，用来找离群帧；
+        #     后来坐标改成真实位移、组框已经能把「拍在哪儿、范围多大」说清楚，点反而
+        #     把框内糊成一片。`_pt_marks` 仍在算（几十微秒），要恢复只需把下面这段
+        #     放出来：
+        #
+        #     marks = getattr(self, "_pt_marks", None) or []
+        #     if marks:
+        #         path_n, path_o = QPainterPath(), QPainterPath()
+        #         for x, y, _gi, _fi, bad in marks:
+        #             sx, sy = cx0 - x * s, cy0 - y * s
+        #             (bad → path_o 3.2px 红 / 否则 path_n 1.4px 灰)
+        #         p.setPen(Qt.NoPen)
+        #         p.setBrush(QColor(236, 236, 236, 85)); p.drawPath(path_n)
+        #         p.setBrush(QColor("#e06c75"));        p.drawPath(path_o)
 
         # ② 成品画幅框：**每个分组都画**（v3.1.41，用户 2026-10-17 定）。
         #    边长＝按处理卡「画幅」档折算的成品大小；颜色＝该组的滤镜色 ——
