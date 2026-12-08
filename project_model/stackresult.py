@@ -520,8 +520,19 @@ def scan_stack_products(proj, out_dir=None):
             key = "group%d" % (int(tag_m.group(1)) - 1)
             prio = 1 if ref else 0
         else:
-            key = ("ref:" + ref.lower()) if ref else ("file:" + base)
-            prio = 0
+            # v3.1.221：认不出片，而且文件名里也没有 `_g<N>`。典型是 **PNG 成品** ——
+            # 它没有 FITS 头，读不到参考帧名。用户 2026-12-08 报「堆栈累计 1584 帧，
+            # 比素材 729 帧还多」：同一次堆栈的 PNG 与 16bit FITS 各算了一遍。
+            # 单组项目里所有成品必然属于这一片 → 归 group0（优先级 0，最低），
+            # 同片只要有一份靠参考帧名认出来的就顶掉它，最终只留最新那 792 帧。
+            # 多组项目不这么归（认不出是哪片，宁可多算也不能贴错片）。
+            _ns = [s for s in ((proj or {}).get("sessions") or [])
+                   if isinstance(s, dict)]
+            if len(_ns) == 1:
+                key, prio = "group0", 0
+            else:
+                key = ("ref:" + ref.lower()) if ref else ("file:" + base)
+                prio = 0
         rec = {"tag": tag, "path": path, "frames": frames, "exptime": exptime,
                "seconds": round(frames * exptime, 1), "ts": slot["ts"],
                "ref": ref,
