@@ -5,6 +5,8 @@
 巡天瓦片。看到的星点、星云都是巡天照片，不是程序画的点。
 
 这一页只读：不写任何项目数据；没有坐标的项目不上图（不猜位置）。
+
+修订：v3.1.225 2026-12-08 启动时静默预建网页，避免首次打开星图时主窗口闪一下。
 """
 
 import json
@@ -306,6 +308,18 @@ class SkymapPage(QWidget):
         return b
 
     # -------------------------------------------------------------- 生命周期
+    def preload(self):
+        """主窗口还没显示时静默建好网页。
+
+        网页内核首次加载本地 HTML 会让外层原生窗口短暂隐藏再恢复（实测约 70ms），
+        用户点进星图时就会看到整个界面闪一下。放到窗口显示前做，这笔开销落在
+        启动过程里，切页时不再重建窗口。重复调用无副作用。
+        """
+        if self._built:
+            return
+        self._built = True
+        self._build_view()
+
     def showEvent(self, ev):
         super().showEvent(ev)
         self._refresh_site_label()

@@ -2,9 +2,12 @@
 """astro_gui.entry —— 命令行入口（`_parse_argv` / `main`）。
 
 （自原单文件 `astro_filter_gui_qt.py` 拆分而来；对外接口由包 `__init__` 再导出。）
+
+修订：v3.1.225 2026-12-08 主窗口显示前预建星图网页，消除首次切到星图时的闪烁。
 """
 import os
 import sys
+import traceback
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
@@ -75,6 +78,14 @@ def main():
     # 「启动先白一下」的根。详见 prime_dark_theme()。
     prime_dark_theme()
     win = MainWindow()
+    # v3.1.225：网页内核首次加载会让主窗口短暂隐藏再显示，用户点进星图时会看到
+    # 整个界面闪一下。趁主窗口还没显示先静默建好，失败也不影响其余页面使用。
+    try:
+        page = getattr(win, "skymap_page", None)
+        if page is not None:
+            page.preload()
+    except Exception:
+        traceback.print_exc()
     # v3.0.3：默认启动即最大化。showMaximized() 由系统按「屏幕可用区」铺满，
     # 任务栏不被遮挡；此前 _apply_geometry() 设好的普通尺寸 / 位置会被 Qt 记为
     # normalGeometry，用户点「还原」即可回到原来的大小与位置。
