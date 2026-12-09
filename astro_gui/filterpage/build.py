@@ -212,25 +212,31 @@ class _BuildMixin:
         # v3.1.223：缩放三键与「色彩 / 黑白 / 显示标记」**并成一行**（用户 2026-12-08
         # 截图要求「色彩那一行按钮移动到上面去」）。原来第三行只放这两个控件，
         # 白白多占 28px 高度，预览区就矮一截。
-        ph2 = QHBoxLayout()          # 第二行：缩放三键 + 色彩 + 显示标记
-        self.btn_zoom_out = PBtn("－ 缩小")
+        # v3.1.224：再按用户要求瘦身 —— 缩放只留符号、开关写「标记」、去掉「色彩」
+        # 标签，右栏最小宽度从约 500 压回 380 左右（小窗口三栏不再互相挤）。
+        ph2 = QHBoxLayout()          # 第二行：缩放 + 黑白 + 标记
+        self.btn_zoom_out = PBtn("－")
+        self.btn_zoom_out.setFixedWidth(44)
+        self.btn_zoom_out.setToolTip("缩小预览")
         self.btn_zoom_out.clicked.connect(lambda: self.zoom_preview(0.8))
-        self.btn_zoom_in = PBtn("＋ 放大")
+        self.btn_zoom_in = PBtn("＋")
+        self.btn_zoom_in.setFixedWidth(44)
+        self.btn_zoom_in.setToolTip("放大预览")
         self.btn_zoom_in.clicked.connect(lambda: self.zoom_preview(1.25))
         self.btn_fit = PBtn("适应窗口")
         self.btn_fit.clicked.connect(self.fit_preview)
         for w in (self.btn_zoom_out, self.btn_zoom_in, self.btn_fit):
             ph2.addWidget(w, 0)
         ph2.addSpacing(M.GAP_SM * 2)   # 与缩放键拉开一点，两组操作不糊在一起
-        ph2.addWidget(Lbl(CaptionLabel, "色彩"), 0)
         self.btn_color = PBtn("黑白")
         self.btn_color.setEnabled(False)
         self.btn_color.setToolTip("切换彩色 / 黑白显示")
         self.btn_color.clicked.connect(self.toggle_color_mode)
         ph2.addWidget(self.btn_color, 0)
         self.marks_sw = SwitchButton()
-        self.marks_sw.setOnText("显示标记")
-        self.marks_sw.setOffText("显示标记")
+        self.marks_sw.setOnText("标记")
+        self.marks_sw.setOffText("标记")
+        self.marks_sw.setToolTip("在预览图上显示星点检测标记")
         self.marks_sw.setChecked(True)
         self.marks_sw.checkedChanged.connect(lambda _b: self.toggle_marks())
         ph2.addWidget(self.marks_sw, 0)
@@ -410,8 +416,12 @@ class _BuildMixin:
         # v3.1.22：判据由「只看 stack_ 前缀」放宽到数据层的「已堆栈成品」
         # （名字含 stack / master / integrated / final / autostack / drizzle），
         # 与项目扫素材（帧组）同一条，文案跟着改。
-        self.skip_stack_sw.setOnText("跳过已堆栈成品（名字含 stack / master 等）")
-        self.skip_stack_sw.setOffText("跳过已堆栈成品（名字含 stack / master 等）")
+        # v3.1.221：标签只留「会发生什么」，判断规则移到悬停提示。
+        self.skip_stack_sw.setOnText("跳过已堆栈成品")
+        self.skip_stack_sw.setOffText("跳过已堆栈成品")
+        self.skip_stack_sw.setToolTip(
+            "按文件名识别成品（含 stack / master / integrated / final / autostack / drizzle），"
+            "不再当普通素材读进来。")
         self.skip_stack_sw.setChecked(True)
         v.addWidget(self.skip_stack_sw)
 
