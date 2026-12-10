@@ -47,7 +47,7 @@ class _DetailBase(QWidget):
     # 取值一一对应）。顺序即先后，用于识别「阶段回退 = 换了一片天区重新跑」。
     RUN_ORDER = ("filter", "align", "stack")
     RUN_STAGE_TEXT = {"filter": "筛选识别", "align": "对齐", "stack": "叠加输出"}
-    RUN_IDLE_TEXT = "空闲 —— 点右下「一键执行本项目」开始"
+    RUN_IDLE_TEXT = "空闲"   # v3.1.221：状态只报状态，操作指引交给空态与按钮提示
     # 总进度条口径：三阶段**等权**（各占 1/3），段内按「第几帧 / 共几帧」插值。
     # 为什么等权而不是按帧数加权：三个阶段各自的 total 口径不同（筛选 / 对齐是
     # 「帧」，堆栈是「帧次」= 帧数 × 内存分带数，见 astro_gui/pipeline.py 的
@@ -96,6 +96,14 @@ class _DetailBase(QWidget):
             sc = QShortcut(QKeySequence("Escape"), self)
             sc.setContext(Qt.WidgetWithChildrenShortcut)
             sc.activated.connect(self.onBack.emit)
+            # v3.1.225：三个高频键，沿用同一隔离口径（只在详情页有焦点时触发）。
+            # 直接调按钮对应的方法，保证「按键」和「点按钮」行为完全一致。
+            for _key, _slot in (("Ctrl+S", self.save),
+                                ("Ctrl+Return", self._run_project),
+                                ("F5", self._scan_clicked)):
+                _sc = QShortcut(QKeySequence(_key), self)
+                _sc.setContext(Qt.WidgetWithChildrenShortcut)
+                _sc.activated.connect(_slot)
         except Exception:
             pass
 

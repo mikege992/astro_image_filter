@@ -22,11 +22,12 @@ import ui_metrics as M
 
 from ._optional import ast, pm
 from .const import (
-    ALIGN_ITEM, ALIGN_ITEM_R, ALIGN_STRGY_ITEM_R, CANVAS_ITEM, CANVAS_ITEM_R,
-    GPU_ITEM, GPU_ITEM_R, PAR_ITEM, PAR_ITEM_R, REF_ITEM, REF_ITEM_R,
-    SKY_LEVEL_ITEM, SKY_LEVEL_ITEM_R, SKY_MODE_ITEM, SKY_MODE_ITEM_R,
-    SKY_ORDER_ITEM, SKY_ORDER_ITEM_R, SRC_OK, SRC_VALUES, STACK_ITEM,
-    STACK_ITEM_R, TIP_ALIGN_STRGY, TIP_PARALLEL, TIP_ROBUST_SIGMA, TIP_SKY_NORM,
+    ALIGN_ITEM, ALIGN_ITEM_R, ALIGN_STRGY_ITEM_R, ALIGN_TIP, CANVAS_ITEM,
+    CANVAS_ITEM_R, CANVAS_TIP, GPU_ITEM, GPU_ITEM_R, GPU_TIP, PAR_ITEM,
+    PAR_ITEM_R, REF_ITEM, REF_ITEM_R, REF_TIP, SKY_LEVEL_ITEM, SKY_LEVEL_ITEM_R,
+    SKY_MODE_ITEM, SKY_MODE_ITEM_R, SKY_ORDER_ITEM, SKY_ORDER_ITEM_R,
+    SKY_ORDER_TIP, SRC_OK, SRC_VALUES, STACK_ITEM, STACK_ITEM_R, STACK_TIP,
+    TIP_ALIGN_STRGY, TIP_PARALLEL, TIP_ROBUST_SIGMA, TIP_SKY_NORM,
 )
 from .layout import (
     CLEAN_SW_TEXT, CTRL_GAP, FITS_SW_TEXT, OUT_SW_TEXT, PNG_SW_TEXT, REP_SW_TEXT,
@@ -193,11 +194,19 @@ class _BuildMixin:
         return self._width.flex(widget, chars=chars, ratio=ratio,
                                 label=label, reserve=reserve)
 
-    def _bind_tip(self, widget, texts=None):
-        """v3.0.5：文字放不下时悬停看全——下拉按当前项刷新，输入框跟随文本。"""
+    def _bind_tip(self, widget, texts=None, desc=None):
+        """v3.0.5：文字放不下时悬停看全；v3.1.221 选项瘦身——传 desc 则悬停看该项说明。
+
+        desc 为 {显示文本: 说明}；不传时维持原行为（悬停看全名），故其他调用零影响。
+        """
         if texts:
-            widget.setToolTip(str(texts[0]))
-            widget.currentTextChanged.connect(lambda t: widget.setToolTip(str(t)))
+            if desc:
+                widget.setToolTip(desc.get(str(texts[0]), str(texts[0])))
+                widget.currentTextChanged.connect(
+                    lambda t: widget.setToolTip(desc.get(str(t), str(t))))
+            else:
+                widget.setToolTip(str(texts[0]))
+                widget.currentTextChanged.connect(lambda t: widget.setToolTip(str(t)))
         else:
             widget.setToolTip(widget.text() or "")
             widget.textChanged.connect(lambda *_: widget.setToolTip(widget.text() or ""))
@@ -341,13 +350,13 @@ class _BuildMixin:
         self.align_box = ComboBox()
         self.align_box.addItems(list(ALIGN_ITEM.keys()))
         self.align_box.setCurrentText(ALIGN_ITEM_R["similarity"])
-        self._bind_tip(self.align_box, list(ALIGN_ITEM.keys()))
+        self._bind_tip(self.align_box, list(ALIGN_ITEM.keys()), ALIGN_TIP)
         _row("对齐模式", self.align_box, texts=list(ALIGN_ITEM.keys()), ratio=0.85)
 
         self.stack_box = ComboBox()
         self.stack_box.addItems(list(STACK_ITEM.keys()))
         self.stack_box.setCurrentText(STACK_ITEM_R["kappa"])
-        self._bind_tip(self.stack_box, list(STACK_ITEM.keys()))
+        self._bind_tip(self.stack_box, list(STACK_ITEM.keys()), STACK_TIP)
         _row("堆栈模式", self.stack_box, texts=list(STACK_ITEM.keys()), ratio=0.85)
 
         self.kappa_edit = Edit("3")
@@ -405,14 +414,16 @@ class _BuildMixin:
         self.ref_box.addItems(list(REF_ITEM.keys()))
         self.ref_box.setCurrentText(REF_ITEM_R["best"])
         self.ref_box.currentTextChanged.connect(lambda _t: self._sync_ref_state())
-        self._bind_tip(self.ref_box, list(REF_ITEM.keys()))
+        self._bind_tip(self.ref_box, list(REF_ITEM.keys()), REF_TIP)
         _row("参考帧", self.ref_box, texts=list(REF_ITEM.keys()), ratio=0.8)
 
         # v3.0.5：原「参考帧 + 指定参考帧输入框」同行总宽超出左栏，拆为两行
         self.ref_frame_edit = Edit()
         self.ref_frame_edit.setPlaceholderText("整批序号 / 文件名片段")
         self.ref_frame_edit.textChanged.connect(lambda _t: self._sync_ref_state())
-        self._bind_tip(self.ref_frame_edit)
+        # v3.1.225：原先跟随输入文本，框空时悬停=空白。改成固定说明，
+        # 灰着时能看到解锁条件，可用时也说明填什么。
+        self.ref_frame_edit.setToolTip("参考帧选「手动指定」后可填：整批序号或文件名片段")
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(CTRL_GAP)
@@ -433,7 +444,7 @@ class _BuildMixin:
         self.canvas_box.setCurrentText(CANVAS_ITEM_R["min"])
         self.canvas_box.currentTextChanged.connect(lambda _t: self._sync_canvas_state())
         self._bind_tip(self.canvas_box, [CANVAS_ITEM_R["min"], CANVAS_ITEM_R["cog"],
-                                         CANVAS_ITEM_R["max"]])
+                                         CANVAS_ITEM_R["max"]], CANVAS_TIP)
         _row("画幅", self.canvas_box,
              texts=[CANVAS_ITEM_R["min"], CANVAS_ITEM_R["cog"],
                     CANVAS_ITEM_R["max"]], ratio=0.85)
@@ -487,7 +498,7 @@ class _BuildMixin:
         self.gpu_box = ComboBox()
         self.gpu_box.addItems([GPU_ITEM_R["auto"], GPU_ITEM_R["off"]])
         self.gpu_box.setCurrentText(GPU_ITEM_R["auto"])
-        self._bind_tip(self.gpu_box, [GPU_ITEM_R["auto"], GPU_ITEM_R["off"]])
+        self._bind_tip(self.gpu_box, [GPU_ITEM_R["auto"], GPU_ITEM_R["off"]], GPU_TIP)
         _row("GPU 旁路", self.gpu_box,
              texts=[GPU_ITEM_R["auto"], GPU_ITEM_R["off"]],
              ratio=0.85)
@@ -514,7 +525,7 @@ class _BuildMixin:
         self.sky_ord_box = ComboBox()
         self.sky_ord_box.addItems(list(SKY_ORDER_ITEM.keys()))
         self.sky_ord_box.setCurrentText(SKY_ORDER_ITEM_R[1])
-        self._bind_tip(self.sky_ord_box, list(SKY_ORDER_ITEM.keys()))
+        self._bind_tip(self.sky_ord_box, list(SKY_ORDER_ITEM.keys()), SKY_ORDER_TIP)
         self._sky_ord_row = _row("帧内阶数", self.sky_ord_box,
                                  texts=list(SKY_ORDER_ITEM.keys()), ratio=0.85)
 

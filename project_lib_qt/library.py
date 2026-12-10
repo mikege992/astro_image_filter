@@ -528,8 +528,7 @@ class ProjectLibraryPage(QWidget):
             else:
                 msg = ("CUDA 设备 0 个（pip 的 opencv-python 为 CPU 版，与显卡型号无关）；"
                        "OpenCL %s。" % ocl)
-            self.gpu_lb.setText("系统 GPU 状态：%s ｜ CUDA 加速：待开发 —— 两个引擎当前"
-                                "均用 CPU" % msg)
+            self.gpu_lb.setText("系统 GPU 状态：%s" % msg)
         except Exception as exc:
             if not silent:
                 try:
@@ -537,8 +536,7 @@ class ProjectLibraryPage(QWidget):
                                     position=InfoBarPosition.TOP, parent=self)
                 except Exception:
                     pass
-            self.gpu_lb.setText("系统 GPU 状态：探测失败（%s）。CUDA 加速：待开发 —— "
-                                "两个引擎当前均用 CPU" % type(exc).__name__)
+            self.gpu_lb.setText("系统 GPU 状态：探测失败（%s）" % type(exc).__name__)
 
     # ---------------- 动作 ---------------- #
     def _on_search(self, _t=None):

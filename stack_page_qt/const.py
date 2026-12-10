@@ -27,13 +27,21 @@ SEG_OFF = "不分段：全部帧一起叠加"
 #   别再据此造下拉框。
 SEG_VALUES = [SEG_LARGEST, SEG_ALL, SEG_OFF]
 
-CANVAS_ITEM = {"最小化：全体帧公共交集（推荐）": "min",
-               "重心：对准数据重心并避开未覆盖角（画幅更大）": "cog",
-               "最大化：全体帧并集（画幅最大）": "max"}
+# v3.1.221：选项名瘦身 —— 名称只留短词，技术说明移入 TIP_* 悬停提示。
+# 显示文本只是字典 key、内部值不变；反向表 *_R 由下面自动派生，引用点全走 *_R[值] / *.get(文本)，
+# 故改名不影响配置读写。**改这些文本前先确认没有别处硬编码了旧中文文本。**
+CANVAS_ITEM = {"最小化": "min", "对准重心": "cog", "最大化": "max"}
 CANVAS_ITEM_R = {v: k for k, v in CANVAS_ITEM.items()}
-ALIGN_ITEM = {"相似变换（平移+旋转+缩放）": "similarity", "纯平移": "translation"}
+# v3.1.226：v3.1.221 选项瘦身前，画幅落盘存的是**显示文本本身**（长句），
+# 老 config.json 里仍是旧长句。读配置时先映射回新短词，避免老用户画幅设置被重置成默认。
+CANVAS_LEGACY = {
+    "最小化：全体帧公共交集（推荐）": "最小化",
+    "重心：对准数据重心并避开未覆盖角（画幅更大）": "对准重心",
+    "最大化：全体帧并集（画幅最大）": "最大化",
+}
+ALIGN_ITEM = {"相似变换": "similarity", "纯平移": "translation"}
 ALIGN_ITEM_R = {v: k for k, v in ALIGN_ITEM.items()}
-STACK_ITEM = {"Kappa-Sigma（推荐）": "kappa", "均值": "mean", "中位数": "median"}
+STACK_ITEM = {"Kappa-Sigma": "kappa", "均值": "mean", "中位数": "median"}
 STACK_ITEM_R = {v: k for k, v in STACK_ITEM.items()}
 # v1.21：天光归一化方式（引擎 sky_norm_mode）——add=加性平移（保通量）；mul=乘性缩放（拉平滤镜差）
 SKY_MODE_ITEM = {"加性平移": "add", "乘性缩放": "mul"}
@@ -41,37 +49,42 @@ SKY_MODE_ITEM_R = {v: k for k, v in SKY_MODE_ITEM.items()}
 # v3.1.26：天光处理档位（引擎 sky_norm + sky_flat 的组合）—— 本页与项目详情页
 # 「处理」卡同一口径。⚠️ 文本必须与 `project_model/screen.py::SKY_NORM_LEVELS`
 # 逐字一致（本页刻意不 import project_model，故这里独立抄一份，改一处要同步另一处）。
+# v3.1.221：与 screen.py::SKY_NORM_LEVELS 逐字一致（两处同步改，详情页共用同一口径）。
 SKY_LEVEL_ITEM = {
-    "关闭（不做天光处理）": "off",
-    "只做组归一化（各帧亮度拉齐）": "group",
-    "只做帧内减曲面（压平帧内坡度）": "flat",
-    "两者都做（先减帧内，再拉整组）": "both",
-    "全自动（按筛选结论决定，推荐）": "auto",
+    "关闭": "off", "组归一化": "group", "帧内减曲面": "flat",
+    "全部": "both", "自动": "auto",
 }
 SKY_LEVEL_ITEM_R = {v: k for k, v in SKY_LEVEL_ITEM.items()}
 # v3.1.26：帧内减曲面阶数（引擎 sky_flat_order）——1=倾斜平面；2=平面+弯曲
-SKY_ORDER_ITEM = {"一阶：倾斜平面（推荐）": 1, "二阶：平面 + 弯曲": 2}
+SKY_ORDER_ITEM = {"一阶": 1, "二阶": 2}
 SKY_ORDER_ITEM_R = {v: k for k, v in SKY_ORDER_ITEM.items()}
-REF_ITEM = {"星点最多（推荐）": "best",
-            "覆盖优先：帧数最多的段内取": "cover",
-            "首帧": "first",
-            "中间帧": "middle",
-            "手动指定（填序号或文件名）": "manual"}
+REF_ITEM = {"星点最多": "best", "覆盖优先": "cover", "首帧": "first",
+            "中间帧": "middle", "手动指定": "manual"}
 REF_ITEM_R = {v: k for k, v in REF_ITEM.items()}
-PAR_ITEM = {"省电：单进程（占用最低）": "eco",
-            "均衡：物理核-1（推荐）": "balanced",
-            "激进：逻辑核-1（最快，占用最高）": "aggressive",
+PAR_ITEM = {"省电": "eco", "均衡": "balanced", "激进": "aggressive",
             # v3.1.24：第 4 档 —— 进程数自己填（引擎 parallel_workers）
-            "自定义：用下方进程数": "custom"}
+            "自定义": "custom"}
 PAR_ITEM_R = {v: k for k, v in PAR_ITEM.items()}
 # v3.1.20：GPU「强制」档下线（实测零收益、只改日志文字，见 CHANGELOG）；CUDA 标记待开发。
 # 旧 config.json 里的 "force" 不在表中 → cfg.apply_config() 直接忽略、回落默认 auto。
-GPU_ITEM = {"自动：CUDA 加速（待开发），未支持时用 CPU": "auto",
-            "关闭：只用 CPU": "off"}
+GPU_ITEM = {"自动": "auto", "CPU": "off"}
 GPU_ITEM_R = {v: k for k, v in GPU_ITEM.items()}
-ALIGN_STRGY_ITEM = {"链式：逐帧依赖上一帧，结果与历史逐位一致": "chain",
-                    "并行（默认）：每帧独立对参考帧解算（可多进程，速度快）": "parallel"}
+ALIGN_STRGY_ITEM = {"链式": "chain", "并行": "parallel"}
 ALIGN_STRGY_ITEM_R = {v: k for k, v in ALIGN_STRGY_ITEM.items()}
+
+# v3.1.221：选项瘦身后的逐项悬停说明（键＝新显示文本）。给走 _bind_tip 的下拉用，
+# 让"技术说明"从选项名挪进 tooltip。有专门 TIP_* 长说明的组（对齐策略/并行档/天光/
+# 稳健σ）不用这里的字典，它们本就绑了更详细的说明。
+CANVAS_TIP = {"最小化": "只保留所有帧都覆盖到的区域，四角无黑边（默认）",
+              "对准重心": "以数据重心为中心，画幅比最小化大一圈",
+              "最大化": "包含所有帧的完整范围，画幅最大"}
+STACK_TIP = {"Kappa-Sigma": "迭代剔除离群像素后平均，最常用（默认）",
+             "均值": "逐像素直接平均所有帧", "中位数": "逐像素取中位数"}
+REF_TIP = {"星点最多": "自动挑星点数最多的帧（默认）", "覆盖优先": "取帧数最多的段内的位置",
+           "首帧": "用第一帧", "中间帧": "用中间那帧", "手动指定": "在下方填序号或文件名"}
+SKY_ORDER_TIP = {"一阶": "倾斜平面（默认）", "二阶": "平面 + 弯曲，适合大视场"}
+GPU_TIP = {"自动": "自动选择可用的加速方式（默认，当前仅 CPU）", "CPU": "只使用 CPU"}
+ALIGN_TIP = {"相似变换": "平移 + 旋转 + 缩放（默认）", "纯平移": "只做平移，不旋转不缩放"}
 
 # 悬停风险提示文案（沿用 v2.12.0 原文）
 TIP_ALIGN_STRGY = (

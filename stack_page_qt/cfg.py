@@ -10,8 +10,8 @@ from qt_ui_kit import apply_splitter_style, make_scroll_theme_aware
 import project_model as pm
 
 from .const import (
-    ALIGN_ITEM, ALIGN_ITEM_R, ALIGN_STRGY_ITEM_R, CANVAS_ITEM, GPU_ITEM,
-    GPU_ITEM_R,
+    ALIGN_ITEM, ALIGN_ITEM_R, ALIGN_STRGY_ITEM_R, CANVAS_ITEM, CANVAS_LEGACY,
+    GPU_ITEM, GPU_ITEM_R,
     PAR_ITEM, PAR_ITEM_R, REF_ITEM, REF_ITEM_R, SKY_LEVEL_ITEM,
     SKY_LEVEL_ITEM_R,
     SKY_MODE_ITEM, SKY_MODE_ITEM_R, SKY_ORDER_ITEM, SKY_ORDER_ITEM_R,
@@ -132,6 +132,9 @@ class _CfgMixin:
             # v3.1.87：`seg` / `seg_min_frac` 两个控件已删除，旧配置文件里的值直接忽略
             #   （行为恒为「不分段」，见 pm.SEG_TEXTS 上方说明）。
             v = d.get("canvas")
+            # v3.1.226：老配置存的是瘦身前的中文长句，先映射回新短词，别丢用户的画幅选择。
+            if v in CANVAS_LEGACY:
+                v = CANVAS_LEGACY[v]
             if v in CANVAS_ITEM:
                 self.canvas_box.setCurrentText(v)
             v = d.get("min_cover")

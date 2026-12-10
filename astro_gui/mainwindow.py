@@ -163,7 +163,7 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
                 self.library_page = project_lib.ProjectLibraryPage(self)
                 self.library_page.setObjectName("libraryPageQt")
                 self.addSubInterface(self.library_page, FluentIcon.ALBUM,
-                                     "① 项目库")
+                                     "项目库")
             except Exception:
                 traceback.print_exc()
                 self.library_page = None
@@ -175,14 +175,14 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
         # ★ v3.1.123：从哪个项目点「手动筛选」跳过来 —— 筛完点「项目库」要回到它的详情页。
         #    "" = 这趟不是从详情页来的（或者已经用掉了）。
         self._manual_return_pid = ""
-        self.addSubInterface(self.filter_page, FluentIcon.SEARCH, "② 筛选识别")
+        self.addSubInterface(self.filter_page, FluentIcon.SEARCH, "筛选识别")
 
         self.stack_page = None
         if stack_qt is not None:
             try:
                 self.stack_page = stack_qt.StackPageQt(self)
                 self.stack_page.setObjectName("stackPageQt")
-                self.addSubInterface(self.stack_page, FluentIcon.PHOTO, "③ 对齐堆栈")
+                self.addSubInterface(self.stack_page, FluentIcon.PHOTO, "对齐堆栈")
             except Exception:
                 traceback.print_exc()
                 self.stack_page = None
@@ -195,7 +195,7 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
             self.skymap_page = SkymapPage(self)
             self.skymap_page.setObjectName("skymapPageQt")
             _sky_icon = getattr(FluentIcon, "GLOBE", None) or FluentIcon.PHOTO
-            self.addSubInterface(self.skymap_page, _sky_icon, "④ 星图")
+            self.addSubInterface(self.skymap_page, _sky_icon, "星图")
         except Exception:
             traceback.print_exc()
             self.skymap_page = None
@@ -334,12 +334,12 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
         # v3.0.11：导航增到三项，项目库在最前（没有项目库模块时自动退回两项）
         self.nav_seg = FlatSegmented(self)
         if self.library_page is not None:
-            self.nav_seg.addItem("library", "① 项目库",
+            self.nav_seg.addItem("library", "项目库",
                                  lambda: self._switch_page("library"))
-        self.nav_seg.addItem("filter", "② 筛选识别", lambda: self._switch_page("filter"))
-        self.nav_seg.addItem("stack", "③ 对齐堆栈", lambda: self._switch_page("stack"))
+        self.nav_seg.addItem("filter", "筛选识别", lambda: self._switch_page("filter"))
+        self.nav_seg.addItem("stack", "对齐堆栈", lambda: self._switch_page("stack"))
         if getattr(self, "skymap_page", None) is not None:
-            self.nav_seg.addItem("skymap", "④ 星图", lambda: self._switch_page("skymap"))
+            self.nav_seg.addItem("skymap", "星图", lambda: self._switch_page("skymap"))
         self.nav_top = QWidget(self)
         top_lay = QHBoxLayout(self.nav_top)
         top_lay.setContentsMargins(M.GAP_LG, M.GAP_SM, M.GAP_LG, M.GAP_SM)
@@ -351,14 +351,16 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
         # 就空着（v3.0.8 移除明暗切换按钮后一直留白）。两段的高亮互斥由
         # _sync_nav_highlight() 统一处理。
         self.nav_set = None
-        if self.settings_page is not None:
-            self.nav_set = FlatSegmented(self)
-            # v3.1.12：设置已是悬浮卡片——这个按钮变成**开合开关**（点开再点关），
-            # 不再切页；卡片打开时它高亮，关掉后高亮还给当前那一页。
-            self.nav_set.addItem("settings", "设置",
-                                 lambda: self._toggle_settings_card())
-            self.nav_set.setToolTip("全局设置（与所有项目共用的配置）")
-            top_lay.addWidget(self.nav_set, 0, Qt.AlignVCenter)
+        # v3.1.226 修复：v3.1.216 把设置页改成懒建后，settings_page 启动恒为 None，
+        # 这里原来的 `if settings_page is not None` 就让「设置」按钮再也不显示。
+        # 按钮本身只是开合开关，不需要设置页已建好——无条件创建，点开时才懒建浮层。
+        self.nav_set = FlatSegmented(self)
+        # v3.1.12：设置已是悬浮卡片——这个按钮变成**开合开关**（点开再点关），
+        # 不再切页；卡片打开时它高亮，关掉后高亮还给当前那一页。
+        self.nav_set.addItem("settings", "设置",
+                             lambda: self._toggle_settings_card())
+        self.nav_set.setToolTip("全局设置（与所有项目共用的配置）")
+        top_lay.addWidget(self.nav_set, 0, Qt.AlignVCenter)
 
         # 2) 隐藏左栏，把 stackedWidget 取出，套上「顶部导航 + 页面堆栈」再放回 widgetLayout
         self.navigationInterface.hide()
@@ -608,9 +610,9 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
     def _toggle_settings_card(self):
         """「设置」按钮：开着就关，关着就开。"""
         ov = getattr(self, "settings_overlay", None)
-        if ov is None:
-            return
-        if ov.isVisible():
+        # v3.1.226 修复：懒建之后第一次点按钮时 ov 还没建（None），
+        # 原来这里直接 return 会让第一次点击没反应。没建＝没打开，走打开流程去懒建。
+        if ov is not None and ov.isVisible():
             self._close_settings_card()
         else:
             self._open_settings_card()

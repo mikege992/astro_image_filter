@@ -11,6 +11,7 @@
 
 （自 `astro_gui/filterpage.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 import traceback
 from qfluentwidgets import CardWidget, StrongBodyLabel
@@ -87,6 +88,14 @@ class _FilterPageBase(QWidget):
         self._list_missing = 0            # 清单里有几个文件已不在盘上
         self._batch_params = None         # 本批真正用的筛选参数（写回算指纹用）
         self._build()
+        # v3.1.225：Ctrl+Enter 开始识别，只在筛选页有焦点时触发（不抢输入框的回车）。
+        try:
+            from PySide6.QtGui import QKeySequence, QShortcut
+            _sc = QShortcut(QKeySequence("Ctrl+Return"), self)
+            _sc.setContext(Qt.WidgetWithChildrenShortcut)
+            _sc.activated.connect(self.start_batch)
+        except Exception:
+            pass
 
     # ---- 主题相关刷新（v3.0.1） ---- #
     def refresh_theme_colors(self):

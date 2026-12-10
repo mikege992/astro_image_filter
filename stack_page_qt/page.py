@@ -3,7 +3,7 @@
 
 （自原单文件 `stack_page_qt.py` 拆分而来；对外接口由包 `__init__` 再导出。）
 """
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import QWidget
 
 from .build import _BuildMixin
@@ -44,6 +44,14 @@ class StackPageQt(_BuildMixin, _StateMixin, _RunMixin, _CfgMixin, QWidget):
         # v3.0.5：左栏宽度策略（登记标签与控件，按字体 + 左栏可用宽度推算宽度上限）
         self._width = _LeftWidthPolicy()
         self._build()
+        # v3.1.225：Ctrl+Enter 开始对齐堆栈，只在堆栈页有焦点时触发。
+        try:
+            from PySide6.QtGui import QKeySequence, QShortcut
+            _sc = QShortcut(QKeySequence("Ctrl+Return"), self)
+            _sc.setContext(Qt.WidgetWithChildrenShortcut)
+            _sc.activated.connect(self.start)
+        except Exception:
+            pass
 
     def resizeEvent(self, e):
         super().resizeEvent(e)

@@ -328,7 +328,7 @@ class _StateMixin:
                 tbl.setItem(i - 1, c, it)
         self._mark_ref_row()
         self.list_info.setText(
-            "共 %d 帧（%d 帧带①页星点数据）；FWHM 越小星点越锐，序号＝引擎整批 1-based 序号"
+            "共 %d 帧（%d 帧带筛选页星点数据）"
             % (len(self._list_files), n_known))
 
     def _reload_frame_list(self, files=None):
