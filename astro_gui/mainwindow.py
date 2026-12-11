@@ -487,6 +487,14 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
         else:
             page = self.filter_page
             key = "filter"
+        # v3.1.227：切进星图前先抓下当前页画面，盖住网页首次绘制的黑帧。
+        if key == "skymap" and page is not self.stackedWidget.currentWidget():
+            fn = getattr(page, "prepare_placeholder", None)
+            if callable(fn):
+                try:
+                    fn(self.stackedWidget.currentWidget())
+                except Exception:
+                    traceback.print_exc()
         # v3.0.10：显式 popOut=False——即便动画开关被重新打开也不再产生位移。
         try:
             self.stackedWidget.setCurrentWidget(page, False)

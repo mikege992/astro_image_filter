@@ -7,6 +7,7 @@
 这一页只读：不写任何项目数据；没有坐标的项目不上图（不猜位置）。
 
 修订：v3.1.225 2026-12-08 启动时静默预建网页，避免首次打开星图时主窗口闪一下。
+       v3.1.227 2026-12-10 切页时用上一页画面短暂遮盖网页首次绘制的黑屏。
 """
 
 import json
@@ -15,7 +16,7 @@ import os
 import time
 import traceback
 
-from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtCore import QPoint, Qt, QTimer, QUrl
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
@@ -115,6 +116,18 @@ class SkymapPage(QWidget):
         self.holder.setAlignment(Qt.AlignCenter)
         self.holder.setStyleSheet("color:#5f6470;font-size:13px;")
         lay.addWidget(self.holder, 1)
+
+        # 切页占位：网页首次绘制会先清成纯黑（约 0.1 秒），用上一页画面盖住。
+        # 必须是顶层透明输入窗口 —— 页面内的 QLabel 会被网页原生层压住。
+        self.placeholder = QLabel(
+            self, Qt.ToolTip | Qt.FramelessWindowHint | Qt.WindowTransparentForInput)
+        self.placeholder.setObjectName("skySwitchPlaceholder")
+        self.placeholder.setAttribute(Qt.WA_ShowWithoutActivating, True)
+        self.placeholder.setFocusPolicy(Qt.NoFocus)
+        self.placeholder.setScaledContents(True)
+        self.placeholder.setStyleSheet("background:#101114;")
+        self.placeholder.hide()
+        self._placeholder_ready = False
 
         # 搜索框做成压在地图上的小浮层：不占一行高度，整块画面交给星图。
         # 底色由外层小卡片画（输入框自己是透明底，否则 qfluentwidgets 会把它涂回主题色）
@@ -320,6 +333,34 @@ class SkymapPage(QWidget):
         self._built = True
         self._build_view()
 
+    def prepare_placeholder(self, source=None):
+        """切进来前抓一张上一页画面，等页面显示后再盖上去。"""
+        self._placeholder_ready = False
+        self.placeholder.hide()
+        if source is None or not source.isVisible():
+            return
+        try:
+            pix = source.grab()
+            if pix.isNull():
+                return
+            self.placeholder.setPixmap(pix)
+            self._placeholder_ready = True
+        except Exception:
+            traceback.print_exc()
+
+    def _show_placeholder(self):
+        if not self._placeholder_ready:
+            return
+        pos = self.mapToGlobal(QPoint(0, 0))
+        self.placeholder.setGeometry(pos.x(), pos.y(), self.width(), self.height())
+        self.placeholder.show()
+        self.placeholder.raise_()
+        QTimer.singleShot(220, self._hide_placeholder)
+
+    def _hide_placeholder(self):
+        self._placeholder_ready = False
+        self.placeholder.hide()
+
     def showEvent(self, ev):
         super().showEvent(ev)
         self._refresh_site_label()
@@ -333,11 +374,15 @@ class SkymapPage(QWidget):
             QTimer.singleShot(0, self._push_feather)   # 设置里可能刚改过
             QTimer.singleShot(0, self._push_site)      # 观测地点同上
             QTimer.singleShot(0, self._push_time)      # 网页若被重建过，时间也要重发
+        if self._placeholder_ready:
+            # 页面已经真正显示，这时再把占位层盖上去，避免被网页层压住。
+            QTimer.singleShot(0, self._show_placeholder)
 
     def hideEvent(self, ev):
         self._clock.stop()
         self._set_speed(1)           # 离开星图页就停表，别让它在后台转一夜
         self._close_panel()
+        self._hide_placeholder()
         super().hideEvent(ev)
 
     def _build_view(self):
