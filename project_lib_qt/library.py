@@ -235,6 +235,25 @@ class ProjectLibraryPage(QWidget):
             items = [p for p in items if hit(p)]
         return pm.sort_projects(items, self._sort_key)
 
+    def showEvent(self, ev):
+        """切回项目库：库文件若在别的页面被改过，就重读一次（v3.1.228）。
+
+        用户 2026-12-11：详情页里设完自定义封面 / 保存项目后切回项目库，那一格
+        还是灰块 —— 页面内存里是**改之前**的 cover 路径，封面缓存按旧键命中了
+        「改之前那张占位图」，于是永远看不出更新。库文件 mtime 变了就 refresh；
+        `pm.load_library()` 自身有 mtime 缓存，重读成本只有一次 deepcopy。
+        """
+        super().showEvent(ev)
+        try:
+            _m = os.path.getmtime(pm.library_path())
+        except OSError:
+            _m = 0.0
+        if _m and abs(_m - float(getattr(self, "_lib_mtime", 0.0))) > 1e-6:
+            try:
+                self.refresh(keep_index=True)
+            except Exception:
+                traceback.print_exc()
+
     def refresh(self, keep_index=True, focus_pid=None):
         # v3.0.12：重新读盘。原实现只重排内存 self.projects，磁盘上有变化
         #（手工编辑 projects.json / 多入口写入）时界面永远不刷新。
@@ -242,6 +261,11 @@ class ProjectLibraryPage(QWidget):
         #
         # v3.0.52：focus_pid 指定「焦点必须落在这个 id 的项目上」。默认排序是
         # modified 降序，详情页里一保存项目就排到列表最前，只按索引恢复必然错位。
+        # v3.1.228：记下库文件 mtime，供 `showEvent` 判断「切回来时要不要重读」。
+        try:
+            self._lib_mtime = os.path.getmtime(pm.library_path())
+        except OSError:
+            self._lib_mtime = 0.0
         self.projects = pm.load_library()
         items = self._visible_projects()
         idx = self._cur_index() if keep_index else 0

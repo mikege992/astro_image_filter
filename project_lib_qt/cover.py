@@ -190,16 +190,28 @@ _COVER_CACHE_MAX = 48
 
 
 def _cover_cache_key(proj, w, h):
-    """封面缓存键：项目 id + 修改时间 + 手动封面 + 输出目录 + 尺寸。
+    """封面缓存键：项目 id + 修改时间 + 手动封面 + 缩略图（含 mtime/大小）+ 输出目录 + 尺寸。
 
     带上 modified 是关键——项目一改（保存 / 扫描 / 换封面）键就变、缓存自然失效；
     没改的项目则完全不碰磁盘。旧版每次刷新都对每个项目重扫输出目录 + 逐个
     getmtime，项目一多就卡，这是「返回项目库会卡」的根因之一（v3.0.31）。
+
+    ★ v3.1.228：`cover_file` 也带上 **mtime + 字节数**。用户 2026-12-11 报「蝴蝶
+    星云马赛克的封面不显示」：缩略图被重建（同一路径、同名覆盖），而 `cover`
+    路径和 modified 都可能没变 → 旧键命中「重建之前那张占位图」，永远灰块。
+    stat 一次几十微秒，35 个项目也就一两毫秒。
     """
+    _cf = (proj.get("cover_file") or "").strip()
+    try:
+        _st = os.stat(_cf) if _cf else None
+        _cfv = ((_cf, int(_st.st_mtime_ns), int(_st.st_size)) if _st
+                else (_cf, 0, 0))
+    except OSError:
+        _cfv = (_cf, 0, 0)
     return (proj.get("id") or proj.get("name") or "",
             proj.get("modified") or "",
             (proj.get("cover") or "").strip(),
-            (proj.get("cover_file") or "").strip(),      # v3.0.49：缩略图换了也要失效
+            _cfv,
             ((proj.get("output") or {}).get("dir") or "").strip(),
             int(w), int(h))
 
