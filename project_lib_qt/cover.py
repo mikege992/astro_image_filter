@@ -246,6 +246,45 @@ def _cover_cache_put(key, pix):
         _COVER_QUEUED.discard(old_key)
 
 
+def _fallback_frame(proj):
+    """没有成品 / 手动封面时，用**一帧素材**兜底（v3.1.229，用户 2026-12-11）。
+
+    用户：「没有成品图应该用单帧素材兜底」——输出目录什么都没有的项目（或者
+    成品被删了的）以前只能显示灰占位，其实项目自己的 light 帧就能当封面。
+
+    选帧顺序：
+    ① 对齐表里的参考帧（程序按「星点最多 / 最锐」挑的那帧，质量最有保证）；
+    ② 第一张还在盘上的 light 帧。
+
+    Args:
+        proj: 项目 dict。
+
+    Returns:
+        str：帧路径；一帧都不可用 → `""`。
+    """
+    ref = ""
+    try:
+        _amap = pm.read_align_offsets(pm.process_dir_of(proj)) or {}
+        ref = str(_amap.get("ref") or "")
+    except Exception:
+        ref = ""
+    first = ""
+    for s in (proj.get("sessions") or []):
+        if not isinstance(s, dict) or s.get("kind") != "light":
+            continue
+        for f in (s.get("frames") or []):
+            p = (f.get("path") or "").strip() if isinstance(f, dict) else ""
+            if not p or not os.path.isfile(p):
+                continue
+            if not first:
+                first = p
+            if ref and os.path.basename(p) == ref:
+                return p
+        if first:
+            break                       # 第一组里有可用帧就够了，不扫全部
+    return first
+
+
 def _cover_pixmap_uncached(proj, w, h):
     # v3.0.49：已落盘的封面缩略图优先——它是 240×320 的 JPG，读它等于读一张
     # 十几 KB 的小图，不必再去解码几十 MB 的成片 / FITS（冷启动首屏的主要开销）
@@ -272,6 +311,17 @@ def _cover_pixmap_uncached(proj, w, h):
                 return _fill_crop(pix, w, h)
         except Exception:
             continue
+    # v3.1.229：成品 / 手动封面都没有 → 用一帧素材兜底（用户 2026-12-11）
+    _fp = _fallback_frame(proj)
+    if _fp:
+        try:
+            _ext = os.path.splitext(_fp)[1].lower()
+            pix = (_fits_pixmap(_fp, w, h)
+                   if _ext in (".fits", ".fit", ".fts") else QPixmap(_fp))
+            if not pix.isNull():
+                return _fill_crop(pix, w, h)
+        except Exception:
+            pass
     return _placeholder_cover(proj.get("name") or "astro", w, h)
 
 
@@ -365,6 +415,17 @@ def _cover_image_uncached(proj, w, h):
                 return _fill_crop(img, w, h)
         except Exception:
             continue
+    # v3.1.229：成品 / 手动封面都没有 → 用一帧素材兜底（后台路径，QImage 版）
+    _fp = _fallback_frame(proj)
+    if _fp:
+        try:
+            _ext = os.path.splitext(_fp)[1].lower()
+            img = (_fits_image(_fp, w, h)
+                   if _ext in (".fits", ".fit", ".fts") else QImage(_fp))
+            if not img.isNull():
+                return _fill_crop(img, w, h)
+        except Exception:
+            pass
     return QImage()
 
 
