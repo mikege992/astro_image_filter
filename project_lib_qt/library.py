@@ -20,9 +20,9 @@ import project_model as pm
 import ui_metrics as M
 
 from .cover import (_COVER_CACHE, _COVER_FILE_SINKS, _COVER_VIEWS, COVER_SRC_H,
-                    COVER_SRC_W, _cover_note, cover_file_forget, cover_file_request,
-                    cover_pixmap_cached, cover_placeholder, cover_prefetch,
-                    cover_request)
+                    COVER_SRC_W, _cover_cache_key, _cover_note, cover_file_forget,
+                    cover_file_request, cover_pixmap_cached, cover_placeholder,
+                    cover_prefetch, cover_request)
 from .coverflow import CoverFlowView
 from .detail import ProjectDetailView
 from .newproject import NewProjectDialog
@@ -42,6 +42,13 @@ class ProjectLibraryPage(QWidget):
         self._detail_pid = ""          # v3.0.52：进详情页时记项目 id，返回按 id 恢复焦点
         self._tiles_syncing = False    # v3.0.52：平铺 ↔ 封面流互相同步时的回环守卫
         self._build_ui()
+        # v3.1.231：注册到封面更新广播 —— 后台生成完一张会直接回调
+        # `_on_cover_built()` 换平铺格子的 icon（以前只有封面流在集合里，
+        # 平铺完全靠 280ms 轮询兜底，轮询一中断就永久灰块）。
+        try:
+            _COVER_VIEWS.add(self)
+        except Exception:
+            traceback.print_exc()
         self.refresh()
 
     def _msgbox(self, title, text, yes=None, cancel=None, hide_cancel=False):
@@ -464,6 +471,42 @@ class ProjectLibraryPage(QWidget):
                 self.tiles.setCurrentRow(min(max(0, focus_index), self.tiles.count() - 1))
             finally:
                 self._tiles_syncing = _was_sync
+
+    def _on_cover_built(self, key, pix):
+        """后台封面生成完 → 直接换掉对应平铺格子的 icon（v3.1.231）。
+
+        Args:
+            key: 封面缓存键（`cover._cover_cache_key()` 的返回值）。
+            pix: 生成好的 QPixmap；生成为空（读不了）时是 None，直接忽略。
+
+        ⚠️ 为什么不能只 `update()`：平铺的封面是 `QListWidgetItem` 的 icon，
+        delegate 只负责把它画出来。`update()` 让 delegate 重绘，但它读的仍是旧
+        占位 icon —— 必须换 icon 才会变。旧实现只靠 `_tiles_poll` 每 280ms 补，
+        轮询一旦中断/抛错就永久灰块（用户 2026-12-12 截图）。
+        """
+        if pix is None or pix.isNull() or self.tiles.count() == 0:
+            return
+        try:
+            items = self._visible_projects()
+            n = min(self.tiles.count(), len(items))
+            _icon = None
+            for i in range(n):
+                if _cover_cache_key(items[i], COVER_SRC_W, COVER_SRC_H) != key:
+                    continue
+                it = self.tiles.item(i)
+                if it is None:
+                    return
+                if _icon is None:
+                    _icon = QIcon(pix.scaled(COVER_W, COVER_H,
+                                             Qt.IgnoreAspectRatio,
+                                             Qt.SmoothTransformation))
+                it.setIcon(_icon)
+                self._tiles_wait = [(ix, pp) for (ix, pp) in
+                                    (getattr(self, "_tiles_wait", None) or [])
+                                    if ix != i]
+                return
+        except Exception:
+            traceback.print_exc()
 
     def _tiles_poll_start(self):
         """起一个定时器，等后台把封面生成完再逐个补图标（v3.1.65）。

@@ -515,17 +515,27 @@ def _start_cover_worker():
 
 
 def _on_cover_ready(key, img):
-    """后台生成完一张：转 QPixmap 落缓存，并让所有在场的封面流重画。"""
+    """后台生成完一张：转 QPixmap 落缓存，并让所有在场的视图更新。"""
+    pix = None
     try:
         if img is not None and not img.isNull():
-            _cover_cache_put(key, QPixmap.fromImage(img))
-        for v in list(_COVER_VIEWS):
-            try:
-                v.update()
-            except Exception:
-                pass
+            pix = QPixmap.fromImage(img)
+            _cover_cache_put(key, pix)
     except Exception:
         traceback.print_exc()
+    for v in list(_COVER_VIEWS):
+        try:
+            # ★★ v3.1.231：平铺视图的封面是 **QListWidgetItem 的 icon**，`update()`
+            #   只会让 delegate 重绘、而 delegate 读的还是那颗旧占位 icon ——
+            #   以前只能靠 `_tiles_poll` 每 280ms 兜底补，轮询一旦出错/中断，
+            #   格子就永久停在灰块（用户 2026-12-12 截图）。这里直接换 icon。
+            _fn = getattr(v, "_on_cover_built", None)
+            if _fn is not None:
+                _fn(key, pix)
+            else:
+                v.update()
+        except Exception:
+            traceback.print_exc()
 
 
 def _on_cover_worker_done():
