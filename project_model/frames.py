@@ -635,7 +635,16 @@ def scan_frames(root, exts=None, on_progress=None, coord_fix=None):
         if is_foreign:
             # 外来成品：count 不是「文件数」，是头里写着的帧数总和
             # （764 帧的堆栈成品 + 755 帧的 = 1519）。
-            cnt = sum(int(x.get("stack_n") or 1) for x in fr_sorted)
+            # ★ v3.1.233：**同一份堆栈的多种输出只算一次** —— `xxx.fits` /
+            #   `xxx_16bit.fits` / `xxx_32bit.fits` 是同一批帧的三个文件
+            #   （用户 2026-12-13：M42 的 g2 里 32bit 与 16bit 各 184 帧被加成 368）。
+            _by_base = {}
+            for x in fr_sorted:
+                _b = re.sub(r"(_\d+bit)$", "",
+                            os.path.splitext(str(x.get("name") or ""))[0])
+                _by_base[_b] = max(_by_base.get(_b, 0),
+                                   int(x.get("stack_n") or 1))
+            cnt = sum(_by_base.values())
         else:
             cnt = len(fr_sorted)
         sess = {

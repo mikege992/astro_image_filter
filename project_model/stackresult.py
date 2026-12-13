@@ -694,9 +694,13 @@ def project_summary(proj, out_dir=None):
         if not n:
             n = len(s.get("frames") or [])
         sec = n * exp
-        material["frames"] += n
-        material["seconds"] += sec
+        # ★ v3.1.233：**外来成品不是素材**。以前先无条件累加 material，再判是否为
+        #   外来成品 —— 结果成品头里折算的帧数（184）被算进了「素材累计」，用户
+        #   2026-12-13 看到的就是「成品被当成原始素材」。成品只进「堆栈累计」。
         is_foreign = bool(s.get("foreign_stack"))
+        if not is_foreign:
+            material["frames"] += n
+            material["seconds"] += sec
         if is_foreign:
             foreign_frames += n
             foreign_seconds += sec

@@ -302,7 +302,17 @@ class _TreeMixin:
                     self._group_seq[gi] = got[2]
 
     def _set_group_item(self, item, s, gi=None):
-        item.setText(0, pm.FRAME_KINDS.get(s.get("kind"), s.get("kind") or "light"))
+        # v3.1.233：**外来堆栈成品**别再顶着「Light」冒充原始素材（用户 2026-12-13：
+        # 「g2 里的堆栈成品怎么被识别为原始素材列在表格里了」）。这类组的 kind 仍是
+        # light（为了让统计链路照常走），但它是**一个整文件**、帧数来自成品头里的
+        # NCOMBINE，必须一眼能看出来。
+        if s.get("foreign_stack"):
+            item.setText(0, "成品")
+            item.setToolTip(0, "外来堆栈成品：单个整文件，不是逐帧原始素材；"
+                               "这里显示的帧数按成品头里的 NCOMBINE 折算")
+        else:
+            item.setText(0, pm.FRAME_KINDS.get(s.get("kind"),
+                                               s.get("kind") or "light"))
         # v3.1.0：第 1 列「画幅」= 三级分组的**第一级**。分组行直接取
         # `size_text`（split_sessions_by_pointing 填好）；老数据 / 未分组行
         # 没有这个字段 → 退回逐帧尺寸统计（同尺寸显示 `2160×3840`，
