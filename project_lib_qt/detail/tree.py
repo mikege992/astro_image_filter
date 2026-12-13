@@ -356,10 +356,35 @@ class _TreeMixin:
         """
         flag = (getattr(self, "_group_flags", None) or {}).get(gi)
         if not flag:
+            # v3.1.232：**单天区**项目没有分组，`plan_groups()` 返回空 plan →
+            # 没有组级台账，备注列只剩「单天区」三个字（用户 2026-12-13 截图：
+            # 「未堆栈 / 已堆栈的标记怎么没有了」）。这里退回项目级判据。
+            if gi == 0 and self.tree.topLevelItemCount() <= 1:
+                return self._project_stack_state()
             return ""
         state = flag[2] if len(flag) > 2 else ""
         return {"ok": "已堆栈", "failed": "堆栈失败",
                 "manual": "已手动筛选"}.get(str(state or ""), "未堆栈")
+
+    def _project_stack_state(self):
+        """单天区项目的堆栈状态 → `"已堆栈"` / `"未堆栈"`（v3.1.232）。
+
+        判据：本程序堆过（`stack_result.json` 有记录）**或**输出目录里有成品。
+        先看记录（快），没有再扫成品目录（几十毫秒）。
+        """
+        proj = self.proj or {}
+        try:
+            if pm.load_stack_result(proj):
+                return "已堆栈"
+        except Exception:
+            pass
+        try:
+            prods, _n, _s = pm.scan_stack_products(proj)
+            if prods:
+                return "已堆栈"
+        except Exception:
+            traceback.print_exc()
+        return "未堆栈"
 
     def _note_text(self, s, gi):
         """备注列文字 = 「第几片 / 共几片」+「是否堆栈过」（v3.1.200）。
