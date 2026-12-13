@@ -775,17 +775,32 @@ def project_summary(proj, out_dir=None):
                 rf = int(round(rsec / _exps[len(_exps) // 2]))
         except (TypeError, ValueError):
             pass
-    if rf or rsec:
+    # ★★ v3.1.235（用户 2026-12-13）：「堆栈累计**以上一次堆栈的结果为基准**」，
+    #    并分单 / 多天区两种场景：
+    #      · 单天区（输出目录只有一片成品）→ 本程序记录（上次跑的结果）优先，
+    #        没有记录才读成品头；
+    #      · **多天区**（每片各有一份成品）→ 记录只覆盖「最后跑的那一片」，
+    #        必须按片汇总各片成品（`scan_stack_products()` 已保证每片取最新）。
+    #    ⚠️ 以前是无条件「记录 + 外来成品累加」，于是单天区也会把成品折算量
+    #      叠上去（M42 显示 1572 = 1388 + 184，而上次堆栈的结果是 1388）。
+    #       现在外来成品**只在本程序 / 输出目录都没有结果时**才作为兜底 —— 它就是
+    #       「别人的一次堆栈结果」，不能和本项目的上次结果相加。
+    # 单 / 多天区按**组数**判（v3.1.235）：同一片天区可能有多份成品（16bit / 32bit、
+    # 或多次重堆），拿成品份数判断会把单天区误判成多天区、反而重复汇总。
+    _n_piece = len([s for s in ss
+                    if not (isinstance(s, dict) and s.get("foreign_stack"))])
+    if _n_piece > 1 and products:
+        # 多天区：每片各有一份结果 → 按片汇总（`sf/ssec` 已由 scan_stack_products 算好）
+        source = "products"
+    elif rf or rsec:
         sf, ssec = rf, round(rsec, 1)
         source = "record"
     else:
         source = "products" if products else "none"
-    # v3.1.81：外来成品（外来堆栈组）也是「已经堆掉的素材」，累计要加上它们的量
-    if foreign_frames:
+    if foreign_frames and source == "none":
         sf += foreign_frames
         ssec = round(float(ssec) + foreign_seconds, 1)
-        if source == "none":
-            source = "foreign"        # 还没在本程序里堆过，但手上有外来成品
+        source = "foreign"            # 还没在本程序里堆过，但手上有外来成品
 
     # 成品 → 当前分组：靠参考帧文件名反查（`_g<N>` 是历史序号，不等于当前第几片）
     if products:
