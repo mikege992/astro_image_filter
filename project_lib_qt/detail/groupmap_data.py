@@ -80,7 +80,12 @@ class _GroupMapMixin:
           帧记录缺 `fov_x` 的老项目退回该组的 `fov_x`，再缺就留 0（走读文件的兜底）。
         """
         rows = []
-        for gi, s in enumerate(((self.proj or {}).get("sessions") or [])):
+        # v3.1.234：成品不进漂移图（用户 2026-12-13「不留成品组」）。与帧组表
+        # 用同一过滤，否则两边的组下标会错位一格（表里第 2 行 ≠ 图上第 2 片）。
+        _all = (self.proj or {}).get("sessions") or []
+        _sess = [s for s in _all
+                 if not (isinstance(s, dict) and s.get("foreign_stack"))]
+        for gi, s in enumerate(_sess):
             if not isinstance(s, dict):
                 continue
             night = str(s.get("date") or "")

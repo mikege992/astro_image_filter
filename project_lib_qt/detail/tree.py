@@ -116,6 +116,13 @@ class _TreeMixin:
         self.tree.clear()
         # v3.1.74：先算出「哪几组有变化」再逐行画 —— 标红与「只做有变化的」
         # 按钮读的是同一份判断（`pipeline_runner.plan_groups`）。
+        # v3.1.234：外来堆栈成品**不进表**（用户 2026-12-13「不留成品组」）。
+        # 新扫描已把它移出 sessions（折算量记在 proj["foreign_stats"]），这里是给
+        # 「还没重扫的老项目」兜底 —— 它们的 sessions 里仍带着成品组。
+        # ⚠️ 必须**先过滤再建行**：行下标与 `_group_flags` / `_group_seq` 的 gi
+        #    是同一套编号，跳过某行会让后面所有 gi 错位一格。
+        sessions = [s for s in (sessions or [])
+                    if not (isinstance(s, dict) and s.get("foreign_stack"))]
         self._refresh_group_flags(sessions)
         for gi, s in enumerate(sessions):
             top = QTreeWidgetItem(self.tree)

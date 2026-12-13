@@ -467,6 +467,49 @@ class _ScanMixin:
         # ★ v3.1.65：先写回项目再建表 —— `_fill_sessions()` 里会触发漂移图重算，
         # 而它是按 `proj["sessions"]` 取帧的；顺序反了就会拿**旧分组**画图（用户会
         # 看到「表里是新分组、图上还是老框」）。
+        # ★★ v3.1.234（用户 2026-12-13「不留成品组」）：**外来堆栈成品不进组表**。
+        #    它是「一个整文件的结果」，不是一片天区 —— 留在 sessions 里会被编成
+        #    「第 2 片 / 共 3 片」、画进漂移图、还可能被当成堆栈候选（用户截图：
+        #    「帧组表把成品单独成组，漂移框里也出现该成品」）。
+        #    处理：从 sessions 摘掉，折算量记到 `proj["foreign_stats"]`，只参与
+        #    「堆栈累计」统计。组表 / 漂移图 / 分组 / 堆栈候选因此全自动干净，
+        #    不必逐处过滤。
+        _fgn = [s for s in sessions
+                if isinstance(s, dict) and s.get("foreign_stack")]
+        if _fgn:
+            sessions = [s for s in sessions
+                        if not (isinstance(s, dict) and s.get("foreign_stack"))]
+            # 帧数：同一份堆栈的 `xxx.fits` / `xxx_16bit.fits` 只算一次（取头里
+            # 的 NCOMBINE），别像以前那样按文件数 × 2 翻倍。
+            _by_base = {}
+            for _s in _fgn:
+                for _f in (_s.get("frames") or []):
+                    if not isinstance(_f, dict):
+                        continue
+                    _b = os.path.splitext(os.path.basename(
+                        str(_f.get("path") or "")))[0]
+                    for _suf in ("_16bit", "_32bit"):
+                        if _b.endswith(_suf):
+                            _b = _b[:-len(_suf)]
+                            break
+                    _by_base[_b] = max(_by_base.get(_b, 0),
+                                       int(_f.get("stack_n") or 1))
+            _exp = {}
+            for _s in _fgn:
+                for _f in (_s.get("frames") or []):
+                    if isinstance(_f, dict):
+                        _exp[str(_f.get("exposure") or 0)] = float(
+                            _f.get("exposure") or 0)
+            _eavg = (sum(_exp.values()) / len(_exp)) if _exp else 0.0
+            self.proj["foreign_stats"] = {
+                "frames": int(sum(_by_base.values())),
+                "seconds": round(sum(_by_base.values()) * _eavg, 1),
+                "files": [str(_f.get("path") or "")
+                          for _s in _fgn for _f in (_s.get("frames") or [])
+                          if isinstance(_f, dict)],
+            }
+        else:
+            self.proj.pop("foreign_stats", None)
         self.proj["sessions"] = sessions
         self._fill_sessions(sessions)
         # v3.1.60：扫描 = 按素材重来 → 之前的手动合并 / 拆分作废（否则下一步

@@ -1875,7 +1875,13 @@ def renumber_sessions(sess):
     if not sess:
         return sess
     rows = [s for s in sess if isinstance(s, dict)]
-    groups = [s for s in rows if not _is_stray_row(s)]
+    # v3.1.234：外来堆栈成品**不占片号**（用户 2026-12-13「不留成品组」）——
+    # 它不是一个天区片，混进「第 N 片 / 共 M 片」会让真实片号整体错位。
+    groups = [s for s in rows
+              if not _is_stray_row(s) and not s.get("foreign_stack")]
+    for s in rows:
+        if s.get("foreign_stack"):
+            s["note"] = ""
     total = len(groups)
     for k, s in enumerate(groups, 1):
         # v3.1.63：老项目没有 `edit` 字段，但旧备注开头就写着来历（「手动合并 2 组」

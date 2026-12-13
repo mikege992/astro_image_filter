@@ -741,6 +741,14 @@ def project_summary(proj, out_dir=None):
             except (TypeError, ValueError):
                 pass
 
+    # v3.1.234：外来成品已从 `sessions` 移出（见 `detail/scan.py`）——折算量记在
+    # `proj["foreign_stats"]`。老项目仍把成品留在 sessions 里，那时 `foreign_frames`
+    # 已在上面循环里累加过，这里只做兜底，别重复加。
+    _fs = (proj or {}).get("foreign_stats") or {}
+    if isinstance(_fs, dict) and _fs and not foreign_frames:
+        foreign_frames += int(_fs.get("frames") or 0)
+        foreign_seconds += float(_fs.get("seconds") or 0.0)
+
     products, sf, ssec = scan_stack_products(proj, out_dir)
     # ★★ v3.1.222（用户 2026-12-08）：「累计堆栈的时间应该从报告里读」——本程序的
     # 记录（`stack_result.json`）才是**堆过**的事实：成品删了、PNG 没有头，都不改变
