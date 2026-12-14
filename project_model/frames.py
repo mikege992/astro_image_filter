@@ -504,6 +504,44 @@ def probe_device_name(root):
                              strip_short=True)
 
 
+# ★★ v3.1.236：`(1)` / `(2)` 这类后缀是 Windows 复制重名文件时自动加的。
+#    同一目录里 `X.fit` 与 `X(1).fit` 是**同一帧的两份拷贝**，收帧只留一份。
+#    用户 2026-12-14：「素材库里有重复的文件，后来删了，但堆栈累计还含重复帧数」——
+#    11-28 那次 1388 条记录里 486 条是已删副本，曝光被按两份累加成了 23 小时。
+_DUP_SUFFIX_RE = re.compile(r"\(\d+\)(?=\.\w+$)")
+
+
+def _dedup_dir_files(names, exts):
+    """同一目录内「同名副本」只留一份（v3.1.236）。
+
+    Args:
+        names: 该目录下的文件名列表（不修改原列表）。
+        exts: 允许收的扩展名集合。
+
+    Returns:
+        list[str]：去副本后的文件列表。保留**没有 `(n)` 后缀**的原名优先；
+        都带后缀时保留按名排序在前的那份。非素材文件原样附在后面。
+
+    判据只按**文件名**，且只在**同一目录**内做：不同子文件夹里的同名文件可能
+    属于不同分组，跨目录合并会把用户的组织方式抹掉。
+    """
+    def _ok(n):
+        e = os.path.splitext(n)[1].lower()
+        return e in exts and e not in SCAN_SKIP_EXTS
+
+    others = [n for n in names if not _ok(n)]
+    cands = sorted((n for n in names if _ok(n)),
+                   key=lambda n: (bool(_DUP_SUFFIX_RE.search(n)), n))
+    seen, kept = set(), []
+    for n in cands:
+        b = _DUP_SUFFIX_RE.sub("", n).lower()
+        if b in seen:
+            continue
+        seen.add(b)
+        kept.append(n)
+    return kept + others
+
+
 def scan_frames(root, exts=None, on_progress=None, coord_fix=None):
     """递归扫描素材目录，识别原始帧并自动分组（已堆栈的忽略）。
 
@@ -556,6 +594,9 @@ def scan_frames(root, exts=None, on_progress=None, coord_fix=None):
         # v3.1.81：这个目录是不是素材根自己（外来成品只在**子文件夹**里认，
         # 根目录散文件维持原口径 —— 用户 2026-10-22 定的范围）
         in_sub = os.path.normcase(os.path.abspath(dirpath)) != root_norm
+        # v3.1.236：先去掉同名副本（`X.fit` 与 `X(1).fit` 只收一份），再进循环 ——
+        # 放在读头之前，副本连头都不用读。
+        files = _dedup_dir_files(files, exts)
         for fn in files:
             ext = os.path.splitext(fn)[1].lower()
             if ext not in exts or ext in SCAN_SKIP_EXTS:
