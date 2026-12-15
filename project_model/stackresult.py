@@ -10,7 +10,8 @@ import time
 
 from . import jsonfile
 from .frames import (_detect_filter, _fov_from_cards, _num, cached_size,
-                     read_fits_cards, remember_size, size_from_cards)
+                     read_fits_cards, remember_size, size_from_cards,
+                     strip_dup_suffix)
 from .paths import NAME_SUFFIXES, process_dir_of
 
 STACK_RESULT_NAME = "stack_result.json"
@@ -766,8 +767,8 @@ def project_summary(proj, out_dir=None):
         _frs = rec.get("frames") or []
         _uniq = set()
         for _p in _frs:
-            _b = re.sub(r"\(\d+\)(?=\.\w+$)", "",
-                        os.path.basename(str(_p))).lower()
+            # v3.1.240：与扫描同一套副本后缀（(1) / - 副本 / (Copy) / _copy …）
+            _b = strip_dup_suffix(os.path.basename(str(_p))).lower()
             if _b:
                 _uniq.add(_b)
         _raw_n = len(_frs)

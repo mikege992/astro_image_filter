@@ -508,22 +508,48 @@ def probe_device_name(root):
 #    同一目录里 `X.fit` 与 `X(1).fit` 是**同一帧的两份拷贝**，收帧只留一份。
 #    用户 2026-12-14：「素材库里有重复的文件，后来删了，但堆栈累计还含重复帧数」——
 #    11-28 那次 1388 条记录里 486 条是已删副本，曝光被按两份累加成了 23 小时。
-_DUP_SUFFIX_RE = re.compile(r"\(\d+\)(?=\.\w+$)")
+# ★★ v3.1.240（用户 2026-12-15）：「重复文件有可能不是加了带括号的后缀呢？」
+#    —— 副本还会叫 `X - 副本.fit` / `X - 副本 (2).fit` / `X(Copy).fit` / `X_copy.fit`
+#    / `X copy.fit`，甚至改名、放到另一个目录。所以这里扩展成
+#    `strip_dup_suffix()` 统一剥，另外收帧时再加一层**内容判据**
+#    （DATE-OBS + 曝光 + 滤镜，见 `scan_frames` 里的 `_seen_obs`）。
+_DUP_TAIL_RE = re.compile(
+    r"(?:\s*-\s*副本(?:\s*\(\d+\))?|\s*\(Copy\)(?:\s*\(\d+\))?|_copy|\s+copy)\s*$",
+    re.I)
+_DUP_NUM_RE = re.compile(r"\(\d+\)\s*$")
+
+
+def strip_dup_suffix(name):
+    """剥掉「复制产生的副本后缀」，用于判两个文件名是不是同一帧（v3.1.240）。
+
+    覆盖：`X(1)`、`X - 副本`、`X - 副本 (2)`、`X(Copy)`、`X_copy`、`X copy`
+    （大小写不敏感）。循环剥到不再变化（`X - 副本 (2)` → `X`）。
+
+    ⚠️ 只在「判副本」语境用：本来就有意命名带 `(1)` 的也会被剥（与 236 同口径）。
+    """
+    stem, ext = os.path.splitext(str(name or ""))
+    prev = None
+    while stem != prev:
+        prev = stem
+        stem = _DUP_TAIL_RE.sub("", stem)
+        stem = _DUP_NUM_RE.sub("", stem)
+    return stem + ext
 
 
 def _dedup_dir_files(names, exts):
-    """同一目录内「同名副本」只留一份（v3.1.236）。
+    """同一目录内「同名副本」只留一份（v3.1.236 / 后缀表 v3.1.240）。
 
     Args:
         names: 该目录下的文件名列表（不修改原列表）。
         exts: 允许收的扩展名集合。
 
     Returns:
-        list[str]：去副本后的文件列表。保留**没有 `(n)` 后缀**的原名优先；
+        list[str]：去副本后的文件列表。保留**没有副本后缀**的原名优先；
         都带后缀时保留按名排序在前的那份。非素材文件原样附在后面。
 
     判据只按**文件名**，且只在**同一目录**内做：不同子文件夹里的同名文件可能
-    属于不同分组，跨目录合并会把用户的组织方式抹掉。
+    属于不同分组，跨目录合并会把用户的组织方式抹掉。**跨目录**的重复交给
+    `scan_frames` 的内容判据（同一帧 DATE-OBS + 曝光 + 滤镜相同）。
     """
     def _ok(n):
         e = os.path.splitext(n)[1].lower()
@@ -531,10 +557,10 @@ def _dedup_dir_files(names, exts):
 
     others = [n for n in names if not _ok(n)]
     cands = sorted((n for n in names if _ok(n)),
-                   key=lambda n: (bool(_DUP_SUFFIX_RE.search(n)), n))
+                   key=lambda n: (strip_dup_suffix(n) != n, n))
     seen, kept = set(), []
     for n in cands:
-        b = _DUP_SUFFIX_RE.sub("", n).lower()
+        b = strip_dup_suffix(n).lower()
         if b in seen:
             continue
         seen.add(b)
@@ -586,6 +612,10 @@ def scan_frames(root, exts=None, on_progress=None, coord_fix=None):
         return []
     root_norm = os.path.normcase(os.path.abspath(root))
     frames = []
+    # v3.1.240：**内容判据**去重（副本不一定带 `(n)` 后缀：也可能是 `- 副本`、
+    # `(Copy)`、改过名、或者复制到另一个目录）。同一帧的 DATE-OBS（到秒）+ 曝光 +
+    # 滤镜必然相同 —— 按这组键跨目录合并，只留先读到的那份。
+    _seen_obs = set()
     seen = 0
     for dirpath, dirnames, files in os.walk(root):
         # v3.1.76：整目录剪枝 —— 后期工作目录（stack / process / aligned …）里
@@ -628,6 +658,16 @@ def scan_frames(root, exts=None, on_progress=None, coord_fix=None):
             st_n = stack_count_from_cards(cards) if in_sub else 0
             if not st_n and is_stacked(cards, base):
                 continue
+            if not st_n:
+                # v3.1.240：内容判据去重 —— 同一帧（DATE-OBS 到秒 + 曝光 + 滤镜）
+                # 跨目录只收一份。不依赖文件名，改名 / `- 副本` / `(Copy)` 都抓得住。
+                _obs = _hdr_str(cards, "DATE-OBS", "DATE_OBS").strip().lower()
+                if _obs:
+                    _dk = (_obs, _detect_exposure(cards, base),
+                           str(_detect_filter(cards, base) or "").lower())
+                    if _dk in _seen_obs:
+                        continue
+                    _seen_obs.add(_dk)
             _pt = pointing_from_cards(cards)   # v3.1.61：坐标随扫描一起存
             # v3.1.107：按项目的共模偏移修正（路线二）。只在扫描时做一次，
             # 之后帧记录就是修正后的值，分组 / 漂移图 / 摘要全部自动一致。
