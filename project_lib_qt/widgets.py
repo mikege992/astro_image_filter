@@ -39,6 +39,8 @@ class _ScanWorker(QThread):
         self.root = root
         # v3.1.107：项目的坐标共模偏移修正（None = 不修正）
         self.coord_fix = coord_fix
+        # v3.1.242：扫描时被判为重复、没收进分组的副本（界面扫描完弹提示用）
+        self.dups = []
 
     def run(self):
         def _on_prog(n, name):
@@ -48,7 +50,7 @@ class _ScanWorker(QThread):
                 pass
         try:
             res = pm.scan_frames(self.root, on_progress=_on_prog,
-                                 coord_fix=self.coord_fix)
+                                 coord_fix=self.coord_fix, dups=self.dups)
         except Exception:
             res = []
         self.finished.emit(res)

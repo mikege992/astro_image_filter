@@ -32,6 +32,18 @@ _SPLIT_COLS = ("组", "帧数", "画幅 / 滤镜", "漂移 X", "漂移 Y", "径�
                "组内重叠率")
 
 
+# v3.1.242：主程序（astro_gui）启动时把「移到回收站」实现注入进来 ——
+# `project_lib_qt` 不反向 import `astro_gui`（分层），所以留一个可注入的钩子。
+# 未注入时（纯库环境）扫描发现重复帧只弹窗提示、不做删除。
+_TRASH_FN = None
+
+
+def set_trash_fn(fn):
+    """注入 `(path) -> (ok, why)` 的「移到回收站」实现（astro_gui 启动时调）。"""
+    global _TRASH_FN
+    _TRASH_FN = fn
+
+
 class _SplitReportDialog(MessageBoxBase):
     """扫描结果「会分成 N 组」的明细弹窗（v3.1.49）。
 
@@ -582,8 +594,83 @@ class _ScanMixin:
                             % pm.format_pointing_tol_range(sug))
         self._success("扫描完成", msg, 4200 if sug is not None else 3500)
 
+        # v3.1.242：扫描发现了重复副本 → 问要不要移到回收站（用户 2026-12-15：
+        #   「只要还有重复帧存在，就每次都提示」）。选「先不处理」= 什么都不做。
+        try:
+            self._ask_about_dups()
+        except Exception:
+            traceback.print_exc()
+
         # v3.0.61 / v3.1.2：扫完检查「按三级规则会分成几组」——有就弹窗问是否重组
         QTimer.singleShot(300, self._check_pointing_split)
+
+    def _ask_about_dups(self):
+        """扫描发现重复帧 → 弹窗问是否把多余的副本移到回收站（v3.1.242）。
+
+        用户 2026-12-15 定的口径：
+          · 删除去向 = 回收站（可恢复）；
+          · 只要盘上还有重复副本，**每次扫描都提示**（不记「忽略」名单）。
+        清单来自 `_ScanWorker.dups`（`pm.scan_frames(..., dups=…)` 收集）：
+        每项 `{copy, keep, why}` —— `copy` 是被跳过的那份、`keep` 是保留的那份。
+        """
+        w = getattr(self, "_scan_worker", None)
+        dups = [x for x in (getattr(w, "dups", None) or [])
+                if isinstance(x, dict)
+                and os.path.isfile(str(x.get("copy") or ""))]
+        if not dups:
+            return
+        try:
+            total_mb = sum(os.path.getsize(x["copy"])
+                           for x in dups) / 1048576.0
+        except OSError:
+            total_mb = 0.0
+        lines = []
+        for x in dups[:8]:
+            lines.append("● %s\n    保留 %s（%s）" % (
+                os.path.basename(x["copy"]),
+                os.path.basename(str(x.get("keep") or "")),
+                x.get("why") or "重复"))
+        if len(dups) > 8:
+            lines.append("… 还有 %d 个副本" % (len(dups) - 8))
+        text = ("扫描时发现 %d 个重复帧副本（共约 %.1f MB），"
+                "它们没有被重复收进分组：\n\n%s\n\n"
+                "要把多余的副本移到回收站吗？移入后随时可恢复；"
+                "选「先不处理」则留在盘上，下次扫描还会提示。"
+                % (len(dups), total_mb, "\n".join(lines)))
+        fn = _TRASH_FN
+        if fn is None:
+            try:
+                self._info("发现重复帧",
+                           "%d 个重复副本（约 %.1f MB），当前环境无法移入回收站"
+                           % (len(dups), total_mb), 4000)
+            except Exception:
+                pass
+            return
+        try:
+            box = self._msgbox("发现重复帧", text, yes="移到回收站",
+                               cancel="先不处理")
+            if not box.exec():
+                return
+        except Exception:
+            traceback.print_exc()
+            return
+        ok_n, bad = 0, []
+        for x in dups:
+            try:
+                ok, why = fn(x["copy"])
+            except Exception as e:
+                ok, why = False, str(e)
+            if ok:
+                ok_n += 1
+            else:
+                bad.append("%s：%s" % (os.path.basename(x["copy"]), why))
+        if bad:
+            self._info("部分副本未移走",
+                       "已移入回收站 %d 个，%d 个失败：%s"
+                       % (ok_n, len(bad), "；".join(bad[:3])), 5000)
+        else:
+            self._success("已移入回收站",
+                          "%d 个重复副本已移入回收站（可恢复）" % ok_n, 3500)
 
     def _resplit_by_tol(self, pct, why=""):
         """同步重算第三层（**扫描结束那两条路用**）→ 返回 True = 变了并已落表。

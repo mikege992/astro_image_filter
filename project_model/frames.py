@@ -568,12 +568,13 @@ def strip_dup_suffix(name):
     return stem + ext
 
 
-def _dedup_dir_files(names, exts):
-    """同一目录内「同名副本」只留一份（v3.1.236 / 后缀表 v3.1.240）。
+def _dedup_dir_files(names, exts, dropped=None):
+    """同一目录内「同名副本」只留一份（v3.1.236 / 后缀表 v3.240）。
 
     Args:
         names: 该目录下的文件名列表（不修改原列表）。
         exts: 允许收的扩展名集合。
+        dropped: 可选 list —— 追加 `(副本名, 保留名)`（v3.1.242：扫描完提示用）。
 
     Returns:
         list[str]：去副本后的文件列表。保留**没有副本后缀**的原名优先；
@@ -590,17 +591,20 @@ def _dedup_dir_files(names, exts):
     others = [n for n in names if not _ok(n)]
     cands = sorted((n for n in names if _ok(n)),
                    key=lambda n: (strip_dup_suffix(n) != n, n))
-    seen, kept = set(), []
+    seen, kept, keep_of = set(), [], {}
     for n in cands:
         b = strip_dup_suffix(n).lower()
         if b in seen:
+            if dropped is not None:
+                dropped.append((n, keep_of.get(b, "")))
             continue
         seen.add(b)
+        keep_of[b] = n
         kept.append(n)
     return kept + others
 
 
-def scan_frames(root, exts=None, on_progress=None, coord_fix=None):
+def scan_frames(root, exts=None, on_progress=None, coord_fix=None, dups=None):
     """递归扫描素材目录，识别原始帧并自动分组（已堆栈的忽略）。
 
     返回 sessions 列表，每个元素结构与 default_session() 兼容，并额外带 `frames`
@@ -620,6 +624,10 @@ def scan_frames(root, exts=None, on_progress=None, coord_fix=None):
     含义「帧头坐标比真实图像中心大多少」。传了就在存帧记录前把每帧的
     `ra/dec` 修正掉（见 `apply_coord_fix()`）—— Seestar 的 RA/DEC 是**拍摄时
     输入的计划坐标**，与真实中心有系统性共模偏移，不修正马赛克必错位。
+
+    dups（v3.1.242）：可选 list —— **被判定为重复、没有收进分组的副本**会追加进来，
+    每项 `{"copy": 跳过的那份路径, "keep": 保留的那份路径, "why": "同目录副本"|"同内容"}`。
+    界面拿它弹「发现重复帧，是否移到回收站」（用户 2026-12-15）。不传则完全按旧行为。
 
     v3.1.76：**后期工作目录整目录跳过**（`SCAN_SKIP_DIRS`：stack / process /
     aligned / process_files / 旧成品 …），**图片扩展名不收**（`SCAN_SKIP_EXTS`：
@@ -647,7 +655,8 @@ def scan_frames(root, exts=None, on_progress=None, coord_fix=None):
     # v3.1.240：**内容判据**去重（副本不一定带 `(n)` 后缀：也可能是 `- 副本`、
     # `(Copy)`、改过名、或者复制到另一个目录）。同一帧的 DATE-OBS（到秒）+ 曝光 +
     # 滤镜必然相同 —— 按这组键跨目录合并，只留先读到的那份。
-    _seen_obs = set()
+    # v3.1.241：键再加**机器编号**；v3.1.242：值改成「保留的路径」，供提示用。
+    _seen_obs = {}
     seen = 0
     for dirpath, dirnames, files in os.walk(root):
         # v3.1.76：整目录剪枝 —— 后期工作目录（stack / process / aligned …）里
@@ -658,7 +667,13 @@ def scan_frames(root, exts=None, on_progress=None, coord_fix=None):
         in_sub = os.path.normcase(os.path.abspath(dirpath)) != root_norm
         # v3.1.236：先去掉同名副本（`X.fit` 与 `X(1).fit` 只收一份），再进循环 ——
         # 放在读头之前，副本连头都不用读。
-        files = _dedup_dir_files(files, exts)
+        _dropped = []
+        files = _dedup_dir_files(files, exts, _dropped)
+        if _dropped and dups is not None:
+            for _c, _k in _dropped:
+                dups.append({"copy": os.path.join(dirpath, _c),
+                             "keep": os.path.join(dirpath, _k),
+                             "why": "同目录副本"})
         for fn in files:
             ext = os.path.splitext(fn)[1].lower()
             if ext not in exts or ext in SCAN_SKIP_EXTS:
@@ -700,9 +715,13 @@ def scan_frames(root, exts=None, on_progress=None, coord_fix=None):
                     _dk = (_obs, _detect_exposure(cards, base),
                            str(_detect_filter(cards, base) or "").lower(),
                            _detect_device_id(cards))
-                    if _dk in _seen_obs:
+                    _prev = _seen_obs.get(_dk)
+                    if _prev is not None:
+                        if dups is not None:
+                            dups.append({"copy": fp, "keep": _prev,
+                                         "why": "同内容"})
                         continue
-                    _seen_obs.add(_dk)
+                    _seen_obs[_dk] = fp
             _pt = pointing_from_cards(cards)   # v3.1.61：坐标随扫描一起存
             # v3.1.107：按项目的共模偏移修正（路线二）。只在扫描时做一次，
             # 之后帧记录就是修正后的值，分组 / 漂移图 / 摘要全部自动一致。

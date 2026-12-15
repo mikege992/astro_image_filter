@@ -18,6 +18,15 @@ from qt_ui_kit import TTBtn, ask
 import ui_metrics as M
 
 from ._optional import project_lib, settings_page_qt, stack_qt
+
+# v3.1.242：把「移到回收站」注入给项目页 —— `project_lib_qt` 不反向 import
+# `astro_gui`（分层），扫描发现重复帧要删副本时用它。
+try:
+    from .trash import send_to_trash as _send_to_trash
+    from project_lib_qt.detail import scan as _pl_scan
+    _pl_scan.set_trash_fn(_send_to_trash)
+except Exception:
+    traceback.print_exc()
 from .config import load_config, parse_geometry, save_config
 from .styles import FILTER_SASH_MAX, FILTER_SASH_MIN
 from .filterpage import FilterPageQt
