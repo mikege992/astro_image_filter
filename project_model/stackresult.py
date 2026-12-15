@@ -758,8 +758,23 @@ def project_summary(proj, out_dir=None):
     rec = load_stack_result(proj)
     rf, rsec = 0, 0.0
     if rec:
-        rf = int(rec.get("frame_count") or len(rec.get("frames") or []) or 0)
+        # ★★ v3.1.238（用户 2026-12-15「堆栈累计数据好像不对」）：记录里的帧清单
+        #  可能含 `X(1).fit` / `X(2).fit` 这类**副本**（同一画面写了两条，曝光也按
+        #  两条累加）。按「去掉 `(数字)` 后缀的名字」去重，秒数按比例缩 ——
+        #  M42：1388 条 → 唯一 902 条，23h13m → 15h02m（902 × 60s）。
+        #  去重后若与当前素材有差，那是「堆过但现在删了 / 新拍未堆」，属真实差异。
+        _frs = rec.get("frames") or []
+        _uniq = set()
+        for _p in _frs:
+            _b = re.sub(r"\(\d+\)(?=\.\w+$)", "",
+                        os.path.basename(str(_p))).lower()
+            if _b:
+                _uniq.add(_b)
+        _raw_n = len(_frs)
+        rf = len(_uniq) if _uniq else int(rec.get("frame_count") or 0)
         rsec = float(rec.get("stack_seconds") or 0.0)
+        if _raw_n and rf and rf != _raw_n:
+            rsec = rsec * float(rf) / float(_raw_n)     # 秒数按唯一帧数等比缩
         if rf and not rsec:
             rsec = stack_integration_seconds(rec.get("frames") or [], proj)
     if rf and rsec:
