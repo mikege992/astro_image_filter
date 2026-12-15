@@ -504,6 +504,38 @@ def probe_device_name(root):
                              strip_short=True)
 
 
+# ★★ v3.1.241（用户 2026-12-15）：「我觉得还要验证拍摄的机器编号」——
+#    内容去重（DATE-OBS + 曝光 + 滤镜）在两台同型号望远镜**同一秒**拍同一目标时
+#    会误判为同一帧。把**机器编号**也放进键里。
+#    Seestar 系列把头写在 `TELESCOP = 'S30 Pro_98a9e244'` —— 型号后面 `_` 接编号
+#    （`probe_device_name()` 会把它剥掉只留型号，这里反过来要保留编号）。
+_FITS_SERIAL_KEYS = ("SERIAL", "SERIALNUMBER", "SERIAL_NUMBER", "SERIAL_NO",
+                     "SERIALNO", "CAMERA_SERIAL", "DEVICE_ID", "DEVICE_SERIAL",
+                     "DEVICE_SN", "INSTRUMENT_SERIAL", "INSTSN")
+_DEV_ID_TAIL_RE = re.compile(r"[_\-\s]([0-9a-f]{6,}|[0-9]{4,})\s*$", re.I)
+
+
+def _detect_device_id(cards):
+    """这台机器是谁 → 编号串（小写）；读不到返回 `""`（v3.1.241）。
+
+    优先级：
+      ① 专用序列号键（`SERIAL` / `SERIALNO` / `CAMERA_SERIAL` / `DEVICE_ID` …）；
+      ② 型号字段（`TELESCOP` / `INSTRUME` / `CAMERA`）尾部 `_编号`：
+         Seestar 头 `TELESCOP = 'S30 Pro_98a9e244'` → `98a9e244`。
+    """
+    v = _hdr_str(cards, *_FITS_SERIAL_KEYS).strip()
+    if v:
+        return v.lower()
+    for k in ("TELESCOP", "INSTRUME", "CAMERA"):
+        s = _hdr_str(cards, k).strip()
+        if not s:
+            continue
+        m = _DEV_ID_TAIL_RE.search(s)
+        if m:
+            return m.group(1).lower()
+    return ""
+
+
 # ★★ v3.1.236：`(1)` / `(2)` 这类后缀是 Windows 复制重名文件时自动加的。
 #    同一目录里 `X.fit` 与 `X(1).fit` 是**同一帧的两份拷贝**，收帧只留一份。
 #    用户 2026-12-14：「素材库里有重复的文件，后来删了，但堆栈累计还含重复帧数」——
@@ -663,8 +695,11 @@ def scan_frames(root, exts=None, on_progress=None, coord_fix=None):
                 # 跨目录只收一份。不依赖文件名，改名 / `- 副本` / `(Copy)` 都抓得住。
                 _obs = _hdr_str(cards, "DATE-OBS", "DATE_OBS").strip().lower()
                 if _obs:
+                    # v3.1.241：再加**机器编号** —— 两台同型号望远镜同一秒同曝光同
+                    # 滤镜拍同一目标时，不加会把其中一台的整批帧当成副本删掉。
                     _dk = (_obs, _detect_exposure(cards, base),
-                           str(_detect_filter(cards, base) or "").lower())
+                           str(_detect_filter(cards, base) or "").lower(),
+                           _detect_device_id(cards))
                     if _dk in _seen_obs:
                         continue
                     _seen_obs.add(_dk)
