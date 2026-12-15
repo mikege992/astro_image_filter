@@ -25,10 +25,10 @@
   · **只用标准库** —— 本文件被入口脚本在最顶部 import，自己引重库就白做了；
   · **纯尽力而为** —— 非 Windows、注册窗口类失败、任何异常一律静默返回 False，
     绝不抛给调用方、绝不阻塞启动；
-  · 阶段一在主线程忙着导入，**没有消息循环**，靠 `UpdateWindow` 同步画第一帧。
-    这段时间不响应点击很正常（撑死 1~2 秒）；`app.exec()` 一起来，Qt 的
-    Windows 事件派发器就会把本线程的消息 Dispatch 到我们的窗口过程，按钮/ESC/
-    点击就都能用了 —— 不需要另起线程或消息循环。
+  · v3.1.238：窗口建在**独立线程**里，自己跑 `GetMessage` 循环 —— 主线程忙着
+    导入/建界面时，这张卡的滚动条、滚轮、拖动、关闭也一直有响应（此前没有消息
+    循环，加载期间整张卡是死的）。`set_ready()` / `stop()` 从主线程分别用
+    `SendMessageW` / `PostMessageW` 把动作交给窗口线程执行。
 
 踩过的坑（都在这版修掉了）
 --------------------------
@@ -46,7 +46,7 @@ import ctypes
 import importlib.util
 import os
 import sys
-import time
+import threading
 
 _HWND = None
 _PHASE = 0                 # 0 未启动 / 1 已显示（加载中，还不收点击）/ 2 已就绪（点一下就走）
@@ -54,7 +54,10 @@ _OPS = []                  # 绘制指令（显示前量一次，重绘只管照
 _SIZE = (0, 0)             # 当前窗口尺寸
 _BTN = (0, 0, 0, 0)        # 「开始使用」按钮矩形
 _ARMED = 0                 # 允许响应点击的最早时刻（GetTickCount）
-_PAINTED = 0               # 「真的画到屏幕上」的帧计数（首帧会因窗口未映射被丢掉）
+_START_EV = threading.Event()   # 窗口线程已 ShowWindow（成功或失败都 set，给 start() 解阻塞）
+_PAINT_EV = threading.Event()   # 首帧真的画到屏幕上
+_START_OK = False
+_SPAWNED = False
 _REL = {}                  # 卡面文字内容（产品名/版本/更新条目/署名/底部状态）
 _CLASS = "AstroImageFilterSplashWnd"
 _proc_ref = None           # ⚠️ 必须留住 WNDPROC 引用，否则回收后回调是野指针 → 崩
@@ -84,6 +87,9 @@ WM_LBUTTONUP = 0x0202
 WM_TIMER = 0x0113
 WM_VSCROLL = 0x0115
 WM_MOUSEWHEEL = 0x020A
+WM_APP = 0x8000
+WM_APP_CLOSE = WM_APP + 1   # 主线程 → 窗口线程：收起小窗
+WM_APP_READY = WM_APP + 2   # 主线程 → 窗口线程：原地换成「开始使用」
 CS_DROPSHADOW = 0x00020000
 
 # ---- v3.1.144：内容超高时的滚动（用户 2026-10-27：「启动卡可以缩掉一些高度，用滑块」）---- #
@@ -110,6 +116,9 @@ def _rgb(t):
 def start(status="正在准备界面，请稍候…"):
     """摆出唯一的提示卡：第一帧就是完整内容（版本 / 本版更新 / 署名）。
 
+    v3.1.238：窗口与消息循环跑在独立线程里（`splash-ui`）——主线程加载 PySide6、
+    建主界面期间，这张卡的滚动条、滚轮、拖动都一直有响应。
+
     Args:
         status: 底部左栏在加载期显示的文字；`set_ready()` 之后换成「开始使用」。
 
@@ -117,8 +126,8 @@ def start(status="正在准备界面，请稍候…"):
         True = 已显示（之后由 `set_ready` / `stop` 收）；已经显示过、非 Windows、
         离屏冒烟、多进程 worker 一律 False。
     """
-    global _HWND, _proc_ref, _PHASE, _SIZE, _REL, _OPS, _PAINTED
-    if _HWND is not None or not sys.platform.startswith("win"):
+    global _SPAWNED, _START_OK
+    if _SPAWNED or _HWND is not None or not sys.platform.startswith("win"):
         return False
     # 离屏冒烟（dev.py smoke）也走这条 import 路径，但它是纯 Win32 窗口、不受
     # QT_QPA_PLATFORM 管 —— 这里自己让开，别在自动化里闪一下窗口
@@ -134,6 +143,27 @@ def start(status="正在准备界面，请稍候…"):
                 return False
         except Exception:
             pass
+    _SPAWNED = True
+    _START_OK = False
+    _START_EV.clear()
+    _PAINT_EV.clear()
+    try:
+        t = threading.Thread(target=_ui_thread, args=(status,),
+                             name="splash-ui", daemon=True)
+        t.start()
+    except Exception:
+        _SPAWNED = False
+        return False
+    # 等窗口真的摆上桌面（和旧版一样，先把小窗顶出来再让主线程去导入重库）
+    _START_EV.wait(1.0)
+    if _START_OK:
+        _PAINT_EV.wait(0.25)
+    return bool(_START_OK)
+
+
+def _ui_thread(status):
+    """窗口线程：建窗 → 画第一帧 → 跑自己的 GetMessage 循环直到被要求收起。"""
+    global _HWND, _PHASE, _OPS, _REL, _SIZE, _START_OK
     try:
         import ctypes
         from ctypes import wintypes as w
@@ -162,7 +192,7 @@ def start(status="正在准备界面，请稍候…"):
 
         _winapi(u, g, w, ctypes, PAINTSTRUCT)
 
-        # ---- 字体 / 画刷（一次建好，整窗复用）---- #
+        # ---- 字体 / 画刷（一次建好，整窗复用；都归本线程）---- #
         _brushes["bg"] = g.CreateSolidBrush(_rgb(_C_BG))
         _brushes["line"] = g.CreateSolidBrush(_rgb(_C_LINE))
         _brushes["btn"] = g.CreateSolidBrush(_rgb(_C_BTN))
@@ -176,7 +206,6 @@ def start(status="正在准备界面，请稍候…"):
 
         @WNDPROC
         def _wndproc(hwnd, msg, wp, lp):
-            global _PAINTED
             try:
                 if msg == WM_PAINT:
                     ps = PAINTSTRUCT()
@@ -184,12 +213,14 @@ def start(status="正在准备界面，请稍候…"):
                     try:
                         if ps.rcPaint.right > ps.rcPaint.left:
                             _paint(hdc)
-                            _PAINTED += 1          # 首帧是否真的落屏，start() 靠它判
+                            _PAINT_EV.set()        # 首帧真的落到屏幕上了
                     finally:
                         u.EndPaint(hwnd, ctypes.byref(ps))
                     return 0
                 if msg == WM_ERASEBKGND:
                     return 1                      # 底自己填，别让系统再刷一遍（防闪）
+                if msg == WM_APP_READY:
+                    return _do_ready(ctypes, w, u, g, hwnd)
                 if msg in (WM_VSCROLL, WM_MOUSEWHEEL):
                     # v3.1.144：滚轮 / 滚动条 —— 只滚内容区，底栏钉住不动
                     _on_scroll_msg(u, ctypes, msg, wp, lp)
@@ -200,13 +231,13 @@ def start(status="正在准备界面，请稍候…"):
                     # WA_INACTIVE 过来，别让它在用户还没看见内容时就自我了断。
                     if (wp & 0xFFFF) == 0 and _PHASE == 2:
                         try:
-                            if ctypes.windll.kernel32.GetTickCount() >= _ARMED:
+                            if k.GetTickCount() >= _ARMED:
                                 _close()
                         except Exception:
                             _close()
                     return 0
                 if msg == WM_LBUTTONUP and _PHASE == 2:
-                    if ctypes.windll.kernel32.GetTickCount() >= _ARMED:
+                    if k.GetTickCount() >= _ARMED:
                         _close()
                     return 0
                 if msg == WM_KEYDOWN and wp == 0x1B:      # ESC
@@ -238,7 +269,7 @@ def start(status="正在准备界面，请稍候…"):
         wc.hbrBackground = brush
         wc.lpszClassName = _CLASS
         if not u.RegisterClassExW(ctypes.byref(wc)):
-            return False
+            return
 
         # ---- 量版式：窗口一出生就是最终尺寸，之后不再变大 ----
         rel = _read_text(status=status)
@@ -263,58 +294,59 @@ def start(status="正在准备界面，请稍候…"):
                                  style, cx, cy, W, H,
                                  None, None, hinst, None)
         if not hwnd:
-            return False
+            return
         # ⚠️ 这几个全局必须在 ShowWindow **之前**就位：WM_PAINT 一到就要照着画
         _HWND = hwnd
         _OPS = ops
         _REL = rel
         _PHASE = 1
-        _PAINTED = 0
         _SIZE = (W, H)
         _round(hwnd, W, H)
         _apply_scrollbar(u, ctypes)
 
         u.ShowWindow(hwnd, 5)                         # SW_SHOW
-        # ⚠️ 这一步不能省：创建完窗口，「真正可见」是系统**异步**完成的，而推进
-        # 它只有靠本线程**取消息**。不抽消息的话窗口会一直没映射——BeginPaint 拿到
-        # 的 rcPaint 是空的（0,0,0,0），WM_PAINT 来了也什么都画不出来，屏幕上就是
-        # 一个纯黑框，而且要等到后面 app.exec() 起来才「突然出现」。v3.1.55 那张
-        # 小窗就是这样晚了一拍，正好压在主界面和更新卡上，看着像卡死。
-        # 这里自己抽一小段消息（此刻全进程只有我们这一个窗口，抢不到别人的）。
-        _pump_until_painted(u, w, ctypes, 0.40)
-        if not _PAINTED:                              # 兜底：万一没抽到，至少标脏重画
-            u.InvalidateRect(hwnd, None, True)
-            u.UpdateWindow(hwnd)
-        return True
+        _START_OK = True
+        _START_EV.set()
+
+        # ★ v3.1.238：自己跑消息循环。主线程此刻正在导入 PySide6 / 建主界面，
+        #   这里必须一直取消息，WM_PAINT / WM_VSCROLL / WM_MOUSEWHEEL / 滚动条
+        #   拖动才会被及时派发 —— 否则整张卡就像死了一样。
+        msg = w.MSG()
+        while True:
+            r = u.GetMessageW(ctypes.byref(msg), None, 0, 0)
+            if r <= 0:
+                break
+            if msg.message == WM_APP_CLOSE:
+                break
+            u.TranslateMessage(ctypes.byref(msg))
+            u.DispatchMessageW(ctypes.byref(msg))
+        # 退出循环：收起并销毁窗口（必须由创建它的线程来做）
+        try:
+            u.KillTimer(hwnd, 1)
+            if u.IsWindow(hwnd):
+                u.DestroyWindow(hwnd)
+        except Exception:
+            pass
+        _HWND = None
+        _PHASE = 0
     except Exception:
         if os.environ.get("APP_SPLASH_DEBUG"):     # 排查用：正常启动不开这个开关
             import traceback
             traceback.print_exc()
         _HWND, _PHASE = None, 0
-        return False
+    finally:
+        _START_EV.set()
 
 
-def set_ready():
-    """主界面已就绪：把底部那行**原地**换成「开始使用」（窗口尺寸不变）。
-
-    在 `app.exec()` **之前**调用；之后 Qt 的事件循环会把点击/按键派发进来。
-    任何异常都吞掉 —— 一个提示窗收不了尾，绝不能把启动带崩。
-    """
-    global _PHASE, _OPS, _SIZE, _ARMED
-    if _HWND is None:
-        return False
+def _do_ready(ctypes, w, u, g, hwnd):
+    """（窗口线程里执行）主界面就绪：原地换底栏、必要时重排尺寸并刷新。"""
+    global _OPS, _SIZE, _PHASE, _ARMED
     try:
-        import ctypes
-        from ctypes import wintypes as w
-
-        u = ctypes.windll.user32
-        g = ctypes.windll.gdi32
-
-        hdc = u.GetDC(_HWND)
+        hdc = u.GetDC(hwnd)
         try:
             ops, total_h, content_h = _build(hdc, ctypes, w, u, g, _REL, ready=True)
         finally:
-            u.ReleaseDC(_HWND, hdc)
+            u.ReleaseDC(hwnd, hdc)
 
         _OPS = ops
         # v3.1.144：高度仍按「封顶 + 滚动」的规则算。正常情况两版底栏同高、尺寸不变；
@@ -325,9 +357,9 @@ def set_ready():
             cx = (u.GetSystemMetrics(0) - W) // 2
             cy = (u.GetSystemMetrics(1) - _WIN_H) // 2
             WS_VSCROLL = 0x00200000
-            u.SetWindowPos(_HWND, -1, cx, cy, W, _WIN_H,
+            u.SetWindowPos(hwnd, -1, cx, cy, W, _WIN_H,
                            0x0040 | (0x0002 if _SCROLL_MAX > 0 else 0))
-            _round(_HWND, W, _WIN_H)
+            _round(hwnd, W, _WIN_H)
             _SIZE = (W, _WIN_H)
             _apply_scrollbar(u, ctypes)
         _PHASE = 2
@@ -336,15 +368,39 @@ def set_ready():
             _ARMED = ctypes.windll.kernel32.GetTickCount() + 350
         except Exception:
             _ARMED = 0
-        u.InvalidateRect(_HWND, None, True)
-        u.RedrawWindow(_HWND, None, None, 0x0001 | 0x0004 | 0x0100)
-        u.UpdateWindow(_HWND)
+        u.InvalidateRect(hwnd, None, True)
+        u.RedrawWindow(hwnd, None, None, 0x0001 | 0x0004 | 0x0100)
+        u.UpdateWindow(hwnd)
         try:
-            u.SetForegroundWindow(_HWND)
-            u.SetTimer(_HWND, 1, 120000, None)      # 2 分钟兜底自动收
+            u.SetForegroundWindow(hwnd)
+            u.SetTimer(hwnd, 1, 120000, None)      # 2 分钟兜底自动收
         except Exception:
             pass
-        return True
+        return 1
+    except Exception:
+        if os.environ.get("APP_SPLASH_DEBUG"):
+            import traceback
+            traceback.print_exc()
+        return 0
+
+
+def set_ready():
+    """主界面已就绪：把底部那行**原地**换成「开始使用」（窗口尺寸不变）。
+
+    v3.1.238：真正的重排/重画交给窗口线程（`WM_APP_READY`），这里同步等它做完。
+    任何异常都吞掉 —— 一个提示窗收不了尾，绝不能把启动带崩。
+    """
+    hwnd = _HWND
+    if hwnd is None:
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes as w
+
+        u = ctypes.windll.user32
+        u.SendMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
+        u.SendMessageW.restype = ctypes.c_ssize_t
+        return bool(u.SendMessageW(hwnd, WM_APP_READY, 0, 0))
     except Exception:
         if os.environ.get("APP_SPLASH_DEBUG"):
             import traceback
@@ -411,6 +467,12 @@ def _winapi(u, g, w, ctypes, PAINTSTRUCT):
     u.InvalidateRect.argtypes = [w.HWND, ctypes.c_void_p, w.BOOL]
     u.PeekMessageW.argtypes = [ctypes.POINTER(w.MSG), w.HWND, w.UINT, w.UINT, w.UINT]
     u.PeekMessageW.restype = w.BOOL
+    u.GetMessageW.argtypes = [ctypes.POINTER(w.MSG), w.HWND, w.UINT, w.UINT]
+    u.GetMessageW.restype = ctypes.c_int
+    u.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
+    u.PostMessageW.restype = w.BOOL
+    u.IsWindow.argtypes = [w.HWND]
+    u.IsWindow.restype = w.BOOL
     u.TranslateMessage.argtypes = [ctypes.POINTER(w.MSG)]
     u.DispatchMessageW.argtypes = [ctypes.POINTER(w.MSG)]
     u.DispatchMessageW.restype = ctypes.c_ssize_t
@@ -445,25 +507,6 @@ def _winapi(u, g, w, ctypes, PAINTSTRUCT):
     g.SelectObject.restype = w.HANDLE
     g.SetBkMode.argtypes = [w.HDC, ctypes.c_int]
     g.SetTextColor.argtypes = [w.HDC, w.COLORREF]
-
-
-def _pump_until_painted(u, w, ctypes, budget):
-    """抽一小段消息，直到真的画上一帧（或超出时间预算）。
-
-    没有消息循环的小窗必须靠这一步把自己「顶」出来：窗口的映射是系统异步做的，
-    只有本线程取消息时才会推进；`WM_PAINT` 同样要派发出去才会执行。
-    """
-    msg = w.MSG()
-    end = time.time() + budget
-    while time.time() < end:
-        if u.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):   # 1 = PM_REMOVE
-            u.TranslateMessage(ctypes.byref(msg))
-            u.DispatchMessageW(ctypes.byref(msg))
-        else:
-            time.sleep(0.004)
-        if _PAINTED:
-            return True
-    return bool(_PAINTED)
 
 
 def _round(hwnd, W, H):
@@ -580,19 +623,24 @@ def _on_scroll_msg(u, ctypes, msg, wp, lp):
 
 
 def _close():
-    global _HWND, _PHASE, _OPS
+    """收起小窗：通知窗口线程退出消息循环，由它在自己线程里销毁窗口。
+
+    v3.1.238：窗口建在 `splash-ui` 线程，Win32 要求 DestroyWindow 必须由创建
+    窗口的线程调用，所以这里只投一条 `WM_APP_CLOSE`（非阻塞，任何线程都能调）。
+    """
+    global _HWND, _PHASE
     hwnd = _HWND
     if hwnd is None:
         return
     _HWND = None
     _PHASE = 0
-    _OPS = []
     try:
         import ctypes
+        from ctypes import wintypes as w
         u = ctypes.windll.user32
-        u.KillTimer(hwnd, 1)
-        u.ShowWindow(hwnd, 0)                 # SW_HIDE：先藏，视觉上立刻消失
-        u.DestroyWindow(hwnd)
+        u.PostMessageW.argtypes = [w.HWND, w.UINT, w.WPARAM, w.LPARAM]
+        u.PostMessageW.restype = w.BOOL
+        u.PostMessageW(hwnd, WM_APP_CLOSE, 0, 0)
     except Exception:
         pass
 
