@@ -40,6 +40,41 @@ _NEW_MAT_BG = "#3a2224"
 _FAIL_COLOR = "#e06c75"
 
 
+def _summary_stamp(proj):
+    """项目摘要缓存戳：成品目录 + 堆栈记录文件的修改时间（v3.1.237）。
+
+    为什么不能只拿「输出目录」的 mtime：v3.1.151 起成品写进
+    `32bit_out / 16bit_out / png_out` 子目录，往子目录里新增文件**不会**改变
+    父目录的修改时间 —— 只盯根目录的话，跑完堆栈这个时间一动不动，「详细」
+    窗口就一直吃跑之前的旧缓存（用户 2026-12-15：全部跑完，最后一片的堆栈
+    信息在「详细」里总没有，过程目录的日志文件里却有）。
+
+    返回值全是整数（纳秒时间戳 / 计数），可直接进缓存键比较。
+    """
+    proj = proj if isinstance(proj, dict) else {}
+    out = str((proj.get("output") or {}).get("dir") or "")
+    stamp = []
+    dirs = []
+    if out:
+        try:
+            dirs = list(pm.product_dirs(out) or [])
+        except Exception:
+            traceback.print_exc()
+            dirs = [out] if os.path.isdir(out) else []
+    for d in dirs:
+        try:
+            stamp.append(int(os.stat(d).st_mtime_ns))
+        except OSError:
+            stamp.append(0)
+    try:
+        sr = pm.stack_result_path(proj)
+        stamp.append(int(os.stat(sr).st_mtime_ns)
+                     if sr and os.path.isfile(sr) else 0)
+    except Exception:
+        stamp.append(0)
+    return tuple(stamp)
+
+
 class _MissReader(QObject):
     """后台核对的回调口：信号跨线程 → 槽在主线程执行。"""
     done = Signal(list)
@@ -806,25 +841,31 @@ class _TreeMixin:
         # `lights/` 下的项目就是空的）
         lbl.setVisible(bool(ppl))
 
-    def _summary_data(self):
-        """算一次项目摘要并缓存（v3.1.77）。
+    def _summary_data(self, fresh=False):
+        """算一次项目摘要并缓存（v3.1.77；v3.1.237 缓存键补上成品目录 / 堆栈记录）。
 
         缓存的意义：这个方法被 8 处调用（扫描 / 重新分组 / 合并 / 拆分 / 删组 / 保存后），
         每次都要遍历全部帧路径去推拍摄者 —— 5000 帧约 20ms，连点几下按钮就能感到拖。
-        缓存键＝「组数 + 亮帧数 + 输出目录 mtime」：帧组变了、或跑完一键执行新出了
-        成品（目录 mtime 会变），任一变化就重算。
+
+        缓存键＝「组数 + 亮帧数 + 工程修改时间 + 外来成品帧数 + 成品目录与堆栈记录
+        的修改时间」。⚠️ v3.1.237：旧键只看输出**根目录** mtime，而成品从 v3.1.151
+        起写进 `32bit_out / 16bit_out / png_out` 子目录（新增文件不改父目录 mtime）
+        → 跑完堆栈键恒定，摘要与「详细」窗口一直返回旧数据，最后跑完的那片永远
+        不出现。现在任一成品新增 / 归档 / 重写都会换键。
+
+        Args:
+            fresh: True = 不看缓存，强制重算（「详细」窗口打开时用）。
         """
         try:
             proj = self.proj or {}
-            _out = str((proj.get("output") or {}).get("dir") or "")
-            try:
-                _omt = os.path.getmtime(_out) if _out else 0
-            except OSError:
-                _omt = 0
+            _fs = proj.get("foreign_stats") or {}
             key = (len(proj.get("sessions") or []),
-                   int((proj.get("stats") or {}).get("light_frames") or 0), _omt)
-            if getattr(self, "_summary_key", None) == key and getattr(
-                    self, "_summary_cache", None) is not None:
+                   int((proj.get("stats") or {}).get("light_frames") or 0),
+                   str(proj.get("modified") or ""),
+                   int(_fs.get("frames") or 0) if isinstance(_fs, dict) else 0,
+                   _summary_stamp(proj))
+            if (not fresh and getattr(self, "_summary_key", None) == key
+                    and getattr(self, "_summary_cache", None) is not None):
                 return self._summary_cache
             data = pm.project_summary(proj)
             self._summary_key = key
@@ -835,9 +876,13 @@ class _TreeMixin:
             return {}
 
     def _open_summary_detail(self):
-        """打开「详细」窗口（v3.1.77）—— 每个天区的素材/堆栈时长 + 拍摄者帧数。"""
+        """打开「详细」窗口（v3.1.77）—— 每个天区的素材/堆栈时长 + 拍摄者帧数。
+
+        v3.1.237：点开时**强制重算**（`fresh=True`）—— 弹窗是用户主动查看的那一刻，
+        必须反映盘上现状，不能受摘要行缓存影响。
+        """
         try:
-            data = self._summary_data()
+            data = self._summary_data(fresh=True)
             if not data or not int((data.get("material") or {}).get("frames") or 0):
                 self._info("暂无数据", "还没有扫描到亮帧素材。", 2500)
                 return
