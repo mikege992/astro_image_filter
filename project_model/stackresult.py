@@ -832,21 +832,31 @@ def project_summary(proj, out_dir=None):
     products = _st["products"]
 
     # 成品 → 当前分组：靠参考帧文件名反查（`_g<N>` 是历史序号，不等于当前第几片）
+    # v3.1.244：每组名字只建一次（原来每个成品把各组名字集重建一遍，24×35 慢）；
+    #   匹配不到任何当前分组的成品（参考帧已删 / 组被重分）→ 记成「未归属」，
+    #   由按片表追加一行，使「按片合计 = 堆栈累计总数」。
+    _un_frames, _un_sec = 0, 0.0
+    _multi = len(per) > 1
+    _per_names = [set(os.path.basename(str(f.get("path") or ""))
+                      for f in (s.get("frames") or []) if isinstance(f, dict))
+                  for s in ss]
     if products:
         for p in products:
             ref = p.get("ref")
-            if not ref:
-                continue
-            for row, s in zip(per, ss):
-                names = {os.path.basename(str(f.get("path") or ""))
-                         for f in (s.get("frames") or []) if isinstance(f, dict)}
-                if ref in names:
-                    row["stack_frames"] += int(p["frames"])
-                    row["stack_seconds"] = round(row["stack_seconds"]
-                                                 + float(p["seconds"]), 1)
-                    row["product"] = ", ".join(
-                        x for x in (row["product"], str(p["tag"])) if x)
-                    break
+            _hit = False
+            if ref:
+                for _row, _names in zip(per, _per_names):
+                    if ref in _names:
+                        _row["stack_frames"] += int(p["frames"])
+                        _row["stack_seconds"] = round(
+                            _row["stack_seconds"] + float(p["seconds"]), 1)
+                        _row["product"] = ", ".join(
+                            x for x in (_row["product"], str(p["tag"])) if x)
+                        _hit = True
+                        break
+            if not _hit and _multi:
+                _un_frames += int(p.get("frames") or 0)
+                _un_sec += float(p.get("seconds") or 0.0)
 
     # ★★ v3.1.243（用户 2026-12-16「检查各个地方的堆栈累计口径是否一致」）：
     #   单天区**只有一片** → 按片那一格直接取总堆栈量（同一口径）。以前它靠成品头
@@ -856,6 +866,14 @@ def project_summary(proj, out_dir=None):
     if len(per) == 1 and not per[0].get("foreign"):
         per[0]["stack_frames"] = int(sf)
         per[0]["stack_seconds"] = round(float(ssec), 1)
+    # v3.1.244：总来源是 products / record 时（本程序/输出目录有结果），外来成品**不计入**
+    # 总数（它只在完全没结果时兜底）→ 按片表里外来那行的堆栈列也清零，否则
+    # 按片合计会比总多出它那几帧（蝴蝶实测 3716 + 2857 = 6573 vs 总 6571）。
+    if source in ("products", "record"):
+        for _r in per:
+            if _r.get("foreign"):
+                _r["stack_frames"] = 0
+                _r["stack_seconds"] = 0.0
 
     contributors = sorted(
         ({"name": k, "frames": v[0], "seconds": round(v[1], 1)}
@@ -867,5 +885,7 @@ def project_summary(proj, out_dir=None):
             "stack": {"frames": sf, "seconds": round(float(ssec), 1),
                       "source": source, "products": products},
             "groups": len(ss),
+            "stack_unassigned": {"frames": int(_un_frames),
+                                 "seconds": round(_un_sec, 1)},
             "contributors": contributors,
             "per_group": per}

@@ -160,7 +160,8 @@ class ProjectSummaryDialog(MessageBoxBase):
                          "「外来」= 别人交来的整文件成品）：",
                          self))
         self.group_table = self._make_table(
-            _GROUP_COLS, self._group_rows(d.get("per_group") or []))
+            _GROUP_COLS, self._group_rows(d.get("per_group") or [],
+                                          d.get("stack_unassigned")))
         self.viewLayout.addWidget(self.group_table)
 
         ppl = list(d.get("contributors") or [])
@@ -261,7 +262,7 @@ class ProjectSummaryDialog(MessageBoxBase):
         return t
 
     @staticmethod
-    def _group_rows(per_group):
+    def _group_rows(per_group, unassigned=None):
         rows = []
         for r in per_group:
             rows.append([
@@ -275,6 +276,12 @@ class ProjectSummaryDialog(MessageBoxBase):
                 str(r.get("filter") or "—"),
                 str(r.get("date") or "—"),
             ])
+        # v3.1.244：多天区里参考帧已不在任何分组的旧成品 → 单列一行，使按片合计
+        # = 「堆栈累计」总数（用户 2026-12-16 同意加这行）
+        _uf = int((unassigned or {}).get("frames") or 0)
+        if _uf > 0:
+            rows.append(["未归属旧成品", "—", "—", "%d" % _uf,
+                         fmt_span((unassigned or {}).get("seconds")), "—", "—"])
         return rows
 
 
@@ -327,7 +334,8 @@ def summary_export_text(data):
     ])]
     out.append("")
     out.append("\t".join(_GROUP_COLS))
-    for row in ProjectSummaryDialog._group_rows(d.get("per_group") or []):
+    for row in ProjectSummaryDialog._group_rows(d.get("per_group") or [],
+                                                d.get("stack_unassigned")):
         out.append("\t".join(str(x) for x in row))
     ppl = list(d.get("contributors") or [])
     if ppl:
