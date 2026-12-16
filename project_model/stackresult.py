@@ -651,6 +651,94 @@ def foreign_stack_contributor(path, root=""):
     return _person_from_filename(os.path.basename(str(path or "")))
 
 
+def stack_totals(proj, out_dir=None):
+    """「堆栈累计」总数（帧 / 秒 / 来源 / 成品列表）—— **唯一口径出口**（v3.1.243）。
+
+    项目库卡片、项目库信息条、详情页摘要行、详细窗口全都走这里（`project_summary()`
+    内部也调它）。用户 2026-12-16：「检查各个地方的累计堆栈时间计算口径是否一致」
+    —— 以前库页两处独立读 `stack_result.json.stack_seconds`，去副本 / 多天区汇总 /
+    外来兜底这些修正都没跟上。
+
+    口径（用户 2026-12-08 ~ 12-16 逐步定）：
+      · 以上一次堆栈结果为准；
+      · 单天区：本程序记录优先（按唯一画面去重、秒数等比缩），无记录读成品头；
+      · 多天区（按**组数**判，不是成品份数）：各片取最新成品汇总；
+      · 外来成品只在本程序 / 输出目录都没有结果时兜底。
+
+    Args:
+        proj: 项目 dict。
+        out_dir: 覆盖输出目录。
+
+    Returns:
+        dict: {"frames": int, "seconds": float, "source": str, "products": list}
+    """
+    ss = [s for s in ((proj or {}).get("sessions") or [])
+          if isinstance(s, dict) and s.get("kind") == "light"]
+    foreign_frames, foreign_seconds = 0, 0.0
+    for s in ss:
+        if not s.get("foreign_stack"):
+            continue
+        try:
+            n = int(float(s.get("count") or 0)) or len(s.get("frames") or [])
+            exp = float(s.get("exposure") or 0.0)
+        except (TypeError, ValueError):
+            n, exp = 0, 0.0
+        foreign_frames += n
+        foreign_seconds += n * exp
+    # v3.1.234：外来成品已从 sessions 移出（折算量记在 proj["foreign_stats"]），
+    # 老项目仍在 sessions 里 —— 只在 sessions 没算到时兜底，别重复加。
+    _fs = (proj or {}).get("foreign_stats") or {}
+    if isinstance(_fs, dict) and _fs and not foreign_frames:
+        foreign_frames = int(_fs.get("frames") or 0)
+        foreign_seconds = float(_fs.get("seconds") or 0.0)
+
+    products, sf, ssec = scan_stack_products(proj, out_dir)
+    # v3.1.222：本程序的记录（`stack_result.json`）才是「堆过」的事实；v3.1.238：
+    # 记录可能含 `X(1).fit` 副本，按去掉副本后缀的名字去重、秒数等比缩。
+    rec = load_stack_result(proj)
+    rf, rsec = 0, 0.0
+    if rec:
+        _frs = rec.get("frames") or []
+        _uniq = set()
+        for _p in _frs:
+            _b = strip_dup_suffix(os.path.basename(str(_p))).lower()
+            if _b:
+                _uniq.add(_b)
+        _raw_n = len(_frs)
+        rf = len(_uniq) if _uniq else int(rec.get("frame_count") or 0)
+        rsec = float(rec.get("stack_seconds") or 0.0)
+        if _raw_n and rf and rf != _raw_n:
+            rsec = rsec * float(rf) / float(_raw_n)
+        if rf and not rsec:
+            rsec = stack_integration_seconds(rec.get("frames") or [], proj)
+    if rf and rsec:
+        try:
+            _exps = sorted(float(f.get("exposure") or 0)
+                           for s in ((proj or {}).get("sessions") or [])
+                           if isinstance(s, dict)
+                           for f in (s.get("frames") or [])
+                           if isinstance(f, dict)
+                           and float(f.get("exposure") or 0) > 0)
+            if _exps:
+                rf = int(round(rsec / _exps[len(_exps) // 2]))
+        except (TypeError, ValueError):
+            pass
+    _n_piece = len([s for s in ss if not s.get("foreign_stack")])
+    if _n_piece > 1 and products:
+        source = "products"
+    elif rf or rsec:
+        sf, ssec = rf, round(rsec, 1)
+        source = "record"
+    else:
+        source = "products" if products else "none"
+    if foreign_frames and source == "none":
+        sf += foreign_frames
+        ssec = round(float(ssec) + foreign_seconds, 1)
+        source = "foreign"
+    return {"frames": int(sf), "seconds": round(float(ssec), 1),
+            "source": source, "products": products}
+
+
 def project_summary(proj, out_dir=None):
     """项目信息摘要（v3.1.77）—— 摘要行与「详细」窗口共用这一份结果。
 
@@ -684,8 +772,6 @@ def project_summary(proj, out_dir=None):
     material = {"frames": 0, "seconds": 0.0}
     contrib = {}                       # 名字 -> [帧数, 秒数]
     per = []
-    foreign_frames = 0                 # v3.1.81：外来成品的等效堆栈量
-    foreign_seconds = 0.0
     for i, s in enumerate(ss):
         try:
             n = int(float(s.get("count") or 0))
@@ -702,9 +788,6 @@ def project_summary(proj, out_dir=None):
         if not is_foreign:
             material["frames"] += n
             material["seconds"] += sec
-        if is_foreign:
-            foreign_frames += n
-            foreign_seconds += sec
         per.append({"idx": i + 1, "frames": n, "seconds": round(sec, 1),
                     "filter": str(s.get("filter") or ""),
                     "date": str(s.get("date") or ""),
@@ -742,81 +825,11 @@ def project_summary(proj, out_dir=None):
             except (TypeError, ValueError):
                 pass
 
-    # v3.1.234：外来成品已从 `sessions` 移出（见 `detail/scan.py`）——折算量记在
-    # `proj["foreign_stats"]`。老项目仍把成品留在 sessions 里，那时 `foreign_frames`
-    # 已在上面循环里累加过，这里只做兜底，别重复加。
-    _fs = (proj or {}).get("foreign_stats") or {}
-    if isinstance(_fs, dict) and _fs and not foreign_frames:
-        foreign_frames += int(_fs.get("frames") or 0)
-        foreign_seconds += float(_fs.get("seconds") or 0.0)
-
-    products, sf, ssec = scan_stack_products(proj, out_dir)
-    # ★★ v3.1.222（用户 2026-12-08）：「累计堆栈的时间应该从报告里读」——本程序的
-    # 记录（`stack_result.json`）才是**堆过**的事实：成品删了、PNG 没有头，都不改变
-    # 历史。所以改成**记录优先**，成品头只在「没有记录（外来成品）」时兜底。
-    # 记录里的 `frame_count` 是名义参与（793），`stack_seconds` 是实际（792×60）——
-    # 帧数按「秒数 ÷ 单帧曝光」自洽，免得摘要出现「793 帧 × 60s ≠ 13h12m」。
-    rec = load_stack_result(proj)
-    rf, rsec = 0, 0.0
-    if rec:
-        # ★★ v3.1.238（用户 2026-12-15「堆栈累计数据好像不对」）：记录里的帧清单
-        #  可能含 `X(1).fit` / `X(2).fit` 这类**副本**（同一画面写了两条，曝光也按
-        #  两条累加）。按「去掉 `(数字)` 后缀的名字」去重，秒数按比例缩 ——
-        #  M42：1388 条 → 唯一 902 条，23h13m → 15h02m（902 × 60s）。
-        #  去重后若与当前素材有差，那是「堆过但现在删了 / 新拍未堆」，属真实差异。
-        _frs = rec.get("frames") or []
-        _uniq = set()
-        for _p in _frs:
-            # v3.1.240：与扫描同一套副本后缀（(1) / - 副本 / (Copy) / _copy …）
-            _b = strip_dup_suffix(os.path.basename(str(_p))).lower()
-            if _b:
-                _uniq.add(_b)
-        _raw_n = len(_frs)
-        rf = len(_uniq) if _uniq else int(rec.get("frame_count") or 0)
-        rsec = float(rec.get("stack_seconds") or 0.0)
-        if _raw_n and rf and rf != _raw_n:
-            rsec = rsec * float(rf) / float(_raw_n)     # 秒数按唯一帧数等比缩
-        if rf and not rsec:
-            rsec = stack_integration_seconds(rec.get("frames") or [], proj)
-    if rf and rsec:
-        # 单帧曝光取项目帧的中位数（`rec["frames"]` 是**路径列表**，没有曝光字段）
-        try:
-            _exps = sorted(float(f.get("exposure") or 0)
-                           for s in ((proj or {}).get("sessions") or [])
-                           if isinstance(s, dict)
-                           for f in (s.get("frames") or [])
-                           if isinstance(f, dict)
-                           and float(f.get("exposure") or 0) > 0)
-            if _exps:
-                rf = int(round(rsec / _exps[len(_exps) // 2]))
-        except (TypeError, ValueError):
-            pass
-    # ★★ v3.1.235（用户 2026-12-13）：「堆栈累计**以上一次堆栈的结果为基准**」，
-    #    并分单 / 多天区两种场景：
-    #      · 单天区（输出目录只有一片成品）→ 本程序记录（上次跑的结果）优先，
-    #        没有记录才读成品头；
-    #      · **多天区**（每片各有一份成品）→ 记录只覆盖「最后跑的那一片」，
-    #        必须按片汇总各片成品（`scan_stack_products()` 已保证每片取最新）。
-    #    ⚠️ 以前是无条件「记录 + 外来成品累加」，于是单天区也会把成品折算量
-    #      叠上去（M42 显示 1572 = 1388 + 184，而上次堆栈的结果是 1388）。
-    #       现在外来成品**只在本程序 / 输出目录都没有结果时**才作为兜底 —— 它就是
-    #       「别人的一次堆栈结果」，不能和本项目的上次结果相加。
-    # 单 / 多天区按**组数**判（v3.1.235）：同一片天区可能有多份成品（16bit / 32bit、
-    # 或多次重堆），拿成品份数判断会把单天区误判成多天区、反而重复汇总。
-    _n_piece = len([s for s in ss
-                    if not (isinstance(s, dict) and s.get("foreign_stack"))])
-    if _n_piece > 1 and products:
-        # 多天区：每片各有一份结果 → 按片汇总（`sf/ssec` 已由 scan_stack_products 算好）
-        source = "products"
-    elif rf or rsec:
-        sf, ssec = rf, round(rsec, 1)
-        source = "record"
-    else:
-        source = "products" if products else "none"
-    if foreign_frames and source == "none":
-        sf += foreign_frames
-        ssec = round(float(ssec) + foreign_seconds, 1)
-        source = "foreign"            # 还没在本程序里堆过，但手上有外来成品
+    # v3.1.243：堆栈累计统一走 `stack_totals()`（与库页同一口径，只算一次）
+    _st = stack_totals(proj, out_dir)
+    sf, ssec = _st["frames"], _st["seconds"]
+    source = _st["source"]
+    products = _st["products"]
 
     # 成品 → 当前分组：靠参考帧文件名反查（`_g<N>` 是历史序号，不等于当前第几片）
     if products:
@@ -834,6 +847,15 @@ def project_summary(proj, out_dir=None):
                     row["product"] = ", ".join(
                         x for x in (row["product"], str(p["tag"])) if x)
                     break
+
+    # ★★ v3.1.243（用户 2026-12-16「检查各个地方的堆栈累计口径是否一致」）：
+    #   单天区**只有一片** → 按片那一格直接取总堆栈量（同一口径）。以前它靠成品头
+    #   匹配（`products`），而总行（单天区）读记录 —— M42 实测同一张表出现
+    #   「总 902 帧 · 15.03h，按片 1388 帧 · 23.13h（含已删副本）」。多天区仍逐片
+    #   匹配（与总 = 各片成品汇总同源）。
+    if len(per) == 1 and not per[0].get("foreign"):
+        per[0]["stack_frames"] = int(sf)
+        per[0]["stack_seconds"] = round(float(ssec), 1)
 
     contributors = sorted(
         ({"name": k, "frames": v[0], "seconds": round(v[1], 1)}

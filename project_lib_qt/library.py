@@ -320,14 +320,18 @@ class ProjectLibraryPage(QWidget):
     # 封面摘要的「堆栈累计时间」（v3.0.80） ---------------------------- #
     @staticmethod
     def _stack_hours_of(proj):
-        """该项目参与堆栈的帧曝光总和（小时）——与库首页信息条**同一口径**。
+        """该项目堆栈累计时间（小时）——**与详情页摘要同一个出口** `pm.project_summary`
 
-        出自输出目录 `stack_result.json`（`pm.load_stack_result` 自带 mtime 缓存，
-        翻页不重复读盘）；没堆栈 / 读坏一律 0.0。
+        ★ v3.1.243（用户 2026-12-16）：以前这里直接读 `stack_result.json` 的
+        `stack_seconds`，和详情页（去副本 / 多天区按片汇总 / 记录优先）口径不同：
+        M42 详情显示 15h02m、库页卡片却是 23h08m。现在统一走 `project_summary()`。
+        没堆栈 / 读坏一律 0.0。
         """
         try:
-            res = pm.load_stack_result(proj) or {}
-            return float(res.get("stack_seconds") or 0.0) / 3600.0
+            # v3.1.243：走轻量出口 `pm.stack_totals`（同口径，但不算按片表 / 贡献者
+            # —— 全库 35 个项目走 `project_summary` 要 4 秒，走这个只要零点几秒）
+            st = pm.stack_totals(proj) or {}
+            return float(st.get("seconds") or 0.0) / 3600.0
         except Exception:
             return 0.0
 
@@ -397,7 +401,8 @@ class ProjectLibraryPage(QWidget):
             st_state,
             # v3.0.50：「总积分」改名为「素材累计时间」，并并列「堆栈累计时间」
             "素材累计时间 %.2f h" % (st.get("light_hours", 0.0)),
-            "堆栈累计时间 %.2f h" % ((res.get("stack_seconds") or 0.0) / 3600.0),
+            # v3.1.243：与详情页同一出口（以前直接读 stack_seconds，含已删副本）
+            "堆栈累计时间 %.2f h" % self._stack_hours_of(p),
             "滤镜：%s" % (" / ".join(st.get("filters", [])) or "—"),
             # v3.0.30：器材参数界面下线后，信息条改显示「拍摄设备名称」（新建时填写）
             "器材：%s" % (gear.get("telescope") or gear.get("camera_model") or "—"),
