@@ -3,6 +3,7 @@
 
 （自原单文件 `astro_filter_gui_qt.py` 拆分而来；对外接口由包 `__init__` 再导出。）
 """
+from i18n import t  # i18n
 from PySide6.QtCore import QPoint, QPointF, QRectF, QTimer, Qt
 from PySide6.QtGui import QColor, QFont, QFontMetricsF, QPainter, QPen
 from PySide6.QtWidgets import (QGraphicsDropShadowEffect, QHBoxLayout, QVBoxLayout,
@@ -64,7 +65,7 @@ class PipelineCard(QWidget):
        （引擎 ≥ v1.24.0 才是帧次），别照着旧注释又标一次「条带」。
     """
 
-    NODES = [("filter", "筛选识别"), ("align", "对齐"), ("stack", "叠加输出")]
+    NODES = [("filter", t("筛选识别")), ("align", t("对齐")), ("stack", t("叠加输出"))]
     # v3.0.74：进度文案的单位。同一个「N/M」位置，前两段数的是**帧**，第三段数的
     # 却是**内存分带** —— 叠加时输出画幅按内存预算横切成若干条、一条条合成，条数
     # 只取决于内存（引擎 astro_stack：total_bands = ceil(画幅高 / 带高)），与参与
@@ -74,7 +75,7 @@ class PipelineCard(QWidget):
     # v3.1.18：**只剩筛选 / 对齐两段用得上** —— 引擎 v1.24.0 把堆栈段的 i / total
     # 从「带」换成「帧次」（分子分母都是 帧数 × 带数），本卡该段改报百分比，
     # 此处不再留「条带」条目，免得后人照着它又把帧次标成条带。
-    STAGE_UNIT = {"filter": "帧", "align": "帧"}
+    STAGE_UNIT = {"filter": t("帧"), "align": t("帧")}
     CARD_W = 320          # 卡片宽（8pt：40 格）；内容宽 = 320 - 2×12 = 296
     MARGIN = M.FLOAT_MARGIN  # 24：距窗口左/下边（留出投影的 8px 余量）
     RADIUS = 10            # 圆角半径
@@ -178,7 +179,7 @@ class PipelineCard(QWidget):
         head.setContentsMargins(0, 0, 0, 0)
         # v3.0.72：标题鼠标穿透 —— 让按住标题行也能拖动卡片（QLabel 默认吃鼠标
         # 事件，不透传的话「自动处理」那一片就成了拖不动的死区）。
-        title_lb = Lbl(StrongBodyLabel, "自动处理", self)
+        title_lb = Lbl(StrongBodyLabel, t("自动处理"), self)
         title_lb.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         head.addWidget(title_lb)
         head.addStretch(1)
@@ -186,7 +187,7 @@ class PipelineCard(QWidget):
         # 28×28 图标按钮，收进标题行右侧（用户：「停止当前项目的按钮太大了，位置也有
         # 点不合理」）。只在有运行中的自动项目时出现，空闲时整颗隐藏、不占位。
         self.btn_stop = TTBtn(FluentIcon.CANCEL.icon(), parent=self)
-        self.btn_stop.setToolTip("停止当前项目（当前断点处退出）")
+        self.btn_stop.setToolTip(t("停止当前项目（当前断点处退出）"))
         self.btn_stop.installEventFilter(
             ToolTipFilter(self.btn_stop, 300, ToolTipPosition.TOP))
         self.btn_stop.clicked.connect(self._stop_running)
@@ -197,22 +198,22 @@ class PipelineCard(QWidget):
         # 启动即按当前性能档判断：已是 aggressive 就默认点亮，避免和「性能」设置页打架。
         self.btn_rocket = TTBtn(FluentIcon.SPEED_HIGH.icon(), parent=self)
         self.btn_rocket.setToolTip(
-            "满速模式：一键把性能拉到最激进（进程吃满 CPU、内存预算拉满）；"
-            "下一单开始生效，再点一次还原")
+            t("满速模式：一键把性能拉到最激进（进程吃满 CPU、内存预算拉满）；"
+            "下一单开始生效，再点一次还原"))
         self.btn_rocket.installEventFilter(
             ToolTipFilter(self.btn_rocket, 300, ToolTipPosition.TOP))
         self.btn_rocket.clicked.connect(self._toggle_rocket)
         head.addWidget(self.btn_rocket)
         self._rocket_saved = None
         self.btn_fold = TTBtn(FluentIcon.UP.icon(), parent=self)
-        self.btn_fold.setToolTip("收起 / 展开")
+        self.btn_fold.setToolTip(t("收起 / 展开"))
         # v3.0.45：native setToolTip 在深色主题下弹系统浅色黄框，配色不对
         # （用户反馈）。换 qfluentwidgets 的 ToolTipFilter——跟随主题的深色气泡。
         self.btn_fold.installEventFilter(
             ToolTipFilter(self.btn_fold, 300, ToolTipPosition.TOP))
         self.btn_fold.clicked.connect(self._toggle_fold)
         self.btn_close = TTBtn(FluentIcon.CLOSE.icon(), parent=self)
-        self.btn_close.setToolTip("隐藏（后台任务继续运行）")
+        self.btn_close.setToolTip(t("隐藏（后台任务继续运行）"))
         self.btn_close.installEventFilter(
             ToolTipFilter(self.btn_close, 300, ToolTipPosition.TOP))
         self.btn_close.clicked.connect(self.hide)
@@ -221,7 +222,7 @@ class PipelineCard(QWidget):
         root.addLayout(head)
 
         # 摘要行（收起时唯一可见的内容）
-        self.summary_lb = Lbl(BodyLabel, "暂无任务", self)
+        self.summary_lb = Lbl(BodyLabel, t("暂无任务"), self)
         self.summary_lb.setStyleSheet("color:#9a9a9a;")
         self.summary_lb.setAttribute(Qt.WA_TransparentForMouseEvents, True)
         root.addWidget(self.summary_lb)
@@ -442,8 +443,8 @@ class PipelineCard(QWidget):
                                        mem_pct="90", gpu=gpu)
                 self._rocket_on = True
                 self.btn_rocket.setToolTip(
-                    "满速模式：已开启（进程吃满 CPU、内存预算拉满）；"
-                    "下一单开始生效，再点一次还原")
+                    t("满速模式：已开启（进程吃满 CPU、内存预算拉满）；"
+                    "下一单开始生效，再点一次还原"))
             else:
                 s = self._rocket_saved or {}
                 _pms.set_perf_settings(
@@ -453,8 +454,8 @@ class PipelineCard(QWidget):
                     gpu=s.get("gpu", "auto") or "auto")
                 self._rocket_on = False
                 self.btn_rocket.setToolTip(
-                    "满速模式：一键把性能拉到最激进（进程吃满 CPU、内存预算拉满）；"
-                    "下一单开始生效，再点一次还原")
+                    t("满速模式：一键把性能拉到最激进（进程吃满 CPU、内存预算拉满）；"
+                    "下一单开始生效，再点一次还原"))
             self._apply_rocket_style()
         except Exception:
             traceback.print_exc()
@@ -487,9 +488,9 @@ class PipelineCard(QWidget):
         if idle >= 120:
             # 长时间无进度刷新：大 mosaic 在「天光估计 / 背景压平」阶段确实要算好几分钟，
             # 这会儿进度条不动，但引擎在算——点明，别让用户误以为卡死去点停止。
-            self.idle_lb.setText("已运行 %s ｜ 正在计算大量数据（非卡死）" % t)
+            self.idle_lb.setText(t("已运行 %s ｜ 正在计算大量数据（非卡死）") % t)
         else:
-            self.idle_lb.setText("已运行 %s" % t)
+            self.idle_lb.setText(t("已运行 %s") % t)
 
     # ---------------- 队列事件 ---------------- #
     def on_snapshot(self, items):
@@ -512,7 +513,7 @@ class PipelineCard(QWidget):
                 # v3.1.82：新项目开跑 → 重置运行时钟与心跳
                 self._run_start = time.time()
                 self._last_active = time.time()
-                self.idle_lb.setText("已运行 00:00")
+                self.idle_lb.setText(t("已运行 00:00"))
             else:
                 # 队列跑空：心跳行清空（结果由摘要行接住）
                 self.idle_lb.setText("")
@@ -535,11 +536,11 @@ class PipelineCard(QWidget):
             rl = QHBoxLayout(row)
             rl.setContentsMargins(0, 0, 0, 0)
             rl.setSpacing(M.INLINE_GAP)   # 4：标签与「取消」按钮是同一行的紧邻元素
-            lb = Lbl(CaptionLabel, "排队：%s" % x.get("name"), row)
+            lb = Lbl(CaptionLabel, t("排队：%s") % x.get("name"), row)
             lb.setStyleSheet("color:#cfcfcf;")
             rl.addWidget(lb, 1)
             b = TTBtn(FluentIcon.CLOSE.icon(), parent=row)
-            b.setToolTip("取消排队")
+            b.setToolTip(t("取消排队"))
             b.installEventFilter(ToolTipFilter(b, 300, ToolTipPosition.TOP))
             pid = x.get("id")
             b.clicked.connect(lambda _c=False, _p=pid: self._cancel(_p))
@@ -632,29 +633,29 @@ class PipelineCard(QWidget):
     def _refresh_summary(self):
         if self._snap:
             run = self._snap[0]
-            txt = "正在处理：%s" % run.get("name")
+            txt = t("正在处理：%s") % run.get("name")
             # v3.0.72：带上「第几片 / 共几片」。一键执行按拍摄坐标分 N 片串行跑，
             # 收起卡片时只剩这一行 —— 片号必须在这里，否则看不出在跑哪一片。
             g = self._group or {}
             if g and int(g.get("total") or 1) > 1:
-                txt += " ｜ 第 %d/%d 片天区" % (int(g.get("seq") or 1),
+                txt += t(" ｜ 第 %d/%d 片天区") % (int(g.get("seq") or 1),
                                                int(g.get("total") or 1))
             n = len(self._snap) - 1
             if n > 0:
-                txt += "（另 %d 个排队）" % n
+                txt += t("（另 %d 个排队）") % n
         elif self._done_name:
             # v3.0.78：队列跑空后接住「最近一个项目」——收起卡片时也看得出是谁完成了
-            txt = "%s：%s" % ("已完成" if self._done_ok else "已中止",
+            txt = "%s：%s" % (t("已完成") if self._done_ok else t("已中止"),
                              self._done_name)
         else:
-            txt = self.msg_lb.text() or "暂无任务"
+            txt = self.msg_lb.text() or t("暂无任务")
         self.summary_lb.setText(txt)
 
     def _refresh_group(self):
         """刷新主体里那行「本片 N 帧素材」；没有分组信息时整行隐藏。"""
         g = self._group or {}
         if g and g.get("total"):
-            self.group_lb.setText("本片 %d 帧素材" % int(g.get("frames") or 0))
+            self.group_lb.setText(t("本片 %d 帧素材") % int(g.get("frames") or 0))
             self.group_lb.show()
         else:
             self.group_lb.setText("")
@@ -685,4 +686,4 @@ class PipelineCard(QWidget):
         if self._snap:
             self._cancel(self._snap[0].get("id"))
             self.btn_stop.setVisible(False)
-            self.msg_lb.setText("正在停止…（当前断点处退出）")
+            self.msg_lb.setText(t("正在停止…（当前断点处退出）"))

@@ -10,6 +10,7 @@
        v3.1.227 2026-12-10 切页时用上一页画面短暂遮盖网页首次绘制的黑屏。
 """
 
+from i18n import t  # i18n
 import json
 import math
 import os
@@ -112,7 +113,7 @@ class SkymapPage(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
 
-        self.holder = QLabel("正在连接星图…", self)
+        self.holder = QLabel(t("正在连接星图…"), self)
         self.holder.setAlignment(Qt.AlignCenter)
         self.holder.setStyleSheet("color:#5f6470;font-size:13px;")
         lay.addWidget(self.holder, 1)
@@ -139,8 +140,8 @@ class SkymapPage(QWidget):
             " border: 1px solid rgba(255, 255, 255, 46); border-radius: 8px; }")
         self.card.setFixedSize(SEARCH_W, SEARCH_H)
 
-        self.search = Edit(parent=self.card, placeholder="搜目标 / 编号")
-        self.search.setToolTip("输目标名或编号，回车定位；也认「赤经 赤纬」")
+        self.search = Edit(parent=self.card, placeholder=t("搜目标 / 编号"))
+        self.search.setToolTip(t("输目标名或编号，回车定位；也认「赤经 赤纬」"))
         self.search.setGeometry(1, 1, SEARCH_W - 2, SEARCH_H - 2)
         self.search.setStyleSheet(
             "QLineEdit { background: transparent; border: none;"
@@ -213,7 +214,7 @@ class SkymapPage(QWidget):
         r0 = QHBoxLayout()
         r0.setContentsMargins(0, 0, 0, 0)
         r0.setSpacing(M.GAP_SM)
-        r0.addWidget(self._plabel("时间与观测地点", title=True))
+        r0.addWidget(self._plabel(t("时间与观测地点"), title=True))
         r0.addStretch(1)
         self.lb_mode = QLabel("", self.panel)
         self.lb_mode.setStyleSheet(_CSS_MODE)
@@ -223,12 +224,12 @@ class SkymapPage(QWidget):
         r1 = QHBoxLayout()
         r1.setContentsMargins(0, 0, 0, 0)
         r1.setSpacing(M.GAP_SM)
-        r1.addWidget(self._plabel("日期"))
+        r1.addWidget(self._plabel(t("日期")))
         self.ed_date = Edit(parent=self.panel)
         self.ed_date.setFixedSize(112, M.CTRL_H)
         self.ed_date.setPlaceholderText("2026-11-25")
         r1.addWidget(self.ed_date)
-        r1.addWidget(self._plabel("时间"))
+        r1.addWidget(self._plabel(t("时间")))
         self.ed_time = Edit(parent=self.panel)
         self.ed_time.setFixedSize(78, M.CTRL_H)
         self.ed_time.setPlaceholderText("22:00")
@@ -239,11 +240,11 @@ class SkymapPage(QWidget):
         r2 = QHBoxLayout()
         r2.setContentsMargins(0, 0, 0, 0)
         r2.setSpacing(M.GAP_XS)
-        self.b_now = self._pbtn("回到现在", 84)
-        self.b_now.setToolTip("丢掉设定时刻，跟回电脑时钟")
-        self.b_now.clicked.connect(lambda: self._apply_time(None, "已回到实际时间"))
+        self.b_now = self._pbtn(t("回到现在"), 84)
+        self.b_now.setToolTip(t("丢掉设定时刻，跟回电脑时钟"))
+        self.b_now.clicked.connect(lambda: self._apply_time(None, t("已回到实际时间")))
         r2.addWidget(self.b_now)
-        for text, hours in (("-1 天", -24), ("-1 时", -1), ("+1 时", 1), ("+1 天", 24)):
+        for text, hours in ((t("-1 天"), -24), (t("-1 时"), -1), (t("+1 时"), 1), (t("+1 天"), 24)):
             b = self._pbtn(text, 60)
             b.clicked.connect(lambda _=False, h=hours: self._nudge(h))
             r2.addWidget(b)
@@ -253,13 +254,13 @@ class SkymapPage(QWidget):
         r2b = QHBoxLayout()
         r2b.setContentsMargins(0, 0, 0, 0)
         r2b.setSpacing(M.GAP_XS)
-        r2b.addWidget(self._plabel("快进"))
+        r2b.addWidget(self._plabel(t("快进")))
         self._speed_btns = {}
         for k in SPEED_STEPS:
             b = self._pbtn("1×" if k == 1 else "%d×" % k, 50)
             b.setCheckable(True)
             b.setStyleSheet(_CSS_SPEED)
-            b.setToolTip("每秒往前走 %d 秒" % k if k > 1 else "正常速度，时间不动")
+            b.setToolTip(t("每秒往前走 %d 秒") % k if k > 1 else t("正常速度，时间不动"))
             b.clicked.connect(lambda _=False, sp=k: self._set_speed(sp))
             self._speed_btns[k] = b
             r2b.addWidget(b)
@@ -275,19 +276,19 @@ class SkymapPage(QWidget):
         r3 = QHBoxLayout()
         r3.setContentsMargins(0, 0, 0, 0)
         r3.setSpacing(M.GAP_SM)
-        r3.addWidget(self._plabel("纬度"))
+        r3.addWidget(self._plabel(t("纬度")))
         self.ed_lat = Edit(parent=self.panel)
         self.ed_lat.setFixedSize(76, M.CTRL_H)
         r3.addWidget(self.ed_lat)
         r3.addSpacing(M.GAP_SM)
-        r3.addWidget(self._plabel("经度"))
+        r3.addWidget(self._plabel(t("经度")))
         self.ed_lon = Edit(parent=self.panel)
         self.ed_lon.setFixedSize(76, M.CTRL_H)
         r3.addWidget(self.ed_lon)
         r3.addStretch(1)
         v.addLayout(r3)
 
-        self.lb_msg = QLabel("北纬、东经为正；改完点「应用」", self.panel)
+        self.lb_msg = QLabel(t("北纬、东经为正；改完点「应用」"), self.panel)
         self.lb_msg.setStyleSheet(_CSS_HINT)
         v.addWidget(self.lb_msg)
 
@@ -295,10 +296,10 @@ class SkymapPage(QWidget):
         r4.setContentsMargins(0, 0, 0, 0)
         r4.setSpacing(M.GAP_SM)
         r4.addStretch(1)
-        self.b_cancel = self._pbtn("取消", 64)
+        self.b_cancel = self._pbtn(t("取消"), 64)
         self.b_cancel.clicked.connect(self._close_panel)
         r4.addWidget(self.b_cancel)
-        self.b_apply = PBtn("应用", primary=True, parent=self.panel)
+        self.b_apply = PBtn(t("应用"), primary=True, parent=self.panel)
         self.b_apply.setFixedSize(64, M.CTRL_H)
         self.b_apply.clicked.connect(self._apply_panel)
         r4.addWidget(self.b_apply)
@@ -391,7 +392,7 @@ class SkymapPage(QWidget):
             from PySide6.QtWebEngineWidgets import QWebEngineView
         except Exception:
             traceback.print_exc()
-            self.holder.setText("这台机器上的运行环境缺少星图组件，星图页无法显示")
+            self.holder.setText(t("这台机器上的运行环境缺少星图组件，星图页无法显示"))
             return
 
         self._setup_profile(QWebEngineProfile)
@@ -565,20 +566,20 @@ class SkymapPage(QWidget):
     def _refresh_clock(self):
         """秒针每跳一次都走这里：刷新时间条文字，设定时刻用暖色区分。"""
         over = self._t_override is not None
-        self.lb_clock.setText(("设定 " if over else "") + self._fmt_ms(self._now_ms()))
+        self.lb_clock.setText((t("设定 ") if over else "") + self._fmt_ms(self._now_ms()))
         if self._clock_mode != over:
             self._clock_mode = over
             self.lb_clock.setStyleSheet(_CSS_CLOCK_SET if over else _CSS_CLOCK)
         if self._speed > 1:
-            self.lb_mode.setText("快进 ×%d" % self._speed)
+            self.lb_mode.setText(t("快进 ×%d") % self._speed)
         elif over:
-            self.lb_mode.setText("已拨到设定时刻")
+            self.lb_mode.setText(t("已拨到设定时刻"))
         else:
-            self.lb_mode.setText("跟随电脑时间")
+            self.lb_mode.setText(t("跟随电脑时间"))
         self.timebar.setToolTip(
-            "点击设置星图时间与观测地点" if not over
-            else ("快进中；点击可改时刻或回到现在" if self._speed > 1
-                  else "当前是设定时刻（不是现在）；点击可改或回到现在"))
+            t("点击设置星图时间与观测地点") if not over
+            else (t("快进中；点击可改时刻或回到现在") if self._speed > 1
+                  else t("当前是设定时刻（不是现在）；点击可改或回到现在")))
 
     def _refresh_site_label(self):
         try:
@@ -660,7 +661,7 @@ class SkymapPage(QWidget):
             lat, lon = pm.SKYMAP_SITE_LAT_DEFAULT, pm.SKYMAP_SITE_LON_DEFAULT
         self.ed_lat.setText("%.3f" % lat)
         self.ed_lon.setText("%.3f" % lon)
-        self._say_panel("北纬、东经为正；改完点「应用」", ok=True)
+        self._say_panel(t("北纬、东经为正；改完点「应用」"), ok=True)
         for kk, b in (getattr(self, "_speed_btns", None) or {}).items():
             b.setChecked(kk == self._speed)
         self._refresh_clock()
@@ -675,10 +676,10 @@ class SkymapPage(QWidget):
         t = (self.ed_time.text() or "").strip() or "00:00"
         if not d:
             return None
-        d = (d.replace("年", "-").replace("月", "-").replace("日", "")
+        d = (d.replace(t("年"), "-").replace(t("月"), "-").replace(t("日"), "")
               .replace("/", "-").replace(".", "-").replace(" ", ""))
-        t = (t.replace("：", ":").replace("点", ":").replace("时", ":")
-              .replace("分", "").replace(" ", ""))
+        t = (t.replace("：", ":").replace(t("点"), ":").replace(t("时"), ":")
+              .replace(t("分"), "").replace(" ", ""))
         for fmt in _DT_FMT:
             try:
                 st = time.strptime(d + " " + t, fmt)
@@ -708,7 +709,7 @@ class SkymapPage(QWidget):
             return False
         pair = self._where(proj)
         if pair is None:
-            self._say("这个项目没有位置信息，星图上不显示它")
+            self._say(t("这个项目没有位置信息，星图上不显示它"))
             return False
         try:
             fw, fh = self._fov_of(proj)
@@ -742,23 +743,23 @@ class SkymapPage(QWidget):
     def _apply_panel(self):
         ms = self._parse_edits()
         if ms is None:
-            self._say_panel("日期或时间填得不对：日期像 2026-11-25，时间像 22:00")
+            self._say_panel(t("日期或时间填得不对：日期像 2026-11-25，时间像 22:00"))
             return
         lat = self._num(self.ed_lat)
         lon = self._num(self.ed_lon)
         if lat is None or lon is None:
-            self._say_panel("纬度和经度都要填数字，例如 39.904 / 116.407")
+            self._say_panel(t("纬度和经度都要填数字，例如 39.904 / 116.407"))
             return
         if abs(lat) > pm.SKYMAP_SITE_LAT_LIMIT:
-            self._say_panel("纬度超出范围：应在 -%.1f ~ %.1f 之间"
+            self._say_panel(t("纬度超出范围：应在 -%.1f ~ %.1f 之间")
                             % (pm.SKYMAP_SITE_LAT_LIMIT, pm.SKYMAP_SITE_LAT_LIMIT))
             return
         if abs(lon) > pm.SKYMAP_SITE_LON_LIMIT:
-            self._say_panel("经度超出范围：应在 -%.0f ~ %.0f 之间"
+            self._say_panel(t("经度超出范围：应在 -%.0f ~ %.0f 之间")
                             % (pm.SKYMAP_SITE_LON_LIMIT, pm.SKYMAP_SITE_LON_LIMIT))
             return
         if not pm.set_skymap_site(lat, lon):
-            self._say_panel("写入配置失败——配置目录不可写？")
+            self._say_panel(t("写入配置失败——配置目录不可写？"))
             return
         self._refresh_site_label()
         try:
@@ -772,8 +773,8 @@ class SkymapPage(QWidget):
         self._push_time()
         self._refresh_clock()
         self._close_panel()
-        self._say("已回到实际时间" if real
-                  else "星图时间已设为 %s" % self._fmt_ms(ms, seconds=False))
+        self._say(t("已回到实际时间") if real
+                  else t("星图时间已设为 %s") % self._fmt_ms(ms, seconds=False))
 
     # -------------------------------------------------------------- 项目上星图
     def _push_projects(self):
@@ -915,7 +916,7 @@ class SkymapPage(QWidget):
             except (KeyError, TypeError, ValueError):
                 ra = dec = None
             if ra is not None:
-                if str(res.get("src") or "") == "参考帧":
+                if str(res.get("src") or "") == t("参考帧"):
                     dra, ddec = SkymapPage._ref_shift(proj, res.get("file") or "")
                     ra, dec = ra + dra, dec + ddec
                 return ra % 360.0, dec
@@ -945,7 +946,7 @@ class SkymapPage(QWidget):
         res = SkymapPage._solved_of(proj)
         if not res:
             return 0.0
-        if str(res.get("src") or "") == "参考帧":
+        if str(res.get("src") or "") == t("参考帧"):
             return 0.0
         try:
             v = float(res.get("orient") or 0.0)
@@ -982,7 +983,7 @@ class SkymapPage(QWidget):
             return None
         # 解析的是单帧参考帧时，那一帧代表不了整片马赛克（中心另做过偏移），
         # 四角会给错，宁可不给。
-        if str(res.get("src") or "") == "参考帧":
+        if str(res.get("src") or "") == t("参考帧"):
             return None
         cs = res.get("corners")
         if isinstance(cs, list) and len(cs) == 4:
@@ -1093,7 +1094,7 @@ class SkymapPage(QWidget):
             except (KeyError, TypeError, ValueError):
                 base = None
         if base:
-            if str(res.get("src") or "") != "参考帧":
+            if str(res.get("src") or "") != t("参考帧"):
                 return base
         fw, fh = base if base else DEFAULT_FOV_WH
         got = bool(base)
@@ -1152,7 +1153,7 @@ class SkymapPage(QWidget):
             parts = text.replace("，", " ").replace(",", " ").split()
             pair = coords.parse_pair(parts[0], parts[1]) if len(parts) == 2 else None
             if pair is None:
-                self._say("没找到「%s」" % text)
+                self._say(t("没找到「%s」") % text)
                 return
             ra, dec = pair
             label = "%.3f° / %.3f°" % (ra, dec)

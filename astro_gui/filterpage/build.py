@@ -7,6 +7,7 @@
 
 （自 `astro_gui/filterpage.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
+from i18n import t  # i18n
 import astro_image_filter as af
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QKeySequence, QPainter, QShortcut, QTextDocument
@@ -35,12 +36,12 @@ class _EmptyHintTable(TableWidget):
     所以窗口缩放、分栏拖动时提示会跟着视口自动居中。
     """
     _EMPTY_HTML = (
-        '<div style="color:#d9d9d9;font-size:16px;font-weight:600;margin-bottom:8px;">'
+        t('<div style="color:#d9d9d9;font-size:16px;font-weight:600;margin-bottom:8px;">'
         '还没有识别结果</div>'
         '<div style="color:#a8a8a8;font-size:15px;line-height:190%;">'
         '① 左侧填好「输入目录 / 文件」<br>'
         '② 点下方「开始识别」<br>'
-        '③ 识别完逐帧列在这里，双击可改判定</div>'
+        '③ 识别完逐帧列在这里，双击可改判定</div>')
     )
 
     def paintEvent(self, e):
@@ -99,12 +100,12 @@ class _BuildMixin:
         rv = QVBoxLayout(runbar)
         rv.setContentsMargins(*M.PAD_CARD)
         rv.setSpacing(M.GAP_SM)   # 8：三个按钮 + 进度条 + 状态行，平级并列
-        self.btn_run = PBtn("开始识别", FluentIcon.PLAY, primary=True)
+        self.btn_run = PBtn(t("开始识别"), FluentIcon.PLAY, primary=True)
         self.btn_run.clicked.connect(self.start_batch)
-        self.btn_pause = PBtn("暂停识别", FluentIcon.PAUSE)
+        self.btn_pause = PBtn(t("暂停识别"), FluentIcon.PAUSE)
         self.btn_pause.clicked.connect(self.toggle_pause)
         self.btn_pause.setEnabled(False)
-        self.btn_stop = PBtn("停止识别", FluentIcon.CANCEL)
+        self.btn_stop = PBtn(t("停止识别"), FluentIcon.CANCEL)
         self.btn_stop.clicked.connect(self.request_stop)
         self.btn_stop.setEnabled(False)
         rv.addWidget(self.btn_run)
@@ -112,16 +113,16 @@ class _BuildMixin:
         rv.addWidget(self.btn_stop)
         # ★ v3.1.125：从「项目 → 帧组 → 手动筛选」跳过来的才有这一颗 —— 筛完直接
         #   回那个项目的详情页（不必再去点顶部导航猜）。由 `set_file_list()` 控制显隐。
-        self.btn_back_proj = PBtn("返回项目详情", FluentIcon.RETURN)
+        self.btn_back_proj = PBtn(t("返回项目详情"), FluentIcon.RETURN)
         self.btn_back_proj.setVisible(False)
-        self.btn_back_proj.setToolTip("回到这个项目详情页（结论已经写回项目）")
+        self.btn_back_proj.setToolTip(t("回到这个项目详情页（结论已经写回项目）"))
         self.btn_back_proj.clicked.connect(self._back_to_project)
         rv.addWidget(self.btn_back_proj)
         self.progress = ProgressBar()
         self.progress.setRange(0, 1)
         self.progress.setValue(0)
         rv.addWidget(self.progress)
-        self.status_lb = Lbl(CaptionLabel, "就绪")
+        self.status_lb = Lbl(CaptionLabel, t("就绪"))
         self.status_lb.setWordWrap(True)
         rv.addWidget(self.status_lb)
         lv.addWidget(runbar, 0)
@@ -137,20 +138,20 @@ class _BuildMixin:
         # v3.1.25：标题缩短为「识别结果」。原来那串「（单击行预览 / 双击改判定）」把
         # 中栏的最小宽度撑到 546px，三栏最小宽度之和（1301）于是超过小窗口宽度
         # （1254），三栏被迫一起压到最小、表格只剩 522px。提示改挂悬停，信息不丢。
-        _res_title = Lbl(StrongBodyLabel, "识别结果")
-        _res_title.setToolTip("单击行预览该帧 / 双击行切换 OK↔BAD")
+        _res_title = Lbl(StrongBodyLabel, t("识别结果"))
+        _res_title.setToolTip(t("单击行预览该帧 / 双击行切换 OK↔BAD"))
         thead.addWidget(_res_title)
         thead.addStretch(1)
-        self.btn_export = PBtn("导出 CSV", FluentIcon.SAVE)
+        self.btn_export = PBtn(t("导出 CSV"), FluentIcon.SAVE)
         self.btn_export.clicked.connect(self.export_csv)
         self.btn_export.setEnabled(False)
         thead.addWidget(self.btn_export, 0)
-        self.btn_delete = PBtn("删除选中", FluentIcon.DELETE)
+        self.btn_delete = PBtn(t("删除选中"), FluentIcon.DELETE)
         self.btn_delete.clicked.connect(self.delete_selected_images)
         thead.addWidget(self.btn_delete, 0)
         tv.addLayout(thead)
 
-        self.stat_lb = Lbl(CaptionLabel, "进度 0/0 ｜ 已用 0.0s ｜ 单帧均 - ｜ 预计剩余 -")
+        self.stat_lb = Lbl(CaptionLabel, t("进度 0/0 ｜ 已用 0.0s ｜ 单帧均 - ｜ 预计剩余 -"))
         tv.addWidget(self.stat_lb)
 
         self.table = _EmptyHintTable()
@@ -180,7 +181,7 @@ class _BuildMixin:
         self.table.setContextMenuPolicy(Qt.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._show_table_menu)
         self._menu = QMenu(self)
-        act_del = self._menu.addAction("删除选中的图片（移入%s）" % TRASH_NAME)
+        act_del = self._menu.addAction(t("删除选中的图片（移入%s）") % TRASH_NAME)
         act_del.triggered.connect(self.delete_selected_images)
         # v3.1.65：图例里一直写着「右键 / Delete 删除选中图片」，但键盘那条从来没
         # 接上（全仓没有 Key_Delete 处理）。这里补上：只在**表格有焦点**时生效
@@ -201,7 +202,7 @@ class _BuildMixin:
         # 撑到 620px（三栏里最大的一块），小窗口下三栏一起被压扁、表格看不到右边几列。
         # 拆行后右栏最小宽度降到约 380px，功能一个不少。
         ph = QHBoxLayout()
-        ph.addWidget(Lbl(StrongBodyLabel, "单帧预览"))
+        ph.addWidget(Lbl(StrongBodyLabel, t("单帧预览")))
         ph.addStretch(1)
         self.zoom_lb = Lbl(CaptionLabel, "100%")
         self.zoom_lb.setMinimumWidth(48)
@@ -217,26 +218,26 @@ class _BuildMixin:
         ph2 = QHBoxLayout()          # 第二行：缩放 + 黑白 + 标记
         self.btn_zoom_out = PBtn("－")
         self.btn_zoom_out.setFixedWidth(44)
-        self.btn_zoom_out.setToolTip("缩小预览")
+        self.btn_zoom_out.setToolTip(t("缩小预览"))
         self.btn_zoom_out.clicked.connect(lambda: self.zoom_preview(0.8))
         self.btn_zoom_in = PBtn("＋")
         self.btn_zoom_in.setFixedWidth(44)
-        self.btn_zoom_in.setToolTip("放大预览")
+        self.btn_zoom_in.setToolTip(t("放大预览"))
         self.btn_zoom_in.clicked.connect(lambda: self.zoom_preview(1.25))
-        self.btn_fit = PBtn("适应窗口")
+        self.btn_fit = PBtn(t("适应窗口"))
         self.btn_fit.clicked.connect(self.fit_preview)
         for w in (self.btn_zoom_out, self.btn_zoom_in, self.btn_fit):
             ph2.addWidget(w, 0)
         ph2.addSpacing(M.GAP_SM * 2)   # 与缩放键拉开一点，两组操作不糊在一起
-        self.btn_color = PBtn("黑白")
+        self.btn_color = PBtn(t("黑白"))
         self.btn_color.setEnabled(False)
-        self.btn_color.setToolTip("切换彩色 / 黑白显示")
+        self.btn_color.setToolTip(t("切换彩色 / 黑白显示"))
         self.btn_color.clicked.connect(self.toggle_color_mode)
         ph2.addWidget(self.btn_color, 0)
         self.marks_sw = SwitchButton()
-        self.marks_sw.setOnText("标记")
-        self.marks_sw.setOffText("标记")
-        self.marks_sw.setToolTip("在预览图上显示星点检测标记")
+        self.marks_sw.setOnText(t("标记"))
+        self.marks_sw.setOffText(t("标记"))
+        self.marks_sw.setToolTip(t("在预览图上显示星点检测标记"))
         self.marks_sw.setChecked(True)
         self.marks_sw.checkedChanged.connect(lambda _b: self.toggle_marks())
         ph2.addWidget(self.marks_sw, 0)
@@ -244,7 +245,7 @@ class _BuildMixin:
         pvv.addLayout(ph2)
         self.view = PvView()
         self.view.setMinimumHeight(220)
-        self.view.clear("点击左侧表格行，查看该帧星点检测结果")
+        self.view.clear(t("点击左侧表格行，查看该帧星点检测结果"))
         pvv.addWidget(self.view, 1)
         self.pv_info = Lbl(CaptionLabel, "")
         self.pv_info.setWordWrap(True)
@@ -384,30 +385,30 @@ class _BuildMixin:
 
     # ---- 任务设置 ---- #
     def _build_task_card(self, parent):
-        v = self._card(parent, "任务设置")
-        v.addWidget(Lbl(BodyLabel, "输入目录 / 文件"))
+        v = self._card(parent, t("任务设置"))
+        v.addWidget(Lbl(BodyLabel, t("输入目录 / 文件")))
         row = QHBoxLayout()
         self.input_edit = Edit()
-        self.input_edit.setPlaceholderText("选择亮场目录，或单张图片")
+        self.input_edit.setPlaceholderText(t("选择亮场目录，或单张图片"))
         self.input_edit.textChanged.connect(lambda _t: self.on_input_changed())
         row.addWidget(self.input_edit, 1)
-        self.btn_browse = PBtn("浏览")
+        self.btn_browse = PBtn(t("浏览"))
         self.btn_browse.clicked.connect(self.browse_input)
         row.addWidget(self.btn_browse, 0)
         v.addLayout(row)
 
         row2 = QHBoxLayout()
-        row2.addWidget(Lbl(BodyLabel, "并行进程"))
+        row2.addWidget(Lbl(BodyLabel, t("并行进程")))
         self.worker_box = ComboBox()
         self.worker_box.addItems(list(WORKER_VALUES))
-        self.worker_box.setCurrentText("自动")
+        self.worker_box.setCurrentText(t("自动"))
         self.worker_box.setMinimumWidth(110)
         # v3.1.167：上限不再写死 12，理由与口径写在 tooltip 里（自动＝逻辑核-1，
         # 再按可用内存与帧数收敛）；手动档可选 1..本机逻辑核数。
         self.worker_box.setToolTip(
-            "自动：按本机逻辑核数 -1 开进程（24 线程→23 个），"
+            t("自动：按本机逻辑核数 -1 开进程（24 线程→23 个），"
             "再按可用内存（每进程约 512MB）和要识别的文件数收敛。\n"
-            "手动：可选 1 到本机逻辑核数。")
+            "手动：可选 1 到本机逻辑核数。"))
         row2.addWidget(self.worker_box, 0)
         row2.addStretch(1)
         v.addLayout(row2)
@@ -417,11 +418,11 @@ class _BuildMixin:
         # （名字含 stack / master / integrated / final / autostack / drizzle），
         # 与项目扫素材（帧组）同一条，文案跟着改。
         # v3.1.221：标签只留「会发生什么」，判断规则移到悬停提示。
-        self.skip_stack_sw.setOnText("跳过已堆栈成品")
-        self.skip_stack_sw.setOffText("跳过已堆栈成品")
+        self.skip_stack_sw.setOnText(t("跳过已堆栈成品"))
+        self.skip_stack_sw.setOffText(t("跳过已堆栈成品"))
         self.skip_stack_sw.setToolTip(
-            "按文件名识别成品（含 stack / master / integrated / final / autostack / drizzle），"
-            "不再当普通素材读进来。")
+            t("按文件名识别成品（含 stack / master / integrated / final / autostack / drizzle），"
+            "不再当普通素材读进来。"))
         self.skip_stack_sw.setChecked(True)
         v.addWidget(self.skip_stack_sw)
 
@@ -430,7 +431,7 @@ class _BuildMixin:
 
     # ---- 识别参数 ---- #
     def _build_params_card(self, parent):
-        v = self._card(parent, "识别参数（开关可启停判据）")
+        v = self._card(parent, t("识别参数（开关可启停判据）"))
         self._build_level_head(v)
         for grp_name, spec_rows in self._param_groups:
             glb = Lbl(StrongBodyLabel, grp_name)
@@ -476,15 +477,15 @@ class _BuildMixin:
                     var = Edit("" if pm is not None else str(spec["default"]))
                     var.setMaximumWidth(96)
                     if blank_ok:
-                        var.setPlaceholderText("留空＝不判")
+                        var.setPlaceholderText(t("留空＝不判"))
                     var.textChanged.connect(lambda _t: self._on_param_edited())
                     # v3.1.110：三档共用项（灵敏度 / 背景分位 / 面积上下限）
                     # 改完即写全局 —— 它们不参与「本次微调」，也不会被切档位冲掉。
                     if pm is not None and pk in getattr(pm, "SCREEN_GLOBAL_KEYS", ()):
                         var.editingFinished.connect(self._commit_global_params)
                         lbl.setToolTip(
-                            "三档共用（不分档位）：改这里对所有档位、所有项目生效，"
-                            "不是本次识别的微调")
+                            t("三档共用（不分档位）：改这里对所有档位、所有项目生效，"
+                            "不是本次识别的微调"))
                     fl.addWidget(var, 0)
                     self.params_vars[pk] = var
                     ent = var
@@ -506,8 +507,8 @@ class _BuildMixin:
                         self._row_by_key[_jk] = (fr, lbl)
                 if spec.get("pkey"):
                     self._row_by_key[spec["pkey"]] = (fr, lbl)
-            if grp_name == "曝光与拉线":
-                note = Lbl(CaptionLabel, "拉线形状比：1=正圆，>1 即拉线，数值越大要求拉线越明显")
+            if grp_name == t("曝光与拉线"):
+                note = Lbl(CaptionLabel, t("拉线形状比：1=正圆，>1 即拉线，数值越大要求拉线越明显"))
                 note.setWordWrap(True)
                 v.addWidget(note)
         self._reload_from_level()
@@ -516,7 +517,7 @@ class _BuildMixin:
 
     # ---- 图例 ---- #
     def _build_legend_card(self, parent):
-        v = self._card(parent, "图例")
+        v = self._card(parent, t("图例"))
         p0 = {}
         try:
             p0 = af.default_params() or {}
@@ -525,13 +526,13 @@ class _BuildMixin:
         er = p0.get("elongated_ratio", 2.2)
         ser = p0.get("small_elongated_ratio", 1.6)
         lb = Lbl(CaptionLabel, 
-            "● 绿圈 = 正常星点（形状比接近 1 = 正圆）\n"
+            t("● 绿圈 = 正常星点（形状比接近 1 = 正圆）\n"
             "● 红圈 = 拉线星点（小星点面积 6-9 形状比 ≥%.1f；\n"
             "        大星点面积 ≥10 形状比 ≥%.1f；非双星粘连）\n"
             "形状比 = 长轴/短轴：1=正圆，>1 拉长，越大拉线越明显\n"
             "自动判定 OK/BAD：任一启用中的判据异常即判 BAD\n"
             "滑块开关 = 启停对应判据（关闭即折叠参数且不参与判定）\n"
-            "双击表格行可手动切换 OK/BAD；右键 / Delete 删除选中图片（移入%s）"
+            "双击表格行可手动切换 OK/BAD；右键 / Delete 删除选中图片（移入%s）")
             % (ser, er, TRASH_NAME))
         lb.setWordWrap(True)
         v.addWidget(lb)

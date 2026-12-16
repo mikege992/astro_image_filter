@@ -6,6 +6,7 @@
 
 （自 `astro_gui/filterpage.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
+from i18n import t  # i18n
 import json
 import os
 import statistics
@@ -30,7 +31,7 @@ class _RunMixin:
     def on_input_changed(self):
         path = self.input_edit.text().strip()
         if path and os.path.exists(path):
-            self.status_lb.setText("输入：%s" % path)
+            self.status_lb.setText(t("输入：%s") % path)
 
     def input_path(self):
         """本次识别的「输入路径」。
@@ -54,12 +55,12 @@ class _RunMixin:
         # v3.1.86：手动挑目录 = 明确不要帧组清单了。但只在**真的选到东西**之后
         # 才退出清单模式 —— 用户点开对话框又取消，原来的 74 帧不能就这么没了。
         start = self.input_path() or ""
-        path = QFileDialog.getExistingDirectory(self, "选择亮场目录", start)
+        path = QFileDialog.getExistingDirectory(self, t("选择亮场目录"), start)
         if not path:
             path, _f = QFileDialog.getOpenFileName(
-                self, "或选择单张图片", start,
-                "天文图像 (*.fit *.fits *.fts *.tif *.tiff *.png *.jpg *.cr2 *.nef "
-                "*.arw *.dng);;所有文件 (*.*)")
+                self, t("或选择单张图片"), start,
+                t("天文图像 (*.fit *.fits *.fts *.tif *.tiff *.png *.jpg *.cr2 *.nef "
+                "*.arw *.dng);;所有文件 (*.*)"))
         if path:
             self.clear_file_list()
             self.input_edit.setText(path)
@@ -84,7 +85,7 @@ class _RunMixin:
                 except ValueError:
                     bad.append(key)
             if bad:
-                self._err("参数错误", "以下参数不是有效数字：\n" + "\n".join(bad))
+                self._err(t("参数错误"), t("以下参数不是有效数字：\n") + "\n".join(bad))
                 return None
             for key in ("min_stars", "min_star_area", "max_star_area",
                         "fwhm_top_n"):
@@ -97,7 +98,7 @@ class _RunMixin:
             detail = "\n".join(
                 "%s（%s）" % (self._specs[k][1] if k in self._specs else k, k)
                 for k in bad)
-            self._err("参数错误", "以下参数不是有效数字：\n" + detail)
+            self._err(t("参数错误"), t("以下参数不是有效数字：\n") + detail)
             return None
         # v3.1.110：三档共用项先落全局再取参数 —— 用户改完直接点开始识别时，
         # 失焦事件未必先到，这里兜一次（已写过则不重复写）。
@@ -141,9 +142,9 @@ class _RunMixin:
                 files = files[:self._test_limit]
             if not files:
                 if not quiet:
-                    self._warn("提示",
-                               "这一组的素材一个都读不到（可能被移动 / 清理过）。\n"
-                               "缺失 %d 个文件。" % max(0, missing))
+                    self._warn(t("提示"),
+                               t("这一组的素材一个都读不到（可能被移动 / 清理过）。\n"
+                               "缺失 %d 个文件。") % max(0, missing))
                 return None
             if missing and not quiet:
                 # 不弹窗打断（用户已经看到这一组了），记进这次运行的流水头
@@ -152,11 +153,11 @@ class _RunMixin:
         inp = self.input_path()
         if not inp:
             if not quiet:
-                self._warn("提示", "请先选择输入目录或文件")
+                self._warn(t("提示"), t("请先选择输入目录或文件"))
             return None
         if not os.path.exists(inp):
             if not quiet:
-                self._err("错误", "输入路径不存在: %s" % inp)
+                self._err(t("错误"), t("输入路径不存在: %s") % inp)
             return None
         files = af.collect_files(inp, af.SUPPORTED_EXTS)
         # v3.1.76：与项目扫描同一套口径 —— 后期工作目录（stack / process /
@@ -184,7 +185,7 @@ class _RunMixin:
             files = files[:self._test_limit]
         if not files:
             if not quiet:
-                self._warn("提示", "未找到支持的图像文件")
+                self._warn(t("提示"), t("未找到支持的图像文件"))
             return None
         return files
 
@@ -226,26 +227,26 @@ class _RunMixin:
         self._preview_path = None
         self._preview_info = ""
         self._clear_color_cache()
-        self.view.clear("识别中…点击表格行查看该帧星点检测结果")
+        self.view.clear(t("识别中…点击表格行查看该帧星点检测结果"))
         self.pv_info.setText("")
         self.progress.setRange(0, max(1, len(files)))
         self.progress.setValue(0)
         self._t0 = time.time()
-        self.stat_lb.setText("进度 0/%d ｜ 已用 0.0s ｜ 单帧均 - ｜ 预计剩余 -" % len(files))
+        self.stat_lb.setText(t("进度 0/%d ｜ 已用 0.0s ｜ 单帧均 - ｜ 预计剩余 -") % len(files))
 
         sel = self.worker_box.currentText()
-        if sel == "自动":
+        if sel == t("自动"):
             self._workers = None
             self._reserved = 1          # GUI 预留 1 核
         else:
             self._workers = max(1, int(sel))
             self._reserved = 0
-        mode_txt = ("自动" if self._workers is None else
-                    ("%d 进程" % self._workers if self._workers > 1 else "串行"))
+        mode_txt = (t("自动") if self._workers is None else
+                    (t("%d 进程") % self._workers if self._workers > 1 else t("串行")))
 
         self.btn_run.setEnabled(False)
         self.btn_pause.setEnabled(True)
-        self.btn_pause.setText("暂停识别")
+        self.btn_pause.setText(t("暂停识别"))
         self.btn_stop.setEnabled(True)
         self._fire_pipeline("filter", "running")   # v3.0.22：状态条点亮筛选段
         self.worker_box.setEnabled(False)
@@ -253,7 +254,7 @@ class _RunMixin:
         self.running = True
         self.paused = False
         self.stop_requested = False
-        self.status_lb.setText("识别 %d 个文件...（处理模式：%s）" % (len(files), mode_txt))
+        self.status_lb.setText(t("识别 %d 个文件...（处理模式：%s）") % (len(files), mode_txt))
         self._stat_timer.start()
 
         # v3.0.70：本次筛选的运行流水。本页的 worker 不发逐行日志（只回填表格行），
@@ -264,26 +265,26 @@ class _RunMixin:
             # 口径一致），不再直接散在输入目录里；输入目录算不出来才退回老口径。
             _in = self.input_path()
             _proc = os.path.join(_in, "process_files") if _in else ""
-            _head = ["输入：%s" % self.input_path(),
-                     "文件数：%d" % len(files)]
+            _head = [t("输入：%s") % self.input_path(),
+                     t("文件数：%d") % len(files)]
             if self.has_file_list():
                 # v3.1.86：这批是从项目「帧组 → 手动筛选」送过来的
-                _head.append("素材来源：帧组 %s" % (self._list_label or "（未命名）"))
+                _head.append(t("素材来源：帧组 %s") % (self._list_label or t("（未命名）")))
                 _miss = int(getattr(self, "_list_missing", 0) or 0)
                 if _miss:
-                    _head.append("不在盘上：%d 个（已跳过）" % _miss)
-            _head += ["预设档位：%s" % (pm.SCREEN_LEVELS.get(self._screen_level, "-")
-                                    if pm is not None else "（数据层不可用）"),
-                     "本页微调：%s" % json.dumps(overlay, ensure_ascii=False,
+                    _head.append(t("不在盘上：%d 个（已跳过）") % _miss)
+            _head += [t("预设档位：%s") % (pm.SCREEN_LEVELS.get(self._screen_level, "-")
+                                    if pm is not None else t("（数据层不可用）")),
+                     t("本页微调：%s") % json.dumps(overlay, ensure_ascii=False,
                                                sort_keys=True, default=str)]
             # v3.1.22：把「跳过已堆栈成品」这条开关实际剔掉了几个记进流水
             _sk = list(getattr(self, "_skipped_stacked", None) or [])
             if _sk:
-                _head.append("剔除已堆栈：%d 个" % len(_sk))
+                _head.append(t("剔除已堆栈：%d 个") % len(_sk))
             self._runlog = applog.open_run(
-                _proc or applog.run_dir_of(_in), "筛选", head=_head)
+                _proc or applog.run_dir_of(_in), t("筛选"), head=_head)
             if self._runlog:
-                self._runlog.write("[筛选参数] %s" % json.dumps(
+                self._runlog.write(t("[筛选参数] %s") % json.dumps(
                     params, ensure_ascii=False, sort_keys=True, default=str))
         except Exception:
             self._runlog = None
@@ -299,11 +300,11 @@ class _RunMixin:
         if not self.running:
             return
         self.paused = not self.paused
-        self.btn_pause.setText("继续识别" if self.paused else "暂停识别")
+        self.btn_pause.setText(t("继续识别") if self.paused else t("暂停识别"))
         if self.paused:
-            self.status_lb.setText("已暂停：%d/%d" % (len(self.rows), len(self.files)))
+            self.status_lb.setText(t("已暂停：%d/%d") % (len(self.rows), len(self.files)))
         else:
-            self.status_lb.setText("继续识别...")
+            self.status_lb.setText(t("继续识别..."))
 
     def request_stop(self):
         if not self.running:
@@ -311,7 +312,7 @@ class _RunMixin:
         self.stop_requested = True
         self.btn_stop.setEnabled(False)
         self.btn_pause.setEnabled(False)
-        self.status_lb.setText("正在停止...")
+        self.status_lb.setText(t("正在停止..."))
 
     # ---- 行回填（主线程） ---- #
     # v3.1.70：结果**逐个放出**。引擎是「算完一张就送一张」，但并行时各进程耗时
@@ -442,7 +443,7 @@ class _RunMixin:
         n_bad = sum(1 for r in self.rows if r.get("verdict") == "BAD")
         n_err = sum(1 for r in self.rows if r.get("verdict") == "ERROR")
         t = getattr(self, "_row_total", 0) or len(self.files)
-        self.status_lb.setText("处理中 %d/%d | OK:%d BAD:%d 错误:%d"
+        self.status_lb.setText(t("处理中 %d/%d | OK:%d BAD:%d 错误:%d")
                                % (idx, t, n_ok, n_bad, n_err))
         self.progress.setRange(0, max(1, t))
         self.progress.setValue(idx)
@@ -455,7 +456,7 @@ class _RunMixin:
 
     def _write_error_log_note(self, msg, tb):
         # v3.0.70：转发给 applog（含已格式化好的 traceback 文本）
-        applog.error("批量分析失败：%s\n%s" % (msg, tb))
+        applog.error(t("批量分析失败：%s\n%s") % (msg, tb))
 
     def _fire_pipeline(self, key, state):
         """v3.0.22：向主窗口状态条上报执行事件（hook 由 MainWindow 注入）。
@@ -484,9 +485,9 @@ class _RunMixin:
         # v3.0.70：收尾运行流水（applog 容忍重复收尾：worker 崩溃时 error 先到，
         # 这里再调一次是空操作）
         applog.finish(self._runlog, ok=not stopped,
-                      msg="OK %d / BAD %d / 错误 %d，共 %d 个文件%s"
+                      msg=t("OK %d / BAD %d / 错误 %d，共 %d 个文件%s")
                           % (n_ok, n_bad, n_err, total or len(self.files),
-                             "（用户中止）" if stopped else ""))
+                             t("（用户中止）") if stopped else ""))
         self._runlog = None
         self._fire_pipeline("filter", "done")   # v3.0.22：筛选段完成（中止也算收尾）
         self.running = False
@@ -495,28 +496,28 @@ class _RunMixin:
         self._stat_timer.stop()
         self.btn_run.setEnabled(True)
         self.btn_pause.setEnabled(False)
-        self.btn_pause.setText("暂停识别")
+        self.btn_pause.setText(t("暂停识别"))
         self.btn_stop.setEnabled(False)
         self.worker_box.setEnabled(True)
         self.btn_export.setEnabled(bool(self.rows))
         if n_err and n_ok == 0 and not self.rows:
-            self._err("识别失败", "批量分析发生异常，详见用户目录下 error.log")
+            self._err(t("识别失败"), t("批量分析发生异常，详见用户目录下 error.log"))
         if workers <= 0:
             mode = ""
         elif workers > 1:
-            mode = "（%d 进程）" % workers
+            mode = t("（%d 进程）") % workers
         else:
-            mode = "（串行）"
+            mode = t("（串行）")
         account = self._account_text()
         done = len(self.rows) if stopped else (total or len(self.files))
         if stopped:
-            self.status_lb.setText("已停止%s：处理 %d | OK %d | BAD %d | 错误 %d%s"
+            self.status_lb.setText(t("已停止%s：处理 %d | OK %d | BAD %d | 错误 %d%s")
                                    % (mode, done, n_ok, n_bad, n_err, account))
-            self.stat_lb.setText("已停止 ｜ 已处理 %d 帧%s" % (len(self.rows), account))
+            self.stat_lb.setText(t("已停止 ｜ 已处理 %d 帧%s") % (len(self.rows), account))
         else:
-            self.status_lb.setText("完成%s：共 %d | OK %d | BAD %d | 错误 %d%s"
+            self.status_lb.setText(t("完成%s：共 %d | OK %d | BAD %d | 错误 %d%s")
                                    % (mode, done, n_ok, n_bad, n_err, account))
-            self.stat_lb.setText("进度 %d/%d ｜ 已结束%s" % (len(self.rows),
+            self.stat_lb.setText(t("进度 %d/%d ｜ 已结束%s") % (len(self.rows),
                                                             len(self.rows), account))
         self.progress.setValue(len(self.rows))
         hook = getattr(self, "_worker_done_hook", None)
@@ -579,7 +580,7 @@ class _RunMixin:
             return
         if not path:
             self.status_lb.setText(
-                self.status_lb.text() + " ｜ ⚠ 写回项目失败（过程文件目录不可写）")
+                self.status_lb.text() + t(" ｜ ⚠ 写回项目失败（过程文件目录不可写）"))
             return
         # v3.1.201：记「这组的手动筛选时间」—— 帧组表显示「已手动筛选」，
         # 堆栈时抄进台账；之后这个时间变了，那组就会被判「有变化、该重堆」。
@@ -592,8 +593,8 @@ class _RunMixin:
         if old_key and old_key != key:
             self.status_lb.setText(
                 self.status_lb.text()
-                + " ｜ ⚠ 本次参数与项目上次筛选不同：只写了这批 %d 帧，"
-                  "其他组的旧结论已作废、下次执行会重算" % len(rows))
+                + t(" ｜ ⚠ 本次参数与项目上次筛选不同：只写了这批 %d 帧，"
+                  "其他组的旧结论已作废、下次执行会重算") % len(rows))
             # ★★ v3.1.125：这条分支**同样真的把结论写进了项目**（走整份替换），
             #    必须通知主窗口弹提示 + 刷新详情页。以前这里直接 return，用户切页后
             #    既看不到提示、详情页也没刷新（2026-10-26 实测正是这个：他先跑过一次
@@ -606,7 +607,7 @@ class _RunMixin:
         self._list_written = (len(rows), n_ok, n_bad)
         self.status_lb.setText(
             self.status_lb.text()
-            + " ｜ 已写回项目 %d 帧（OK %d / BAD %d），别的组不受影响"
+            + t(" ｜ 已写回项目 %d 帧（OK %d / BAD %d），别的组不受影响")
             % (len(rows), n_ok, n_bad))
         self._manual_dirty = False
         self._fire_written(rows)
@@ -669,9 +670,9 @@ class _RunMixin:
             return "%.0fs" % sec
         m, s = divmod(int(round(sec)), 60)
         if m < 60:
-            return "%d分%02ds" % (m, s)
+            return t("%d分%02ds") % (m, s)
         h, m = divmod(m, 60)
-        return "%d时%02d分" % (h, m)
+        return t("%d时%02d分") % (h, m)
 
     def _tick_stat(self):
         if not self.running or not self._t0:
@@ -681,7 +682,7 @@ class _RunMixin:
         elapsed = time.time() - self._t0
         per = elapsed / i if i else 0.0
         eta = max(0.0, (total - i) * per)
-        self.stat_lb.setText("进度 %d/%d ｜ 已用 %.1fs ｜ 单帧均 %.2fs ｜ 预计剩余 %s"
+        self.stat_lb.setText(t("进度 %d/%d ｜ 已用 %.1fs ｜ 单帧均 %.2fs ｜ 预计剩余 %s")
                              % (i, total, elapsed, per, self._fmt_dur(eta)))
 
     def _account_text(self):
@@ -689,11 +690,11 @@ class _RunMixin:
         done = len(rows)
         wall = (time.time() - self._t0) if self._t0 else 0.0
         cpu_sum = sum(float(r.get("elapsed") or 0.0) for r in rows)
-        txt = " ｜ 总用时 %.1fs" % wall
+        txt = t(" ｜ 总用时 %.1fs") % wall
         if done:
-            txt += " ｜ 单帧均 %.2fs" % (wall / done)
+            txt += t(" ｜ 单帧均 %.2fs") % (wall / done)
         if done and cpu_sum > 0:
-            txt += " ｜ 等效串行均 %.2fs" % (cpu_sum / done)
+            txt += t(" ｜ 等效串行均 %.2fs") % (cpu_sum / done)
             if wall > 0 and cpu_sum / wall >= 1.05:
-                txt += " ｜ 加速 %.1fx" % (cpu_sum / wall)
+                txt += t(" ｜ 加速 %.1fx") % (cpu_sum / wall)
         return txt

@@ -6,6 +6,7 @@
 这三条只在 `python astro_filter_gui_qt.py --selftest ...` 时被调用，
 正常使用不涉及。原先长在主窗口类尾部近 160 行，与界面逻辑无关，故独立成 mixin。
 """
+from i18n import t  # i18n
 import json
 import os
 
@@ -23,14 +24,14 @@ class _SelftestMixin:
         """输出截图（每页一张），完成后退出。v3.0.8 起只有深色一套。"""
         os.makedirs(out_dir, exist_ok=True)
         # v3.0.8：只保留深色配色，浅色截图步骤随之取消
-        steps = [("dark", self.filter_page, "01_筛选识别.png"),
-                 ("dark", self.stack_page, "02_对齐堆栈.png")]
+        steps = [("dark", self.filter_page, t("01_筛选识别.png")),
+                 ("dark", self.stack_page, t("02_对齐堆栈.png"))]
         queue = list(steps)
         done = []
 
         def shot():
             if not queue:
-                self.set_status("截图完成：%d 张" % len(done))
+                self.set_status(t("截图完成：%d 张") % len(done))
                 print("SHOTS_DONE", json.dumps(done, ensure_ascii=False))
                 QTimer.singleShot(300, QApplication.quit)
                 return
@@ -60,7 +61,7 @@ class _SelftestMixin:
         if input_dir:
             self.filter_page.input_edit.setText(input_dir)
         self.filter_page._test_limit = int(limit or 0)
-        self.filter_page.worker_box.setCurrentText("自动")
+        self.filter_page.worker_box.setCurrentText(t("自动"))
 
         def on_done(*_a):
             result = {
@@ -116,14 +117,14 @@ class _SelftestMixin:
         png_only=True 时只写盘一张 PNG 预览（不写 FITS），用于自检时控制体积。
         """
         if self.stack_page is None:
-            print("STACK_DONE", json.dumps({"error": "stack_page_qt 未加载"},
+            print("STACK_DONE", json.dumps({"error": t("stack_page_qt 未加载")},
                                           ensure_ascii=False))
             QApplication.quit()
             return
         sp = self.stack_page
         self.switchTo(sp)
         if input_dir:
-            sp.src_box.setCurrentText("指定目录")
+            sp.src_box.setCurrentText(t("指定目录"))
             sp.src_dir_edit.setText(input_dir)
         sp._test_frame_limit = int(limit or 0)
         sp.out_custom_sw.setChecked(True)
@@ -140,7 +141,7 @@ class _SelftestMixin:
         os.makedirs(out_dir, exist_ok=True)
 
         def poll():
-            if not sp._running and (sp._results or sp.ptext.text().startswith("失败")):
+            if not sp._running and (sp._results or sp.ptext.text().startswith(t("失败"))):
                 ok = [r for r in sp._results if r and r.get("ok")]
                 result = {
                     "segments": len(ok),

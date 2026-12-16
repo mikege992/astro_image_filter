@@ -6,6 +6,7 @@
 
 （自 `project_lib_qt/detail.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
+from i18n import t  # i18n
 import traceback
 
 from PySide6.QtCore import QEvent, QPointF, Qt, QTimer
@@ -132,7 +133,7 @@ class _ColSplitter(QSplitter):
             h = self.handle(i)
             if h is not None:
                 h.installEventFilter(self)
-                h.setToolTip("拖动调整左右两列宽度；双击恢复 2:1")
+                h.setToolTip(t("拖动调整左右两列宽度；双击恢复 2:1"))
 
     def eventFilter(self, obj, ev):
         if ev.type() == QEvent.MouseButtonDblClick:
@@ -308,21 +309,21 @@ class _BuildMixin:
         hl.setContentsMargins(0, 0, 0, 0)
         hl.setSpacing(M.GAP_SM)
         b_back = TTBtn(_icon("LEFT_ARROW") or _icon("BACK"), parent=self)
-        b_back.setToolTip("返回项目库（Esc）")
+        b_back.setToolTip(t("返回项目库（Esc）"))
         b_back.clicked.connect(self.onBack.emit)
         hl.addWidget(b_back)
         # v3.0.22：面包屑「项目库 /」，点文字也可返回——详情属于库的上下文，
         # 返回语义永远指向库（不设顶级页）
-        self.crumb_lib = Lbl(CaptionLabel, "项目库 /", self)
+        self.crumb_lib = Lbl(CaptionLabel, t("项目库 /"), self)
         self.crumb_lib.setCursor(Qt.PointingHandCursor)
-        self.crumb_lib.setToolTip("返回项目库（Esc）")
+        self.crumb_lib.setToolTip(t("返回项目库（Esc）"))
         self.crumb_lib.installEventFilter(self)
         hl.addWidget(self.crumb_lib)
 
         # v3.0.30：项目名搬到页头并「大一号」（14 → 18px），只读显示。
         # 用原生 QLabel + QFont，而不是 Fluent 的 Label——Fluent Label 的字号由
         # 全局 QSS 的 font 简写锁定，setFont / setStyleSheet 都会被其覆盖。
-        self.head_name = QLabel("未命名项目", self)
+        self.head_name = QLabel(t("未命名项目"), self)
         f_head = self.head_name.font()
         f_head.setPixelSize(18)
         f_head.setBold(True)
@@ -335,7 +336,7 @@ class _BuildMixin:
         # 尺寸与封面按钮同一规格；改名动作在 _rename_project（loadsave.py）。
         self.b_rename = TTBtn(_icon("EDIT"), parent=self)
         self.b_rename.setObjectName("btnRenameProject")   # 供自检定位
-        self.b_rename.setToolTip("修改项目名称")
+        self.b_rename.setToolTip(t("修改项目名称"))
         self.b_rename.setFixedSize(FORM_ICON_W, FORM_CTRL_H)
         self.b_rename.clicked.connect(self._rename_project)
         hl.addWidget(self.b_rename)
@@ -374,11 +375,11 @@ class _BuildMixin:
         left = QVBoxLayout()
         left.setContentsMargins(0, 0, 0, 0)
         left.setSpacing(M.SECTION_GAP)
-        c_frames = self._card("帧组", self._page_sessions_card)
+        c_frames = self._card(t("帧组"), self._page_sessions_card)
         # v3.0.30：概览 / 器材 / 校准三张卡取消，字段按用途并入处理卡三段
-        c_proc = self._card("处理", self._page_process, pairs=2)
-        c_out = self._card("输出", self._page_output, pairs=2)
-        c_run = self._card("运行进度", self._page_run, fill=True)
+        c_proc = self._card(t("处理"), self._page_process, pairs=2)
+        c_out = self._card(t("输出"), self._page_output, pairs=2)
+        c_run = self._card(t("运行进度"), self._page_run, fill=True)
         for c in (c_frames, c_proc, c_out, c_run):
             c.setMinimumWidth(300)
             # 水平方向忽略 sizeHint —— 宽度纯按左右两列分（否则卡内容会反过来把
@@ -428,29 +429,29 @@ class _BuildMixin:
         fl2.setContentsMargins(0, 0, 0, 0)
         fl2.setSpacing(8)
         fl2.addStretch(1)
-        b_save = PBtn("保存", _icon("SAVE"), parent=self)
+        b_save = PBtn(t("保存"), _icon("SAVE"), parent=self)
         b_save.setObjectName("btnSaveProject")          # v3.0.26：供自检/定位
         b_save.setFixedHeight(28)
-        b_save.setToolTip("保存配置（离开详情页时会再问一次）")
+        b_save.setToolTip(t("保存配置（离开详情页时会再问一次）"))
         b_save.clicked.connect(self.save)
         fl2.addWidget(b_save)
         # v3.1.74：只做有变化的天区（马赛克项目常见：5 组里只有 2 组进了新素材）。
         # 判断与「帧组表标红」「右键执行这一组」同一个函数（`plan_groups`），
         # 所以按下它跑的正好是表里标红的那几组。
-        b_run_changed = PBtn("只做有变化的", _icon("SYNC") or _icon("UPDATE"),
+        b_run_changed = PBtn(t("只做有变化的"), _icon("SYNC") or _icon("UPDATE"),
                              parent=self)
         b_run_changed.setObjectName("btnRunChanged")    # v3.1.74：供自检/定位
         b_run_changed.setFixedHeight(28)
         b_run_changed.setMinimumWidth(FORM_BTN_W_RUN_CHANGED)   # 六字不被裁（见 style）
-        b_run_changed.setToolTip("只重做有新素材 / 参数改了的天区，其余跳过\n"
-                                 "（帧组表里标成淡红的那些就是会跑的天区）")
+        b_run_changed.setToolTip(t("只重做有新素材 / 参数改了的天区，其余跳过\n"
+                                 "（帧组表里标成淡红的那些就是会跑的天区）"))
         b_run_changed.clicked.connect(lambda: self._run_project(mode="changed"))
         fl2.addWidget(b_run_changed)
-        b_run = PBtn("一键执行本项目", _icon("PLAY"), primary=True, parent=self)
+        b_run = PBtn(t("一键执行本项目"), _icon("PLAY"), primary=True, parent=self)
         b_run.setObjectName("btnRunProject")            # v3.0.16：供自检/定位
         b_run.setFixedHeight(28)
-        b_run.setToolTip("保存配置后提交后台处理队列：筛选识别 → 对齐 → 堆栈，"
-                         "不占用页面，可继续配置其他项目排队执行")
+        b_run.setToolTip(t("保存配置后提交后台处理队列：筛选识别 → 对齐 → 堆栈，"
+                         "不占用页面，可继续配置其他项目排队执行"))
         # v3.1.74：必须用 lambda —— 直接连 `_run_project` 的话，Qt 会把
         # clicked 的 bool 当作第一个位置参数塞进 mode，变成 mode=False。
         b_run.clicked.connect(lambda: self._run_project())
@@ -573,10 +574,10 @@ class _BuildMixin:
         数据字段 name_tpl 保留（老项目里的记录不丢），只是界面不再出现
         （与 target.name / tags 等下线字段同一处理）。
         """
-        fg.row([("输出目录", self._dir_box(
-            "out_dir", "留空＝帧组首个亮帧所在文件夹（自动取，可手填覆盖）"), 1)])
-        fg.row([("过程目录", self._dir_box(
-            "process_dir", "留空＝素材目录下的 process_files（自动，可手填覆盖）"), 1)])
+        fg.row([(t("输出目录"), self._dir_box(
+            "out_dir", t("留空＝帧组首个亮帧所在文件夹（自动取，可手填覆盖）")), 1)])
+        fg.row([(t("过程目录"), self._dir_box(
+            "process_dir", t("留空＝素材目录下的 process_files（自动，可手填覆盖）")), 1)])
 
     def _page_process(self, fg):
         """处理卡（v3.1.27 拆两段）：**常显区 + 「高级参数」折叠区**。
@@ -606,26 +607,26 @@ class _BuildMixin:
             lambda *_: screen.setToolTip(self._screen_tip()))
         astr = self._combo("align_strategy", list(pm.ALIGN_STRGY_VALUES.values()),
                            pm.ALIGN_STRGY_VALUES["chain"])
-        self._tip(astr, "链式：结果稳定、与历史一致；并行：更快，大位移时风险略高")
+        self._tip(astr, t("链式：结果稳定、与历史一致；并行：更快，大位移时风险略高"))
         kap = self._edit("kappa", "3")
-        self._tip(kap, "Kappa-Sigma 剔野倍数，通常 3（≈3σ）")
+        self._tip(kap, t("Kappa-Sigma 剔野倍数，通常 3（≈3σ）"))
         # v1.21：非对称剔除阈值（留空＝与 Kappa 对称，即旧行为）
-        klo = self._edit("kappa_low", placeholder="留空＝同 Kappa")
-        self._tip(klo, "剔除低侧倍数：下侧放宽，保住无平场时边缘的暗弱信号")
-        khi = self._edit("kappa_high", placeholder="留空＝同 Kappa")
-        self._tip(khi, "剔除高侧倍数：上侧收紧，清掉热像素 / 坏点 / 卫星轨迹")
+        klo = self._edit("kappa_low", placeholder=t("留空＝同 Kappa"))
+        self._tip(klo, t("剔除低侧倍数：下侧放宽，保住无平场时边缘的暗弱信号"))
+        khi = self._edit("kappa_high", placeholder=t("留空＝同 Kappa"))
+        self._tip(khi, t("剔除高侧倍数：上侧收紧，清掉热像素 / 坏点 / 卫星轨迹"))
         mc = self._edit("min_cover", "1")
-        self._tip(mc, "画幅=最大化时，一个像素至少被多少帧覆盖才保留"
-                      "（1=保留全体帧并集）。整数，非百分比")
+        self._tip(mc, t("画幅=最大化时，一个像素至少被多少帧覆盖才保留"
+                      "（1=保留全体帧并集）。整数，非百分比"))
         # v3.1.210：一键执行时自动跳过偏移过大的帧（用户 2026-12-07：不能因为
         # 漂移过大导致画幅太小）。判据是「跳过它画幅能大多少」，不是「偏了多少像素」。
         adp = self._edit("auto_drop_pct", "20")
         # v3.1.219：标签从「自动跳过」改成「剔除门槛」——用户指出旧标签只说「自动」，
         # 没说跳过什么、也没说这是个门槛值。提示首句补明「只影响本次、素材不删」，
         # 免得「剔除」被误解成删文件。
-        self._tip(adp, "剔除偏移过大的帧：剔掉它画幅面积能多出这么多百分比才剔"
+        self._tip(adp, t("剔除偏移过大的帧：剔掉它画幅面积能多出这么多百分比才剔"
                        "（默认 20；填 0 关闭）。只影响本次堆栈，素材不删、分组不动，"
-                       "按上次对齐数据判断")
+                       "按上次对齐数据判断"))
         # v3.1.26：天光处理**合并成一个 5 档下拉**（用户 2026-10-14 对齐）—— 原来是一个
         # 开关 + 一个两档下拉，但「组归一化」（各帧亮度拉齐，无损）与「帧内减曲面」
         # （压平帧内坡度，有损）其实是两件独立的事，摆成一个开关容易被当成一件事。
@@ -633,26 +634,26 @@ class _BuildMixin:
         # 下面两个细节下拉只在**用到的那一档**才出现（未启用就不显示那一行）。
         slv = self._combo("sky_norm_level", list(pm.SKY_NORM_LEVELS.values()),
                           pm.SKY_NORM_LEVELS["auto"])
-        self._tip(slv, "天光处理：关闭 / 只做组归一化（各帧亮度拉齐，无损）/ 只做帧内减"
+        self._tip(slv, t("天光处理：关闭 / 只做组归一化（各帧亮度拉齐，无损）/ 只做帧内减"
                        "曲面（压平帧内坡度，有损：会动星云的大尺度亮度）/ 两者都做"
                        "（先帧内、再拉整组）/ 全自动（一键执行时按筛选结论决定；没跑"
-                       "筛选时＝只做组归一化·加性平移，与旧版默认一致）")
+                       "筛选时＝只做组归一化·加性平移，与旧版默认一致）"))
         # v1.21：归一化方式（引擎 sky_norm_mode）——加性保通量；乘性拉平混滤镜透过率差
         smode = self._combo("sky_norm_mode", list(pm.SKY_MODE_VALUES.values()),
                             pm.SKY_MODE_VALUES["add"])
-        self._tip(smode, "组归一化方式：加性＝只平背景、保目标通量（默认）；乘性＝连混滤镜"
-                         "的透过率差一起拉平，会改变目标绝对亮度、放大低信号噪声")
+        self._tip(smode, t("组归一化方式：加性＝只平背景、保目标通量（默认）；乘性＝连混滤镜"
+                         "的透过率差一起拉平，会改变目标绝对亮度、放大低信号噪声"))
         # v1.29.0 引擎侧新增：帧内减曲面的阶数（1=倾斜平面，对应筛选里「方向性」小的
         # 那种规整倾斜；2=平面+弯曲，能修拱形/碗形背景，更易贴到星云尺度）
         sord = self._combo("sky_flat_order", list(pm.SKY_ORDER_VALUES.values()),
                            pm.SKY_ORDER_VALUES[1])
-        self._tip(sord, "帧内曲面阶数：一阶=倾斜平面（推荐，正好修「方向性」小的规整"
-                        "倾斜）；二阶=平面+弯曲（修得更彻底，更容易贴到星云尺度）")
+        self._tip(sord, t("帧内曲面阶数：一阶=倾斜平面（推荐，正好修「方向性」小的规整"
+                        "倾斜）；二阶=平面+弯曲（修得更彻底，更容易贴到星云尺度）"))
         # v1.21：稳健 σ（引擎 robust_sigma，默认关）——中位数起点 + 1.4826×MAD 估 σ，
         # 压制固定图案热像素；实测会把星翼当真离群裁掉、亮星测光暗约 3%，无热点时别开
         rsig = self._switch("robust_sigma", False)
-        self._tip(rsig, "稳健 σ（清固定图案热像素）。实测会把星翼当真离群裁掉、亮星测光"
-                        "暗约 3%，素材无孤立热点时保持关闭；关闭时输出与旧版逐位一致")
+        self._tip(rsig, t("稳健 σ（清固定图案热像素）。实测会把星翼当真离群裁掉、亮星测光"
+                        "暗约 3%，素材无孤立热点时保持关闭；关闭时输出与旧版逐位一致"))
         # ---- 常显区：只留日常最常改的项（用户 2026-10-15 定案；v3.1.52 排两列） ---- #
         # v3.1.52：用户 2026-10-17 贴图报「布局调整」——此前 5 行里只有第一行是两列，
         # 画幅 / 天光处理 / 归一化方式 / 帧内阶数 各占一整行、右半全空。现在两两并排：
@@ -660,45 +661,45 @@ class _BuildMixin:
         #   ② 画幅     | 天光处理
         #   ③ 归一化方式 | 帧内阶数   ← 这两项都是「天光处理」的细节，同一行更贴语义
         # 常显区 5 行 → 3 行，处理卡 259 → 约 195px（高度预算见 `_build_ui` 注释）。
-        fg.row([("筛选参数", screen, 1),
-                ("叠加方式", self._combo("stack", list(pm.STACK_VALUES.values()),
+        fg.row([(t("筛选参数"), screen, 1),
+                (t("叠加方式"), self._combo("stack", list(pm.STACK_VALUES.values()),
                                          pm.STACK_VALUES["kappa"]), 1)])
         # v3.1.11：「并行档位 / GPU」撤出本卡 —— 它们是**全局设置**（所有项目共用），
         # 入口统一到「全局设置 → 性能」（唯一出口 project_model.screen.perf_settings）。
-        fg.row([("画幅", self._combo("canvas", list(pm.CANVAS_VALUES.values()),
+        fg.row([(t("画幅"), self._combo("canvas", list(pm.CANVAS_VALUES.values()),
                                      pm.CANVAS_VALUES["max"]), 1),
-                ("天光处理", slv, 1)])
+                (t("天光处理"), slv, 1)])
         # 第三行两格按天光档位**逐格**显隐（不是整行）：group 只留左格、flat 只留
         # 右格、both 两格都留、off/auto 两格都藏 → 全藏时行高自动收起。
         _r_sky2 = fg.r
-        fg.row([("归一化方式", smode, 1), ("帧内阶数", sord, 1)])
+        fg.row([(t("归一化方式"), smode, 1), (t("帧内阶数"), sord, 1)])
 
         # ---- 折叠区①：高级参数（对齐 / Kappa / 分段 / 稳健 σ） ---- #
         # v3.1.27：这三段从常显挪进折叠区。为什么：下栏改「左预览 | 右三卡竖排」后
         # 处理卡 478px 太高（实测下栏多出约 350px 要滚），而这些项多数项目定一次就
         # 不再动。**控件一个没删**（`self._w` 键名不变），只是默认收起。
-        adv = _FoldBox(self, "高级参数", pairs=2)
+        adv = _FoldBox(self, t("高级参数"), pairs=2)
         self.adv_fold = adv               # 自检用（折叠时几何不可测，量之前先展开）
         fg.full(adv)
         af = adv.form
-        af.row([("对齐模式", self._combo("align", list(pm.ALIGN_VALUES.values()),
+        af.row([(t("对齐模式"), self._combo("align", list(pm.ALIGN_VALUES.values()),
                                          pm.ALIGN_VALUES["similarity"]), 1),
-                ("对齐策略", astr, 1)])
-        af.row([("参考帧", self._combo("ref", list(pm.REF_VALUES.values()),
+                (t("对齐策略"), astr, 1)])
+        af.row([(t("参考帧"), self._combo("ref", list(pm.REF_VALUES.values()),
                                        pm.REF_VALUES["best"]), 1),
-                ("手动参考帧", self._edit("ref_frame", placeholder="序号或文件名"), 1)])
-        af.row([("Kappa 倍数", kap, 1),
-                ("Kappa 迭代", self._edit("kappa_iters", "3"), 1)])
-        af.row([("Kappa 低侧", klo, 1),
-                ("Kappa 高侧", khi, 1)])
+                (t("手动参考帧"), self._edit("ref_frame", placeholder=t("序号或文件名")), 1)])
+        af.row([(t("Kappa 倍数"), kap, 1),
+                (t("Kappa 迭代"), self._edit("kappa_iters", "3"), 1)])
+        af.row([(t("Kappa 低侧"), klo, 1),
+                (t("Kappa 高侧"), khi, 1)])
         # ★★ v3.1.87：「分段策略」与「交集门限」两个控件**已下线**（用户 2026-10-23
         #   决定：素材已按漂移拆成互不重叠的片天区，再分段只会悄悄丢帧）。
         #   原来这行是「交集门限 + 最小覆盖」两格并排，删掉门限后「最小覆盖」单独
         #   一行 —— 它跟分段毫无关系，是**画幅「最大化」的覆盖帧数门槛**，别一起删。
         # v3.1.216：v3.1.210 加「自动跳过门槛」时漏了这一步 —— `_edit()` 只建控件、
         # 不负责布局，没 `af.row(...)` 收编的控件会停在窗口左上角（用户截图报的）。
-        af.row([("最小覆盖", mc, 1), ("剔除门槛", adp, 1)])
-        af.row([("稳健 σ", rsig, 1)])
+        af.row([(t("最小覆盖"), mc, 1), (t("剔除门槛"), adp, 1)])
+        af.row([(t("稳健 σ"), rsig, 1)])
 
         def _sync_sky_rows(*_a):
             """v3.1.26：按天光档位显隐两个细节（未启用的不显示、也不留空行）。
@@ -717,57 +718,57 @@ class _BuildMixin:
         _sync_sky_rows()
 
         # ---- 折叠区①续：器材匹配（暗场匹配与滤镜分组的判据） ---- #
-        af.section("器材匹配")
+        af.section(t("器材匹配"))
         gain = self._spin("gain", 100, 0, 100000)
-        self._tip(gain, "增益：暗场按增益匹配时的判据")
+        self._tip(gain, t("增益：暗场按增益匹配时的判据"))
         temp = self._dspin("sensor_temp", -10.0, -80.0, 60.0, 1)
-        self._tip(temp, "传感器温度：暗场匹配的关键参数，建议与暗场库一致")
-        af.row([("增益", gain, 1), ("温度 ℃", temp, 1)])
+        self._tip(temp, t("传感器温度：暗场匹配的关键参数，建议与暗场库一致"))
+        af.row([(t("增益"), gain, 1), (t("温度 ℃"), temp, 1)])
         binning = self._combo("binning", ["1", "2", "3", "4"], "1")
-        self._tip(binning, "Binning：与暗场匹配时需一致")
-        f_edit = self._edit("filters", placeholder="逗号分隔，如 L, R, G, B")
-        self._tip(f_edit, "已用滤镜，与帧组里的滤镜列名对应；处理按滤镜分组堆栈")
-        b_add = self._btn("添加", "ADD", FORM_BTN_W_ADD,
-                          tip="从常用滤镜里挑一个，追加到「已用滤镜」")
+        self._tip(binning, t("Binning：与暗场匹配时需一致"))
+        f_edit = self._edit("filters", placeholder=t("逗号分隔，如 L, R, G, B"))
+        self._tip(f_edit, t("已用滤镜，与帧组里的滤镜列名对应；处理按滤镜分组堆栈"))
+        b_add = self._btn(t("添加"), "ADD", FORM_BTN_W_ADD,
+                          tip=t("从常用滤镜里挑一个，追加到「已用滤镜」"))
         b_add.clicked.connect(lambda: self._pop_filters(b_add))
         af.row([("Binning", binning, 1),
-                ("已用滤镜", _BtnRow(self, f_edit, [b_add]), 1)])
-        adv.set_summary("对齐 · Kappa · 分段 · 器材")
+                (t("已用滤镜"), _BtnRow(self, f_edit, [b_add]), 1)])
+        adv.set_summary(t("对齐 · Kappa · 分段 · 器材"))
 
         # ---- 折叠区②：校准（v3.0.57 起默认折叠） ---- #
         # v3.0.57：整段**默认折叠**（用户「校准下面的参数全部折叠起来」）——日常
         # 只是偶尔才动暗场库 / 容差，铺开纯属噪音。点标题行展开 / 收起，收起时
         # 标题右侧给「暗平 开 / 关」摘要（自动判断的结果仍要看得见）。
-        fold = _FoldBox(self, "校准", pairs=2)
+        fold = _FoldBox(self, t("校准"), pairs=2)
         self.calib_fold = fold        # 自检用（折叠时几何不可测，量之前先展开）
         fg.full(fold)
         cfold = fold.form
-        mode = self._combo("calib_mode", ["主校准库", "同批帧", "不校准"], "主校准库")
-        self._tip(mode, "主校准库：用长期积累的暗场 / 平场库；同批帧：用本次拍摄的校准帧")
+        mode = self._combo("calib_mode", [t("主校准库"), t("同批帧"), t("不校准")], t("主校准库"))
+        self._tip(mode, t("主校准库：用长期积累的暗场 / 平场库；同批帧：用本次拍摄的校准帧"))
         # v3.0.57：默认**关**——新建项目首次扫描后由 _apply_auto_flat_dark() 按
         # 帧组决定（有暗场 / 暗平帧组才开，只有亮场保持关）。
         fd = self._switch("use_flat_dark", False)
-        self._tip(fd, "平场本身的暗场，短曝光平场可不用；新建项目按帧组自动判断")
+        self._tip(fd, t("平场本身的暗场，短曝光平场可不用；新建项目按帧组自动判断"))
         fd.checkedChanged.connect(lambda on: fold.set_summary(
-            "暗平 %s" % ("开" if on else "关")))
-        fold.set_summary("暗平 %s" % ("开" if fd.isChecked() else "关"))
-        cfold.row([("校准方式", mode, 1), ("使用暗平", fd, 1)])
-        cfold.row([("暗场库", self._dir_box("dark_lib"), 1)])
-        cfold.row([("偏置库", self._dir_box("bias_lib"), 1),
-                   ("平场库", self._dir_box("flat_lib"), 1)])
+            t("暗平 %s") % (t("开") if on else t("关"))))
+        fold.set_summary(t("暗平 %s") % (t("开") if fd.isChecked() else t("关")))
+        cfold.row([(t("校准方式"), mode, 1), (t("使用暗平"), fd, 1)])
+        cfold.row([(t("暗场库"), self._dir_box("dark_lib"), 1)])
+        cfold.row([(t("偏置库"), self._dir_box("bias_lib"), 1),
+                   (t("平场库"), self._dir_box("flat_lib"), 1)])
         tt = self._dspin("match_temp_tol", 2.0, 0.0, 20.0, 1)
-        self._tip(tt, "暗场与亮帧传感器温度差在此范围内才匹配")
+        self._tip(tt, t("暗场与亮帧传感器温度差在此范围内才匹配"))
         gt = self._spin("match_gain_tol", 0, 0, 1000)
-        self._tip(gt, "增益容差")
+        self._tip(gt, t("增益容差"))
         et = self._dspin("match_exp_tol", 0.0, 0.0, 600.0, 1)
-        self._tip(et, "曝光容差 ±s")
+        self._tip(et, t("曝光容差 ±s"))
         # v3.0.31：由「一行 3 格」改为「两行 2 格」。
         # v3.0.32：param 内部改为**直接铺进主栅格**，标签右缘 / 控件左缘与上面
         # 每一行完全重合（旧版把整行包在子栅格里，子标签列只有 44 宽，整行右移
         # 56px，肉眼就是「没和上面对齐」）。
         # v3.0.57：改铺进**折叠块内层的同构栅格**（同样的列数 / 列宽 / 列距、
         # 零内边距），展开后仍与外层各行同一条列线。
-        cfold.param([("温度±℃", tt), ("增益", gt), ("曝光±s", et)], ncols=2)
+        cfold.param([(t("温度±℃"), tt), (t("增益"), gt), (t("曝光±s"), et)], ncols=2)
 
     # ---------------- 运行进度卡（v3.1.28） ---------------- #
     def _page_run(self, fg):
@@ -797,11 +798,11 @@ class _BuildMixin:
         self.run_state = Lbl(BodyLabel, self.RUN_IDLE_TEXT, top)
         self.run_state.setObjectName("runStateLabel")   # 供自检定位
         tl.addWidget(self.run_state, 1)
-        b_stop = PBtn("停止", _icon("CANCEL"), parent=top)
+        b_stop = PBtn(t("停止"), _icon("CANCEL"), parent=top)
         b_stop.setObjectName("btnRunStop")              # 供自检定位
         b_stop.setFixedSize(76, M.CTRL_H)               # 76 = 「添加」按钮同宽
-        b_stop.setToolTip("停止本项目这次运行：还在排队就直接抽掉，"
-                          "已经在跑就到断点处退出")
+        b_stop.setToolTip(t("停止本项目这次运行：还在排队就直接抽掉，"
+                          "已经在跑就到断点处退出"))
         b_stop.clicked.connect(self._stop_run)
         b_stop.hide()                                   # 没在跑就不占位（与浮动卡同一做法）
         tl.addWidget(b_stop, 0)
@@ -866,12 +867,12 @@ class _BuildMixin:
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(M.GAP_SM)
-        self._w["summary_head"] = CaptionLabel("尚未扫描到亮帧，素材与堆栈累计暂无数据。", self)
+        self._w["summary_head"] = CaptionLabel(t("尚未扫描到亮帧，素材与堆栈累计暂无数据。"), self)
         self._w["summary_head"].setWordWrap(False)
         row.addWidget(self._w["summary_head"], 1)
         # ⚠️ `PBtn(text, icon, primary, parent)` —— 第三个位置参数是 primary，
         # 传 box 会把 QWidget 当成 True 塞进去，parent 必须用关键字。
-        b_detail = PBtn("详细", _icon("INFO"), parent=box)
+        b_detail = PBtn(t("详细"), _icon("INFO"), parent=box)
         b_detail.setObjectName("btnSummaryDetail")
         # v3.1.218：常量 72 是按「两字约 13px」估的，实测 qfw 要 78 —— 改用
         # sizeHint 兜底，免得换字体 / 缩放后把字裁掉。
@@ -880,7 +881,7 @@ class _BuildMixin:
         except Exception:
             _dw = 0
         b_detail.setFixedWidth(max(FORM_BTN_W_SUMMARY_DETAIL, _dw))
-        b_detail.setToolTip("按天区看素材与堆栈时长、按拍摄者看帧数")
+        b_detail.setToolTip(t("按天区看素材与堆栈时长、按拍摄者看帧数"))
         b_detail.clicked.connect(lambda: self._open_summary_detail())
         self._w["btn_summary_detail"] = b_detail
         row.addWidget(b_detail, 0)

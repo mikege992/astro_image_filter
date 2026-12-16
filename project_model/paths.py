@@ -6,6 +6,7 @@
 
 ⚠️ 本模块是包内**最底层**之一：不得反向 import 任何兄弟模块，否则会形成导入环。
 """
+from i18n import t  # i18n
 import json
 import os
 import re
@@ -28,7 +29,7 @@ SCAN_EXTS = (".fits", ".fit", ".fts", ".cr2", ".nef", ".arw", ".raf", ".dng",
 # ⚠️ 只比「相对素材根目录的路径段」，素材根本身叫 stack 时不会被误跳。
 SCAN_SKIP_DIRS = frozenset((
     # 本程序自己的过程目录 / 旧成品（paths.PROCESS_SUBDIR 同名）
-    "process_files", "旧成品",
+    "process_files", t("旧成品"),
     # v3.1.159：成品子目录（`astro_stack.PRODUCT_SUBDIRS` 的三个同名目录）。
     # 输出目录**常常就设成素材根目录本身**，于是成品（`stack_*.fits`）和 Siril 的
     # 中间文件（`m_00001.fit`）跟原始帧混在一棵树里，扫描会把它们当素材收进来。
@@ -37,7 +38,7 @@ SCAN_SKIP_DIRS = frozenset((
     # 常见后期工具与人工建的工作目录
     "process", "processed", "stack", "stacked", "stacks", "stacking",
     "aligned", "registered", "converted", "debayer", "debayered",
-    "drizzle", "drizzled", "integrated", "成品",
+    "drizzle", "drizzled", "integrated", t("成品"),
 ))
 
 # v3.1.76：扫描收帧时**跳过**的扩展名 —— 深空原始素材是 FITS / RAW，PNG、JPG、
@@ -157,7 +158,7 @@ def set_data_dir(path):
     """
     if os.environ.get("ASTRO_FILTER_CONFIG_DIR"):
         # 自检 / 临时隔离运行时指针不生效，写了只会污染真实环境
-        return False, "当前由环境变量 ASTRO_FILTER_CONFIG_DIR 指定位置，不能改用指针"
+        return False, t("当前由环境变量 ASTRO_FILTER_CONFIG_DIR 指定位置，不能改用指针")
     p = str(path or "").strip()
     if not p:
         try:
@@ -165,12 +166,12 @@ def set_data_dir(path):
         except FileNotFoundError:
             pass
         except OSError as e:
-            return False, "删除指针文件失败：%s" % e
+            return False, t("删除指针文件失败：%s") % e
         reset_config_dir_cache()
-        return True, "已改回默认位置：%s" % default_config_dir()
+        return True, t("已改回默认位置：%s") % default_config_dir()
     p = os.path.abspath(os.path.expanduser(p))
     if not os.path.isdir(p):
-        return False, "这个文件夹不存在或不可访问：%s" % p
+        return False, t("这个文件夹不存在或不可访问：%s") % p
     try:
         os.makedirs(default_config_dir(), exist_ok=True)
         tmp = datadir_pointer_path() + ".tmp"
@@ -178,9 +179,9 @@ def set_data_dir(path):
             json.dump({DATADIR_KEY: p}, f, ensure_ascii=False, indent=2)
         os.replace(tmp, datadir_pointer_path())
     except OSError as e:
-        return False, "写指针文件失败：%s" % e
+        return False, t("写指针文件失败：%s") % e
     reset_config_dir_cache()
-    return True, "数据目录已设为：%s" % p
+    return True, t("数据目录已设为：%s") % p
 
 
 def library_path():

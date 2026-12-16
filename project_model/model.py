@@ -3,6 +3,7 @@
 
 （自原单文件 `project_model.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
+from i18n import t  # i18n
 import copy
 import json
 import os
@@ -35,7 +36,7 @@ def new_id():
 # --------------------------------------------------------------------------- #
 # 默认模板
 # --------------------------------------------------------------------------- #
-def default_project(name="新建项目"):
+def default_project(name=t("新建项目")):
     """新建一个项目的完整默认结构（所有键都给默认值，读盘缺失时按此补齐）。
 
     v3.0.13：器材默认套用 `gear_presets` 的默认机型（ZWO Seestar S30 Pro），
@@ -96,7 +97,7 @@ def default_project(name="新建项目"):
         # 空 dict = 没解过，星图退回帧头坐标兜底。里面有 ra/dec/fw/fh/pixscale/orient
         # 和 `sig`（哪张图+修改时间）；图换了 sig 对不上，自动当过期处理。
         "sky_solve": {},
-        "status": "进行中",        # 进行中 / 已完成 / 搁置
+        "status": t("进行中"),        # 进行中 / 已完成 / 搁置
         "gear": {
             "camera_type": "osc",
             "camera_model": "",
@@ -146,7 +147,7 @@ def default_project(name="新建项目"):
             "process_dir": "",
         },
         "process": {               # 键名与 stack_page_qt.collect_config() 保持一致
-            "src_mode": "指定目录",
+            "src_mode": t("指定目录"),
             "src_dir": "",
             "screen": "balanced",    # v3.0.14：筛选参数三档（严格/适中/粗略）
             "align": "similarity",
@@ -301,7 +302,7 @@ def normalize_project(proj):
     # sky_norm（False）的要保持「关闭」，其余升到「全自动」（用户口径）。
     _had_sky_level = isinstance(proj.get("process"), dict) \
         and ("sky_norm_level" in proj["process"])
-    p = _fill(proj, default_project(proj.get("name") or "新建项目"))
+    p = _fill(proj, default_project(proj.get("name") or t("新建项目")))
     if not p.get("id"):
         p["id"] = new_id()
     # v3.0.49：封面三字段一律归一成字符串——老库里没有这些键时由 _fill 补 ""，

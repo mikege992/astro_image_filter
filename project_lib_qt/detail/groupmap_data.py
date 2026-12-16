@@ -11,6 +11,7 @@
 
 绘制本身不在这里（见 `groupmap_view`），数据折算见 `groupmap_base`。
 """
+from i18n import t  # i18n
 import hashlib
 import json
 import os
@@ -284,7 +285,7 @@ class _GroupMapMixin:
         self._groupmap_wire_products()       # v3.1.93：成品图开关 + 点图跳大图
         rows = self._groupmap_rows()
         if not rows:
-            view.set_empty("还没有帧组 —— 先扫描素材")
+            view.set_empty(t("还没有帧组 —— 先扫描素材"))
             return
         fp = self._groupmap_fp(rows)
         cached = self._groupmap_read_cache(fp)
@@ -305,7 +306,7 @@ class _GroupMapMixin:
         if self._groupmap_all_ready(rows):
             self._groupmap_on_read(self._groupmap_build(rows), fp)
             return
-        view.set_loading("正在读取帧头…（约 %d 帧）" % len(rows))
+        view.set_loading(t("正在读取帧头…（约 %d 帧）") % len(rows))
         self._groupmap_read_async(rows, fp)
 
     @staticmethod
@@ -474,11 +475,11 @@ class _GroupMapMixin:
         sizes = sorted({"%d×%d" % (k[0], k[1]) for k in keys if k[0] and k[1]})
         filts = sorted({str(k[2] or "").strip() for k in keys})
         if len(sizes) > 1:
-            view.set_merge_blocked("画幅不同（%s）—— 合到一起叠，画布会取并集、"
-                                   "成品边缘会有黑边" % " / ".join(sizes))
+            view.set_merge_blocked(t("画幅不同（%s）—— 合到一起叠，画布会取并集、"
+                                   "成品边缘会有黑边") % " / ".join(sizes))
         elif len(filts) > 1:
-            view.set_merge_blocked("滤镜不同（%s）—— 合到一起会把两种滤镜的帧"
-                                   "混着叠" % " / ".join(f or "未标注" for f in filts))
+            view.set_merge_blocked(t("滤镜不同（%s）—— 合到一起会把两种滤镜的帧"
+                                   "混着叠") % " / ".join(f or t("未标注") for f in filts))
         else:
             view.set_merge_blocked("")
 
@@ -492,9 +493,9 @@ class _GroupMapMixin:
             return
         new, err = pm.merge_sessions(self.proj.get("sessions") or [], gis)
         if err:
-            warn("不能合并", err, self)
+            warn(t("不能合并"), err, self)
             return
-        self._gsync_apply(new, "已合并 %d 组" % len(gis))
+        self._gsync_apply(new, t("已合并 %d 组") % len(gis))
 
     def _gsync_split(self, n):
         """图上点了「拆分」并选了组数 → 把选中的那一组按坐标拆成 n 组。"""
@@ -511,10 +512,10 @@ class _GroupMapMixin:
         pct = self.proj.get("pointing_tol_pct") or self.proj.get("group_tol_pct")
         out, err = pm.split_session_into(sess[gi], n, tol_pct=pct)
         if err:
-            warn("拆不开", err, self)
+            warn(t("拆不开"), err, self)
             return
         new = list(sess[:gi]) + list(out) + list(sess[gi + 1:])
-        self._gsync_apply(new, "已拆成 %d 组" % len(out))
+        self._gsync_apply(new, t("已拆成 %d 组") % len(out))
 
     def _gsync_apply(self, new_sessions, title):
         """合并 / 拆分统一收尾：写回项目、打手动标记、落盘、重建表、重算图、提示一句。"""
@@ -551,10 +552,10 @@ class _GroupMapMixin:
         n_frames = sum(len(s.get("frames") or []) for s in new_sessions
                        if isinstance(s, dict))
         self._success(title,
-                      "现在共 %d 组、%d 帧；一键执行会照这个划分出图。"
-                      "点「扫描」或「重新分组」才会按坐标重算并覆盖它。%s"
+                      t("现在共 %d 组、%d 帧；一键执行会照这个划分出图。"
+                      "点「扫描」或「重新分组」才会按坐标重算并覆盖它。%s")
                       % (len(new_sessions), n_frames,
-                         "" if saved else "（⚠️ 写库失败，本次只存在于内存）"), 6000)
+                         "" if saved else t("（⚠️ 写库失败，本次只存在于内存）")), 6000)
 
     def _groupmap_wire_canvas(self):
         """把「画幅」下拉接到图上 —— 切一档，分组框大小立刻跟着变（幂等）。"""
@@ -627,11 +628,11 @@ class _GroupMapMixin:
         view = getattr(self, "gmap", None)
         if view is None or not raw:
             if view is not None and not raw:
-                view.set_empty("读不到帧头里的指向坐标（RA/DEC）")
+                view.set_empty(t("读不到帧头里的指向坐标（RA/DEC）"))
             return
         data = _project_points(raw)
         if data is None:
-            view.set_empty("帧头里没有可用的视场信息")
+            view.set_empty(t("帧头里没有可用的视场信息"))
             return
         pts, nights, filters, fx, fy = data
         self._groupmap_last = {"pts": pts, "nights": nights,
@@ -679,9 +680,9 @@ class _GroupMapMixin:
         if not quiet:
             try:
                 if n:
-                    self._info("已刷新成品", "输出目录里现共 %d 片成品，贴图已更新" % n, 2600)
+                    self._info(t("已刷新成品"), t("输出目录里现共 %d 片成品，贴图已更新") % n, 2600)
                 else:
-                    self._info("还没找到成品", "输出目录里还没有可用的成品文件", 3000)
+                    self._info(t("还没找到成品"), t("输出目录里还没有可用的成品文件"), 3000)
             except Exception:
                 traceback.print_exc()
         return n

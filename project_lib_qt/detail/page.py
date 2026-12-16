@@ -11,6 +11,7 @@
 
 （自 `project_lib_qt/detail.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
+from i18n import t  # i18n
 import traceback
 
 from PySide6.QtCore import Qt, QTimer, Signal
@@ -40,14 +41,14 @@ class _DetailBase(QWidget):
     onSaved = Signal(object)   # 保存成功，回传 project dict
     onBack = Signal()          # 返回库浏览
 
-    STATUS = ["进行中", "已完成", "搁置"]
+    STATUS = [t("进行中"), t("已完成"), t("搁置")]
 
     # ---- 运行进度卡（v3.1.28）--------------------------------------------- #
     # 后台队列的三个阶段（与 `pipeline_runner._ProjectWorker.sig_stage` 的 stage
     # 取值一一对应）。顺序即先后，用于识别「阶段回退 = 换了一片天区重新跑」。
     RUN_ORDER = ("filter", "align", "stack")
-    RUN_STAGE_TEXT = {"filter": "筛选识别", "align": "对齐", "stack": "叠加输出"}
-    RUN_IDLE_TEXT = "空闲"   # v3.1.221：状态只报状态，操作指引交给空态与按钮提示
+    RUN_STAGE_TEXT = {"filter": t("筛选识别"), "align": t("对齐"), "stack": t("叠加输出")}
+    RUN_IDLE_TEXT = t("空闲")   # v3.1.221：状态只报状态，操作指引交给空态与按钮提示
     # 总进度条口径：三阶段**等权**（各占 1/3），段内按「第几帧 / 共几帧」插值。
     # 为什么等权而不是按帧数加权：三个阶段各自的 total 口径不同（筛选 / 对齐是
     # 「帧」，堆栈是「帧次」= 帧数 × 内存分带数，见 astro_gui/pipeline.py 的
@@ -130,7 +131,7 @@ class _DetailBase(QWidget):
             app = self.window()
         if app is None or not hasattr(app, "run_project_from_library"):
             try:
-                InfoBar.error("无法执行", "未找到主窗口运行入口", duration=2200,
+                InfoBar.error(t("无法执行"), t("未找到主窗口运行入口"), duration=2200,
                               position=InfoBarPosition.TOP, parent=self)
             except Exception:
                 pass
@@ -274,17 +275,17 @@ class _DetailBase(QWidget):
             if stage == "stack":
                 # 堆栈段的 i/total 是「帧次」（帧数 × 内存分带数，引擎 v1.24.0 起），
                 # 标「帧」或「条带」都是错的 → 一律报百分比（同浮动卡 v3.1.18 的处理）。
-                text = "%s中 %d%%" % (label, int(round(ratio * 100)))
+                text = t("%s中 %d%%") % (label, int(round(ratio * 100)))
             else:
-                text = "%s中 %d/%d 帧" % (label, i, total)
+                text = t("%s中 %d/%d 帧") % (label, i, total)
         else:
             # total 还没报上来（如筛选刚开跑那一发 (0, 0)）：只报阶段名。
             ratio = 0.0
-            text = "%s中…" % label
+            text = t("%s中…") % label
         g = self._run_group or {}
         if int(g.get("total") or 0) > 1:
             # 多片天区：带上片号，否则看不出「现在跑的是哪一片」
-            text += "（第 %d/%d 片天区）" % (int(g.get("seq") or 0), int(g["total"]))
+            text += t("（第 %d/%d 片天区）") % (int(g.get("seq") or 0), int(g["total"]))
         self._set_run_text(text)
         self._set_run_bar(self.RUN_PHASE.get(stage, 0.0) + self.RUN_SPAN * ratio)
         self._set_stop_visible(True)
@@ -337,8 +338,8 @@ class _DetailBase(QWidget):
         """本项目跑完（成功 / 失败 / 中止都走这里）。"""
         if str(pid or "") != self._run_pid():
             return
-        msg = str(msg or ("完成" if ok else "已中止"))
-        self._run_done_text = msg if ok else ("未完成 —— " + msg)
+        msg = str(msg or (t("完成") if ok else t("已中止")))
+        self._run_done_text = msg if ok else (t("未完成 —— ") + msg)
         self._run_group = {}
         self._run_stage = ""
         self._set_run_text(self._run_done_text)
@@ -390,11 +391,11 @@ class _DetailBase(QWidget):
             res = None
         if res == "removed":
             self._run_done_text = ""
-            self._set_run_text("已取消排队")
+            self._set_run_text(t("已取消排队"))
             self._set_run_bar(0)
             self._set_stop_visible(False)
         elif res == "stopping":
-            self._set_run_text("正在停止…（当前断点处退出）")
+            self._set_run_text(t("正在停止…（当前断点处退出）"))
             try:
                 self.b_stop_run.setEnabled(False)   # 防连点；跑完/取消时统一复位
             except Exception:
@@ -421,10 +422,10 @@ class _DetailBase(QWidget):
         if running is not None and str(running.get("id") or "") == pid:
             # 「正在跑哪一阶段」只能等下一个 sig_stage 才知道；此处先给个不骗人的说法。
             _s = self.RUN_STAGE_TEXT.get(self._run_stage, "") if self._run_stage else ""
-            self._set_run_text(("%s中…" % _s) if _s else "运行中…")
+            self._set_run_text((t("%s中…") % _s) if _s else t("运行中…"))
             self._set_stop_visible(True)
         elif pos >= 2:
-            self._set_run_text("排队中，第 %d 位" % (pos - 1))
+            self._set_run_text(t("排队中，第 %d 位") % (pos - 1))
             self._set_stop_visible(True)
         elif self._run_done_text:
             self._set_run_text(self._run_done_text)
@@ -607,11 +608,11 @@ class _DetailBase(QWidget):
         e = self._edit(key)
         if tip:
             e.setToolTip(tip)
-        b = self._ibtn("FOLDER", "选择目录", lambda: self._pick_dir(e))
+        b = self._ibtn("FOLDER", t("选择目录"), lambda: self._pick_dir(e))
         return _BtnRow(self, e, [b])
 
     def _pick_dir(self, edit):
-        d = QFileDialog.getExistingDirectory(self, "选择目录")
+        d = QFileDialog.getExistingDirectory(self, t("选择目录"))
         if d:
             edit.setText(d)
 
@@ -622,9 +623,9 @@ class _DetailBase(QWidget):
         设备名右侧的一个图标按钮，点一下直接开文件框。封面优先级仍是
         「自定义封面 → 输出目录最新成片 → 程序化星空占位」。
         """
-        filt = ("图片 (*.png *.jpg *.jpeg *.tif *.tiff *.bmp *.webp);;"
-                "FITS 单帧 (*.fits *.fit *.fts);;所有文件 (*.*)")
-        f, _ = QFileDialog.getOpenFileName(self, "选择封面图", self._cover_path or "", filt)
+        filt = (t("图片 (*.png *.jpg *.jpeg *.tif *.tiff *.bmp *.webp);;"
+                "FITS 单帧 (*.fits *.fit *.fts);;所有文件 (*.*)"))
+        f, _ = QFileDialog.getOpenFileName(self, t("选择封面图"), self._cover_path or "", filt)
         if f:
             self._cover_path = f
             self._refresh_cover_hint()

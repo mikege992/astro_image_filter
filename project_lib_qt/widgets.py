@@ -6,6 +6,7 @@
 
 （自原单文件 `project_lib_qt.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
+from i18n import t  # i18n
 from PySide6.QtCore import (QEvent, QPointF, QRectF, QSize, QThread, Qt, Signal)
 from PySide6.QtGui import (QColor, QFont, QFontMetricsF, QIcon, QPainter, QPainterPath,
                            QPen, QPixmap)
@@ -280,7 +281,7 @@ class _NameInputDialog(MessageBoxBase):
     名字为空时「确定」按钮置灰，点不下去，省得再弹一次「不能为空」。
     """
 
-    def __init__(self, title, text="", placeholder="项目名称", parent=None):
+    def __init__(self, title, text="", placeholder=t("项目名称"), parent=None):
         # qfluentwidgets 的 MessageBoxBase 在 parent=None 时会直接 `parent.width()`
         # 崩掉（1.11.3 实测）——所以必须给它一个父控件：先用当前活动窗口，
         # 还没有就临时造一个 1×1 的隐藏控件兜底（保住引用，别被回收）。
@@ -304,8 +305,8 @@ class _NameInputDialog(MessageBoxBase):
         self.name_edit.setClearButtonEnabled(True)
         self.viewLayout.addWidget(SubtitleLabel(title, self))
         self.viewLayout.addWidget(self.name_edit)
-        self.yesButton.setText("确定")
-        self.cancelButton.setText("取消")
+        self.yesButton.setText(t("确定"))
+        self.cancelButton.setText(t("取消"))
         try:
             self.widget.setMinimumWidth(380)
         except Exception:
@@ -325,7 +326,7 @@ class _NameInputDialog(MessageBoxBase):
         return (self.name_edit.text() or "").strip()
 
 
-def ask_name(parent=None, current="", title="修改项目名称"):
+def ask_name(parent=None, current="", title=t("修改项目名称")):
     """弹输入框问一个新名字 → str；取消或没填 → None。
 
     项目名 / 后续任何「改个名字」的场景都走这里，别各写一个弹窗。
@@ -576,7 +577,7 @@ class _FoldHeader(QWidget):
         h.addWidget(ln, 1)
         self.summary = Lbl(CaptionLabel, "", self)
         h.addWidget(self.summary)
-        self.hint = Lbl(CaptionLabel, "展开", self)
+        self.hint = Lbl(CaptionLabel, t("展开"), self)
         self.hint.setStyleSheet("color:%s;" % accent_text_color())
         h.addWidget(self.hint)
         self.setFixedHeight(FORM_SECTION_H)
@@ -623,7 +624,7 @@ class _FoldBox(QWidget):
         self._collapsed = on
         self.body.setVisible(not on)
         try:
-            self.head.hint.setText("展开" if on else "收起")
+            self.head.hint.setText(t("展开") if on else t("收起"))
         except Exception:
             pass
 

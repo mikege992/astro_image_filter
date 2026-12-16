@@ -6,6 +6,7 @@
 
 （自 `project_lib_qt/detail.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
+from i18n import t  # i18n
 import csv
 import os
 import subprocess
@@ -207,7 +208,7 @@ class _TreeMixin:
                           key=lambda x: (x[0] == "", x[0], -x[2], x[1].lower()))
         # 极老的存档可能没有逐帧清单 → 退回分组自己的目录 / 日期字段
         d = str((s or {}).get("open_dir") or (s or {}).get("dir") or "").strip()
-        if d and " 等 " not in d:
+        if d and t(" 等 ") not in d:
             day = str((s or {}).get("date") or "").split("~")[0].strip()
             return [(day, d, int((s or {}).get("count") or 0))]
         return []
@@ -223,7 +224,7 @@ class _TreeMixin:
             item.setText(c, "")
         item.setText(4, str(int(n or 0)))
         item.setText(7, str(day or ""))
-        shown = folder if " 等 " in str(folder) else self._dir_display(folder)
+        shown = folder if t(" 等 ") in str(folder) else self._dir_display(folder)
         item.setText(8, shown)
         item.setToolTip(7, str(day or ""))
         item.setToolTip(8, folder)     # 列里是短写法，完整路径进悬停提示
@@ -304,7 +305,7 @@ class _TreeMixin:
         if len(sizes) == 1:
             return sizes[0]
         if len(sizes) > 1:
-            return "%d 种尺寸" % len(sizes)
+            return t("%d 种尺寸") % len(sizes)
         return ""
 
     def _refresh_group_flags(self, sessions=None):
@@ -349,9 +350,9 @@ class _TreeMixin:
         # light（为了让统计链路照常走），但它是**一个整文件**、帧数来自成品头里的
         # NCOMBINE，必须一眼能看出来。
         if s.get("foreign_stack"):
-            item.setText(0, "成品")
-            item.setToolTip(0, "外来堆栈成品：单个整文件，不是逐帧原始素材；"
-                               "这里显示的帧数按成品头里的 NCOMBINE 折算")
+            item.setText(0, t("成品"))
+            item.setToolTip(0, t("外来堆栈成品：单个整文件，不是逐帧原始素材；"
+                               "这里显示的帧数按成品头里的 NCOMBINE 折算"))
         else:
             item.setText(0, pm.FRAME_KINDS.get(s.get("kind"),
                                                s.get("kind") or "light"))
@@ -368,9 +369,9 @@ class _TreeMixin:
         if self._miss_of(gi):
             miss = self._miss_of(gi)
             item.setForeground(4, QBrush(QColor(_MISS_COLOR)))
-            item.setToolTip(4, "登记的 %d 帧里有 %d 帧已不在原目录。\n"
+            item.setToolTip(4, t("登记的 %d 帧里有 %d 帧已不在原目录。\n"
                                "盘上实际可用 %d 帧；分组仍是上次扫描的结果，\n"
-                               "点「重新扫描」可按当前素材重算。"
+                               "点「重新扫描」可按当前素材重算。")
                             % (n_frames, miss, n_frames - miss))
         item.setText(5, str(s.get("gain") or 0))
         item.setText(6, str(s.get("temp") or 0))
@@ -381,7 +382,7 @@ class _TreeMixin:
         # v3.0.62：按天区重组的组跨多个文件夹时，`dir` 是「xx 等 N 个文件夹」
         #  概览串 —— 那种情况不做相对化（它不是真路径，rel_dir_display 也认不出）。
         dirv = s.get("dir") or ""
-        if " 等 " in dirv:
+        if t(" 等 ") in dirv:
             shown = dirv
         else:
             shown = self._dir_display(dirv)
@@ -415,8 +416,8 @@ class _TreeMixin:
                 return self._project_stack_state()
             return ""
         state = flag[2] if len(flag) > 2 else ""
-        return {"ok": "已堆栈", "failed": "堆栈失败",
-                "manual": "已手动筛选"}.get(str(state or ""), "未堆栈")
+        return {"ok": t("已堆栈"), "failed": t("堆栈失败"),
+                "manual": t("已手动筛选")}.get(str(state or ""), t("未堆栈"))
 
     def _project_stack_state(self):
         """单天区项目的堆栈状态 → `"已堆栈"` / `"未堆栈"`（v3.1.232）。
@@ -427,16 +428,16 @@ class _TreeMixin:
         proj = self.proj or {}
         try:
             if pm.load_stack_result(proj):
-                return "已堆栈"
+                return t("已堆栈")
         except Exception:
             pass
         try:
             prods, _n, _s = pm.scan_stack_products(proj)
             if prods:
-                return "已堆栈"
+                return t("已堆栈")
         except Exception:
             traceback.print_exc()
-        return "未堆栈"
+        return t("未堆栈")
 
     def _note_text(self, s, gi):
         """备注列文字 = 「第几片 / 共几片」+「是否堆栈过」（v3.1.200）。
@@ -474,9 +475,9 @@ class _TreeMixin:
         except Exception:
             traceback.print_exc()
         if on:
-            item.setToolTip(9, "%s\n\n这一组有变化：%s\n点底部「只做有变化的」会重做它，"
-                               "或在右键菜单里「执行这一组」。"
-                            % (item.text(9), flag[1] or "内容变了"))
+            item.setToolTip(9, t("%s\n\n这一组有变化：%s\n点底部「只做有变化的」会重做它，"
+                               "或在右键菜单里「执行这一组」。")
+                            % (item.text(9), flag[1] or t("内容变了")))
         else:
             # v3.1.200：备注列现在是「第N片 / 共M片 · 已堆栈」，提示直接用同一串
             item.setToolTip(9, item.text(9))
@@ -532,9 +533,9 @@ class _TreeMixin:
         add = self._added_of(gi)
         bits = []
         if miss:
-            bits.append("缺 %d" % miss)
+            bits.append(t("缺 %d") % miss)
         if add:
-            bits.append("新增 %d" % add)
+            bits.append(t("新增 %d") % add)
         if not bits:
             return str(n)
         return "%d（%s）" % (n - miss if miss else n, "、".join(bits))
@@ -618,11 +619,11 @@ class _TreeMixin:
         _names = []
         for t in tops[:4]:
             _names.append(t.text(0))
-        _more = "\n… 等共 %d 个分组" % len(tops) if len(tops) > 4 else ""
-        if not ask("移除分组",
-                   "要从本项目的帧组清单里移除这 %d 个分组吗？\n\n%s%s\n\n"
+        _more = t("\n… 等共 %d 个分组") % len(tops) if len(tops) > 4 else ""
+        if not ask(t("移除分组"),
+                   t("要从本项目的帧组清单里移除这 %d 个分组吗？\n\n%s%s\n\n"
                    "硬盘上的原始帧不会被删；但手动合并 / 拆分出来的分组，"
-                   "重新扫描也不会按现在这样回来，需要重新做一遍。"
+                   "重新扫描也不会按现在这样回来，需要重新做一遍。")
                    % (len(tops), "\n".join(_names), _more), self):
             return
         for top in tops:
@@ -648,9 +649,9 @@ class _TreeMixin:
         if removed:
             try:
                 InfoBar.success(
-                    "已移除 %d 个分组" % removed,
-                    "仅从项目清单移除，硬盘上的原始文件未改动；"
-                    "需要恢复可重新点「扫描」。",
+                    t("已移除 %d 个分组") % removed,
+                    t("仅从项目清单移除，硬盘上的原始文件未改动；"
+                    "需要恢复可重新点「扫描」。"),
                     duration=3000, position=InfoBarPosition.TOP, parent=self)
             except Exception:
                 pass
@@ -662,7 +663,7 @@ class _TreeMixin:
         st = pm.project_stats(self.proj)
         # v3.0.27：统计在页头（概览卡省一行）——单行省略 + 全文 tooltip
         self._set_elided(w["stat"],
-                         "亮帧 %d · 积分 %.2fh · %s · 创建 %s · 修改 %s"
+                         t("亮帧 %d · 积分 %.2fh · %s · 创建 %s · 修改 %s")
                          % (st.get("light_frames", 0), st.get("light_hours", 0.0),
                             "/".join(st.get("filters", [])) or "—",
                             self.proj.get("created") or "—",
@@ -755,9 +756,9 @@ class _TreeMixin:
                 it.setText(4, self._count_text(i, n))
                 if m:
                     it.setForeground(4, QBrush(QColor(_MISS_COLOR)))
-                    it.setToolTip(4, "登记的 %d 帧里有 %d 帧已不在原目录。\n"
+                    it.setToolTip(4, t("登记的 %d 帧里有 %d 帧已不在原目录。\n"
                                      "盘上实际可用 %d 帧；分组仍是上次扫描的结果，\n"
-                                     "点「重新扫描」可按当前素材重算。"
+                                     "点「重新扫描」可按当前素材重算。")
                                   % (n, m, n - m))
                 else:
                     # 清掉前景色 → 回归树自身的文字色（别留个死橙色）
@@ -779,7 +780,7 @@ class _TreeMixin:
             return
         try:
             if int(total or 0) > 0:
-                b.setText("重新扫描")
+                b.setText(t("重新扫描"))
                 # v3.1.218：96 是「四个字大约 13px」的估算，实测 qfw 按钮带图标要
                 # 106px（左右内边距比估算大）—— 差这 10px 就把「扫」字裁掉了。
                 # 改成按控件自己的 sizeHint 兜底，换字体/缩放也不裁。
@@ -788,12 +789,12 @@ class _TreeMixin:
                 except Exception:
                     _want = 0
                 b.setFixedWidth(max(_SCAN_W_ALERT, _want))
-                b.setToolTip("有 %d 帧素材已不在原目录 —— 按当前素材重新扫描并分组"
+                b.setToolTip(t("有 %d 帧素材已不在原目录 —— 按当前素材重新扫描并分组")
                              % int(total))
             else:
-                b.setText("扫描")
+                b.setText(t("扫描"))
                 b.setFixedWidth(FORM_BTN_W_SCAN)
-                b.setToolTip("递归读 FITS 头并按拍摄信息分组")
+                b.setToolTip(t("递归读 FITS 头并按拍摄信息分组"))
         except Exception:
             traceback.print_exc()
 
@@ -816,7 +817,7 @@ class _TreeMixin:
         if head is None or lbl is None:
             return
         data = self._summary_data()
-        head.setText(summary_head(data) or "尚未在「帧组」扫描到亮帧，素材与堆栈累计暂无数据。")
+        head.setText(summary_head(data) or t("尚未在「帧组」扫描到亮帧，素材与堆栈累计暂无数据。"))
         head.setToolTip(summary_tooltip(data))
 
         miss = getattr(self, "_miss_by_gi", None) or []
@@ -824,10 +825,10 @@ class _TreeMixin:
         if total:
             reg = sum(int((s or {}).get("count") or 0)
                       for s in ((self.proj or {}).get("sessions") or []))
-            lbl.setText("⚠ %d 帧素材已不在原目录（登记 %d 帧，盘上可用 %d 帧）"
-                        "—— 点「重新扫描」按当前素材更新" % (total, reg, reg - total))
-            detail = ["各组缺口：" + "、".join(
-                "组%d 缺 %d" % (i + 1, m) for i, m in enumerate(miss) if m)]
+            lbl.setText(t("⚠ %d 帧素材已不在原目录（登记 %d 帧，盘上可用 %d 帧）"
+                        "—— 点「重新扫描」按当前素材更新") % (total, reg, reg - total))
+            detail = [t("各组缺口：") + "、".join(
+                t("组%d 缺 %d") % (i + 1, m) for i, m in enumerate(miss) if m)]
             line = summary_line(data)
             if line:
                 detail.append(line)
@@ -884,7 +885,7 @@ class _TreeMixin:
         try:
             data = self._summary_data(fresh=True)
             if not data or not int((data.get("material") or {}).get("frames") or 0):
-                self._info("暂无数据", "还没有扫描到亮帧素材。", 2500)
+                self._info(t("暂无数据"), t("还没有扫描到亮帧素材。"), 2500)
                 return
             dlg = ProjectSummaryDialog(data, self.window())
             dlg.exec()
@@ -911,7 +912,7 @@ class _TreeMixin:
         if isinstance(s, dict) and s.get("_child_dir"):
             folder = s["_child_dir"]
             menu = RoundMenu(parent=self)
-            menu.addAction(Action("打开文件夹",
+            menu.addAction(Action(t("打开文件夹"),
                                   triggered=lambda: self._open_folder(folder)))
             try:
                 menu.exec(self.tree.viewport().mapToGlobal(pos))
@@ -935,8 +936,8 @@ class _TreeMixin:
             seqs = [self._group_seq.get(gi) for gi in rows]
             seqs = [int(x) for x in seqs if x]
             if seqs:
-                _txt = ("执行选中的 %d 组（筛选→对齐→堆栈）" % len(seqs)
-                        if len(seqs) > 1 else "执行这一组（筛选→对齐→堆栈）")
+                _txt = (t("执行选中的 %d 组（筛选→对齐→堆栈）") % len(seqs)
+                        if len(seqs) > 1 else t("执行这一组（筛选→对齐→堆栈）"))
                 # ⚠️ v3.1.84 修：原来写的是 `lambda _s=list(seqs): ...` —— Qt 的
                 # `triggered(bool)` 会把**勾选状态当第一个位置参数**塞进来，`_s`
                 # 变成 False → `list(False)` 抛 TypeError → 被外层 except 吞掉
@@ -948,7 +949,7 @@ class _TreeMixin:
                     self._run_groups_only(_s)))
             else:
                 menu.addAction(Action(
-                    "执行这一组（筛选→对齐→堆栈）",
+                    t("执行这一组（筛选→对齐→堆栈）"),
                     triggered=self._hint_need_scan))
             menu.addSeparator()
         except Exception:
@@ -972,18 +973,18 @@ class _TreeMixin:
             if _fr:
                 _name = str((self.proj or {}).get("name") or "").strip()
                 if len(_rows) > 1:
-                    _where = "选中的 %d 组" % len(_rows)
+                    _where = t("选中的 %d 组") % len(_rows)
                 else:
                     _seq = self._group_seq.get(_rows[0]) if _rows else None
-                    _where = ("第%d片" % _seq) if _seq else "该组"
-                _label = "%s · %s · %d 帧" % (_name or "当前项目", _where, len(_fr))
+                    _where = (t("第%d片") % _seq) if _seq else t("该组")
+                _label = t("%s · %s · %d 帧") % (_name or t("当前项目"), _where, len(_fr))
                 menu.addAction(Action(
-                    "手动筛选（%d 帧 → 筛选识别页）" % len(_fr),
+                    t("手动筛选（%d 帧 → 筛选识别页）") % len(_fr),
                     triggered=lambda _c=False, _f=list(_fr), _l=_label,
                     _g=list(_rows): self._manual_screen(_f, _l, _g)))
         except Exception:
             traceback.print_exc()
-        menu.addAction(Action("打开文件夹",
+        menu.addAction(Action(t("打开文件夹"),
                               triggered=lambda: self._open_folder(folder)))
         # v3.0.61：右键「按坐标拆分到文件夹」——只在真的会分成多组时给入口，
         # 免得单组的分组也看到一条点了没反应的菜单。
@@ -995,11 +996,11 @@ class _TreeMixin:
             except Exception:
                 rep = {}
             if rep.get("has_split"):
-                _why = {"size": "尺寸不同", "filter": "滤镜不同",
-                        "pointing": "位移超门槛"}.get(
+                _why = {"size": t("尺寸不同"), "filter": t("滤镜不同"),
+                        "pointing": t("位移超门槛")}.get(
                             rep.get("split_reason") or "", "")
                 menu.addAction(Action(
-                    "按坐标拆分到文件夹（%d 组%s）"
+                    t("按坐标拆分到文件夹（%d 组%s）")
                     % (rep.get("n_clusters", 0),
                        "，" + _why if _why else ""),
                     triggered=lambda: self._split_on_disk(s)))
@@ -1011,7 +1012,7 @@ class _TreeMixin:
             _nfr = sum(len(x.get("frames") or []) for x in _ss)
             if _ss and _nfr:
                 menu.addAction(Action(
-                    "全部天区整理到硬盘（%d 组 / %d 帧）" % (len(_ss), _nfr),
+                    t("全部天区整理到硬盘（%d 组 / %d 帧）") % (len(_ss), _nfr),
                     triggered=self._move_sessions_to_folders))
         except Exception:
             traceback.print_exc()
@@ -1037,7 +1038,7 @@ class _TreeMixin:
         nfr = sum(len(x.get("frames") or []) for x in ss)
         if not ss or not nfr:
             try:
-                InfoBar.info("还没有分组", "先扫描并按门槛分好天区，再来整理",
+                InfoBar.info(t("还没有分组"), t("先扫描并按门槛分好天区，再来整理"),
                              duration=2600, position=InfoBarPosition.TOP, parent=self)
             except Exception:
                 pass
@@ -1079,16 +1080,16 @@ class _TreeMixin:
                 self._refresh_stat()
                 try:
                     InfoBar.success(
-                        "已校正帧组的目录记录",
-                        "硬盘上早已整理好，这里只是把表里「目录」那列更新成 g1…g%d"
+                        t("已校正帧组的目录记录"),
+                        t("硬盘上早已整理好，这里只是把表里「目录」那列更新成 g1…g%d")
                         % len(_fixed),
                         duration=4000, position=InfoBarPosition.TOP, parent=self)
                 except Exception:
                     pass
             else:
                 try:
-                    InfoBar.info("已经是整理好的状态",
-                                 "这 %d 个天区的帧都在各自的 g1、g2… 子文件夹里了"
+                    InfoBar.info(t("已经是整理好的状态"),
+                                 t("这 %d 个天区的帧都在各自的 g1、g2… 子文件夹里了")
                                  % len(ss),
                                  duration=3000,
                                  position=InfoBarPosition.TOP, parent=self)
@@ -1114,8 +1115,8 @@ class _TreeMixin:
                     os.path.join(sub, fname) if sub else fname)
 
         _d0, _d1, _d2 = _demo("", "xxx.fit"), _demo("g1", "xxx.fit"), _demo("g2", "yyy.fit")
-        if not ask("全部天区整理到硬盘",
-                   "将把 %d 个天区的 %d 帧分别移进它们所在目录下的 g1、g2… 子文件夹，"
+        if not ask(t("全部天区整理到硬盘"),
+                   t("将把 %d 个天区的 %d 帧分别移进它们所在目录下的 g1、g2… 子文件夹，"
                    "例如：\n\n"
                    "　　%s\n"
                    "　→ %s\n"
@@ -1124,7 +1125,7 @@ class _TreeMixin:
                    "· 移动后项目会自动跟着更新，不用重新扫描\n"
                    "· 目标里已有同名文件时自动加 _2、_3 后缀，绝不覆盖\n"
                    "· 会写一份「按天区整理_时间戳.csv」到过程目录，可据此查回每一帧\n\n"
-                   "确定开始吗？" % (len(ss), _todo, _d0, _d1, _d2), self):
+                   "确定开始吗？") % (len(ss), _todo, _d0, _d1, _d2), self):
             return
         moved, new, rows, err = pm.move_sessions_into_folders(ss)
         # ★ v3.1.141：收尾删掉**变空的** g<N> 目录（含之前套出来的那几层）。
@@ -1148,11 +1149,11 @@ class _TreeMixin:
                 d = pm.process_dir_of(self.proj) or ""
                 if d:
                     os.makedirs(d, exist_ok=True)
-                    csv_name = "按天区整理_%s.csv" % time.strftime("%Y%m%d_%H%M%S")
+                    csv_name = t("按天区整理_%s.csv") % time.strftime("%Y%m%d_%H%M%S")
                     p = os.path.join(d, csv_name)
                     with open(p, "w", encoding="utf-8-sig", newline="") as fh:
                         w = csv.writer(fh)
-                        w.writerow(["天区", "原路径", "新路径"])
+                        w.writerow([t("天区"), t("原路径"), t("新路径")])
                         w.writerows(rows)
             except Exception:
                 traceback.print_exc()
@@ -1166,16 +1167,16 @@ class _TreeMixin:
             traceback.print_exc()
         try:
             if err:
-                InfoBar.error("整理中断", "%s（已移动 %d 帧%s）" % (
-                    err, moved, "，清单见过程目录" if csv_name else ""),
+                InfoBar.error(t("整理中断"), t("%s（已移动 %d 帧%s）") % (
+                    err, moved, t("，清单见过程目录") if csv_name else ""),
                     duration=6000, position=InfoBarPosition.TOP, parent=self)
             else:
                 InfoBar.success(
-                    "已按天区整理到硬盘",
-                    "移动 %d 帧到 g1…g%d%s%s" % (
+                    t("已按天区整理到硬盘"),
+                    t("移动 %d 帧到 g1…g%d%s%s") % (
                         moved, len(ss),
-                        ("；清掉 %d 个空目录" % pruned) if pruned else "",
-                        ("；清单：" + csv_name) if csv_name else ""),
+                        (t("；清掉 %d 个空目录") % pruned) if pruned else "",
+                        (t("；清单：") + csv_name) if csv_name else ""),
                     duration=4200, position=InfoBarPosition.TOP, parent=self)
         except Exception:
             pass
@@ -1247,21 +1248,21 @@ class _TreeMixin:
             fn = getattr(win, "open_manual_screen", None)
             if not callable(fn):
                 InfoBar.warning(
-                    "打不开筛选页",
-                    "当前窗口没有「筛选识别」页（可能被裁掉了）。",
+                    t("打不开筛选页"),
+                    t("当前窗口没有「筛选识别」页（可能被裁掉了）。"),
                     duration=4000, position=InfoBarPosition.TOP, parent=self)
                 return
             n = fn(paths, label, proj=self.proj, groups=list(groups or []))
             if not n:
                 InfoBar.warning(
-                    "筛选页正在跑",
-                    "识别任务还没结束，等这一批跑完再点「手动筛选」。",
+                    t("筛选页正在跑"),
+                    t("识别任务还没结束，等这一批跑完再点「手动筛选」。"),
                     duration=4000, position=InfoBarPosition.TOP, parent=self)
         except Exception:
             traceback.print_exc()
             try:
-                InfoBar.error("无法打开手动筛选",
-                              "把素材送进筛选页时出错了，详情见日志文件",
+                InfoBar.error(t("无法打开手动筛选"),
+                              t("把素材送进筛选页时出错了，详情见日志文件"),
                               duration=4000, position=InfoBarPosition.TOP,
                               parent=self)
             except Exception:
@@ -1270,10 +1271,10 @@ class _TreeMixin:
     def _hint_need_scan(self):
         """这行还没参与分组（没扫过 / 只有一片天区）→ 单独执行给不出组号。"""
         try:
-            InfoBar.info("还不能单独执行",
-                         "这一组还没有参与分组。先点「扫描」让程序按坐标分好片，"
+            InfoBar.info(t("还不能单独执行"),
+                         t("这一组还没有参与分组。先点「扫描」让程序按坐标分好片，"
                          "之后就能在这里单独执行。\n"
-                         "（如果刚升级过版本，先点一次「重新分组」，让分组按新规则算一遍）",
+                         "（如果刚升级过版本，先点一次「重新分组」，让分组按新规则算一遍）"),
                          duration=4500, position=InfoBarPosition.TOP, parent=self)
         except Exception:
             pass
@@ -1295,8 +1296,8 @@ class _TreeMixin:
         except Exception:
             traceback.print_exc()
             try:
-                InfoBar.error("无法单独执行",
-                              "把这一组提交到后台队列时出错了，详情见日志文件",
+                InfoBar.error(t("无法单独执行"),
+                              t("把这一组提交到后台队列时出错了，详情见日志文件"),
                               duration=4000, position=InfoBarPosition.TOP, parent=self)
             except Exception:
                 pass
@@ -1308,8 +1309,8 @@ class _TreeMixin:
             return
         if not os.path.isdir(folder):
             try:
-                InfoBar.warning("目录不存在",
-                                "这个分组的目录已经找不到了：\n%s" % folder,
+                InfoBar.warning(t("目录不存在"),
+                                t("这个分组的目录已经找不到了：\n%s") % folder,
                                 duration=3000,
                                 position=InfoBarPosition.TOP, parent=self)
             except Exception:
@@ -1325,7 +1326,7 @@ class _TreeMixin:
         except Exception:
             traceback.print_exc()
             try:
-                InfoBar.warning("打开失败", "无法打开目录：\n%s" % folder,
+                InfoBar.warning(t("打开失败"), t("无法打开目录：\n%s") % folder,
                                 duration=3000,
                                 position=InfoBarPosition.TOP, parent=self)
             except Exception:

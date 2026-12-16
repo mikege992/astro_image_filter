@@ -6,6 +6,7 @@
 `ScreenSection`（分区头条）、`ScreenJudgeCard`（一个判据一张卡）、
 `ScreenPresetCard`（三档数值预设）三者互相引用，故放同一文件。
 """
+from i18n import t  # i18n
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QIntValidator, QDoubleValidator
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout,
@@ -63,7 +64,7 @@ class ScreenSection(QWidget):
         self.head.setMaximumWidth(ScreenPresetCard.CARD_MAX_W)
         self.head.setFixedHeight(M.SETTINGS_GROUP_HEAD_H)
         self.head.setCursor(Qt.PointingHandCursor)
-        self.head.setToolTip("点这一行展开 / 收起「%s」" % title)
+        self.head.setToolTip(t("点这一行展开 / 收起「%s」") % title)
         self.head.on_click = self.toggle
 
         h = QHBoxLayout(self.head)
@@ -79,7 +80,7 @@ class ScreenSection(QWidget):
         self.lb_count.setStyleSheet("color:%s;" % _DIM)
 
         self.btn_fold = TTBtn(FluentIcon.CHEVRON_DOWN_MED, self.head)
-        self.btn_fold.setToolTip("展开 / 收起本区")
+        self.btn_fold.setToolTip(t("展开 / 收起本区"))
         self.btn_fold.clicked.connect(self.toggle)
 
         h.addWidget(self.lb_title)
@@ -98,7 +99,7 @@ class ScreenSection(QWidget):
         v.addWidget(self.body)
 
     def set_count(self, n):
-        self.lb_count.setText("%d 项" % n)
+        self.lb_count.setText(t("%d 项") % n)
 
     def is_collapsed(self):
         return self._collapsed
@@ -229,9 +230,9 @@ class ScreenPresetCard(QWidget):
         v.setSpacing(M.GAP_MD)
 
         cap = Lbl(CaptionLabel,
-                  "坏帧剔除判据的三档阈值，所有项目共用。项目详情里选哪一档，这里就定"
+                  t("坏帧剔除判据的三档阈值，所有项目共用。项目详情里选哪一档，这里就定"
                   "每档的具体值，改完点最下方「保存」。开关关掉 → 它管的参数变灰不可改"
-                  "（值保留）；「FWHM 上限」「拉线占比上限」留空＝不判该条。",
+                  "（值保留）；「FWHM 上限」「拉线占比上限」留空＝不判该条。"),
                   self)
         cap.setWordWrap(True)
         cap.setStyleSheet("color:%s;" % _HINT)
@@ -319,12 +320,12 @@ class ScreenPresetCard(QWidget):
             _k, title, keys = pm.SCREEN_BASE_CARD
             card = ScreenJudgeCard(
                 title,
-                "这些是检测阈值（数出多少颗星、背景取到哪一档、多重算重影），"
+                t("这些是检测阈值（数出多少颗星、背景取到哪一档、多重算重影），"
                 "不受判据开关控制，始终可改。"
-                "它们**不分档位**：三档共用一个值，改一次全档生效。",
+                "它们**不分档位**：三档共用一个值，改一次全档生效。"),
                 parent)
             self._heads.append(card.head_label)
-            card.sum_label.setText("三档共用")
+            card.sum_label.setText(t("三档共用"))
             card.sum_label.setStyleSheet("color:%s;" % _DIM)
             for key in keys:
                 self._add_param_row(card, key)
@@ -365,12 +366,12 @@ class ScreenPresetCard(QWidget):
         _k, name, kind, allow_blank = self._SPEC_BY_KEY[key]
         lv_list = self._lv_list_of(key)
         if len(lv_list) < len(self._levels):
-            name = name + "（共用）"
+            name = name + t("（共用）")
         lb = Lbl(BodyLabel, name, card)
         lb.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         lb.setFixedSize(self.LABEL_W, M.CTRL_H)
         if len(lv_list) < len(self._levels):
-            lb.setToolTip("这一项不分档位：三档用同一个值，改一次即对全部生效")
+            lb.setToolTip(t("这一项不分档位：三档用同一个值，改一次即对全部生效"))
         card.grid.addWidget(lb, card.take_row(), 0)
 
         r = card.row - 1
@@ -400,8 +401,8 @@ class ScreenPresetCard(QWidget):
         sw.setOnText("")
         sw.setOffText("")
         sw.setFixedSize(M.SW_W, M.GAP_XL)
-        sw.setToolTip("「%s」档是否启用该项判据；关掉后它管的参数变灰、不再剔帧"
-                      "（值仍保留）" % pm.SCREEN_LEVELS[lv])
+        sw.setToolTip(t("「%s」档是否启用该项判据；关掉后它管的参数变灰、不再剔帧"
+                      "（值仍保留）") % pm.SCREEN_LEVELS[lv])
         sw.checkedChanged.connect(lambda _b: self._sync_enabled())
         self._switches[(key, lv)] = sw
         box = QWidget(parent)
@@ -431,7 +432,7 @@ class ScreenPresetCard(QWidget):
             e.setValidator(dv)
         if allow_blank:
             # 「留空」的提示放在输入框内：正对着需要留空的那一格
-            e.setPlaceholderText("留空＝不判")
+            e.setPlaceholderText(t("留空＝不判"))
         self._cells[(key, lv)] = e
         return e
 
@@ -454,15 +455,15 @@ class ScreenPresetCard(QWidget):
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(M.GAP_SM)
-        b_reset = PBtn("恢复默认", parent=bar)
+        b_reset = PBtn(t("恢复默认"), parent=bar)
         b_reset.setObjectName("btnPresetReset")
         b_reset.setFixedHeight(M.CTRL_H)
-        b_reset.setToolTip("把三档全部填回内置默认值（还需点「保存」才写入）")
+        b_reset.setToolTip(t("把三档全部填回内置默认值（还需点「保存」才写入）"))
         b_reset.clicked.connect(self._restore)
-        self.b_save = PBtn("保存", primary=True, parent=bar)
+        self.b_save = PBtn(t("保存"), primary=True, parent=bar)
         self.b_save.setObjectName("btnPresetSave")
         self.b_save.setFixedHeight(M.CTRL_H)
-        self.b_save.setToolTip("校验通过后写入配置，所有项目共用")
+        self.b_save.setToolTip(t("校验通过后写入配置，所有项目共用"))
         self.b_save.clicked.connect(self._save)
         row.addWidget(b_reset)
         row.addStretch(1)
@@ -498,10 +499,10 @@ class ScreenPresetCard(QWidget):
                 if any(self._switches[(k, lv)].isChecked() for k in sw_keys):
                     on.append(names[i])
             if not on:
-                lb.setText("三档都关")
+                lb.setText(t("三档都关"))
                 lb.setStyleSheet("color:%s;" % _DIM)
             elif len(on) == len(names):
-                lb.setText("三档都开")
+                lb.setText(t("三档都开"))
                 lb.setStyleSheet("color:%s;" % _HINT)
             else:
                 lb.setText(" · ".join(on))
@@ -566,7 +567,7 @@ class ScreenPresetCard(QWidget):
         data = dict(pm.SCREEN_PRESETS_DEFAULT)
         data[pm.SCREEN_GLOBAL_SECTION] = dict(pm.SCREEN_GLOBAL_DEFAULTS)
         self._fill(data)
-        self._say("已填回内置默认值，点「保存」后生效", ok=True)
+        self._say(t("已填回内置默认值，点「保存」后生效"), ok=True)
 
     def _say(self, text, ok=False):
         self.lb_err.setStyleSheet("color:%s;background:transparent;"
@@ -582,7 +583,7 @@ class ScreenPresetCard(QWidget):
         out = {}
         for lv in list(self._levels) + [pm.SCREEN_GLOBAL_SECTION]:
             name_lv = (pm.SCREEN_LEVELS[lv] if lv in pm.SCREEN_LEVELS
-                       else "三档共用")
+                       else t("三档共用"))
             one = {}
             for key, name, kind, allow_blank in pm.SCREEN_PARAM_SPECS:
                 if lv not in self._lv_list_of(key):
@@ -595,27 +596,27 @@ class ScreenPresetCard(QWidget):
                     if allow_blank:
                         one[key] = None
                         continue
-                    return None, "「%s」档的「%s」不能留空" % (name_lv, name)
+                    return None, t("「%s」档的「%s」不能留空") % (name_lv, name)
                 if kind == "int":
                     try:
                         one[key] = int(txt)
                     except ValueError:
-                        return None, "「%s」档的「%s」必须是整数，当前填的是 %s" \
+                        return None, t("「%s」档的「%s」必须是整数，当前填的是 %s") \
                             % (name_lv, name, txt)
                 else:
                     try:
                         one[key] = float(txt)
                     except ValueError:
-                        return None, "「%s」档的「%s」必须是数字，当前填的是 %s" \
+                        return None, t("「%s」档的「%s」必须是数字，当前填的是 %s") \
                             % (name_lv, name, txt)
                 lo, hi = pm.SCREEN_PARAM_RANGES[key]
                 if not (lo <= one[key] <= hi):
-                    return None, "「%s」档的「%s」超出范围：应在 %s ~ %s 之间" \
+                    return None, t("「%s」档的「%s」超出范围：应在 %s ~ %s 之间") \
                         % (name_lv, name, self._fmt(lo, kind), self._fmt(hi, kind))
             # 交叉校验：FWHM 下限不能超过上限（上限留空＝不判上限，跳过）
             if one.get("fwhm_max") is not None \
                     and one["fwhm_min"] > one["fwhm_max"]:
-                return None, "「%s」档的 FWHM 下限 %s 不能大于上限 %s" \
+                return None, t("「%s」档的 FWHM 下限 %s 不能大于上限 %s") \
                     % (name_lv, self._fmt(one["fwhm_min"], "float"),
                        self._fmt(one["fwhm_max"], "float"))
             out[lv] = one
@@ -627,7 +628,7 @@ class ScreenPresetCard(QWidget):
             self._say(err)
             return
         if not pm.save_screen_presets(data):
-            self._say("写入配置失败——配置目录不可写？")
+            self._say(t("写入配置失败——配置目录不可写？"))
             return
         self.reload()          # 按「只存差异」的规则回读一遍，界面与磁盘对齐
-        self._say("已保存，所有项目共用（重新扫描 / 一键执行时生效）", ok=True)
+        self._say(t("已保存，所有项目共用（重新扫描 / 一键执行时生效）"), ok=True)

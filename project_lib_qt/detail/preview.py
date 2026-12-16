@@ -16,6 +16,7 @@
 
 （本模块是 `project_lib_qt/detail/` 的第六个 mixin，由 `page.ProjectDetailView` 组装。）
 """
+from i18n import t  # i18n
 import os
 import threading
 import traceback
@@ -61,16 +62,16 @@ class _FramePreviewMixin:
     """预览卡三视图切换 + 原始帧预览的取帧 / 后台读 / 缓存。"""
 
     # (键, 卡片头文字) —— 顺序即 QStackedWidget 的页序，`_pv_switch` 按它算下标
-    PV_HEADS = (("raw", "原始帧预览"),
-                ("map", "漂移图预览"),
-                ("product", "成品图预览"))
+    PV_HEADS = (("raw", t("原始帧预览")),
+                ("map", t("漂移图预览")),
+                ("product", t("成品图预览")))
     PV_HEAD_TIP = {
-        "raw": "显示原始素材帧：跟着左边「帧组」表的选中行走"
-               "（选中哪个分组，就看那一组的第一张）",
-        "map": "天区门槛漂移图：每个分组一个带编号的淡色框＝该组帧的指向范围；"
+        "raw": t("显示原始素材帧：跟着左边「帧组」表的选中行走"
+               "（选中哪个分组，就看那一组的第一张）"),
+        "map": t("天区门槛漂移图：每个分组一个带编号的淡色框＝该组帧的指向范围；"
                "外面那个彩色框＝该组按「画幅」档算出的成品范围（颜色按滤镜分）；"
-               "灰白虚线框 = 当前门槛范围",
-        "product": "堆栈成品：滚轮缩放 / 拖拽平移，底部卡条切换不同成品",
+               "灰白虚线框 = 当前门槛范围"),
+        "product": t("堆栈成品：滚轮缩放 / 拖拽平移，底部卡条切换不同成品"),
     }
 
     # ---------------- 卡片头 ---------------- #
@@ -155,10 +156,10 @@ class _FramePreviewMixin:
         for f in frames:
             fp = f.get("path") if isinstance(f, dict) else f
             if fp and os.path.isfile(str(fp)):
-                return str(fp), "%s · 该行共 %d 帧" % (os.path.basename(str(fp)), total)
+                return str(fp), t("%s · 该行共 %d 帧") % (os.path.basename(str(fp)), total)
         if total:
-            return "", "这一行的 %d 个帧文件都不在盘上了（素材可能被移动 / 清理过）" % total
-        return "", "这一行没有逐帧清单（老存档可能没记路径）"
+            return "", t("这一行的 %d 个帧文件都不在盘上了（素材可能被移动 / 清理过）") % total
+        return "", t("这一行没有逐帧清单（老存档可能没记路径）")
 
     def _raw_set_caption(self, text):
         try:
@@ -188,13 +189,13 @@ class _FramePreviewMixin:
         if item is None:
             self._raw_set_caption("")
             if pv is not None:
-                pv.clear("在左边「帧组」表里点一行，这里显示那一组的原始帧")
+                pv.clear(t("在左边「帧组」表里点一行，这里显示那一组的原始帧"))
             return
         path, caption = self._raw_row_info(item)
         self._raw_set_caption(caption if path else "")
         if not path:
             if pv is not None:
-                pv.clear(caption or "这一行没有可读的帧")
+                pv.clear(caption or t("这一行没有可读的帧"))
             return
         cache = self._raw_cache_ref()
         hit = cache.get(path)
@@ -229,7 +230,7 @@ class _FramePreviewMixin:
             self._raw_reader = reader            # 持引用，别让 GC 收掉
         pv = getattr(self, "pv_raw", None)
         if pv is not None:
-            pv.clear("正在读取原始帧…")
+            pv.clear(t("正在读取原始帧…"))
 
         def _work():
             try:
@@ -261,7 +262,7 @@ class _FramePreviewMixin:
         pv = getattr(self, "pv_raw", None)
         if pil is None:
             if pv is not None:
-                pv.clear("原始帧读取失败：%s" % (err or "未知原因"))
+                pv.clear(t("原始帧读取失败：%s") % (err or t("未知原因")))
             if nxt:
                 self._raw_load(nxt)
             return
@@ -290,4 +291,4 @@ class _FramePreviewMixin:
         self._raw_set_caption("")
         pv = getattr(self, "pv_raw", None)
         if pv is not None:
-            pv.clear("在左边「帧组」表里点一行，这里显示那一组的原始帧")
+            pv.clear(t("在左边「帧组」表里点一行，这里显示那一组的原始帧"))

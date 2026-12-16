@@ -18,6 +18,7 @@
 
 ⚠️ 全部走标准库 urllib，不引第三方依赖；上传的是本机文件，公开性设为 n。
 """
+from i18n import t  # i18n
 import io
 import json
 import os
@@ -118,11 +119,11 @@ def pick_image(proj):
         path, origin = "", ""
     path = str(path or "").strip()
     if path and os.path.isfile(path) and os.path.splitext(path)[1].lower() in IMG_EXT + FIT_EXT:
-        return path, str(origin or "") or "项目原图"
+        return path, str(origin or "") or t("项目原图")
     # ② 兜底：自定义封面（只认位图 / FITS，别把奇怪后缀送去）
     p = str(proj.get("cover") or "").strip()
     if p and os.path.isfile(p) and os.path.splitext(p)[1].lower() in IMG_EXT + FIT_EXT:
-        return p, "自定义封面"
+        return p, t("自定义封面")
     # ③ 成品堆栈的 PNG 预览图：取记录里还存在的、最新的那张
     try:
         from .stackresult import live_stack_outputs
@@ -139,11 +140,11 @@ def pick_image(proj):
             continue
     if pngs:
         pngs.sort()
-        return pngs[-1][1], "成品预览"
+        return pngs[-1][1], t("成品预览")
     # ④ 参考帧
     ref = _ref_frame_path(proj)
     if ref and os.path.isfile(ref):
-        return ref, "参考帧"
+        return ref, t("参考帧")
     return "", ""
 
 
@@ -292,7 +293,7 @@ def _prepare(path):
     try:
         size = os.path.getsize(path)
     except OSError as e:
-        raise RuntimeError("读不到要解析的图：%s" % (e,))
+        raise RuntimeError(t("读不到要解析的图：%s") % (e,))
 
     # 本来就小：原样送，省一次重编码（FITS 直接送也能解）
     if size <= SMALL_FILE and ext in IMG_EXT + FIT_EXT:
@@ -302,7 +303,7 @@ def _prepare(path):
                 with open(path, "rb") as f:
                     return f.read(), int(w), int(h), 1.0
             except OSError as e:
-                raise RuntimeError("读不到要解析的图：%s" % (e,))
+                raise RuntimeError(t("读不到要解析的图：%s") % (e,))
 
     if ext in FIT_EXT:
         im, w0, h0 = _fits_to_image(path)
@@ -317,7 +318,7 @@ def _prepare(path):
     try:
         im.save(buf, "JPEG", quality=JPEG_Q, optimize=True)
     except OSError as e:
-        raise RuntimeError("生成上传用的缩图失败：%s" % (e,))
+        raise RuntimeError(t("生成上传用的缩图失败：%s") % (e,))
     return buf.getvalue(), im.width, im.height, w0 / float(max(1, im.width))
 
 
@@ -338,8 +339,8 @@ def _fits_to_image(path):
         import numpy as np
         from PIL import Image
     except ImportError as e:
-        raise RuntimeError("这台机器缺 %s，读不了 FITS。改用封面或成品 PNG 再试"
-                           % (getattr(e, "name", "") or "图像库"))
+        raise RuntimeError(t("这台机器缺 %s，读不了 FITS。改用封面或成品 PNG 再试")
+                           % (getattr(e, "name", "") or t("图像库")))
     try:
         import astro_stack as astack
         hwc, _layout = astack.read_frame_hwc(path, {"debayer": True,
@@ -354,8 +355,8 @@ def _fits_to_image(path):
     try:
         from astropy.io import fits
     except ImportError as e:
-        raise RuntimeError("这台机器缺 %s，读不了 FITS。改用封面或成品 PNG 再试"
-                           % (getattr(e, "name", "") or "图像库"))
+        raise RuntimeError(t("这台机器缺 %s，读不了 FITS。改用封面或成品 PNG 再试")
+                           % (getattr(e, "name", "") or t("图像库")))
     try:
         with fits.open(path, memmap=False) as hdus:
             data = None
@@ -365,7 +366,7 @@ def _fits_to_image(path):
                     data = d
                     break
         if data is None:
-            raise RuntimeError("这个 FITS 里没有图像数据")
+            raise RuntimeError(t("这个 FITS 里没有图像数据"))
         a = np.asarray(data, dtype=np.float32)
         if a.ndim == 3:
             # 通道在前（3, H, W）还是 通道在后（H, W, 3），取第一个平面即可
@@ -373,7 +374,7 @@ def _fits_to_image(path):
         h0, w0 = int(a.shape[0]), int(a.shape[1])
         good = a[np.isfinite(a)]
         if good.size == 0:
-            raise RuntimeError("这个 FITS 里没有有效像素")
+            raise RuntimeError(t("这个 FITS 里没有有效像素"))
         lo, hi = np.percentile(good, [1.0, 99.7])
         a = np.nan_to_num(a, nan=float(lo), posinf=float(hi), neginf=float(lo))
         a = np.clip((a - float(lo)) / max(float(hi - lo), 1e-6), 0.0, 1.0)
@@ -383,9 +384,9 @@ def _fits_to_image(path):
     except RuntimeError:
         raise
     except MemoryError:
-        raise RuntimeError("这张 FITS 太大，内存装不下。换封面或成品 PNG 再试")
+        raise RuntimeError(t("这张 FITS 太大，内存装不下。换封面或成品 PNG 再试"))
     except Exception as e:
-        raise RuntimeError("这个 FITS 读不了：%s" % (e,))
+        raise RuntimeError(t("这个 FITS 读不了：%s") % (e,))
 
 
 def _bitmap_to_image(path):
@@ -393,7 +394,7 @@ def _bitmap_to_image(path):
     try:
         from PIL import Image
     except ImportError:
-        raise RuntimeError("这台机器缺 Pillow，读不了图片")
+        raise RuntimeError(t("这台机器缺 Pillow，读不了图片"))
     try:
         im = Image.open(path)
         w0, h0 = int(im.width), int(im.height)
@@ -411,7 +412,7 @@ def _bitmap_to_image(path):
             im = im.convert("RGB")
         return im, w0, h0
     except Exception as e:
-        raise RuntimeError("这张图打不开（格式不支持或文件已损坏）：%s"
+        raise RuntimeError(t("这张图打不开（格式不支持或文件已损坏）：%s")
                            % (os.path.basename(path) or e,))
 
 
@@ -422,14 +423,14 @@ def _net_reason(e):
     low = txt.lower()
     if "eof" in low or "ssl" in low or "reset" in low or "aborted" in low \
             or "broken pipe" in low:
-        return "连接被中途断开（网速慢或图太大），稍后重试"
+        return t("连接被中途断开（网速慢或图太大），稍后重试")
     if "timed out" in low or "timeout" in low:
-        return "连接超时（网速慢或服务器忙）"
+        return t("连接超时（网速慢或服务器忙）")
     if "getaddrinfo" in low or "name or service" in low or "nodename" in low:
-        return "域名解析失败，检查网络或代理设置"
+        return t("域名解析失败，检查网络或代理设置")
     if "refused" in low:
-        return "服务器拒绝连接（端口不通，或代理软件没开）"
-    return "连不上解析服务器（%s）" % txt[:80]
+        return t("服务器拒绝连接（端口不通，或代理软件没开）")
+    return t("连不上解析服务器（%s）") % txt[:80]
 
 
 def _read_json(req, timeout, tries=3):
@@ -447,14 +448,14 @@ def _read_json(req, timeout, tries=3):
                 if i + 1 < max(1, int(tries)):
                     time.sleep(3.0 * (i + 1))
                     continue
-                raise RuntimeError("解析服务现在太忙（服务器返回 %s），过一会儿再点一次"
+                raise RuntimeError(t("解析服务现在太忙（服务器返回 %s），过一会儿再点一次")
                                    % e.code)
             detail = ""
             try:
                 detail = e.read().decode("utf-8", "replace").strip()[:160]
             except Exception:
                 pass
-            raise RuntimeError("服务器返回 %s%s"
+            raise RuntimeError(t("服务器返回 %s%s")
                                % (e.code, ("：" + detail) if detail else ""))
         except Exception as e:                    # URLError / SSLError / 断流 / 超时
             if i + 1 < max(1, int(tries)):
@@ -462,11 +463,11 @@ def _read_json(req, timeout, tries=3):
                 continue
             raise RuntimeError(_net_reason(e))
     if raw is None:
-        raise RuntimeError("连不上解析服务器")
+        raise RuntimeError(t("连不上解析服务器"))
     try:
         return json.loads(raw.decode("utf-8", "replace"))
     except ValueError:
-        raise RuntimeError("解析服务器返回的不是正常数据")
+        raise RuntimeError(t("解析服务器返回的不是正常数据"))
 
 
 def _get_json(url, timeout=40, tries=3):
@@ -486,7 +487,7 @@ def _login(url, key):
         msg = ""
         if isinstance(r, dict):
             msg = str(r.get("errormessage") or r.get("message") or "")
-        raise RuntimeError("登录被拒：%s" % (msg or "API key 可能不对"))
+        raise RuntimeError(t("登录被拒：%s") % (msg or t("API key 可能不对")))
     return str(r.get("session") or "")
 
 
@@ -494,9 +495,9 @@ def _upload(url, sess, blob, filename="upload.jpg", mime="image/jpeg"):
     """把已经准备好的字节传上去 → subid。缩图在 `_prepare` 里做完了。"""
     size = len(blob or b"")
     if not size:
-        raise RuntimeError("要传的图是空的")
+        raise RuntimeError(t("要传的图是空的"))
     if size > MAX_UPLOAD:
-        raise RuntimeError("这张图有 %.0f MB，超过 %d MB 上限"
+        raise RuntimeError(t("这张图有 %.0f MB，超过 %d MB 上限")
                            % (size / 1048576.0, MAX_UPLOAD >> 20))
     boundary = "----aifsky%s" % int(time.time() * 1000)
     payload = {"session": sess, "publicly_visible": "n",
@@ -514,11 +515,11 @@ def _upload(url, sess, blob, filename="upload.jpg", mime="image/jpeg"):
     r = _read_json(req, 180)
     if not isinstance(r, dict) or r.get("status") != "success":
         msg = str((r or {}).get("errormessage") or "") if isinstance(r, dict) else ""
-        raise RuntimeError("上传失败：%s" % (msg or "服务器没接受这张图"))
+        raise RuntimeError(t("上传失败：%s") % (msg or t("服务器没接受这张图")))
     try:
         return int(r.get("subid"))
     except (TypeError, ValueError):
-        raise RuntimeError("上传成功但没拿到任务号")
+        raise RuntimeError(t("上传成功但没拿到任务号"))
 
 
 def _wait_job(url, subid, deadline, should_stop):
@@ -531,10 +532,10 @@ def _wait_job(url, subid, deadline, should_stop):
     miss = 0
     while True:
         if should_stop and should_stop():
-            raise RuntimeError("已停止")
+            raise RuntimeError(t("已停止"))
         if time.time() > deadline:
-            raise RuntimeError("等太久了（超过 %d 分钟）。服务器排队慢，"
-                               "可以稍后再点一次解析" % (JOB_TIMEOUT // 60))
+            raise RuntimeError(t("等太久了（超过 %d 分钟）。服务器排队慢，"
+                               "可以稍后再点一次解析") % (JOB_TIMEOUT // 60))
         try:
             if not job_id:
                 s = _get_json("%s/api/submissions/%d" % (url, subid), tries=2)
@@ -560,19 +561,19 @@ def _wait_job(url, subid, deadline, should_stop):
         if st == "success":
             return job_id
         if st == "failure":
-            raise RuntimeError("解析失败：这张图没能认出星点（换封面或换成参考帧再试）")
+            raise RuntimeError(t("解析失败：这张图没能认出星点（换封面或换成参考帧再试）"))
         time.sleep(POLL_SEC)
 
 
 def _calibration(url, job_id):
     c = _get_json("%s/api/jobs/%d/calibration" % (url, job_id))
     if not isinstance(c, dict):
-        raise RuntimeError("解析完成但没取到定位结果")
+        raise RuntimeError(t("解析完成但没取到定位结果"))
     try:
         ra = float(c.get("ra"))
         dec = float(c.get("dec"))
     except (TypeError, ValueError):
-        raise RuntimeError("解析结果里没有天球坐标")
+        raise RuntimeError(t("解析结果里没有天球坐标"))
     try:
         pix = float(c.get("pixscale") or 0.0)
     except (TypeError, ValueError):
@@ -626,9 +627,9 @@ def solve_file(path, key=None, url=None, timeout=JOB_TIMEOUT, should_stop=None):
     """把一张图送去解析 → (结果 dict, 错误串)。成功时错误串为空。"""
     key = api_key() if key is None else str(key or "").strip()
     if not key:
-        return None, "还没填解析网站的 API key（设置 → 星图 → 解析服务）"
+        return None, t("还没填解析网站的 API key（设置 → 星图 → 解析服务）")
     if not path or not os.path.isfile(path):
-        return None, "找不到要解析的图"
+        return None, t("找不到要解析的图")
     url = (url or api_url()).rstrip("/")
     w, h = image_size(path)
     # 送解的是缩图（见 `_prepare`）；pix 是缩图的角秒/像素，要乘回去才是原图口径
@@ -647,7 +648,7 @@ def solve_file(path, key=None, url=None, timeout=JOB_TIMEOUT, should_stop=None):
     except RuntimeError as e:
         return None, str(e)
     if pix <= 0:
-        return None, "解析结果里没有像素尺度，量不出贴图大小"
+        return None, t("解析结果里没有像素尺度，量不出贴图大小")
     try:
         orient = float(c.get("orientation") or 0.0)
     except (TypeError, ValueError):
@@ -688,7 +689,7 @@ def solve_project(proj, key=None, url=None, timeout=JOB_TIMEOUT, should_stop=Non
     """按「封面 → 成品 PNG → 参考帧」挑一张解析整个项目 → (结果, 错误串)。"""
     path, kind = pick_image(proj)
     if not path:
-        return None, "这个项目还没有封面、成品预览图或参考帧"
+        return None, t("这个项目还没有封面、成品预览图或参考帧")
     res, err = solve_file(path, key=key, url=url, timeout=timeout,
                           should_stop=should_stop)
     if res is None:

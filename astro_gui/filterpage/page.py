@@ -11,6 +11,7 @@
 
 （自 `astro_gui/filterpage.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
+from i18n import t  # i18n
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QVBoxLayout, QWidget
 import traceback
@@ -154,8 +155,8 @@ class _FilterPageBase(QWidget):
             self.input_edit.clear()
             self.input_edit.setReadOnly(True)
             self.input_edit.setPlaceholderText(
-                "来自帧组：%s —— 共 %d 个文件（点「浏览」改回按目录扫描）"
-                % (self._list_label or "未命名", len(files)))
+                t("来自帧组：%s —— 共 %d 个文件（点「浏览」改回按目录扫描）")
+                % (self._list_label or t("未命名"), len(files)))
         except Exception:
             traceback.print_exc()
         finally:
@@ -171,8 +172,8 @@ class _FilterPageBase(QWidget):
             self._manual_dirty = False      # v3.1.156：换了素材，旧的改动不再待写回
             self.progress.setRange(0, max(1, len(files)))
             self.progress.setValue(0)
-            self.stat_lb.setText("已载入 %d 个文件，点「开始识别」即可筛选" % len(files))
-            self.status_lb.setText("素材来源：%s" % (self._list_label or ""))
+            self.stat_lb.setText(t("已载入 %d 个文件，点「开始识别」即可筛选") % len(files))
+            self.status_lb.setText(t("素材来源：%s") % (self._list_label or ""))
             # ★ v3.1.125：这批是从项目「手动筛选」来的 → 露出「返回项目详情」按钮
             btn = getattr(self, "btn_back_proj", None)
             if btn is not None:
@@ -207,7 +208,7 @@ class _FilterPageBase(QWidget):
         self._list_missing = 0
         try:
             self.input_edit.setReadOnly(False)
-            self.input_edit.setPlaceholderText("选择亮场目录，或单张图片")
+            self.input_edit.setPlaceholderText(t("选择亮场目录，或单张图片"))
         except Exception:
             pass
         # v3.1.125：清单丢了就没有「回这个项目详情」的意义了，把按钮收起来

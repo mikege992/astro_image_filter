@@ -3,6 +3,7 @@
 
 （自原单文件 `astro_filter_gui_qt.py` 拆分而来；对外接口由包 `__init__` 再导出。）
 """
+from i18n import t  # i18n
 import sys
 import traceback
 
@@ -43,7 +44,7 @@ class BatchWorker(QThread):
                 reserved_cores=self._reserved, on_row=on_row,
                 should_stop=self._stop_fn, should_pause=self._pause_fn)
         except Exception as e:
-            _write_error_log("批量分析失败", sys.exc_info())
+            _write_error_log(t("批量分析失败"), sys.exc_info())
             self.sig_error.emit("%s: %s" % (type(e).__name__, e), traceback.format_exc())
             self.sig_done.emit(0, 0, 1, 0, True, 0)
             return

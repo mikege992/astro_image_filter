@@ -7,6 +7,7 @@
 目录行重排、扫描时按钮态、以及判定档位的提示文案。
 本文件的 `_SessionsMixin` 由 `page.ProjectDetailView` 组装。
 """
+from i18n import t  # i18n
 import traceback
 
 from PySide6.QtCore import Qt
@@ -45,30 +46,30 @@ class _SessionsMixin:
         v3.0.76：三档参数从 12 项扩到引擎全集（26 项），再逐项罗列会撑成一大片
         tooltip；这里只挑最能说明「这一档有多严」的四项，逐项调整指到全局设置页。
         """
-        base = ("识别引擎坏帧剔除强度：严格只留最干净帧，"
-                "粗略尽量多留帧、容忍瑕疵")
+        base = (t("识别引擎坏帧剔除强度：严格只留最干净帧，"
+                "粗略尽量多留帧、容忍瑕疵"))
         try:
             lv = self._screen_level_key(self._w["screen"].currentText())
         except Exception:
             return base
         eff = pm.screen_params(lv)
-        mark = "（已自定义）" if pm.screen_presets().get(lv) else ""
+        mark = t("（已自定义）") if pm.screen_presets().get(lv) else ""
 
         def _v(key):
             v = eff.get(key)
             if v is None:
-                return "不判"
+                return t("不判")
             if v is True:
-                return "开"
+                return t("开")
             if v is False:
-                return "关"
+                return t("关")
             return v
 
-        brief = "最少星点 %s，FWHM %s~%s，过曝占比 %s，天光 %s" % (
+        brief = t("最少星点 %s，FWHM %s~%s，过曝占比 %s，天光 %s") % (
             _v("min_stars"), _v("fwhm_min"), _v("fwhm_max"),
             _v("max_sat_ratio"), _v("max_sky_bg"))
-        return ("%s\n当前「%s」档%s：%s\n（共 %d 项参数，逐项调整见顶部"
-                "「④ 全局设置」）"
+        return (t("%s\n当前「%s」档%s：%s\n（共 %d 项参数，逐项调整见顶部"
+                "「④ 全局设置」）")
                 % (base, pm.SCREEN_LEVELS[lv], mark, brief,
                    len(pm.SCREEN_PARAM_SPECS)))
 
@@ -250,22 +251,22 @@ class _SessionsMixin:
         dv.addWidget(row2)
         row2.hide()
         self._dir_rowbox, self._dir_row1, self._dir_row2 = dir_box, row1, row2
-        lb_raw = Lbl(BodyLabel, "素材目录", self)
+        lb_raw = Lbl(BodyLabel, t("素材目录"), self)
         lb_raw.setFixedSize(FORM_LABEL_W, FORM_CTRL_H)
         lb_raw.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         dl.addWidget(lb_raw)
         self.raw_dir_edit = LineEdit(self)
-        self.raw_dir_edit.setPlaceholderText("选择放原始帧的文件夹（递归扫描）")
+        self.raw_dir_edit.setPlaceholderText(t("选择放原始帧的文件夹（递归扫描）"))
         self.raw_dir_edit.setFixedHeight(FORM_CTRL_H)
-        b_browse = self._ibtn("FOLDER", "选择素材目录", self._pick_raw_dir)
+        b_browse = self._ibtn("FOLDER", t("选择素材目录"), self._pick_raw_dir)
         path_box = _BtnRow(self, self.raw_dir_edit, [b_browse])
         path_box.setMaximumWidth(FORM_PATH_W)      # 路径框定宽，不跟整行拉长
         # v3.1.79：给路径框一个**下限**。它是整行唯一能伸缩的东西，以前谁变宽
         # 都来找它买单 —— 扫描进度条一出现就被压到 72，只看得见「_sub」。
         path_box.setMinimumWidth(FORM_PATH_MIN_W)
         dl.addWidget(path_box, 1)
-        b_scan = self._btn("扫描", "SEARCH", FORM_BTN_W_SCAN,
-                           tip="递归读 FITS 头并按拍摄信息分组")
+        b_scan = self._btn(t("扫描"), "SEARCH", FORM_BTN_W_SCAN,
+                           tip=t("递归读 FITS 头并按拍摄信息分组"))
         b_scan.clicked.connect(self._scan_clicked)
         # v3.1.42：素材有帧被移走时，这个按钮要变成「重新扫描」（见 tree._apply_miss）
         self.scan_btn = b_scan
@@ -311,21 +312,21 @@ class _SessionsMixin:
         # 用户口径：实际拍摄时移动范围不一定是 50%，可能只挪 30% 就该分开。
         # 放在「目录行」的中段留白里（帧组树正上方），与帧组语义就近；
         # 改完点右侧「重新分组」或直接点「扫描」都会按新门槛重算。
-        lb_tol = Lbl(BodyLabel, "天区门槛", self)
+        lb_tol = Lbl(BodyLabel, t("天区门槛"), self)
         lb_tol.setFixedHeight(FORM_CTRL_H)
-        lb_tol.setToolTip("偏移量超过「视场 × 该百分比」就算换了一片天区。\n"
+        lb_tol.setToolTip(t("偏移量超过「视场 × 该百分比」就算换了一片天区。\n"
                           "默认 50%（= 半个视场）。拍马赛克想分得更细就调大，\n"
-                          "同一片天区被误拆成多张就调小。")
+                          "同一片天区被误拆成多张就调小。"))
         dl.addWidget(lb_tol)
         self.tol_edit = LineEdit(self)
         self.tol_edit.setObjectName("pointingTolEdit")
         self.tol_edit.setFixedSize(56, FORM_CTRL_H)
         self.tol_edit.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        self.tol_edit.setToolTip("视场的百分比，1 ~ 100")
+        self.tol_edit.setToolTip(t("视场的百分比，1 ~ 100"))
         dl.addWidget(self.tol_edit)
         # v3.1.35：门槛值一变就重算那行建议小字（含「当前值在不在区间内」）。
         self.tol_edit.textChanged.connect(self._refresh_tol_hint)
-        lb_pct = Lbl(BodyLabel, "% 视场", self)
+        lb_pct = Lbl(BodyLabel, t("% 视场"), self)
         lb_pct.setFixedHeight(FORM_CTRL_H)
         dl.addWidget(lb_pct)
         # v3.1.35：「建议区间」小字 —— 常驻、点一下即填。
@@ -338,13 +339,13 @@ class _SessionsMixin:
         self.tol_hint.setFixedWidth(TOL_HINT_W)
         self.tol_hint.set_click(self._apply_tol_suggest)
         dl.addWidget(self.tol_hint)
-        b_tol = self._btn("重新分组", "SYNC", FORM_BTN_W_RESPLIT,
-                          tip="按新的天区门槛重新检测并分组（不重新读盘）")
+        b_tol = self._btn(t("重新分组"), "SYNC", FORM_BTN_W_RESPLIT,
+                          tip=t("按新的天区门槛重新检测并分组（不重新读盘）"))
         b_tol.setObjectName("btnResplitPointing")
         b_tol.clicked.connect(self._resplit_pointing)
         dl.addWidget(b_tol)
-        b_del = self._btn("移除分组", "DELETE", FORM_BTN_W_DEL,
-                          tip="从项目清单移除选中分组（不删除硬盘上的原始文件）")
+        b_del = self._btn(t("移除分组"), "DELETE", FORM_BTN_W_DEL,
+                          tip=t("从项目清单移除选中分组（不删除硬盘上的原始文件）"))
         b_del.clicked.connect(self._delete_selected)
         dl.addWidget(b_del)
         # v3.1.43：窄窗口换行要挪的那一组控件（标签 / 输入框 / 「% 视场」/
@@ -358,8 +359,8 @@ class _SessionsMixin:
         # ② 分组树：一行 = 一个分组（v3.0.58 起不再展开逐帧明细）
         # v3.1.0：加「画幅」列，插在「滤镜」后 —— 与分组优先级
         # 「尺寸 → 滤镜 → 位移」同序，表格里一眼看得出哪片什么尺寸。
-        cols = ["类型", "画幅", "滤镜", "曝光 s", "帧数", "增益", "温度 ℃",
-                "拍摄日期", "目录 / 文件", "备注"]
+        cols = [t("类型"), t("画幅"), t("滤镜"), t("曝光 s"), t("帧数"), t("增益"), t("温度 ℃"),
+                t("拍摄日期"), t("目录 / 文件"), t("备注")]
         self.tree = QTreeWidget(self)
         self.tree.setObjectName("frameTree")   # v3.0.18：id 选择器提高优先级，杜绝被覆盖
         # v3.1.48：展开箭头换成浅色小三角（原生深色位图在深底上几乎看不见）。

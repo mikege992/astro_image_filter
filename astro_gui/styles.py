@@ -3,6 +3,7 @@
 
 （自原单文件 `astro_filter_gui_qt.py` 拆分而来；对外接口由包 `__init__` 再导出。）
 """
+from i18n import t  # i18n
 from PySide6.QtCore import QRect, QSize, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPen
 from PySide6.QtWidgets import QStyledItemDelegate
@@ -31,13 +32,13 @@ def _preset_key_of(judge):
 
 
 PARAM_GROUPS = [
-    ("星点检测", [
+    (t("星点检测"), [
         dict(judge="min_stars", switch=True, pkey="min_stars",
-             label="最少星点数量", default=30),
+             label=t("最少星点数量"), default=30),
         dict(judge="fwhm_min", switch=True, pkey="fwhm_min",
-             label="FWHM 下限 (px)", default=1.5),
+             label=t("FWHM 下限 (px)"), default=1.5),
         dict(judge="fwhm_max", switch=True, pkey="fwhm_max",
-             label="FWHM 上限 (px)", default=6.0),
+             label=t("FWHM 上限 (px)"), default=6.0),
         # v2.12.0（引擎）：亮星口径的星点大小 —— 最亮 N 颗的 FWHM 中位，按**本批
         # 中位数 × 系数**判。全帧平均会被「检出了哪些星」带偏（噪声高→阈值高→
         # 只剩亮星），跨帧不可比；这一项与噪声的相关只有 −0.50，可比。
@@ -46,65 +47,65 @@ PARAM_GROUPS = [
         # 烂帧全按 1.0 倍「不算差」被放过，好帧反被牵连。
         # 绝对线是逐帧判：组里有几帧烂的、别的夜晚多糊，都与这一帧无关。
         dict(judge="fwhm_top_abs", switch=True, pkey="fwhm_top_abs",
-             label="亮星 FWHM 绝对上限", default=6.0,
-             tip="取最亮的若干颗星算 FWHM 中位；超过这条绝对线就判这一帧 BAD。"
+             label=t("亮星 FWHM 绝对上限"), default=6.0,
+             tip=t("取最亮的若干颗星算 FWHM 中位；超过这条绝对线就判这一帧 BAD。"
                  "逐帧判断，不受同组其他帧影响，各夜晚互不牵连。"
-                 "⚠️ 绝对像素与像元尺度绑定，换设备/换像元要重新标这条线"),
+                 "⚠️ 绝对像素与像元尺度绑定，换设备/换像元要重新标这条线")),
         dict(judge="fwhm_top", switch=True, pkey="fwhm_top_factor",
-             label="亮星 FWHM 倍数上限", default=1.25,
-             tip="相对口径：超过本批中位数的这个倍数就判 BAD。"
-                 "默认关闭 —— 它的基准会被组里多数帧左右，差帧容易拖累好帧"),
-        dict(pkey="fwhm_top_n", label="亮星取样数", default=200,
-             tip="上面那一项取最亮的多少颗星来算中位。星少的目标（<这个数）按实有颗数算"),
+             label=t("亮星 FWHM 倍数上限"), default=1.25,
+             tip=t("相对口径：超过本批中位数的这个倍数就判 BAD。"
+                 "默认关闭 —— 它的基准会被组里多数帧左右，差帧容易拖累好帧")),
+        dict(pkey="fwhm_top_n", label=t("亮星取样数"), default=200,
+             tip=t("上面那一项取最亮的多少颗星来算中位。星少的目标（<这个数）按实有颗数算")),
         # v3.1.110：这几项的默认值与「三档共用」口径见 pm.SCREEN_GLOBAL_DEFAULTS
         # （灵敏度 1.3 / 背景分位 99）。它们不分档位，改一次就对所有档位生效。
-        dict(pkey="star_sigma", label="检出灵敏度 (σ)", default=1.3, global_=True),
-        dict(pkey="star_percentile", label="背景百分位", default=99.0, global_=True),
-        dict(pkey="min_star_area", label="最小面积", default=6, global_=True),
-        dict(pkey="max_star_area", label="最大面积", default=2000, global_=True),
+        dict(pkey="star_sigma", label=t("检出灵敏度 (σ)"), default=1.3, global_=True),
+        dict(pkey="star_percentile", label=t("背景百分位"), default=99.0, global_=True),
+        dict(pkey="min_star_area", label=t("最小面积"), default=6, global_=True),
+        dict(pkey="max_star_area", label=t("最大面积"), default=2000, global_=True),
         # v3.1.145：星点重影占比上限，同样**不分档**（改一次全档生效）。
-        dict(pkey="max_ghost_ratio", label="星点重影占比上限", default=0.12,
+        dict(pkey="max_ghost_ratio", label=t("星点重影占比上限"), default=0.12,
              global_=True,
-             tip="成对星点（一颗星多出一个拷贝）占总星点数的比例上限，超过即判 BAD。"
-                 "正常帧实测 0~1.6%，整幅重影帧约 24%"),
+             tip=t("成对星点（一颗星多出一个拷贝）占总星点数的比例上限，超过即判 BAD。"
+                 "正常帧实测 0~1.6%，整幅重影帧约 24%")),
     ]),
-    ("曝光与拉线", [
-        dict(pkey="sat_level", label="饱和判定线", default=0.95),
+    (t("曝光与拉线"), [
+        dict(pkey="sat_level", label=t("饱和判定线"), default=0.95),
         dict(judge="sat", switch=True, pkey="max_sat_ratio",
-             label="过曝占比上限", default=0.0005),
-        dict(pkey="elongated_ratio", label="拉线形状比", default=2.2),
-        dict(pkey="small_elongated_ratio", label="小星点拉线形状比", default=1.6),
+             label=t("过曝占比上限"), default=0.0005),
+        dict(pkey="elongated_ratio", label=t("拉线形状比"), default=2.2),
+        dict(pkey="small_elongated_ratio", label=t("小星点拉线形状比"), default=1.6),
         # v3.1.146（引擎 v2.11.3）：大星的圆形光晕会稀释拖尾，形状比随面积系统性
         # 下降，所以面积>=100 的大星单独用更低的门槛，否则中等偏大的拖尾星全漏判。
-        dict(pkey="big_elongated_ratio", label="大星拉线形状比", default=1.8),
+        dict(pkey="big_elongated_ratio", label=t("大星拉线形状比"), default=1.8),
         dict(judge="elong", switch=True, pkey="max_elongated_ratio",
-             label="拉线占比上限", default=0.05),
+             label=t("拉线占比上限"), default=0.05),
     ]),
-    ("轨迹与天光", [
-        dict(judge="trail", switch=True, label="轨迹检出（卫星/流星/飞机线）"),
-        dict(judge="trail", pkey="trail_pix_sigma", label="轨迹选点阈值 (σ)", default=2.5),
+    (t("轨迹与天光"), [
+        dict(judge="trail", switch=True, label=t("轨迹检出（卫星/流星/飞机线）")),
+        dict(judge="trail", pkey="trail_pix_sigma", label=t("轨迹选点阈值 (σ)"), default=2.5),
         dict(judge="trail", pkey="trail_min_line_frac",
-             label="轨迹最短长度", default=0.35,
+             label=t("轨迹最短长度"), default=0.35,
              # v3.1.65：原标签「轨迹最短长度(对角比)」宽 130px，是参数栏里最长的
              # 带输入框标签；左侧栏目测净可用约 268px，148 + 130 就超了 → 括号里的
              # 解释改挂悬停，标签本身收短，输入框不再被压。
-             tip="相对画面对角线的长度比：0.35 ＝ 轨迹至少要跨过对角线的 35%"),
-        dict(judge="trail", pkey="trail_sig_frac", label="轨迹显著占比下限", default=0.50),
-        dict(judge="trail", pkey="trail_sig_mean", label="轨迹沿线均值(σ)", default=1.2),
-        dict(judge="trail", pkey="trail_downsample", label="轨迹降采样倍数", default=2),
-        dict(judge="trail", pkey="trail_votes", label="轨迹 Hough 票数", default=100),
-        dict(judge="trail", pkey="trail_max_gap", label="轨迹最大断裂 (px)", default=60),
-        dict(judge="sky", switch=True, pkey="max_sky_bg", label="背景天光上限", default=0.30),
+             tip=t("相对画面对角线的长度比：0.35 ＝ 轨迹至少要跨过对角线的 35%")),
+        dict(judge="trail", pkey="trail_sig_frac", label=t("轨迹显著占比下限"), default=0.50),
+        dict(judge="trail", pkey="trail_sig_mean", label=t("轨迹沿线均值(σ)"), default=1.2),
+        dict(judge="trail", pkey="trail_downsample", label=t("轨迹降采样倍数"), default=2),
+        dict(judge="trail", pkey="trail_votes", label=t("轨迹 Hough 票数"), default=100),
+        dict(judge="trail", pkey="trail_max_gap", label=t("轨迹最大断裂 (px)"), default=60),
+        dict(judge="sky", switch=True, pkey="max_sky_bg", label=t("背景天光上限"), default=0.30),
     ]),
     # v3.1.25：背景光害三判据。水位 / 坡度是「相对本批全体帧中位数的倍数」，方向性
     # 是绝对值（越大越杂乱，且仅当坡度也超标时才参与判定）。
-    ("背景光害", [
+    (t("背景光害"), [
         dict(judge="water", switch=True, pkey="max_water",
-             label="水位倍数上限", default=1.60),
+             label=t("水位倍数上限"), default=1.60),
         dict(judge="grad", switch=True, pkey="max_grad",
-             label="坡度倍数上限", default=1.50),
+             label=t("坡度倍数上限"), default=1.50),
         dict(judge="lin", switch=True, pkey="max_lin",
-             label="方向性上限", default=0.22),
+             label=t("方向性上限"), default=0.22),
     ]),
 ]
 
@@ -119,17 +120,17 @@ def _worker_choices():
         n = max(1, int(os.cpu_count() or 1))
     except Exception:
         n = 1
-    return ("自动",) + tuple(str(i) for i in range(1, n + 1))
+    return (t("自动"),) + tuple(str(i) for i in range(1, n + 1))
 
 
 WORKER_VALUES = _worker_choices()
 TABLE_COLS = ("file", "verdict", "n_stars", "fwhm", "fwhm_top", "elong", "sat",
               "satellite", "airplane", "sky", "water", "grad", "lin", "issues")
-HEADERS = {"file": "文件", "verdict": "判定", "n_stars": "星点数", "fwhm": "FWHM",
-           "fwhm_top": "亮星FWHM",
-           "elong": "拉线数", "sat": "过曝%", "satellite": "卫星", "airplane": "飞机",
-           "sky": "天光", "water": "水位", "grad": "不均衡", "lin": "方向性",
-           "issues": "原因"}
+HEADERS = {"file": t("文件"), "verdict": t("判定"), "n_stars": t("星点数"), "fwhm": "FWHM",
+           "fwhm_top": t("亮星FWHM"),
+           "elong": t("拉线数"), "sat": t("过曝%"), "satellite": t("卫星"), "airplane": t("飞机"),
+           "sky": t("天光"), "water": t("水位"), "grad": t("不均衡"), "lin": t("方向性"),
+           "issues": t("原因")}
 
 # v3.1.25：列 → 管它的判据开关（参数表键名；拉线 / 轨迹在表里就叫 elong / trail）。
 # 用于「未启用的判据不显示那一列」——筛选页的表格列太多，全显示会挤到看不清。

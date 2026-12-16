@@ -6,6 +6,7 @@
 
 （自 `astro_gui/filterpage.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
+from i18n import t  # i18n
 import os
 
 from ..preview import PreviewWorker
@@ -25,7 +26,7 @@ class _PreviewMixin:
             if w is not None:
                 w.setEnabled(True)
         if getattr(self, "_pv_source", None) is not None:
-            self.pv_info.setText("星点标记：%s" % ("开" if on else "关"))
+            self.pv_info.setText(t("星点标记：%s") % (t("开") if on else t("关")))
 
     # ------------------------------------------------------------------ #
     # 预览
@@ -45,7 +46,7 @@ class _PreviewMixin:
         except Exception:
             params = None
         path = row.get("path")
-        self.pv_info.setText("正在渲染 %s …" % os.path.basename(path or ""))
+        self.pv_info.setText(t("正在渲染 %s …") % os.path.basename(path or ""))
         # v3.1.65：连点几行时上一次的线程可能还在读盘。先让它退役（置取消 +
         # 断开信号），再起新的；否则先点的慢帧最后回报，画面会「串帧」。
         self._retire_pv_worker()
@@ -193,11 +194,11 @@ class _PreviewMixin:
         has = bool(getattr(self, "_preview_has_color", False))
         eff = self._color_mode if has else bool(getattr(self, "_color_pref", False))
         self.btn_color.setEnabled(has)
-        self.btn_color.setText("彩色" if eff else "黑白")
+        self.btn_color.setText(t("彩色") if eff else t("黑白"))
         self.btn_color.setToolTip(
-            "单帧预览的显示方式：点击在彩色 / 黑白之间切换\n"
-            + ("当前：%s" % ("彩色" if eff else "黑白"))
-            + ("" if has else "\n（本帧无彩色信息，仅黑白可用）"))
+            t("单帧预览的显示方式：点击在彩色 / 黑白之间切换\n")
+            + (t("当前：%s") % (t("彩色") if eff else t("黑白")))
+            + ("" if has else t("\n（本帧无彩色信息，仅黑白可用）")))
 
     def toggle_color_mode(self):
         """单帧预览在彩色 / 黑白之间切换（同一帧已缓存两份，切换不重读盘）。
@@ -205,7 +206,7 @@ class _PreviewMixin:
         v3.1.153：翻转的是**偏好** `_color_pref`（跨帧保持），本帧生效值跟着走。
         """
         if not getattr(self, "_preview_has_color", False):
-            self.status_lb.setText("本帧无彩色信息，只能按黑白显示")
+            self.status_lb.setText(t("本帧无彩色信息，只能按黑白显示"))
             return
         self._color_pref = not bool(getattr(self, "_color_pref", False))
         self._color_mode = self._color_pref
@@ -214,7 +215,7 @@ class _PreviewMixin:
             return
         self.view.clear()
         self._render_preview_now(reset=True)
-        self.status_lb.setText("预览色彩：%s" % ("彩色" if self._color_mode else "黑白"))
+        self.status_lb.setText(t("预览色彩：%s") % (t("彩色") if self._color_mode else t("黑白")))
 
     def toggle_marks(self):
         if self._preview_plain is None:
@@ -222,9 +223,9 @@ class _PreviewMixin:
         self._render_preview_now(reset=False)
         on = self.marks_sw.isChecked()
         if on and self._preview_marked is None:
-            self.pv_info.setText("星点标记：正在计算…")
+            self.pv_info.setText(t("星点标记：正在计算…"))
         else:
-            self.pv_info.setText("星点标记：%s" % ("显示" if on else "隐藏"))
+            self.pv_info.setText(t("星点标记：%s") % (t("显示") if on else t("隐藏")))
 
     def zoom_preview(self, ratio):
         if not self.view.has_image():

@@ -3,6 +3,7 @@
 
 （自原单文件 `project_model.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
+from i18n import t  # i18n
 import json
 import os
 import re
@@ -308,8 +309,8 @@ _PRODUCT_TS_RE = re.compile(r"_(\d{8})_(\d{6})")
 _PRODUCT_NF_RE = re.compile(r"_(\d+)f_")
 _SERIAL_RE = re.compile(r"^\s*\d+\s*[.、,，_\-]?\s*")
 # 一眼就不是拍摄者的目录名（缓存 / 系统默认名）
-_NOT_A_NAME = frozenset(("cache", "caches", "缓存", "临时", "tmp", "temp",
-                         "新建文件夹", "new folder", "output", "out",
+_NOT_A_NAME = frozenset(("cache", "caches", t("缓存"), t("临时"), "tmp", "temp",
+                         t("新建文件夹"), "new folder", "output", "out",
                          # v3.1.81：这几个是「另存 / 附加」的杂项文件夹名，
                          # 不是人名 —— 里面放的外来成品从**文件名**取人名
                          "add", "adds", "extra", "misc", "others", "other"))

@@ -7,6 +7,7 @@
 
 （自 `astro_gui/filterpage.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
+from i18n import t  # i18n
 from PySide6.QtWidgets import QHBoxLayout
 from qfluentwidgets import (BodyLabel, CaptionLabel, CheckBox, ComboBox,
                             InfoBar, InfoBarPosition)
@@ -31,25 +32,25 @@ class _LevelMixin:
         if pm is None:              # 数据层缺失：退回老行为（页面自己一套值）
             return
         row = QHBoxLayout()
-        row.addWidget(Lbl(BodyLabel, "预设档位"))
+        row.addWidget(Lbl(BodyLabel, t("预设档位")))
         self.level_box = ComboBox()
         self.level_box.addItems([pm.SCREEN_LEVELS[k] for k in pm.SCREEN_LEVELS])
         self.level_box.setMinimumWidth(96)
         self.level_box.currentIndexChanged.connect(lambda _i: self._on_level_changed())
         row.addWidget(self.level_box, 0)
-        self.btn_restore = PBtn("还原为本档")
-        self.btn_restore.setToolTip("清掉本页的全部微调，参数回到该档的全局值")
+        self.btn_restore = PBtn(t("还原为本档"))
+        self.btn_restore.setToolTip(t("清掉本页的全部微调，参数回到该档的全局值"))
         self.btn_restore.clicked.connect(self._restore_level)
         row.addWidget(self.btn_restore, 0)
         self.level_note = Lbl(CaptionLabel, "")
         row.addWidget(self.level_note, 1)
         v.addLayout(row)
 
-        self.wb_sw = CheckBox("开始识别时，把本次微调一并保存到全局该档")
+        self.wb_sw = CheckBox(t("开始识别时，把本次微调一并保存到全局该档"))
         self.wb_sw.setToolTip(
-            "默认不勾：微调只作用于本次识别，全局参数与「一键执行」都不受影响。\n"
+            t("默认不勾：微调只作用于本次识别，全局参数与「一键执行」都不受影响。\n"
             "勾选后，开始识别时会把带 • 的项写进全局设置里对应的那一档 ——\n"
-            "⚠️ 所有选用该档的项目（含一键执行）都会跟着变。")
+            "⚠️ 所有选用该档的项目（含一键执行）都会跟着变。"))
         self.wb_sw.setChecked(False)
         self.wb_sw.setEnabled(False)
         v.addWidget(self.wb_sw)
@@ -87,16 +88,16 @@ class _LevelMixin:
             return
         n = len(self._collect_overlay()[0])
         if n and not self._ask(
-                "切换预设档位",
-                "本页有 %d 项微调，切换档位会清空它们（那些格子会被新档的全局值\n"
-                "覆盖）。是否继续？" % n):
+                t("切换预设档位"),
+                t("本页有 %d 项微调，切换档位会清空它们（那些格子会被新档的全局值\n"
+                "覆盖）。是否继续？") % n):
             self._sync_level_widgets()          # 用户取消：下拉弹回原档
             return
         self._screen_level = new
         self._screen_overlay = {}
         self._reload_from_level()
         self._save_config()
-        self.status_lb.setText("已切到「%s」档" % pm.SCREEN_LEVELS[new])
+        self.status_lb.setText(t("已切到「%s」档") % pm.SCREEN_LEVELS[new])
 
     def apply_project_screen_params(self, proc):
         """把项目记录的筛选口径搬上本页（v3.1.86，帧组「手动筛选」用）。
@@ -184,7 +185,7 @@ class _LevelMixin:
             if pm.set_screen_global(key, val):
                 changed.append(key)
         if changed:
-            self.status_lb.setText("检测基础参数已存为全局（三档共用）")
+            self.status_lb.setText(t("检测基础参数已存为全局（三档共用）"))
 
     def _on_param_edited(self):
         """数值格被改动：刷新微调标记与摘要（回填过程中跳过，免得白刷二十多行）。"""
@@ -265,16 +266,16 @@ class _LevelMixin:
             if key in tweaked:
                 lbl.setText("• " + txt)
                 spec = self._specs.get(key)
-                lbl.setToolTip("已微调：本档全局值为 %s"
+                lbl.setToolTip(t("已微调：本档全局值为 %s")
                                % (fmt_param_text(base.get(key),
-                                                 spec[2] if spec else "float") or "不判"))
+                                                 spec[2] if spec else "float") or t("不判")))
             else:
                 lbl.setText(txt)
                 lbl.setToolTip("")
         n = len(tweaked)
         name = pm.SCREEN_LEVELS.get(self._screen_level, self._screen_level)
-        self.level_note.setText("已微调 %d 项（只影响本次识别）" % n if n
-                                else "与「%s」档一致" % name)
+        self.level_note.setText(t("已微调 %d 项（只影响本次识别）") % n if n
+                                else t("与「%s」档一致") % name)
         wb = getattr(self, "wb_sw", None)
         if wb is not None:
             wb.setEnabled(n > 0 and not self.running)
@@ -286,16 +287,16 @@ class _LevelMixin:
         name = pm.SCREEN_LEVELS.get(self._screen_level, self._screen_level)
         n = len(self._overlay_ui_keys())
         if not n:
-            self.status_lb.setText("本页与「%s」档一致，无需还原" % name)
+            self.status_lb.setText(t("本页与「%s」档一致，无需还原") % name)
             return
-        if not self._ask("还原为本档",
-                         "将把 %d 项微调清除，全部参数回到「%s」档的全局值，\n"
-                         "是否继续？" % (n, name)):
+        if not self._ask(t("还原为本档"),
+                         t("将把 %d 项微调清除，全部参数回到「%s」档的全局值，\n"
+                         "是否继续？") % (n, name)):
             return
         self._screen_overlay = {}
         self._reload_from_level()
         self._save_config()
-        self.status_lb.setText("已还原为「%s」档" % name)
+        self.status_lb.setText(t("已还原为「%s」档") % name)
 
     def _maybe_write_back_overlay(self, overlay):
         """勾了「一并保存到全局」才把微调写回该档；返回 True 表示确实写回了。
@@ -309,7 +310,7 @@ class _LevelMixin:
         ok, msg = pm.merge_screen_overlay_into_preset(self._screen_level, overlay)
         cls = InfoBar.success if ok else InfoBar.warning
         try:
-            cls("已写入全局参数" if ok else "未写入全局参数", msg,
+            cls(t("已写入全局参数") if ok else t("未写入全局参数"), msg,
                 duration=4200, position=InfoBarPosition.TOP, parent=self)
         except Exception:
             pass

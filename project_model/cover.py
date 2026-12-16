@@ -3,6 +3,7 @@
 
 （自原单文件 `project_model.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
+from i18n import t  # i18n
 import os
 import re
 
@@ -30,7 +31,7 @@ def auto_cover(proj):
     # v3.0.49：手动指定提到第 1 级——命中就直接回，省掉一次输出目录扫描
     manual = (proj.get("cover") or "").strip()
     if manual and os.path.isfile(manual):
-        return manual, "手动指定"
+        return manual, t("手动指定")
     out_dir = ((proj.get("output") or {}).get("dir") or "").strip()
     BITMAP = (".png", ".jpg", ".jpeg", ".tif", ".tiff", ".bmp", ".webp")
     FITS = (".fits", ".fit", ".fts")
@@ -59,9 +60,9 @@ def auto_cover(proj):
         except OSError:
             pass
     if img_path and img_mt >= fits_mt:
-        return img_path, "成片导出"
+        return img_path, t("成片导出")
     if fits_path:
-        return fits_path, "堆栈成品"
+        return fits_path, t("堆栈成品")
     return "", ""
 STACK_PRODUCT_RE = re.compile(
     r"_\d+f_[^_\\/]+_\d{8}_\d{6}(_16bit)?\.(png|jpe?g|tiff?|bmp|webp|fits?|fts)$",
@@ -220,18 +221,18 @@ def auto_cover_plan(proj):
     """
     try:
         if not cover_from_project_output(proj):
-            return (COVER_ACTION_KEEP, "", "自定义封面来自项目之外，保留不动")
+            return (COVER_ACTION_KEEP, "", t("自定义封面来自项目之外，保留不动"))
         path, _mt = latest_stack_preview(proj)
         if path:
-            return (COVER_ACTION_UPDATE, path, "用最新堆栈预览图更新封面")
+            return (COVER_ACTION_UPDATE, path, t("用最新堆栈预览图更新封面"))
         # 没有引擎命名的预览图时，退一步看输出目录里是否有更新的成片位图
         # （用户自己后期导出的图，auto_cover 的第 2 级本来就认它）。
         auto, origin = auto_cover(proj)
-        if auto and origin == "成片导出":
-            return (COVER_ACTION_UPDATE, auto, "用输出目录最新成片更新封面")
-        return (COVER_ACTION_SKIP, "", "输出目录里没有可用的新预览图")
+        if auto and origin == t("成片导出"):
+            return (COVER_ACTION_UPDATE, auto, t("用输出目录最新成片更新封面"))
+        return (COVER_ACTION_SKIP, "", t("输出目录里没有可用的新预览图"))
     except Exception:
-        return (COVER_ACTION_SKIP, "", "封面判定异常，保持原封面")
+        return (COVER_ACTION_SKIP, "", t("封面判定异常，保持原封面"))
 
 
 # --------------------------------------------------------------------------- #

@@ -3,6 +3,7 @@
 
 （自原单文件 `astro_filter_gui_qt.py` 拆分而来；对外接口由包 `__init__` 再导出。）
 """
+from i18n import t  # i18n
 import os
 
 import cv2
@@ -132,13 +133,13 @@ class PreviewWorker(QThread):
         ext = os.path.splitext(path)[1].lower()
         if ext in (".fits", ".fit", ".fts"):
             if ast is None:
-                return None, "堆栈引擎不可用，仅黑白"
+                return None, t("堆栈引擎不可用，仅黑白")
             try:
                 hwc, _layout = ast.read_frame_hwc(path, dict(ast.DEFAULTS))
             except Exception as exc:
-                return None, "彩色读取失败（%s），仅黑白" % type(exc).__name__
+                return None, t("彩色读取失败（%s），仅黑白") % type(exc).__name__
             if hwc is None or getattr(hwc, "ndim", 2) != 3 or hwc.shape[2] < 3:
-                return None, "该文件无彩色信息（灰度相机 / 无 BAYERPAT）"
+                return None, t("该文件无彩色信息（灰度相机 / 无 BAYERPAT）")
             rgb = np.asarray(hwc[:, :, :3], np.float32)
             fb = (float(np.percentile(rgb, 2)), float(np.percentile(rgb, 98)))
             out = np.empty(rgb.shape[:2] + (3,), np.uint8)
@@ -147,7 +148,7 @@ class PreviewWorker(QThread):
             return np.ascontiguousarray(out[:, :, ::-1]), ""
         img = cv2.imread(path, cv2.IMREAD_COLOR)
         if img is None or getattr(img, "ndim", 2) != 3 or img.shape[2] < 3:
-            return None, "该文件无彩色信息，按黑白显示"
+            return None, t("该文件无彩色信息，按黑白显示")
         fb = (float(np.percentile(img, 2)), float(np.percentile(img, 98)))
         out = np.empty(img.shape[:2] + (3,), np.uint8)
         for c in range(3):
@@ -169,11 +170,11 @@ class PreviewWorker(QThread):
             loaded = af.load_image(path, return_meta=True, return_raw=True)
         except Exception as e:
             if not self._given_up():
-                self.sig_fail.emit("预览失败: %s" % e, path)
+                self.sig_fail.emit(t("预览失败: %s") % e, path)
             return
         if not loaded:
             if not self._given_up():
-                self.sig_fail.emit("无法读取图像", path)
+                self.sig_fail.emit(t("无法读取图像"), path)
             return
         gray, _meta, raw_gray = loaded
         if self._given_up():        # 读盘这一段最慢，读完先看一眼再去算星点
@@ -188,7 +189,7 @@ class PreviewWorker(QThread):
                                     cv2.COLOR_GRAY2BGR)
             self.sig_base.emit(
                 self._bgr_to_pil(mono_bgr), path,
-                "%s ｜ 判定=%s ｜ 尺寸 %d×%d ｜ 正在标记星点…"
+                t("%s ｜ 判定=%s ｜ 尺寸 %d×%d ｜ 正在标记星点…")
                 % (os.path.basename(path), row.get("verdict", "-"), w, h))
             if self._given_up():
                 return
@@ -244,12 +245,12 @@ class PreviewWorker(QThread):
             else:
                 plain_color = marked_color = None
 
-            info = ("%s ｜ 判定=%s ｜ 星点 %d（拉线 %d） ｜ 尺寸 %d×%d%s"
+            info = (t("%s ｜ 判定=%s ｜ 星点 %d（拉线 %d） ｜ 尺寸 %d×%d%s")
                     % (os.path.basename(path), row.get("verdict", "-"),
                        len(stars), n_elong, w, h,
-                       (" ｜ " + color_note) if color_note else " ｜ 彩色可用"))
+                       (" ｜ " + color_note) if color_note else t(" ｜ 彩色可用")))
             self.sig_ok.emit(plain_mono, marked_mono, plain_color, marked_color,
                              info, path, "")
         except Exception as e:
             if not self._given_up():
-                self.sig_fail.emit("预览渲染失败: %s" % e, path)
+                self.sig_fail.emit(t("预览渲染失败: %s") % e, path)

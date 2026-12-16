@@ -3,6 +3,7 @@
 
 （自原单文件 `stack_page_qt.py` 拆分而来；对外接口由包 `__init__` 再导出。）
 """
+from i18n import t  # i18n
 import os
 
 from PIL import Image
@@ -89,7 +90,7 @@ class _StateMixin:
 
     def _on_astrgy_changed(self):
         self.perf_lb.setText(self._perf_hint() or
-                             "本机性能探测不可用，将按档位默认值执行（均衡=物理核-1）")
+                             t("本机性能探测不可用，将按档位默认值执行（均衡=物理核-1）"))
 
     # ------------------------------------------------------------------ #
     # 目录选择
@@ -100,13 +101,13 @@ class _StateMixin:
             edit.setText(d)
 
     def _pick_src_dir(self):
-        self._pick_dir("选择指定帧目录", self.src_dir_edit)
+        self._pick_dir(t("选择指定帧目录"), self.src_dir_edit)
 
     def _pick_out_dir(self):
-        self._pick_dir("选择成品输出目录", self.out_dir_edit)
+        self._pick_dir(t("选择成品输出目录"), self.out_dir_edit)
 
     def _pick_proc_dir(self):
-        self._pick_dir("选择过程文件目录", self.proc_dir_edit)
+        self._pick_dir(t("选择过程文件目录"), self.proc_dir_edit)
 
     def _reset_proc_dir(self):
         self.proc_dir_edit.setText("")
@@ -208,13 +209,13 @@ class _StateMixin:
         files, self._dropped_stacked = self._split_stacked(files)
         if not files and not quiet:
             if mode == SRC_OK:
-                self._warn("暂无 OK 帧",
-                           "① 页还没有识别结果。请先到「筛选识别」页跑一次识别，\n"
-                           "或把帧来源改成「输入目录全部帧」。")
+                self._warn(t("暂无 OK 帧"),
+                           t("① 页还没有识别结果。请先到「筛选识别」页跑一次识别，\n"
+                           "或把帧来源改成「输入目录全部帧」。"))
             elif mode == SRC_ALL:
-                self._warn("无可用帧", "输入目录里没找到支持的图像文件。")
+                self._warn(t("无可用帧"), t("输入目录里没找到支持的图像文件。"))
             else:
-                self._warn("无可用帧", "指定目录不存在或没有支持的图像文件。")
+                self._warn(t("无可用帧"), t("指定目录不存在或没有支持的图像文件。"))
         return files
 
     def _refresh_src_info(self):
@@ -224,11 +225,11 @@ class _StateMixin:
         except Exception:
             files = []
         if mode == SRC_OK:
-            txt = "可用帧：%d（① 页识别 OK 帧）" % len(files)
+            txt = t("可用帧：%d（① 页识别 OK 帧）") % len(files)
         elif mode == SRC_ALL:
-            txt = "可用帧：%d（输入目录全部帧）" % len(files)
+            txt = t("可用帧：%d（输入目录全部帧）") % len(files)
         else:
-            txt = "可用帧：%d（指定目录全部帧）" % len(files)
+            txt = t("可用帧：%d（指定目录全部帧）") % len(files)
         self.src_info.setText(txt)
         self._fill_frame_list(files)
 
@@ -328,7 +329,7 @@ class _StateMixin:
                 tbl.setItem(i - 1, c, it)
         self._mark_ref_row()
         self.list_info.setText(
-            "共 %d 帧（%d 帧带筛选页星点数据）"
+            t("共 %d 帧（%d 帧带筛选页星点数据）")
             % (len(self._list_files), n_known))
 
     def _reload_frame_list(self, files=None):
@@ -386,7 +387,7 @@ class _StateMixin:
         self.ref_box.setCurrentText(REF_ITEM_R["manual"])
         self.ref_frame_edit.setText(str(idx))
         self._sync_ref_state()
-        self._append_log("参考帧 → 第 %d 帧：%s（已切到「手动指定」）"
+        self._append_log(t("参考帧 → 第 %d 帧：%s（已切到「手动指定」）")
                          % (idx, os.path.basename(files[idx - 1])))
 
     def _preview_frame(self, idx):
@@ -406,18 +407,18 @@ class _StateMixin:
             pil = Image.fromarray(arr if getattr(arr, "ndim", 2) == 2
                                   else arr[:, :, :3])
         except Exception as exc:
-            self._append_log("预览第 %d 帧失败：%s: %s"
+            self._append_log(t("预览第 %d 帧失败：%s: %s")
                              % (idx, type(exc).__name__, exc))
             if not self.view.has_image():
-                self.view.clear("第 %d 帧读取失败：%s（详见下方日志）"
+                self.view.clear(t("第 %d 帧读取失败：%s（详见下方日志）")
                                 % (idx, os.path.basename(path)))
-                self.prev_hint.setText("第 %d 帧读取失败：%s"
+                self.prev_hint.setText(t("第 %d 帧读取失败：%s")
                                        % (idx, os.path.basename(path)))
             return
         self._preview_mode = "frame"
         self._stack_pil = self._stack_pil      # 保留成品图（回成品按钮用）
         self.view.set_pil(pil, reset_view=True)
-        self.prev_hint.setText("单帧预览 #%d ｜ %s（双击该行可设为参考帧）"
+        self.prev_hint.setText(t("单帧预览 #%d ｜ %s（双击该行可设为参考帧）")
                                % (idx, os.path.basename(path)))
         self.btn_back_stack.setEnabled(self._stack_pil is not None)
 
@@ -426,5 +427,5 @@ class _StateMixin:
             return
         self._preview_mode = "stack"
         self.view.set_pil(self._stack_pil, reset_view=False)
-        self.prev_hint.setText("成品预览（滚轮缩放 / 拖拽平移）")
+        self.prev_hint.setText(t("成品预览（滚轮缩放 / 拖拽平移）"))
         self.btn_back_stack.setEnabled(False)

@@ -17,6 +17,23 @@
 
 修订记录
 --------
+v3.1.245 2026-12-16  界面英文版（用户 2026-12-16 拍板：全量 / 同一个包切换）：
+                    · 新增 `i18n.py`：`t(中文原文)` → 中文模式原样返回，英文模式查
+                      `i18n_en.EN`（1697 条）；`set_lang / get_lang`；**import 时**
+                      自动读 config.json 的 `"language"`（界面常量在模块加载时求值，
+                      等 main 再设就晚了）。
+                    · 自动改写 64 个界面文件：2352 处中文字符串常量包成 `t(...)`
+                      （跳过 docstring 与 raw 字符串；无含中文 f-string）。
+                      `catalog.py / gear_presets.py / pipeline_runner.py /
+                      settings_page_qt.py / app_splash.py / qt_ui_kit.py` 一并。
+                    · 新增 `settings_cards/lang.py` `LanguageCard`：中文 / English 下拉，
+                      选中即写 config.json（不碰其他键），**重启生效**；注册为设置页
+                      第一个分类 `lang`。
+                    · `mainwindow.collect_config` 回写时保留 `language` 键。
+                    · 验证：全量 py_compile 0 失败；中文模式离屏 LibraryPage OK；
+                      临时 config `{"language":"en"}` 下 LANG=en、FRAME_KINDS=Light、
+                      按钮 Cover flow；设置页 10 个分类含 lang，切语言写入生效。
+
 v3.1.244 2026-12-16  按片表加「未归属旧成品」行，按片合计 = 总（用户 2026-12-16）：
                     · 用户回复「可以」：多天区里参考帧已不在当前分组的旧成品单列一行。
                     · `project_summary()`：成品匹配每组名字集只建一次（原来 24×35 重建）；
@@ -2502,7 +2519,7 @@ v3.0.12 2026-09-30  修详情页「配置分组」左栏配色（用户反馈：
   Fluent 深色导航面板一致；右侧表单翻页逻辑不变。
 v3.0.11 2026-09-30  首次加入：项目库 Cover Flow 浏览 + 项目详情配置。
 """
-__version__ = "3.1.244"
+__version__ = "3.1.245"
 
 # ---------------------------------------------------------------------------
 # 对外接口：把各子模块的全部名字再导出到包命名空间。

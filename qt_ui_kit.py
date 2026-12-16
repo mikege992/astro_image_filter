@@ -49,6 +49,7 @@ qfluentwidgets 的 PushButton / LineEdit / 各类 Label 构造函数只接受 pa
           这是「尺寸标准表里压根没有这一项」的后果，补上令牌后由本入口兜底。
 """
 
+from i18n import t  # i18n
 import ui_metrics as M   # v3.0.73：图标按钮边长令牌（尺寸的唯一出处）
 
 from PySide6.QtCore import Qt, QEvent
@@ -310,8 +311,8 @@ def install_wheel_relay(scroll_area):
 def ask(title, text, parent=None):
     """确认框：返回 True/False（点「确定」为 True）。"""
     box = MessageBox(title, text, parent)
-    box.yesButton.setText("确定")
-    box.cancelButton.setText("取消")
+    box.yesButton.setText(t("确定"))
+    box.cancelButton.setText(t("取消"))
     return bool(box.exec())
 
 

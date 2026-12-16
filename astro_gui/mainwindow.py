@@ -3,6 +3,7 @@
 
 （自原单文件 `astro_filter_gui_qt.py` 拆分而来；对外接口由包 `__init__` 再导出。）
 """
+from i18n import t  # i18n
 import json
 import time
 import traceback
@@ -99,7 +100,7 @@ class _SettingsOverlay(QWidget):
         # 右上角关闭按钮：浮在卡片上，不参与设置页本体的布局。
         self.b_close = TTBtn(FluentIcon.CLOSE, self.card)
         self.b_close.setObjectName("btnCloseSettings")
-        self.b_close.setToolTip("关闭（Esc）")
+        self.b_close.setToolTip(t("关闭（Esc）"))
 
         self.closeHook = None
         self.hide()
@@ -162,9 +163,9 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
         # 关掉之后 `_normalBackgroundColor()` 返回 `_darkBackgroundColor`(#202020)，
         # 走的是和 Win7 / Win10 **完全相同**的路径——三个系统一套行为，不再有分支。
         self._disable_mica()
-        self.setWindowTitle("AstroImageFilter v%s —— 天文摄影照片识别 / 对齐堆栈"
+        self.setWindowTitle(t("AstroImageFilter v%s —— 天文摄影照片识别 / 对齐堆栈")
                             % __version__)
-        self._status_text = "就绪"
+        self._status_text = t("就绪")
         # v3.0.11：项目库页挂在最前，作为进入项目的入口
         self.library_page = None
         if project_lib is not None:
@@ -172,7 +173,7 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
                 self.library_page = project_lib.ProjectLibraryPage(self)
                 self.library_page.setObjectName("libraryPageQt")
                 self.addSubInterface(self.library_page, FluentIcon.ALBUM,
-                                     "项目库")
+                                     t("项目库"))
             except Exception:
                 traceback.print_exc()
                 self.library_page = None
@@ -184,14 +185,14 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
         # ★ v3.1.123：从哪个项目点「手动筛选」跳过来 —— 筛完点「项目库」要回到它的详情页。
         #    "" = 这趟不是从详情页来的（或者已经用掉了）。
         self._manual_return_pid = ""
-        self.addSubInterface(self.filter_page, FluentIcon.SEARCH, "筛选识别")
+        self.addSubInterface(self.filter_page, FluentIcon.SEARCH, t("筛选识别"))
 
         self.stack_page = None
         if stack_qt is not None:
             try:
                 self.stack_page = stack_qt.StackPageQt(self)
                 self.stack_page.setObjectName("stackPageQt")
-                self.addSubInterface(self.stack_page, FluentIcon.PHOTO, "对齐堆栈")
+                self.addSubInterface(self.stack_page, FluentIcon.PHOTO, t("对齐堆栈"))
             except Exception:
                 traceback.print_exc()
                 self.stack_page = None
@@ -204,7 +205,7 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
             self.skymap_page = SkymapPage(self)
             self.skymap_page.setObjectName("skymapPageQt")
             _sky_icon = getattr(FluentIcon, "GLOBE", None) or FluentIcon.PHOTO
-            self.addSubInterface(self.skymap_page, _sky_icon, "星图")
+            self.addSubInterface(self.skymap_page, _sky_icon, t("星图"))
         except Exception:
             traceback.print_exc()
             self.skymap_page = None
@@ -343,12 +344,12 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
         # v3.0.11：导航增到三项，项目库在最前（没有项目库模块时自动退回两项）
         self.nav_seg = FlatSegmented(self)
         if self.library_page is not None:
-            self.nav_seg.addItem("library", "项目库",
+            self.nav_seg.addItem("library", t("项目库"),
                                  lambda: self._switch_page("library"))
-        self.nav_seg.addItem("filter", "筛选识别", lambda: self._switch_page("filter"))
-        self.nav_seg.addItem("stack", "对齐堆栈", lambda: self._switch_page("stack"))
+        self.nav_seg.addItem("filter", t("筛选识别"), lambda: self._switch_page("filter"))
+        self.nav_seg.addItem("stack", t("对齐堆栈"), lambda: self._switch_page("stack"))
         if getattr(self, "skymap_page", None) is not None:
-            self.nav_seg.addItem("skymap", "星图", lambda: self._switch_page("skymap"))
+            self.nav_seg.addItem("skymap", t("星图"), lambda: self._switch_page("skymap"))
         self.nav_top = QWidget(self)
         top_lay = QHBoxLayout(self.nav_top)
         top_lay.setContentsMargins(M.GAP_LG, M.GAP_SM, M.GAP_LG, M.GAP_SM)
@@ -366,9 +367,9 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
         self.nav_set = FlatSegmented(self)
         # v3.1.12：设置已是悬浮卡片——这个按钮变成**开合开关**（点开再点关），
         # 不再切页；卡片打开时它高亮，关掉后高亮还给当前那一页。
-        self.nav_set.addItem("settings", "设置",
+        self.nav_set.addItem("settings", t("设置"),
                              lambda: self._toggle_settings_card())
-        self.nav_set.setToolTip("全局设置（与所有项目共用的配置）")
+        self.nav_set.setToolTip(t("全局设置（与所有项目共用的配置）"))
         top_lay.addWidget(self.nav_set, 0, Qt.AlignVCenter)
 
         # 2) 隐藏左栏，把 stackedWidget 取出，套上「顶部导航 + 页面堆栈」再放回 widgetLayout
@@ -672,8 +673,8 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
         except Exception:
             dirty = False
         if dirty:
-            if not ask("设置还没保存",
-                       "刚才改过的设置还没点「保存」，关掉就丢了。\n\n确定关闭吗？",
+            if not ask(t("设置还没保存"),
+                       t("刚才改过的设置还没点「保存」，关掉就丢了。\n\n确定关闭吗？"),
                        self):
                 return
             try:
@@ -949,6 +950,13 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
         cfg["maximized"] = bool(self.isMaximized())   # v3.0.3：记住是否最大化启动
         # v3.0.11：只增键——记住上次停留的页面，下次启动直接回到那里
         cfg["last_page"] = str(getattr(self, "_last_page", "filter") or "filter")
+        # v3.1.245：保留界面语言（设置页「界面语言」卡片写入 config.json；这里回写时别冲掉）
+        try:
+            _lc = load_config()
+            if _lc.get("language"):
+                cfg["language"] = _lc.get("language")
+        except Exception:
+            pass
         if self.stack_page is not None:
             try:
                 cfg["stack"] = self.stack_page.collect_config()
@@ -965,9 +973,9 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
         # 让各线程收尾、最多等 4 秒；用户选「取消」则窗口不关。
         busy = self._busy_tasks()
         if busy:
-            if not ask("还有任务在跑",
-                       "下面这些任务还没结束：\n\n  · %s\n\n现在退出会中断它们"
-                       "（已处理的帧不受影响，但本次不会出成品）。\n确定要退出吗？"
+            if not ask(t("还有任务在跑"),
+                       t("下面这些任务还没结束：\n\n  · %s\n\n现在退出会中断它们"
+                       "（已处理的帧不受影响，但本次不会出成品）。\n确定要退出吗？")
                        % "\n  · ".join(busy), self):
                 ev.ignore()
                 return
@@ -1000,15 +1008,15 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
                 if q.busy():
                     n = len([x for x in q.snapshot()
                              if x.get("state") == "pending"])
-                    out.append("一键执行" + ("（另有 %d 个项目在排队）" % n if n else ""))
+                    out.append(t("一键执行") + (t("（另有 %d 个项目在排队）") % n if n else ""))
             except Exception:
                 pass
         fp = getattr(self, "filter_page", None)
         if fp is not None and bool(getattr(fp, "running", False)):
-            out.append("筛选页的批量识别")
+            out.append(t("筛选页的批量识别"))
         sp = getattr(self, "stack_page", None)
         if sp is not None and bool(getattr(sp, "_running", False)):
-            out.append("堆栈页的叠加")
+            out.append(t("堆栈页的叠加"))
         # 兜底：任何还是 QThread 子对象且在跑的（扫描 / 重新分组 / 封面 / 预览…）。
         # 上面三个入口已覆盖的线程不重复报——它们的 stop 由页面自己管。
         skip = set()
@@ -1023,7 +1031,7 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
                     continue
             except Exception:
                 continue
-            out.append("后台线程（%s）" % type(th).__name__.lstrip("_"))
+            out.append(t("后台线程（%s）") % type(th).__name__.lstrip("_"))
         return out
 
     def _stop_busy_tasks(self):

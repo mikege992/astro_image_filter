@@ -3,6 +3,7 @@
 
 （自原单文件 `project_lib_qt.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
+from i18n import t  # i18n
 import math
 import time
 
@@ -492,7 +493,7 @@ class CoverFlowView(QWidget):
             f = QFont()
             f.setPointSize(11)
             p.setFont(f)
-            p.drawText(self.rect(), Qt.AlignCenter, "还没有项目\n点「新建项目」开始")
+            p.drawText(self.rect(), Qt.AlignCenter, t("还没有项目\n点「新建项目」开始"))
             p.end()
             return
 
@@ -601,7 +602,7 @@ class CoverFlowView(QWidget):
                 f.setLetterSpacing(QFont.AbsoluteSpacing, 2.0 if ad < 0.5 else 1.0)
                 p.setFont(f)
                 p.setPen(QColor(CARD_NAME_COLOR) if dark else QColor(28, 28, 30))
-                name = proj.get("name") or "未命名"
+                name = proj.get("name") or t("未命名")
                 tgt = (proj.get("target", {}) or {}).get("name") or ""
                 txt = name if not tgt else "%s · %s" % (name, tgt)
                 brct = quad.boundingRect()
@@ -663,7 +664,7 @@ class CoverFlowView(QWidget):
         """
         if time.perf_counter() >= self._ov_hud_until:
             return
-        txt = "遮盖 %d%%" % int(round(self.overlap_scale() * 100))
+        txt = t("遮盖 %d%%") % int(round(self.overlap_scale() * 100))
         f = QFont()
         f.setPointSize(11)
         fm = QFontMetricsF(f)

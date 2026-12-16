@@ -12,6 +12,7 @@
 取值走数据层：`pm.skymap_solve.api_key() / set_api_key()`、`api_url() / set_api_url()`；
 本卡不自己解析配置。
 """
+from i18n import t  # i18n
 import traceback
 
 from PySide6.QtCore import Qt, QThread, Signal
@@ -55,17 +56,17 @@ class _SolveWorker(QThread):
                     should_stop=lambda: self._stop)
             except Exception:
                 traceback.print_exc()
-                res, err = None, "解析时出错了"
+                res, err = None, t("解析时出错了")
             if res:
                 wrote = pm.skymap_solve.store_to_library(pid, res)
                 if wrote:
                     self.one.emit(name, True,
-                                  "中心 %.3f° / %.3f°，%.2f°×%.2f°"
+                                  t("中心 %.3f° / %.3f°，%.2f°×%.2f°")
                                   % (res["ra"], res["dec"], res["fw"], res["fh"]))
                 else:
-                    self.one.emit(name, False, "算出来了，但写回项目库失败")
+                    self.one.emit(name, False, t("算出来了，但写回项目库失败"))
             else:
-                self.one.emit(name, False, err or "解析失败")
+                self.one.emit(name, False, err or t("解析失败"))
             self.prog.emit(i + 1, total)
         self.prog.emit(total, total)
 
@@ -88,12 +89,12 @@ class SkymapSolveCard(CardWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(*M.PAD_CARD)
         v.setSpacing(M.ROW_GAP)
-        v.addWidget(Lbl(StrongBodyLabel, "定位方式", self))
+        v.addWidget(Lbl(StrongBodyLabel, t("定位方式"), self))
 
         note = Lbl(CaptionLabel,
-                   "默认按每个项目帧头记的坐标摆贴图。设备写的是「计划目标」而不是"
+                   t("默认按每个项目帧头记的坐标摆贴图。设备写的是「计划目标」而不是"
                    "画面真实中心时会有偏差；填上解析服务的 API key 后，可以逐个项目"
-                   "做一次星点解析，位置和大小都按真实天区算。", self)
+                   "做一次星点解析，位置和大小都按真实天区算。"), self)
         note.setWordWrap(True)
         note.setStyleSheet("color:%s;" % _HINT)
         v.addWidget(note)
@@ -104,7 +105,7 @@ class SkymapSolveCard(CardWidget):
         row1 = QHBoxLayout()
         row1.setContentsMargins(0, 0, 0, 0)
         row1.setSpacing(M.GAP_SM)
-        lb1 = Lbl(BodyLabel, "解析服务", self)
+        lb1 = Lbl(BodyLabel, t("解析服务"), self)
         lb1.setFixedWidth(self._w_label)
         row1.addWidget(lb1)
         self.url_edit = LineEdit(self)
@@ -116,7 +117,7 @@ class SkymapSolveCard(CardWidget):
         v.addLayout(row1)
 
         hint1 = Lbl(CaptionLabel,
-                    "留空就用 astrometry.net 官方；自己搭的 nova 实例也可以填在这里", self)
+                    t("留空就用 astrometry.net 官方；自己搭的 nova 实例也可以填在这里"), self)
         hint1.setStyleSheet("color:%s;" % _HINT)
         hint1.setContentsMargins(self._w_label + M.GAP_SM, 0, 0, 0)
         v.addWidget(hint1)
@@ -160,14 +161,14 @@ class SkymapSolveCard(CardWidget):
         bar = QHBoxLayout()
         bar.setContentsMargins(0, 0, 0, 0)
         bar.setSpacing(M.GAP_SM)
-        self.b_stop = PBtn("停止", parent=self)
+        self.b_stop = PBtn(t("停止"), parent=self)
         self.b_stop.setFixedHeight(M.CTRL_H)
         self.b_stop.clicked.connect(self._stop)
         self.b_stop.hide()
-        self.b_solve = PBtn("开始解析", parent=self)
+        self.b_solve = PBtn(t("开始解析"), parent=self)
         self.b_solve.setFixedHeight(M.CTRL_H)
         self.b_solve.clicked.connect(self._start)
-        self.b_save = PBtn("保存", primary=True, parent=self)
+        self.b_save = PBtn(t("保存"), primary=True, parent=self)
         self.b_save.setFixedHeight(M.CTRL_H)
         self.b_save.clicked.connect(self._save)
         bar.addWidget(self.b_stop)
@@ -188,11 +189,11 @@ class SkymapSolveCard(CardWidget):
     def _refresh_hint(self):
         """没填 key 时告诉他去哪申请；填了才讲上传那档事。"""
         if self.key_edit.text().strip():
-            self.lb_hint.setText("解析时会把选中的那张图上传到该网站（设为不公开）；"
-                                 "图只用来算位置，不会替你保存成作品")
+            self.lb_hint.setText(t("解析时会把选中的那张图上传到该网站（设为不公开）；"
+                                 "图只用来算位置，不会替你保存成作品"))
         else:
-            self.lb_hint.setText("还没有 API Key：到 nova.astrometry.net 注册（免费），"
-                                 "登录后进 My Profile 页复制")
+            self.lb_hint.setText(t("还没有 API Key：到 nova.astrometry.net 注册（免费），"
+                                 "登录后进 My Profile 页复制"))
 
     def _summary(self):
         try:
@@ -208,24 +209,24 @@ class SkymapSolveCard(CardWidget):
                     done += 1
                 elif pm.skymap_solve.outdated(p):
                     stale.append(str((p.get("target") or {}).get("name")
-                                     or p.get("name") or "未命名"))
+                                     or p.get("name") or t("未命名")))
             except Exception:
                 pass
         self._stale_n = len(stale)
         if not total:
-            return "项目库还是空的"
+            return t("项目库还是空的")
         names = ""
         if stale:
-            names = "、".join(stale[:3]) + ("等" if len(stale) > 3 else "")
+            names = "、".join(stale[:3]) + (t("等") if len(stale) > 3 else "")
         if not done:
             if stale:
-                return ("共 %d 个项目，其中 %d 个的来源图已换、需重新解析（%s）"
+                return (t("共 %d 个项目，其中 %d 个的来源图已换、需重新解析（%s）")
                         % (total, len(stale), names))
-            return "共 %d 个项目，都还没做星点解析" % total
+            return t("共 %d 个项目，都还没做星点解析") % total
         if stale:
-            return ("共 %d 个项目，其中 %d 个已解析；%d 个的来源图已换，需重新解析（%s）"
+            return (t("共 %d 个项目，其中 %d 个已解析；%d 个的来源图已换，需重新解析（%s）")
                     % (total, done, len(stale), names))
-        return "共 %d 个项目，其中 %d 个已解析（其余走帧头坐标兜底）" % (total, done)
+        return t("共 %d 个项目，其中 %d 个已解析（其余走帧头坐标兜底）") % (total, done)
 
     def _say(self, text, ok=False):
         self.lb_state.setStyleSheet("color:%s;background:transparent;"
@@ -242,10 +243,10 @@ class SkymapSolveCard(CardWidget):
         ok_url = pm.skymap_solve.set_api_url(url)
         ok_key = pm.skymap_solve.set_api_key(key)
         if not (ok_url and ok_key):
-            self._say("写入配置失败——配置目录不可写？")
+            self._say(t("写入配置失败——配置目录不可写？"))
             return
         self.url_edit.setText(pm.skymap_solve.api_url())
-        self._say("已保存" + ("；现在可以点「开始解析」" if key else "；还没填 API key"),
+        self._say(t("已保存") + (t("；现在可以点「开始解析」") if key else t("；还没填 API key")),
                   ok=True)
 
     # ------------------------------------------------------------------ 解析
@@ -254,7 +255,7 @@ class SkymapSolveCard(CardWidget):
             return
         key = self.key_edit.text().strip()
         if not key:
-            self._say("还没有 API Key，填上才能解析")
+            self._say(t("还没有 API Key，填上才能解析"))
             return
         url = self.url_edit.text().strip()
         # 点按钮即视为确认这一份配置，先落盘，免得解析完发现没保存
@@ -265,7 +266,7 @@ class SkymapSolveCard(CardWidget):
             lib = pm.load_library()
         except Exception:
             traceback.print_exc()
-            self._say("读项目库失败")
+            self._say(t("读项目库失败"))
             return
         jobs = []
         for p in lib:
@@ -281,7 +282,7 @@ class SkymapSolveCard(CardWidget):
                          str((p.get("target") or {}).get("name") or p.get("name") or ""),
                          p))
         if not jobs:
-            self._say("没有需要解析的项目（都已经解过，或还没有封面 / 成品 / 参考帧）",
+            self._say(t("没有需要解析的项目（都已经解过，或还没有封面 / 成品 / 参考帧）"),
                       ok=True)
             return
         self._ok_n = 0
@@ -294,18 +295,18 @@ class SkymapSolveCard(CardWidget):
         self._worker = w
         self.b_solve.setEnabled(False)
         self.b_stop.show()
-        self._say("开始解析：共 %d 个项目，一个接一个上传，可能要几分钟到几十分钟"
+        self._say(t("开始解析：共 %d 个项目，一个接一个上传，可能要几分钟到几十分钟")
                   % len(jobs))
         w.start()
 
     def _stop(self):
         if self._worker is not None:
             self._worker.stop()
-            self._say("正在收尾，等这一张解析完就停")
+            self._say(t("正在收尾，等这一张解析完就停"))
 
     def _on_prog(self, done, total):
         if total:
-            self.lb_prog.setText("进度 %d / %d" % (min(done, total), total))
+            self.lb_prog.setText(t("进度 %d / %d") % (min(done, total), total))
         else:
             self.lb_prog.setText("")
 
@@ -315,8 +316,8 @@ class SkymapSolveCard(CardWidget):
         else:
             self._fail_n += 1
             if len(self._fails) < 3:
-                self._fails.append("%s：%s" % (name or "项目", detail))
-        self._say("%s：%s" % (name or "项目", detail), ok=ok)
+                self._fails.append("%s：%s" % (name or t("项目"), detail))
+        self._say("%s：%s" % (name or t("项目"), detail), ok=ok)
 
     def _on_finished(self):
         self.b_solve.setEnabled(True)
@@ -325,13 +326,13 @@ class SkymapSolveCard(CardWidget):
         self.lb_prog.setText("")
         if self._fail_n:
             # 失败的那几条留在这里，别被下一条盖掉（批量跑 20 多个时尤其重要）
-            head = "成功 %d 个，失败 %d 个" % (self._ok_n, self._fail_n)
+            head = t("成功 %d 个，失败 %d 个") % (self._ok_n, self._fail_n)
             rows = "；".join(self._fails)
             if self._fail_n > len(self._fails):
-                rows += "；另有 %d 个" % (self._fail_n - len(self._fails))
-            self._say("%s。%s。失败的项目仍按帧头坐标摆。" % (head, rows))
+                rows += t("；另有 %d 个") % (self._fail_n - len(self._fails))
+            self._say(t("%s。%s。失败的项目仍按帧头坐标摆。") % (head, rows))
         else:
-            self._say(self._summary() + "。回到星图页即可看到新的位置",
+            self._say(self._summary() + t("。回到星图页即可看到新的位置"),
                       ok=not self._stale_n)
         try:
             self.solvedChanged.emit()

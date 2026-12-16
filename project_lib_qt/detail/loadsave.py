@@ -6,6 +6,7 @@
 
 （自 `project_lib_qt/detail.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
+from i18n import t  # i18n
 import copy
 import json
 import os
@@ -92,8 +93,8 @@ class _LoadSaveMixin:
             _bad = sum(1 for _p in (proj.get("scan_manifest") or [])
                        if pm.is_ignored_source(_p, _root))
             if _bad:
-                self._info("有 %d 个后期文件还在分组里" % _bad,
-                           "点「重新扫描」自动清掉：后期目录与图片不再当素材",
+                self._info(t("有 %d 个后期文件还在分组里") % _bad,
+                           t("点「重新扫描」自动清掉：后期目录与图片不再当素材"),
                            6000)
         except Exception:
             traceback.print_exc()
@@ -147,19 +148,19 @@ class _LoadSaveMixin:
         """
         if not self.is_dirty():
             return True
-        name = "未命名项目"
+        name = t("未命名项目")
         # v3.1.10：改读项目数据本身 —— v3.0.30 撤掉名称输入框后，`self._w["name"]`
         # 已不存在，这里一直静默取不到、对话框里的名字永远是「未命名项目」。
         try:
             name = (self.proj or {}).get("name") or name
         except Exception:
             pass
-        box = self._msgbox("未保存的修改", "「%s」的配置有改动，是否保存？" % name,
-                           yes="保存", cancel="不保存")
+        box = self._msgbox(t("未保存的修改"), t("「%s」的配置有改动，是否保存？") % name,
+                           yes=t("保存"), cancel=t("不保存"))
         choice = {"v": None}
         # 第三态「取消」（继续留在详情页）：Esc / 点遮罩关闭也算取消
         try:
-            b_cancel = PushButton("取消", box)
+            b_cancel = PushButton(t("取消"), box)
             box.buttonLayout.addWidget(b_cancel)
 
             def _on_cancel():
@@ -199,7 +200,7 @@ class _LoadSaveMixin:
         if self.proj is None:
             return
         cur = (self.proj.get("name") or "").strip()
-        new = ask_name(self, cur, title="修改项目名称")
+        new = ask_name(self, cur, title=t("修改项目名称"))
         if not new or new == cur:
             return
         self.proj["name"] = new
@@ -226,14 +227,14 @@ class _LoadSaveMixin:
             _cf = ""
         if _cf and os.path.isfile(_cf):
             path = _cf
-            origin = origin or (self.proj.get("cover_origin") or "默认封面")
+            origin = origin or (self.proj.get("cover_origin") or t("默认封面"))
         if path and origin:
-            msg = "封面：%s（%s）\n点击更换" % (origin, os.path.basename(path))
+            msg = t("封面：%s（%s）\n点击更换") % (origin, os.path.basename(path))
         elif path:
-            msg = "封面：自定义（%s）\n点击更换" % os.path.basename(path)
+            msg = t("封面：自定义（%s）\n点击更换") % os.path.basename(path)
         else:
-            msg = ("封面：未设置，用星空占位（输出目录有成品时会自动取）"
-                   "\n点击选择封面图")
+            msg = (t("封面：未设置，用星空占位（输出目录有成品时会自动取）"
+                   "\n点击选择封面图"))
         try:
             self.b_cover.setToolTip(msg)
         except Exception:
@@ -249,7 +250,7 @@ class _LoadSaveMixin:
         w = self._w
         # v3.0.30：项目名 / 拍摄设备名搬到页头，只读显示（改名入口不在本页）；
         # 天体信息与标签界面下线，数据层保留旧值、本页不再读写。
-        self.head_name.setText(p.get("name") or "未命名项目")
+        self.head_name.setText(p.get("name") or t("未命名项目"))
         self.head_gear.setText(g.get("telescope") or "")
         self._cover_path = p.get("cover") or ""
         try:
@@ -276,7 +277,7 @@ class _LoadSaveMixin:
         st = pm.project_stats(p)
         # v3.0.27：统计挪到页头（概览卡省一行）——单行省略，全文进 tooltip
         self._set_elided(w["stat"],
-                         "亮帧 %d · 积分 %.2fh · %s · 创建 %s · 修改 %s"
+                         t("亮帧 %d · 积分 %.2fh · %s · 创建 %s · 修改 %s")
                          % (st.get("light_frames", 0), st.get("light_hours", 0.0),
                             "/".join(st.get("filters", [])) or "—",
                             p.get("created") or "—", p.get("modified") or "—"),
@@ -288,8 +289,8 @@ class _LoadSaveMixin:
         w["sensor_temp"].setValue(float(g.get("sensor_temp") or 0))
         w["binning"].setCurrentText(str(g.get("binning") or 1))
         w["filters"].setText(", ".join(g.get("filters") or []))
-        w["calib_mode"].setCurrentText({"library": "主校准库", "session": "同批帧",
-                                        "off": "不校准"}.get(c.get("mode"), "主校准库"))
+        w["calib_mode"].setCurrentText({"library": t("主校准库"), "session": t("同批帧"),
+                                        "off": t("不校准")}.get(c.get("mode"), t("主校准库")))
         w["dark_lib"].setText(c.get("dark_lib") or "")
         w["flat_lib"].setText(c.get("flat_lib") or "")
         w["bias_lib"].setText(c.get("bias_lib") or "")
@@ -374,8 +375,8 @@ class _LoadSaveMixin:
             g["binning"] = 1
         g["filters"] = [x.strip() for x in w["filters"].text().split(",") if x.strip()]
         c = p.setdefault("calib", {})
-        c["mode"] = {"主校准库": "library", "同批帧": "session",
-                     "不校准": "off"}.get(w["calib_mode"].currentText(), "library")
+        c["mode"] = {t("主校准库"): "library", t("同批帧"): "session",
+                     t("不校准"): "off"}.get(w["calib_mode"].currentText(), "library")
         c["dark_lib"] = w["dark_lib"].text().strip()
         c["flat_lib"] = w["flat_lib"].text().strip()
         c["bias_lib"] = w["bias_lib"].text().strip()
@@ -480,7 +481,7 @@ class _LoadSaveMixin:
                 self._baseline = self._snapshot()   # v3.0.26：保存后不再是「有改动」
                 self.onSaved.emit(p)
             else:
-                self._msgbox("保存失败", "项目库写入失败，请检查配置目录权限。",
+                self._msgbox(t("保存失败"), t("项目库写入失败，请检查配置目录权限。"),
                              hide_cancel=True).exec()
         except Exception:
             traceback.print_exc()

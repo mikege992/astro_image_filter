@@ -14,6 +14,7 @@
 上游：`project_model`（项目数据）+ `galign`（天区校准）。
 下游：`groupmap_view`（绘制）、`groupmap_data`（读缓存 / 与表格联动）。
 """
+from i18n import t  # i18n
 import math
 import os
 import traceback
@@ -149,7 +150,7 @@ def _canvas_label(mode):
     所以标一句「≈整帧」，免得用户拿它当精确值对账。
     """
     nm = pm.CANVAS_VALUES.get(mode, mode).split("：")[0]
-    return (nm + "≈整帧") if mode == "cog" else nm
+    return (nm + t("≈整帧")) if mode == "cog" else nm
 
 
 def _canvas_extent(mode, span_x, span_y, fx, fy):

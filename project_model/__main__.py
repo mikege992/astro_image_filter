@@ -3,6 +3,7 @@
 
 用法：`python -m project_model`
 """
+from i18n import t  # i18n
 from . import *  # noqa: F401,F403  （包已把各子模块名字全部再导出）
 
 # v3.0.34：本自检必须与「用户真实配置」隔离——三档筛选参数自本期起可由用户
@@ -10,12 +11,12 @@ from . import *  # noqa: F401,F403  （包已把各子模块名字全部再导�
 import tempfile as _tf
 os.environ.setdefault("ASTRO_FILTER_CONFIG_DIR",
                       _tf.mkdtemp(prefix="aif_selftest_cfg_"))
-p = default_project("测试项目")
+p = default_project(t("测试项目"))
 p["sessions"].append(default_session("light", "Ha", 300, 40, r"H:\data\Ha"))
 project_stats(p)
 assert p["stats"]["light_frames"] == 40
 assert abs(p["stats"]["light_hours"] - round(40 * 300 / 3600.0, 2)) < 1e-9
-bad = {"name": "缺字段项目"}
+bad = {"name": t("缺字段项目")}
 n = normalize_project(bad)
 assert n["gear"]["camera_type"] == "osc"
 assert n["process"]["canvas"] == CANVAS_VALUES["max"]   # v3.0.15：画幅默认最大化
@@ -34,7 +35,7 @@ p2["sessions"].append(default_session("light", "L", 120, 10, "d:/x"))
 n2 = normalize_project(p2)
 assert n2["sessions"][0]["frames"] == []
 assert n2["sessions"][0]["kind"] == "light"
-assert set(SCREEN_LEVELS.values()) == {"严格", "适中", "粗略"}
+assert set(SCREEN_LEVELS.values()) == {t("严格"), t("适中"), t("粗略")}
 # v3.0.34：改对「内置默认」比较——用户可能在配置目录里存了自定义值，
 # 拿字面量 80 断言会随用户配置变红（护栏同口径，见 _selftest_3034）。
 assert SCREEN_PRESETS_DEFAULT["strict"]["min_stars"] == 80
@@ -154,16 +155,16 @@ try:
         f.write(b"\x89PNG\r\n\x1a\n")   # 非 FITS，靠文件名推断
     sess = scan_frames(tmp)
     total = sum(s["count"] for s in sess)
-    assert total == 6, "应识别 6 帧原始帧（2亮Ha夜1 + 1亮Ha夜2 + 1暗 + 1平 + 1png），实际 %d" % total
+    assert total == 6, t("应识别 6 帧原始帧（2亮Ha夜1 + 1亮Ha夜2 + 1暗 + 1平 + 1png），实际 %d") % total
     assert all(s["kind"] in FRAME_KINDS for s in sess)
     # 夜1 的亮帧 Ha 300s 应合为一组，count==2
     g = [s for s in sess if s["kind"] == "light" and s["filter"] == "Ha"
          and s["date"] == "2026-09-20" and s["exposure"] == 300.0]
-    assert len(g) == 1 and g[0]["count"] == 2, "夜1亮Ha300s 应合并为一组 count=2"
+    assert len(g) == 1 and g[0]["count"] == 2, t("夜1亮Ha300s 应合并为一组 count=2")
     # 已堆栈的 master_ha.fit 必须被忽略（无 session 含该文件名）
     all_names = [fr["name"] for s in sess for fr in s["frames"]]
-    assert "master_ha.fit" not in all_names, "已堆栈帧不应被扫描进列表"
-    assert "m31_Ha_300s.png" in all_names, "非FITS应按文件名识别并收入"
+    assert "master_ha.fit" not in all_names, t("已堆栈帧不应被扫描进列表")
+    assert "m31_Ha_300s.png" in all_names, t("非FITS应按文件名识别并收入")
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 print("project_model selftest ok")

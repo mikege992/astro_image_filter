@@ -8,6 +8,7 @@
 这些方法的共同点是**都跟执行结果打交道**，与窗口布局、主题、几何互不相干，
 所以独立成 mixin，由 `MainWindow` 组装。
 """
+from i18n import t  # i18n
 import os
 import subprocess
 import sys
@@ -85,8 +86,8 @@ class _PipelineHostMixin:
             return
         if not os.path.isdir(folder):
             try:
-                InfoBar.warning("目录不存在",
-                                "输出目录找不到了（可能还没生成或已被移动）：\n%s"
+                InfoBar.warning(t("目录不存在"),
+                                t("输出目录找不到了（可能还没生成或已被移动）：\n%s")
                                 % folder, duration=3200,
                                 position=InfoBarPosition.TOP, parent=self)
             except Exception:
@@ -101,7 +102,7 @@ class _PipelineHostMixin:
                 subprocess.Popen(["xdg-open", folder])
         except Exception:
             try:
-                InfoBar.warning("打开失败", "无法打开目录：\n%s" % folder,
+                InfoBar.warning(t("打开失败"), t("无法打开目录：\n%s") % folder,
                                 duration=3200, position=InfoBarPosition.TOP,
                                 parent=self)
             except Exception:
@@ -122,7 +123,7 @@ class _PipelineHostMixin:
             return
         try:
             btn = TTBtn(FluentIcon.FOLDER, bar)
-            btn.setToolTip("打开输出目录\n%s" % out_dir)
+            btn.setToolTip(t("打开输出目录\n%s") % out_dir)
             try:
                 btn.setToolTipDuration(4000)
             except Exception:
@@ -145,7 +146,7 @@ class _PipelineHostMixin:
 
         # 名字：先用快照，快照里已出队就靠缓存（完成瞬间 _finish 已 _emit_snapshot，
         # 所以这里多半取不到，缓存由 ② 的 enqueue 侧在提交时就写好）
-        name = self._pipeline_name_of(pid) or "未命名项目"
+        name = self._pipeline_name_of(pid) or t("未命名项目")
 
         # 耗时（队列 v3.0.99 起给；缺失就不报）
         secs = None
@@ -156,23 +157,23 @@ class _PipelineHostMixin:
         dur = ""
         if isinstance(secs, (int, float)) and secs >= 0:
             _m = int(round(secs / 60.0))
-            dur = ("　耗时 %d 分" % _m) if _m >= 1 else ("　耗时 %d 秒" % int(round(secs)))
+            dur = (t("　耗时 %d 分") % _m) if _m >= 1 else (t("　耗时 %d 秒") % int(round(secs)))
 
         # 三态：成功 / 已中止 / 失败。stopped 与 ok=False 都走 warning 档，
         # 但文案区分开 —— 「中止」是用户主动停的，「失败」是有错。
         _low = str(msg or "")
-        stopped = ("中止" in _low) or ("停止" in _low)
+        stopped = (t("中止") in _low) or (t("停止") in _low)
         if ok:
-            title = "✓ %s 已完成" % name
-            body = (_low or "处理完成") + dur
+            title = t("✓ %s 已完成") % name
+            body = (_low or t("处理完成")) + dur
             cls, pos = InfoBar.success, InfoBarPosition.TOP
         elif stopped:
-            title = "■ %s 已中止" % name
-            body = (_low or "已中止") + dur
+            title = t("■ %s 已中止") % name
+            body = (_low or t("已中止")) + dur
             cls, pos = InfoBar.warning, InfoBarPosition.TOP
         else:
-            title = "✗ %s 失败" % name
-            body = (_low or "处理失败") + dur
+            title = t("✗ %s 失败") % name
+            body = (_low or t("处理失败")) + dur
             cls, pos = InfoBar.error, InfoBarPosition.TOP
 
         try:
@@ -206,12 +207,12 @@ class _PipelineHostMixin:
         if not still_busy and n_pend == 0 and self._toast_batch_total > 0:
             # 只在「本批不止一个」时才汇总，单项目完成不必再重复报一次
             if self._toast_batch_total > 1:
-                t = "本批 %d 个项目已完成" % self._toast_batch_total
+                t = t("本批 %d 个项目已完成") % self._toast_batch_total
                 if self._toast_batch_bad:
-                    t += "（%d 成功 / %d 中止或失败）" % (
+                    t += t("（%d 成功 / %d 中止或失败）") % (
                         self._toast_batch_ok, self._toast_batch_bad)
                 try:
-                    InfoBar.info("本批处理结束", t, duration=5200,
+                    InfoBar.info(t("本批处理结束"), t, duration=5200,
                                  position=InfoBarPosition.TOP, parent=self)
                 except Exception:
                     pass
@@ -270,14 +271,14 @@ class _PipelineHostMixin:
         raw = (proj.get("raw_dir") or "").strip()
         if not raw or not os.path.isdir(raw):
             try:
-                InfoBar.error("缺少素材目录",
-                              "请先在项目『帧组』区设置素材目录（最顶层文件夹）",
+                InfoBar.error(t("缺少素材目录"),
+                              t("请先在项目『帧组』区设置素材目录（最顶层文件夹）"),
                               duration=3000, position=InfoBarPosition.TOP,
                               parent=self)
             except Exception:
                 pass
             return
-        name = proj.get("name") or "未命名"
+        name = proj.get("name") or t("未命名")
         # v3.0.99：本批统计复位 + 缓存项目名 —— 完成瞬间该项目已出队，
         # 快照里取不到名字，只能提交时就记下来。队列每次真的跑空即视作新一批。
         if not getattr(self, "_toast_batch_active", False):
@@ -298,17 +299,17 @@ class _PipelineHostMixin:
         pos = self.pipeline_queue.enqueue(proj, mode=(mode or "all"), only=only)
         self.pipeline_card.reset_progress()
         self.pipeline_card.show_card()
-        _mode_txt = {"changed": "只做有变化的天区",
-                     "only": "只做选中的天区"}.get(str(mode or "all"), "全部天区")
+        _mode_txt = {"changed": t("只做有变化的天区"),
+                     "only": t("只做选中的天区")}.get(str(mode or "all"), t("全部天区"))
         try:
             if pos <= 1:
-                InfoBar.info("开始执行",
-                             "「%s」已开始自动处理（%s）：筛选识别 → 对齐 → 堆栈"
+                InfoBar.info(t("开始执行"),
+                             t("「%s」已开始自动处理（%s）：筛选识别 → 对齐 → 堆栈")
                              % (name, _mode_txt),
                              duration=2600, position=InfoBarPosition.TOP, parent=self)
             else:
-                InfoBar.info("已加入队列",
-                             "「%s」排队第 %d 位，前一个项目完成后自动开始"
+                InfoBar.info(t("已加入队列"),
+                             t("「%s」排队第 %d 位，前一个项目完成后自动开始")
                              % (name, pos - 1),
                              duration=2600, position=InfoBarPosition.TOP, parent=self)
         except Exception:
@@ -374,8 +375,8 @@ class _PipelineHostMixin:
             _tail = ("（OK %d / BAD %d）" % (int(n_ok), int(n_bad))
                      if (n_ok or n_bad) else "")
             InfoBar.success(
-                "已写回项目筛选结果",
-                "手动筛选的 %d 帧%s已存进项目；点顶部「项目库」即可回到这个项目继续执行"
+                t("已写回项目筛选结果"),
+                t("手动筛选的 %d 帧%s已存进项目；点顶部「项目库」即可回到这个项目继续执行")
                 % (int(n_frames or 0), _tail),
                 duration=6000, position=InfoBarPosition.TOP, parent=self)
         except Exception:

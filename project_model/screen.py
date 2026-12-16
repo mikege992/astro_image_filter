@@ -3,6 +3,7 @@
 
 （自原单文件 `project_model.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
+from i18n import t  # i18n
 import copy
 import json
 import os
@@ -169,26 +170,26 @@ def merge_screen_overlay_into_preset(level, overlay):
     调用方拿它给用户提示——数据层不弹窗、不碰界面。
     """
     if level not in SCREEN_LEVELS:
-        return False, "未知档位：%s" % level
+        return False, t("未知档位：%s") % level
     items = dict((k, v) for k, v in (overlay or {}).items()
                  if k in SCREEN_PARAM_KEYS and k not in SCREEN_GLOBAL_KEYS)
     if not items:
-        return False, "没有需要保存的微调"
+        return False, t("没有需要保存的微调")
     eff = screen_presets_effective()
     tgt = dict(eff.get(level) or {})
     tgt.update(items)
     eff[level] = tgt
     if not save_screen_presets(eff):
-        return False, "写入全局参数失败（配置目录不可写）"
-    return True, ("已把 %d 项微调写入全局「%s」档 —— 所有选用该档的项目"
-                  "（含一键执行）都会跟着变"
+        return False, t("写入全局参数失败（配置目录不可写）")
+    return True, (t("已把 %d 项微调写入全局「%s」档 —— 所有选用该档的项目"
+                  "（含一键执行）都会跟着变")
                   % (len(items), SCREEN_LEVELS.get(level, level)))
-CANVAS_VALUES = {"min": "最小化：公共区域内四角干净的最大框（推荐）",
+CANVAS_VALUES = {"min": t("最小化：公共区域内四角干净的最大框（推荐）"),
                  # v3.1.88：口径重写 —— 旧文案「避开未覆盖角（画幅更大）」是错的：
                  # 旧实现是「交集内部最大的无洞矩形」，画幅只会比最小化**更小**
                  # （用户 2026-10-23：「我感觉你把最小化和重心标准设置反了」）。
-                 "cog": "重心：以数据重心为中心，截没有黑边的最大画幅",
-                 "max": "最大化：全体帧并集（画幅最大）"}
+                 "cog": t("重心：以数据重心为中心，截没有黑边的最大画幅"),
+                 "max": t("最大化：全体帧并集（画幅最大）")}
 #: 画幅口径版本（v3.1.75）。引擎 v1.31.8 起 `max` 真的把画布扩到全体帧并集，
 #: 同一组帧重跑会得到**更大的画幅**。把它混进参数指纹，让「最大化」项目的老成品
 #: 自动被判成「有变化」—— 否则用户升级后点「只做有变化的」会得到「已是最新」，
@@ -212,24 +213,24 @@ COG_ALGO = "2026-10-23.v2"
 #: 2026-10-23：「最小化的话，四角应该是没有洞的」）。同一组帧重跑画幅会小一圈，
 #: 但四角干净。与 CANVAS_ALGO / COG_ALGO 各自独立，**不要合并**。
 MIN_ALGO = "2026-10-23.v1"
-STACK_VALUES = {"kappa": "Kappa-Sigma", "mean": "均值", "median": "中位数"}
-REF_VALUES = {"best": "星点最多", "cover": "覆盖优先", "first": "首帧",
-              "middle": "中间帧", "manual": "手动指定"}
-PAR_VALUES = {"eco": "省电（单进程）", "balanced": "均衡（推荐）",
-              "aggressive": "激进（最快）", "custom": "自定义（指定进程数）"}
+STACK_VALUES = {"kappa": "Kappa-Sigma", "mean": t("均值"), "median": t("中位数")}
+REF_VALUES = {"best": t("星点最多"), "cover": t("覆盖优先"), "first": t("首帧"),
+              "middle": t("中间帧"), "manual": t("手动指定")}
+PAR_VALUES = {"eco": t("省电（单进程）"), "balanced": t("均衡（推荐）"),
+              "aggressive": t("激进（最快）"), "custom": t("自定义（指定进程数）")}
 # v3.1.24：内存预算百分比 —— 引擎口径「(当前可用物理内存 − 预留 2048MB) × 比例」，
 # 每次开始堆栈时实时探测。v3.1.30：上限不再写死（原引擎 MEM_MAX_MB=32768，现按本机
 # 物理内存总量 − 2GB 动态推导），默认比例 60% → 90%（引擎 MEM_AUTO_FRAC）。
 # 这里只存**档位**，比例换算见 mem_frac_of()。
 # "auto" = 沿用引擎默认（当前 90%），与显式 "90" 行为相同、但跟随引擎默认值走。
-MEM_PCT_VALUES = {"auto": "自动（90%）", "40": "40%", "50": "50%", "60": "60%",
+MEM_PCT_VALUES = {"auto": t("自动（90%）"), "40": "40%", "50": "50%", "60": "60%",
                   "70": "70%", "80": "80%", "90": "90%"}
 # v3.1.20：GPU「强制」档**下线** —— 实测它对速度零影响（开关只改日志文字，像素路径
 # 仍是 CPU 的 warpAffine，见 CHANGELOG v3.1.20），留着一个"看着像用了显卡"的档只会
 # 误导。CUDA 加速本身标记为**待开发**：本程序当前没有一处计算跑在 GPU 上。
 # 取值仍只用引擎认识的 auto / off；旧的 "force"（settings.json 或项目 process 段里）
 # 会被 _norm_perf_choice / model.normalize 判为非法 → 回默认 auto，不报错。
-GPU_VALUES = {"auto": "自动：CUDA 加速（待开发）", "off": "关闭：只用 CPU"}
+GPU_VALUES = {"auto": t("自动：CUDA 加速（待开发）"), "off": t("关闭：只用 CPU")}
 # v3.1.26：天光处理档位（**唯一出处**）—— 一个下拉同时管「组归一化」与「帧内减曲面」
 # 两件事，界面侧把它拆成引擎的两个开关（sky_norm / sky_flat）：
 #   off   = 都不做（sky_norm=False, sky_flat=False）
@@ -242,19 +243,19 @@ GPU_VALUES = {"auto": "自动：CUDA 加速（待开发）", "off": "关闭：�
 # v3.1.221：选项名瘦身，与 stack_page_qt/const.py::SKY_LEVEL_ITEM 逐字一致（两处同步改）。
 # 说明文字见 stack_page_qt/const.py::TIP_SKY_NORM。
 SKY_NORM_LEVELS = {
-    "off": "关闭", "group": "组归一化", "flat": "帧内减曲面",
-    "both": "全部", "auto": "自动",
+    "off": t("关闭"), "group": t("组归一化"), "flat": t("帧内减曲面"),
+    "both": t("全部"), "auto": t("自动"),
 }
 # 组归一化方式（引擎 sky_norm_mode）：add=只加常量，保目标通量；mul=连透过率差一起拉平
-SKY_MODE_VALUES = {"add": "加性平移（保通量）", "mul": "乘性缩放（拉平滤镜差）"}
+SKY_MODE_VALUES = {"add": t("加性平移（保通量）"), "mul": t("乘性缩放（拉平滤镜差）")}
 # 帧内减曲面阶数（引擎 sky_flat_order）：1=倾斜平面（对应识别引擎「方向性」小的情况）；
 # 2=平面+弯曲（能修拱形/碗形背景，更易贴到星云尺度）
-SKY_ORDER_VALUES = {1: "一阶：倾斜平面（推荐）", 2: "二阶：平面 + 弯曲"}
-ALIGN_STRGY_VALUES = {"chain": "链式（默认）", "parallel": "并行"}
-ALIGN_VALUES = {"similarity": "相似变换", "translation": "纯平移"}
+SKY_ORDER_VALUES = {1: t("一阶：倾斜平面（推荐）"), 2: t("二阶：平面 + 弯曲")}
+ALIGN_STRGY_VALUES = {"chain": t("链式（默认）"), "parallel": t("并行")}
+ALIGN_VALUES = {"similarity": t("相似变换"), "translation": t("纯平移")}
 # 以下三项在堆栈页里以「下拉框当前文本」形式存取（见 stack_page_qt.SEG_VALUES /
 # SRC_VALUES），必须逐字相同，否则 apply_config() 认不出来
-SEG_TEXTS = ["只堆最大段（推荐）", "逐段全部输出", "不分段：全部帧一起叠加"]
+SEG_TEXTS = [t("只堆最大段（推荐）"), t("逐段全部输出"), t("不分段：全部帧一起叠加")]
 # v3.0.51：移除「指定段号」策略（原索引 2）。索引含义已变——调用方一律用
 # **末项** `SEG_TEXTS[-1]` 判定「不分段」，不要再写死 3。
 # ★★ v3.1.87：**分段策略与段内交集门限整体下线**（用户 2026-10-23 决定）。
@@ -267,20 +268,20 @@ SEG_TEXTS = ["只堆最大段（推荐）", "逐段全部输出", "不分段：�
 #   `pipeline_runner._stack_params()` 恒下发 `segment_mode="off"` + `seg_min_frac=0`。
 #   ⚠️ 这三项字符串**保留不动**：老项目存档里存的是中文文本，读写都要认；
 #     引擎（冻结）也靠它们判档。删掉会炸历史数据与 `_selftest_3051_segone`。
-SRC_TEXTS = ["识别结果 OK 帧", "输入目录全部帧", "指定目录"]
+SRC_TEXTS = [t("识别结果 OK 帧"), t("输入目录全部帧"), t("指定目录")]
 
 # 深空拍摄常用分类（界面下拉用，用户可自由填写，不强制）
-TARGET_TYPES = ["发射星云", "反射星云", "暗星云", "行星状星云", "超新星遗迹",
-                "星系", "星系团", "球状星团", "疏散星团", "银河 / 星野",
-                "彗星 / 小行星", "月面 / 行星", "其它"]
-CAMERA_TYPES = {"osc": "彩色相机（OSC）", "mono": "黑白相机 + 滤镜轮",
-                "dslr": "单反 / 微单（改机或未改机）", "other": "其它"}
-FRAME_KINDS = {"light": "亮帧（Light）", "dark": "暗场（Dark）",
-               "flat": "平场（Flat）", "bias": "偏置（Bias）",
-               "flatdark": "暗平（Flat-Dark）"}
+TARGET_TYPES = [t("发射星云"), t("反射星云"), t("暗星云"), t("行星状星云"), t("超新星遗迹"),
+                t("星系"), t("星系团"), t("球状星团"), t("疏散星团"), t("银河 / 星野"),
+                t("彗星 / 小行星"), t("月面 / 行星"), t("其它")]
+CAMERA_TYPES = {"osc": t("彩色相机（OSC）"), "mono": t("黑白相机 + 滤镜轮"),
+                "dslr": t("单反 / 微单（改机或未改机）"), "other": t("其它")}
+FRAME_KINDS = {"light": t("亮帧（Light）"), "dark": t("暗场（Dark）"),
+               "flat": t("平场（Flat）"), "bias": t("偏置（Bias）"),
+               "flatdark": t("暗平（Flat-Dark）")}
 FILTER_PRESETS = ["L", "R", "G", "B", "Ha", "OIII", "SII", "Hβ", "LRGB",
-                  "L-eXtreme", "L-Ultimate", "SHO", "UV/IR Cut", "无（黑白）"]
-SCREEN_LEVELS = {"strict": "严格", "balanced": "适中", "coarse": "粗略"}
+                  "L-eXtreme", "L-Ultimate", "SHO", "UV/IR Cut", t("无（黑白）")]
+SCREEN_LEVELS = {"strict": t("严格"), "balanced": t("适中"), "coarse": t("粗略")}
 
 # v3.0.34：下面这份是**内置默认值**（出厂基准）。用户在「全局设置」页改过的值存到
 # config_dir()/screen_presets.json，只存「与内置默认不同的项」，由 screen_params()
@@ -385,20 +386,20 @@ SCREEN_PRESETS_DEFAULT = copy.deepcopy(SCREEN_PRESETS)
 # 出处，不会出现「表里有、界面没画」或反过来的情况（下方 assert 把关）。
 # 组名与逐项中文名一律沿用识别页 PARAM_GROUPS 的措辞，不自创。
 SCREEN_PARAM_GROUPS = (
-    ("星点检测", ("min_stars", "fwhm_min", "fwhm_max", "fwhm_top_abs",
+    (t("星点检测"), ("min_stars", "fwhm_min", "fwhm_max", "fwhm_top_abs",
                   "fwhm_top_factor", "fwhm_top_n", "star_sigma",
                   "star_percentile", "min_star_area", "max_star_area",
                   "max_ghost_ratio")),
-    ("曝光与拉线", ("sat_level", "max_sat_ratio", "elongated_ratio",
+    (t("曝光与拉线"), ("sat_level", "max_sat_ratio", "elongated_ratio",
                     "small_elongated_ratio", "big_elongated_ratio",
                     "max_elongated_ratio")),
-    ("轨迹与天光", ("trail_pix_sigma", "trail_min_line_frac", "trail_sig_frac",
+    (t("轨迹与天光"), ("trail_pix_sigma", "trail_min_line_frac", "trail_sig_frac",
                     "trail_sig_mean", "trail_downsample", "trail_votes",
                     "trail_max_gap", "max_sky_bg")),
     # v3.1.25：背景光害三判据（水位 / 坡度 / 方向性）。数值一律在**未拉伸**的
     # 原始亮度（ADU）上算；水位与坡度是「相对本批中位数的倍数」，方向性是绝对值。
-    ("背景光害", ("max_water", "max_grad", "max_lin")),
-    ("判据开关", ("enable_min_stars", "enable_fwhm_min", "enable_fwhm_max",
+    (t("背景光害"), ("max_water", "max_grad", "max_lin")),
+    (t("判据开关"), ("enable_min_stars", "enable_fwhm_min", "enable_fwhm_max",
                   "enable_fwhm_top_abs", "enable_fwhm_top",
                   "enable_sat", "elong", "trail", "enable_sky",
                   "enable_water", "enable_grad", "enable_lin")),
@@ -406,51 +407,51 @@ SCREEN_PARAM_GROUPS = (
 
 # key → (中文名, 类型, 是否允许留空)
 _SCREEN_SPEC_ATTR = {
-    "min_stars":             ("最少星点数量",             "int",   False),
-    "fwhm_min":              ("FWHM 下限 (px)",           "float", False),
-    "fwhm_max":              ("FWHM 上限 (px)",           "float", True),
-    "fwhm_top_abs":          ("亮星 FWHM 绝对上限",      "float", False),
-    "fwhm_top_factor":       ("亮星 FWHM 倍数上限",       "float", False),
-    "fwhm_top_n":            ("亮星取样数",               "int",   False),
-    "star_sigma":            ("检出灵敏度 (σ)",           "float", False),
-    "star_percentile":       ("背景百分位",               "float", False),
-    "min_star_area":         ("最小面积",                 "int",   False),
-    "max_star_area":         ("最大面积",                 "int",   False),
-    "max_ghost_ratio":       ("星点重影占比上限",         "float", False),
-    "sat_level":             ("饱和判定线",               "float", False),
-    "max_sat_ratio":         ("过曝占比上限",             "float", False),
-    "elongated_ratio":       ("拉线形状比",               "float", False),
-    "small_elongated_ratio": ("小星点拉线形状比",         "float", False),
-    "big_elongated_ratio":   ("大星拉线形状比",           "float", False),
-    "max_elongated_ratio":   ("拉线占比上限",             "float", True),
-    "trail_pix_sigma":       ("轨迹选点阈值 (σ)",         "float", False),
-    "trail_min_line_frac":   ("轨迹最短长度(对角比)",     "float", False),
-    "trail_sig_frac":        ("轨迹显著占比下限",         "float", False),
-    "trail_sig_mean":        ("轨迹沿线均值(σ)",          "float", False),
-    "trail_downsample":      ("轨迹降采样倍数",           "int",   False),
-    "trail_votes":           ("轨迹 Hough 票数",          "int",   False),
-    "trail_max_gap":         ("轨迹最大断裂 (px)",        "int",   False),
-    "max_sky_bg":            ("背景天光上限",             "float", False),
-    "max_water":             ("水位倍数上限",             "float", False),
-    "max_grad":              ("坡度倍数上限",             "float", False),
-    "max_lin":               ("方向性上限",               "float", False),
-    "enable_min_stars":      ("最少星点数量 · 启用",      "bool",  False),
-    "enable_fwhm_min":       ("FWHM 下限 · 启用",         "bool",  False),
-    "enable_fwhm_max":       ("FWHM 上限 · 启用",         "bool",  False),
-    "enable_fwhm_top_abs":   ("亮星绝对 · 启用",         "bool",  False),
-    "enable_fwhm_top":       ("亮星相对 · 启用",         "bool",  False),
-    "enable_sat":            ("过曝占比上限 · 启用",      "bool",  False),
-    "elong":                 ("拉线检出",                 "bool",  False),
-    "trail":                 ("轨迹检出",                 "bool",  False),
-    "enable_sky":            ("背景天光上限 · 启用",      "bool",  False),
-    "enable_water":          ("水位兜底 · 启用",          "bool",  False),
-    "enable_grad":           ("不均衡光害 · 启用",        "bool",  False),
-    "enable_lin":            ("方向性 · 启用",            "bool",  False),
+    "min_stars":             (t("最少星点数量"),             "int",   False),
+    "fwhm_min":              (t("FWHM 下限 (px)"),           "float", False),
+    "fwhm_max":              (t("FWHM 上限 (px)"),           "float", True),
+    "fwhm_top_abs":          (t("亮星 FWHM 绝对上限"),      "float", False),
+    "fwhm_top_factor":       (t("亮星 FWHM 倍数上限"),       "float", False),
+    "fwhm_top_n":            (t("亮星取样数"),               "int",   False),
+    "star_sigma":            (t("检出灵敏度 (σ)"),           "float", False),
+    "star_percentile":       (t("背景百分位"),               "float", False),
+    "min_star_area":         (t("最小面积"),                 "int",   False),
+    "max_star_area":         (t("最大面积"),                 "int",   False),
+    "max_ghost_ratio":       (t("星点重影占比上限"),         "float", False),
+    "sat_level":             (t("饱和判定线"),               "float", False),
+    "max_sat_ratio":         (t("过曝占比上限"),             "float", False),
+    "elongated_ratio":       (t("拉线形状比"),               "float", False),
+    "small_elongated_ratio": (t("小星点拉线形状比"),         "float", False),
+    "big_elongated_ratio":   (t("大星拉线形状比"),           "float", False),
+    "max_elongated_ratio":   (t("拉线占比上限"),             "float", True),
+    "trail_pix_sigma":       (t("轨迹选点阈值 (σ)"),         "float", False),
+    "trail_min_line_frac":   (t("轨迹最短长度(对角比)"),     "float", False),
+    "trail_sig_frac":        (t("轨迹显著占比下限"),         "float", False),
+    "trail_sig_mean":        (t("轨迹沿线均值(σ)"),          "float", False),
+    "trail_downsample":      (t("轨迹降采样倍数"),           "int",   False),
+    "trail_votes":           (t("轨迹 Hough 票数"),          "int",   False),
+    "trail_max_gap":         (t("轨迹最大断裂 (px)"),        "int",   False),
+    "max_sky_bg":            (t("背景天光上限"),             "float", False),
+    "max_water":             (t("水位倍数上限"),             "float", False),
+    "max_grad":              (t("坡度倍数上限"),             "float", False),
+    "max_lin":               (t("方向性上限"),               "float", False),
+    "enable_min_stars":      (t("最少星点数量 · 启用"),      "bool",  False),
+    "enable_fwhm_min":       (t("FWHM 下限 · 启用"),         "bool",  False),
+    "enable_fwhm_max":       (t("FWHM 上限 · 启用"),         "bool",  False),
+    "enable_fwhm_top_abs":   (t("亮星绝对 · 启用"),         "bool",  False),
+    "enable_fwhm_top":       (t("亮星相对 · 启用"),         "bool",  False),
+    "enable_sat":            (t("过曝占比上限 · 启用"),      "bool",  False),
+    "elong":                 (t("拉线检出"),                 "bool",  False),
+    "trail":                 (t("轨迹检出"),                 "bool",  False),
+    "enable_sky":            (t("背景天光上限 · 启用"),      "bool",  False),
+    "enable_water":          (t("水位兜底 · 启用"),          "bool",  False),
+    "enable_grad":           (t("不均衡光害 · 启用"),        "bool",  False),
+    "enable_lin":            (t("方向性 · 启用"),            "bool",  False),
 }
 
 assert set(_SCREEN_SPEC_ATTR) == set(
     _k for _g, _ks in SCREEN_PARAM_GROUPS for _k in _ks), \
-    "SCREEN_PARAM_GROUPS 与 _SCREEN_SPEC_ATTR 的键集合必须一致"
+    t("SCREEN_PARAM_GROUPS 与 _SCREEN_SPEC_ATTR 的键集合必须一致")
 
 # 参数表：顺序 / 中文名 / 类型 / 是否允许留空。界面与校验**共用这一张表**，
 # 不要在页面里另抄一份。
@@ -484,33 +485,33 @@ SCREEN_BLANK_KEYS = frozenset(
 # 却忘了挂到卡上，导入时就报错，不会再出现「表里有、页面没画」。
 # --------------------------------------------------------------------------- #
 SCREEN_JUDGE_CARDS = (
-    ("stars", "星点数量", (("enable_min_stars", ("min_stars",)),)),
-    ("fwhm", "星点尺寸 (FWHM)", (("enable_fwhm_min", ("fwhm_min",)),
+    ("stars", t("星点数量"), (("enable_min_stars", ("min_stars",)),)),
+    ("fwhm", t("星点尺寸 (FWHM)"), (("enable_fwhm_min", ("fwhm_min",)),
                                  ("enable_fwhm_max", ("fwhm_max",)),
                                  ("enable_fwhm_top_abs", ("fwhm_top_abs",)),
                                  ("enable_fwhm_top", ("fwhm_top_factor",)))),
-    ("sat", "过曝", (("enable_sat", ("sat_level", "max_sat_ratio")),)),
-    ("elong", "星点拉线", (("elong", ("elongated_ratio", "small_elongated_ratio",
+    ("sat", t("过曝"), (("enable_sat", ("sat_level", "max_sat_ratio")),)),
+    ("elong", t("星点拉线"), (("elong", ("elongated_ratio", "small_elongated_ratio",
                                       "big_elongated_ratio",
                                       "max_elongated_ratio")),)),
-    ("trail", "轨迹线", (("trail", ("trail_pix_sigma", "trail_min_line_frac",
+    ("trail", t("轨迹线"), (("trail", ("trail_pix_sigma", "trail_min_line_frac",
                                     "trail_sig_frac", "trail_sig_mean",
                                     "trail_downsample", "trail_votes",
                                     "trail_max_gap")),)),
-    ("sky", "背景天光", (("enable_sky", ("max_sky_bg",)),
+    ("sky", t("背景天光"), (("enable_sky", ("max_sky_bg",)),
                         ("enable_water", ("max_water",)))),
     # v3.1.25：不均衡光害 —— 坡度是**主判据**；方向性**只联合坡度**用：仅当坡度
     # 已超本档门槛时，再看方向性决定是否判 BAD（「坡又大又乱」= 1 阶平面也修不掉的
     # 多区域光害，才是真正只能剔的）。单独按方向性判 BAD 会误伤幅度极小、形态驳杂的
     # 干净帧（实测 1005 夜 146 帧全部误伤），故引擎侧刻意不给它独立触发路径。
-    ("grad", "不均衡光害", (("enable_grad", ("max_grad",)),
+    ("grad", t("不均衡光害"), (("enable_grad", ("max_grad",)),
                             ("enable_lin", ("max_lin",)))),
 )
 
 # 没有判据开关可挂的**检测阈值**（决定「怎么算」，不决定「判不判」）：单独一张卡，
 # 卡内参数始终可改、不随任何开关变灰。例如「检出灵敏度」影响的是数出多少颗星，
 # 而不是「星点数量偏少」这条判据本身。
-SCREEN_BASE_CARD = ("basic", "星点检测基础",
+SCREEN_BASE_CARD = ("basic", t("星点检测基础"),
                     ("star_sigma", "star_percentile", "min_star_area",
                      "max_star_area", "max_ghost_ratio", "fwhm_top_n"))
 
@@ -524,26 +525,26 @@ SCREEN_CARD_KEYS = frozenset(
     [_c for _c, _t, _sws in SCREEN_JUDGE_CARDS] + [SCREEN_BASE_CARD[0]])
 
 assert SCREEN_CARD_SWITCH_KEYS | SCREEN_CARD_PARAM_KEYS | SCREEN_BASE_KEYS \
-    == SCREEN_PARAM_KEYS, "判据卡片表与参数表必须键集合一致（不重不漏）"
+    == SCREEN_PARAM_KEYS, t("判据卡片表与参数表必须键集合一致（不重不漏）")
 assert not (SCREEN_CARD_PARAM_KEYS & SCREEN_BASE_KEYS), \
-    "同一个参数不能既挂在判据卡上、又出现在检测基础卡里"
+    t("同一个参数不能既挂在判据卡上、又出现在检测基础卡里")
 assert not (SCREEN_CARD_SWITCH_KEYS & SCREEN_CARD_PARAM_KEYS), \
-    "开关键与受控参数键不该重叠"
+    t("开关键与受控参数键不该重叠")
 
 # 页面上的**分区**（v3.0.84）：把上面这些卡按「看什么」归组，界面照它分区渲染。
 # 用户口径——「不要平铺铺满整个页面」，靠分区 + 留白节奏做出层次。
 # 每行 = (分区键, 区名, 一句话说明, 该区装的卡片键…)。
 SCREEN_JUDGE_SECTIONS = (
-    ("shape", "星点形态", "星点有多少、多大、圆不圆、有没有拉线",
+    ("shape", t("星点形态"), t("星点有多少、多大、圆不圆、有没有拉线"),
      ("stars", "fwhm", "elong", "trail")),
-    ("frame", "画面整体", "整幅画面的曝光与背景", ("sat", "sky", "grad")),
-    ("basic", "检测基础", "数星星、判重影的阈值，不分档位", ("basic",)),
+    ("frame", t("画面整体"), t("整幅画面的曝光与背景"), ("sat", "sky", "grad")),
+    ("basic", t("检测基础"), t("数星星、判重影的阈值，不分档位"), ("basic",)),
 )
 _SECTION_CARD_KEYS = [_k for _s, _t, _n, _ks in SCREEN_JUDGE_SECTIONS for _k in _ks]
 assert frozenset(_SECTION_CARD_KEYS) == SCREEN_CARD_KEYS, \
-    "分区表与判据卡片表必须键集合一致（有一张卡没归区，或有卡键写错）"
+    t("分区表与判据卡片表必须键集合一致（有一张卡没归区，或有卡键写错）")
 assert len(_SECTION_CARD_KEYS) == len(SCREEN_CARD_KEYS), \
-    "同一张卡只能出现在一个分区里（有卡被挂了两次）"
+    t("同一张卡只能出现在一个分区里（有卡被挂了两次）")
 
 # 数值合法区间（闭区间；用于 load 时的逐项校验收敛，UI 校验同一口径）。
 #   6 个判据开关为 bool，不在此表。

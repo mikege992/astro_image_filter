@@ -3,6 +3,7 @@
 
 （自原单文件 `stack_page_qt.py` 拆分而来；对外接口由包 `__init__` 再导出。）
 """
+from i18n import t  # i18n
 import json
 import os
 import re
@@ -41,18 +42,18 @@ class _RunMixin:
             budget = int(ast.auto_mem_budget_mb(frac=frac))
         except Exception:
             return ""
-        mem_txt = ("%.1f GB" % (mem / 1024.0)) if mem else "未知"
-        pct_txt = ("%.0f%%" % (frac * 100)) if frac else "%.0f%%（默认）" % (
+        mem_txt = ("%.1f GB" % (mem / 1024.0)) if mem else t("未知")
+        pct_txt = ("%.0f%%" % (frac * 100)) if frac else t("%.0f%%（默认）") % (
             ast.MEM_AUTO_FRAC * 100)
-        txt = ("自动推荐：均衡 %d 进程 ｜ 激进 %d 进程 ｜ 内存预算 ≈ %d MB（按全局设置的 "
-               "%s；本机物理核 %d / 逻辑核 %d，当前可用内存 %s）"
+        txt = (t("自动推荐：均衡 %d 进程 ｜ 激进 %d 进程 ｜ 内存预算 ≈ %d MB（按全局设置的 "
+               "%s；本机物理核 %d / 逻辑核 %d，当前可用内存 %s）")
                % (max(1, cores - 1), max(1, lg - 1), budget, pct_txt, cores, lg,
                   mem_txt))
         if self._astrgy_value() == "parallel":
-            txt += "　｜　对齐模式＝并行（对齐阶段可 %d 进程）" % max(1, cores - 1)
+            txt += t("　｜　对齐模式＝并行（对齐阶段可 %d 进程）") % max(1, cores - 1)
         else:
-            txt += ("　｜　对齐模式＝链式（对齐阶段串行，并行档位只作用于星点检测与"
-                    "分带叠加）")
+            txt += (t("　｜　对齐模式＝链式（对齐阶段串行，并行档位只作用于星点检测与"
+                    "分带叠加）"))
         return txt
 
     def _astrgy_value(self):
@@ -108,7 +109,7 @@ class _RunMixin:
         if self._running:
             return
         if ast is None:
-            self._warn("引擎缺失", "未找到 astro_stack.py，无法执行对齐堆栈。")
+            self._warn(t("引擎缺失"), t("未找到 astro_stack.py，无法执行对齐堆栈。"))
             return
         files = self._gather_files()
         if not files:
@@ -123,8 +124,8 @@ class _RunMixin:
         self._stack_pil = None
         self._preview_mode = "stack"
         self.btn_back_stack.setEnabled(False)
-        self.view.clear("堆栈进行中…完成后在此预览")
-        self.prev_hint.setText("堆栈进行中…完成后在此预览")
+        self.view.clear(t("堆栈进行中…完成后在此预览"))
+        self.prev_hint.setText(t("堆栈进行中…完成后在此预览"))
         self._clear_log()
         # v3.1.22：把收帧时剔掉的「已堆栈成品」说清楚。此前它们会被当成素材交给
         # 引擎：PNG 成品撞上中文路径读不动，被报成「读取失败：…（OSError: 无法读取
@@ -149,36 +150,36 @@ class _RunMixin:
                 applog.configure(engine_version=getattr(ast, "__version__", ""))
             except Exception:
                 pass
-        _head = ["帧数：%d" % len(files),
-                 "输出目录：%s" % (p.get("out_dir") or "（源帧所在文件夹）")]
+        _head = [t("帧数：%d") % len(files),
+                 t("输出目录：%s") % (p.get("out_dir") or t("（源帧所在文件夹）"))]
         if _dropped:
-            _head.append("剔除已堆栈：%d 个" % len(_dropped))
+            _head.append(t("剔除已堆栈：%d 个") % len(_dropped))
         self._runlog = applog.open_run(
             _proc or applog.run_dir_of(p.get("out_dir"),
                                        files[0] if files else ""),
-            "堆栈", head=_head)
+            t("堆栈"), head=_head)
         if self._runlog:
             try:
-                self._runlog.write("[堆栈参数] %s" % json.dumps(
+                self._runlog.write(t("[堆栈参数] %s") % json.dumps(
                     p, ensure_ascii=False, sort_keys=True, default=str))
             except Exception:
                 pass
         for _f in _dropped:        # v3.1.23：这行也进流水（流水在上一行才开好）
-            self._log_line("剔除已堆栈：%s" % os.path.basename(_f))
+            self._log_line(t("剔除已堆栈：%s") % os.path.basename(_f))
         self.prog.setRange(0, max(1, len(files)))
         self.prog.setValue(0)
-        self.ptext.setText("准备中…")
+        self.ptext.setText(t("准备中…"))
         self._stk_reset()          # v3.1.21：清空上一轮的分带计时
-        self._append_log("共 %d 帧，开始对齐堆栈（大画幅会按内存预算自动分带，带数与帧数无关）"
+        self._append_log(t("共 %d 帧，开始对齐堆栈（大画幅会按内存预算自动分带，带数与帧数无关）")
                          % len(files))
-        self._append_log("输出位置：%s" % (p["out_dir"] or "源帧所在文件夹（不新建子目录）"))
-        self._append_log("过程文件位置：%s" % (
-            p["process_dir"] or "源帧所在文件夹\\process_files（默认）"))
+        self._append_log(t("输出位置：%s") % (p["out_dir"] or t("源帧所在文件夹（不新建子目录）")))
+        self._append_log(t("过程文件位置：%s") % (
+            p["process_dir"] or t("源帧所在文件夹\\process_files（默认）")))
         if p.get("clean_process"):
-            self._append_log("过程文件：运行结束后自动清理（成品 FITS / PNG 保留）")
+            self._append_log(t("过程文件：运行结束后自动清理（成品 FITS / PNG 保留）"))
         self.btn_run.setEnabled(False)
         self.btn_stop.setEnabled(True)
-        self._status("堆栈中…")
+        self._status(t("堆栈中…"))
         self._save_config()
 
         # ★★ v3.1.87：分段策略已下线 → 「逐段全部输出」这条分支永远走不到，
@@ -198,11 +199,11 @@ class _RunMixin:
     def stop(self):
         if self._running:
             self._stop = True
-            self.ptext.setText("正在中止…（等当前帧处理完）")
+            self.ptext.setText(t("正在中止…（等当前帧处理完）"))
 
     def _on_step_ui(self, kind, i, total, text):
-        names = {"load": "星点检测", "seg": "分段", "align": "对齐",
-                 "stack": "堆栈", "out": "输出"}
+        names = {"load": t("星点检测"), "seg": t("分段"), "align": t("对齐"),
+                 "stack": t("堆栈"), "out": t("输出")}
         nm = names.get(kind, str(kind))
         # v3.0.22：引擎阶段 → 状态条。星点检测/分段/对齐属「对齐」段，堆栈/输出属「叠加」段
         if kind in ("load", "seg", "align"):
@@ -220,11 +221,11 @@ class _RunMixin:
             # v3.1.23：第一步（星点检测 / 分段）以前只走进度回调、不进日志
             tail = self._phase_tick(kind, i, total, text)
             if kind == "load":
-                body = "星点检测 %s/%s 帧" % (i, total)
+                body = t("星点检测 %s/%s 帧") % (i, total)
                 if text and not self._PHASE_PAR_RE.search(str(text)):
                     body += " ｜ %s" % text      # 并行提交那串 / 串行时显示当前文件名
             else:
-                body = "分段 %s/%s 对" % (i, total)
+                body = t("分段 %s/%s 对") % (i, total)
             self.ptext.setText(body + tail)
             return
         if kind == "out":
@@ -283,7 +284,7 @@ class _RunMixin:
             entering = (self._ld_key is None or self._ld_key[0] != kind)
             self._ld_key, self._ld_step, self._ld_t0 = key, 0, now
             if kind == "seg" and entering:
-                self._log_line("分段开始：相邻帧配对 %d 对（判据：相邻可对齐 + 段内公共交集）"
+                self._log_line(t("分段开始：相邻帧配对 %d 对（判据：相邻可对齐 + 段内公共交集）")
                                % total)
         self._ld_last = (i, total)
         frac = max(0.0, min(1.0, float(i) / float(total)))
@@ -296,18 +297,18 @@ class _RunMixin:
     def _phase_tail(self, i, total, now):
         """进度行后缀：`已用 8s ｜ 预计剩余 1m16s`（剩余＝已用时间按已完比例外推）。"""
         used = max(0.0, now - (self._ld_t0 or now))
-        tail = "已用 %s" % self._fmt_dur(used)
+        tail = t("已用 %s") % self._fmt_dur(used)
         if i > 0 and used > 0 and total > i:
-            tail += " ｜ 预计剩余 %s" % self._fmt_dur(used * (total - i) / float(i))
+            tail += t(" ｜ 预计剩余 %s") % self._fmt_dur(used * (total - i) / float(i))
         return tail
 
     def _phase_log(self, kind, i, total, frac, now):
         """一行：`星点检测 57/571 帧 [██░░░░] 10% ｜ 6.8 帧/s ｜ 已用 8s ｜ 预计剩余 1m16s`。"""
-        unit = "帧" if kind == "load" else "对"
+        unit = t("帧") if kind == "load" else t("对")
         used = max(0.0, now - (self._ld_t0 or now))
         rate = (" ｜ %.1f %s/s" % (i / used, unit)) if (i > 0 and used > 0) else ""
         self._log_line("%s %d/%d %s [%s] %d%%%s ｜ %s"
-                       % ("星点检测" if kind == "load" else "分段",
+                       % (t("星点检测") if kind == "load" else t("分段"),
                           i, total, unit, self._txt_bar(frac),
                           int(round(frac * 100)), rate, self._phase_tail(i, total, now)))
 
@@ -327,10 +328,10 @@ class _RunMixin:
         now = time.time() if now is None else now
         used = max(0.0, now - (self._ld_t0 or now))
         i, total = self._ld_last
-        unit = "帧" if kind == "load" else "对"
-        rate = (" ｜ 均速 %.1f %s/s" % (i / used, unit)) if (i > 0 and used > 0) else ""
-        self._log_line("%s完成：%d/%d %s ｜ 耗时 %s%s"
-                       % ("星点检测" if kind == "load" else "分段",
+        unit = t("帧") if kind == "load" else t("对")
+        rate = (t(" ｜ 均速 %.1f %s/s") % (i / used, unit)) if (i > 0 and used > 0) else ""
+        self._log_line(t("%s完成：%d/%d %s ｜ 耗时 %s%s")
+                       % (t("星点检测") if kind == "load" else t("分段"),
                           i, total, unit, self._fmt_dur(used), rate))
 
     def _stk_reset(self):
@@ -402,8 +403,8 @@ class _RunMixin:
         if self._stk_durs and self._stk_bands:
             avg = sum(self._stk_durs) / float(len(self._stk_durs))
             left = max(0, self._stk_bands - len(self._stk_durs))
-            eta = " ｜ 预计剩余 %s" % self._fmt_dur(avg * left)
-        return " ｜ 已用 %s%s" % (self._fmt_dur(used), eta)
+            eta = t(" ｜ 预计剩余 %s") % self._fmt_dur(avg * left)
+        return t(" ｜ 已用 %s%s") % (self._fmt_dur(used), eta)
 
     def _stk_log_band(self, done, bands, dur, now):
         """一带一行：`分带 27/40 [████░░░░] 68% ｜ 本带 6.2s ｜ 堆栈已用 2m20s ｜ 预计剩余 1m05s`。"""
@@ -414,9 +415,9 @@ class _RunMixin:
         left = max(0, bands - done)
         if self._stk_durs and bands and left > 0:
             avg = sum(self._stk_durs) / float(len(self._stk_durs))
-            tail = " ｜ 预计剩余 %s" % self._fmt_dur(avg * left)
+            tail = t(" ｜ 预计剩余 %s") % self._fmt_dur(avg * left)
         self._log_line(
-            "分带 %d/%d [%s] %d%% ｜ 本带 %.1fs ｜ 堆栈已用 %s%s"
+            t("分带 %d/%d [%s] %d%% ｜ 本带 %.1fs ｜ 堆栈已用 %s%s")
             % (done, bands, self._txt_bar(frac), int(round(frac * 100)), dur,
                self._fmt_dur(now - (self._stk_t0 or now)), tail))
 
@@ -440,15 +441,15 @@ class _RunMixin:
         applog.finish(self._runlog, ok=False, msg=msg)
         self._runlog = None
         self._running = False
-        self._append_log("堆栈失败：%s" % msg)
+        self._append_log(t("堆栈失败：%s") % msg)
         self._append_log(tb)
         self.btn_run.setEnabled(True)
         self.btn_stop.setEnabled(False)
-        self._status("堆栈失败")
-        self.ptext.setText("失败：%s" % msg)
+        self._status(t("堆栈失败"))
+        self.ptext.setText(t("失败：%s") % msg)
         self._fire_pipeline("align", "error")   # v3.0.22：worker 级崩溃（sig_done 不再发）
         self._fire_pipeline("stack", "error")
-        self._err("堆栈失败", msg)
+        self._err(t("堆栈失败"), msg)
 
     def _on_done(self, results):
         self._running = False
@@ -458,9 +459,9 @@ class _RunMixin:
         _okn = sum(1 for r in self._results if r and r.get("ok"))
         _stopd = any(r and r.get("stopped") for r in self._results)
         applog.finish(self._runlog, ok=bool(_okn) and not _stopd,
-                      msg="成功 %d / 共 %d 段%s"
+                      msg=t("成功 %d / 共 %d 段%s")
                           % (_okn, len(self._results),
-                             "（用户中止）" if _stopd else ""))
+                             t("（用户中止）") if _stopd else ""))
         self._runlog = None
         self.btn_run.setEnabled(True)
         self.btn_stop.setEnabled(False)
@@ -481,7 +482,7 @@ class _RunMixin:
                 continue
             if r.get("ok"):
                 n_seg_r = int(r.get("n_seg", 1) or 1)
-                seg_prefix = ("第 %d/%d 段 ｜ " % (r.get("seg_no", 1), n_seg_r)
+                seg_prefix = (t("第 %d/%d 段 ｜ ") % (r.get("seg_no", 1), n_seg_r)
                               if n_seg_r > 1 else "")
                 self._append_log("✔ %s%s"
                                  % (seg_prefix,
@@ -499,42 +500,42 @@ class _RunMixin:
                 _n_kept = int(r.get("n_drop_kept", 0) or 0)
                 _n_bands = int(r.get("bands", 0) or 0)
                 _n_lf = int(r.get("n_load_fail", 0) or 0)
-                self._append_log("  参与叠加 %d 帧 ｜ 剔除 %d 帧 ｜ 分带 %s ｜ 画幅 %d×%d"
+                self._append_log(t("  参与叠加 %d 帧 ｜ 剔除 %d 帧 ｜ 分带 %s ｜ 画幅 %d×%d")
                                  % (_n_used, _n_drop,
                                     ("%d" % _n_bands) if _n_bands else "-", _w, _h))
                 if _n_drop:
-                    self._append_log("  剔除原因：对齐失败 %d 帧 ｜ 读取失败 %d 帧"
+                    self._append_log(t("  剔除原因：对齐失败 %d 帧 ｜ 读取失败 %d 帧")
                                      % (_n_drop_a, _n_drop_r))
                 elif _n_kept:
-                    self._append_log("  对齐失败 %d 帧已按原位参与堆栈（未剔除）" % _n_kept)
+                    self._append_log(t("  对齐失败 %d 帧已按原位参与堆栈（未剔除）") % _n_kept)
                 if _n_lf > _n_drop_r:
-                    self._append_log("  另有 %d 帧读取失败但不属本段（未参与本次叠加）"
+                    self._append_log(t("  另有 %d 帧读取失败但不属本段（未参与本次叠加）")
                                      % (_n_lf - _n_drop_r))
                 if r.get("out_fits"):
-                    self._append_log("  成品：%s" % r["out_fits"])
+                    self._append_log(t("  成品：%s") % r["out_fits"])
                 n_lf = len(r.get("load_fail") or [])
                 _as = str(r.get("align_strategy") or "chain")
                 _aw = int(r.get("align_workers", 1) or 1)
-                self._append_log("  对齐档位：%s"
-                                 % (("并行（%d 进程）" % _aw) if _as == "parallel"
-                                    else "链式（串行）"))
+                self._append_log(t("  对齐档位：%s")
+                                 % ((t("并行（%d 进程）") % _aw) if _as == "parallel"
+                                    else t("链式（串行）")))
                 rmode = r.get("ref_mode") or ""
                 rmode_txt = REF_ITEM_R.get(rmode, rmode)
-                self._append_log("  参考帧 %s%s ｜ 耗时 %.1fs%s"
+                self._append_log(t("  参考帧 %s%s ｜ 耗时 %.1fs%s")
                                  % (r.get("ref", "?"),
                                     ("（%s）" % rmode_txt) if rmode_txt else "",
                                     r.get("elapsed", 0.0),
-                                    " ｜ 读取失败 %d 帧（全批）" % n_lf if n_lf else ""))
+                                    t(" ｜ 读取失败 %d 帧（全批）") % n_lf if n_lf else ""))
             else:
-                self._append_log("✘ 未出图：%s" % (r.get("error") or "未知原因"))
+                self._append_log(t("✘ 未出图：%s") % (r.get("error") or t("未知原因")))
 
         if not ok:
-            self.ptext.setText("未生成堆栈成品")
-            self._status("堆栈未完成")
+            self.ptext.setText(t("未生成堆栈成品"))
+            self._status(t("堆栈未完成"))
             return
 
         if stopped:
-            self._append_log("已中止：已完成 %d 段" % len(ok))
+            self._append_log(t("已中止：已完成 %d 段") % len(ok))
 
         first = ok[0]
         self._stack_src = first.get("preview_src")
@@ -542,8 +543,8 @@ class _RunMixin:
         if self._stack_src is not None:
             sc = int(first.get("preview_src_scale") or 1)
             self._stack_src_note = "%s%s" % (
-                os.path.basename(first.get("out_fits") or "成品"),
-                "（1/%d 降采样）" % sc if sc > 1 else "")
+                os.path.basename(first.get("out_fits") or t("成品")),
+                t("（1/%d 降采样）") % sc if sc > 1 else "")
         self._preview_mode = "stack"
         self._sync_pv_state()
         if self._stack_src is not None:
@@ -558,17 +559,17 @@ class _RunMixin:
                     self._stack_pil = Image.fromarray(arr[:, :, :3])
                 self.view.set_pil(self._stack_pil, reset_view=True)
                 self.prev_hint.setText(
-                    "成品预览 ｜ %s" % os.path.basename(first.get("out_fits") or "内存预览（未落盘）"))
+                    t("成品预览 ｜ %s") % os.path.basename(first.get("out_fits") or t("内存预览（未落盘）")))
                 self.btn_back_stack.setEnabled(False)
             except Exception:
                 traceback.print_exc()
 
         _tot_used = sum(int(r.get("used", 0) or 0) for r in ok)
         _tot_drop = sum(int(r.get("n_dropped", 0) or 0) for r in ok)
-        self.ptext.setText("完成：%d 段成品 ｜ 参与叠加 %d 帧 ｜ 剔除 %d 帧 ｜ 总耗时 %.1fs"
+        self.ptext.setText(t("完成：%d 段成品 ｜ 参与叠加 %d 帧 ｜ 剔除 %d 帧 ｜ 总耗时 %.1fs")
                            % (len(ok), _tot_used, _tot_drop,
                               sum(r.get("elapsed", 0.0) for r in ok)))
-        self._status("堆栈完成 %d 段" % len(ok))
+        self._status(t("堆栈完成 %d 段") % len(ok))
 
     # ------------------------------------------------------------------ #
     # 成品预览滑块（v2.9.5 / v2.10.0 口径）
@@ -656,7 +657,7 @@ class _RunMixin:
             pil = Image.fromarray(arr if getattr(arr, "ndim", 2) == 2
                                   else arr[:, :, :3])
         except Exception as exc:
-            self._append_log("成品预览重拉伸失败：%s: %s" % (type(exc).__name__, exc))
+            self._append_log(t("成品预览重拉伸失败：%s: %s") % (type(exc).__name__, exc))
             self._stack_src = None
             self._sync_pv_state()
             return
@@ -664,8 +665,8 @@ class _RunMixin:
         if self._preview_mode == "stack":
             self.view.set_pil(pil, reset_view=False)
         self.prev_hint.setText(
-            "成品预览 ｜ %s ｜ 白点 %.2f%% ｜ 黑点 自动(中位-%.1fσ) ｜ 亮度 %+.1fEV ｜ asinh %.1f"
-            % (self._stack_src_note or "成品数据", hi, lo_sigma, ev, k))
+            t("成品预览 ｜ %s ｜ 白点 %.2f%% ｜ 黑点 自动(中位-%.1fσ) ｜ 亮度 %+.1fEV ｜ asinh %.1f")
+            % (self._stack_src_note or t("成品数据"), hi, lo_sigma, ev, k))
         if self._preview_mode == "stack":
             self.btn_back_stack.setEnabled(False)
 
@@ -677,12 +678,12 @@ class _RunMixin:
     def _open_fits_preview(self):
         """「打开 FITS」：选磁盘上任意成品 FITS，只读载入预览区现场拉伸显示。"""
         if ast is None:
-            self._warn("打开 FITS", "astro_stack 引擎不可用，无法预览。")
+            self._warn(t("打开 FITS"), t("astro_stack 引擎不可用，无法预览。"))
             return
         init = (self.out_dir_edit.text().strip() or self.src_dir_edit.text().strip() or "")
         path, _f = QFileDialog.getOpenFileName(
-            self, "打开成品 FITS 预览", init,
-            "FITS 成品 (*.fits *.fit *.fts);;所有文件 (*.*)")
+            self, t("打开成品 FITS 预览"), init,
+            t("FITS 成品 (*.fits *.fit *.fts);;所有文件 (*.*)"))
         if not path:
             return
         try:
@@ -691,16 +692,16 @@ class _RunMixin:
             sc = int(max(1, round(float(max(hwc.shape[0], hwc.shape[1])) /
                                   float(max(src.shape[0], src.shape[1])))))
         except Exception as exc:
-            self._append_log("打开 FITS 失败：%s: %s" % (type(exc).__name__, exc))
-            self._err("打开 FITS", "读取失败：%s: %s" % (type(exc).__name__, exc))
+            self._append_log(t("打开 FITS 失败：%s: %s") % (type(exc).__name__, exc))
+            self._err(t("打开 FITS"), t("读取失败：%s: %s") % (type(exc).__name__, exc))
             return
         self._stack_src = src
         self._stack_src_note = "%s%s" % (os.path.basename(path),
-                                        "（1/%d 降采样）" % sc if sc > 1 else "")
+                                        t("（1/%d 降采样）") % sc if sc > 1 else "")
         self._preview_mode = "stack"
         self._sync_pv_state()
         self._pv_refresh_now()
-        self._append_log("已载入成品预览：%s" % path)
+        self._append_log(t("已载入成品预览：%s") % path)
 
     # ------------------------------------------------------------------ #
     # 日志 / 提示 / 状态

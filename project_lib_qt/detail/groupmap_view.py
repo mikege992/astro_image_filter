@@ -9,6 +9,7 @@
 
 坐标口径见 `groupmap.py` 顶部说明与 `rect_of()` 内的注释（★ 屏幕 x 轴＝东在左）。
 """
+from i18n import t  # i18n
 import bisect
 import math
 import threading
@@ -175,10 +176,10 @@ class GroupMapView(QWidget):
         为什么做成图内的子控件而不是卡片上的工具栏：这两个动作的**作用对象就是
         图里框住的那些组**，跟着图走，眼睛不用在图上和卡头之间来回找。
         """
-        self.btn_merge = PBtn("合并", parent=self)
-        self.btn_merge.setToolTip("把选中的几个分组并成一组")
-        self.btn_split = PBtn("拆分", parent=self)
-        self.btn_split.setToolTip("把选中的那一组按坐标拆成几组")
+        self.btn_merge = PBtn(t("合并"), parent=self)
+        self.btn_merge.setToolTip(t("把选中的几个分组并成一组"))
+        self.btn_split = PBtn(t("拆分"), parent=self)
+        self.btn_split.setToolTip(t("把选中的那一组按坐标拆成几组"))
         self.btn_merge.clicked.connect(lambda: self.mergeRequested.emit())
         self.btn_split.clicked.connect(self._pop_split_menu)
         # v3.1.93：成品图开关。默认开（用户 2026-10-24 选「默认开」）—— 进漂移图就能
@@ -220,12 +221,12 @@ class GroupMapView(QWidget):
         """拼接开关的按钮文字 / 提示（v3.1.109；文案口径同 `_sync_prod_btn`：
         写的是**按一下会发生什么**）。"""
         on = bool(self._mosaic_on)
-        self.btn_mosaic.setText("完成" if on else "拼接")
+        self.btn_mosaic.setText(t("完成") if on else t("拼接"))
         self.btn_mosaic.setToolTip(
-            "退出拼接模式（当前：贴图半透明，选中后拖动 / 方向键微调 / 右键重置）"
+            t("退出拼接模式（当前：贴图半透明，选中后拖动 / 方向键微调 / 右键重置）")
             if on else
-            "进入拼接模式：成品图半透明铺开，选中某一片后按住拖动，或按方向键微调"
-            "（Shift 加大步长），右键可重置；挪动不影响画面缩放")
+            t("进入拼接模式：成品图半透明铺开，选中某一片后按住拖动，或按方向键微调"
+            "（Shift 加大步长），右键可重置；挪动不影响画面缩放"))
         self._place_btns()
 
     def set_mosaic_on(self, on):
@@ -255,11 +256,11 @@ class GroupMapView(QWidget):
         文案口径同 `_sync_prod_btn`：写**按一下会发生什么**，不写当前状态。
         """
         on = bool(self._dist_on)
-        self.btn_dist.setText("隐藏网格" if on else "堆栈分布")
+        self.btn_dist.setText(t("隐藏网格") if on else t("堆栈分布"))
         self.btn_dist.setToolTip(
-            "收起堆栈分布网格（当前：每格显示该区域累计堆了多少帧）" if on else
-            "在线框 / 贴图之上叠一层网格：按画幅自动划分，每格标出该区域"
-            "累计堆了多少帧（＝有多少帧拍到了这里）")
+            t("收起堆栈分布网格（当前：每格显示该区域累计堆了多少帧）") if on else
+            t("在线框 / 贴图之上叠一层网格：按画幅自动划分，每格标出该区域"
+            "累计堆了多少帧（＝有多少帧拍到了这里）"))
         self._place_btns()
 
     def set_stack_dist_on(self, on):
@@ -550,7 +551,7 @@ class GroupMapView(QWidget):
                         cell[4] - cell[2], cell[5] - cell[3])
             if r.width() < 34.0 or r.height() < 13.0:
                 continue
-            p.drawText(r, Qt.AlignCenter, "%d帧" % c)
+            p.drawText(r, Qt.AlignCenter, t("%d帧") % c)
 
     def _sync_prod_btn(self):
         """成品开关的按钮文字 / 提示 / 位置（v3.1.95）。
@@ -560,10 +561,10 @@ class GroupMapView(QWidget):
         字数变了宽度就会变，所以末尾必须重排一次，否则会挤到旁边的「合并」上。
         """
         on = bool(self._prod_on)
-        self.btn_prod.setText("线框" if on else "贴图")
+        self.btn_prod.setText(t("线框") if on else t("贴图"))
         self.btn_prod.setToolTip(
-            "收起成品图，只看线框和分组（当前：已铺成品图，点图可看大图）" if on
-            else "把每片的成品图铺进画幅框，点图可看大图（当前：只有线框）")
+            t("收起成品图，只看线框和分组（当前：已铺成品图，点图可看大图）") if on
+            else t("把每片的成品图铺进画幅框，点图可看大图（当前：只有线框）"))
         self._place_btns()
 
     def _place_btns(self):
@@ -615,13 +616,13 @@ class GroupMapView(QWidget):
         if n >= 2:
             self.btn_merge.setEnabled(not self._merge_block_tip)
             self.btn_merge.setToolTip(self._merge_block_tip
-                                      or "把选中的 %d 个分组并成一组" % n)
+                                      or t("把选中的 %d 个分组并成一组") % n)
         else:
             self.btn_merge.setEnabled(False)
-            self.btn_merge.setToolTip("选中 2 个以上分组后可合并")
+            self.btn_merge.setToolTip(t("选中 2 个以上分组后可合并"))
         self.btn_split.setEnabled(n == 1)
-        self.btn_split.setToolTip("把选中的那一组按坐标拆成几组"
-                                  if n == 1 else "选中 1 个分组后可拆分")
+        self.btn_split.setToolTip(t("把选中的那一组按坐标拆成几组")
+                                  if n == 1 else t("选中 1 个分组后可拆分"))
 
     def set_merge_blocked(self, tip=""):
         """外部校验（画幅 / 滤镜不同）→ 置灰「合并」并给出原因。"""
@@ -641,7 +642,7 @@ class GroupMapView(QWidget):
             return
         menu = RoundMenu(parent=self)
         for k in range(2, top + 1):
-            act = Action("拆成 %d 组" % k, parent=menu)
+            act = Action(t("拆成 %d 组") % k, parent=menu)
             act.triggered.connect(lambda _c=False, kk=k: self.splitRequested.emit(kk))
             menu.addAction(act)
         menu.exec(self.btn_split.mapToGlobal(self.btn_split.rect().bottomLeft()))
@@ -684,7 +685,7 @@ class GroupMapView(QWidget):
             self.selectionChanged.emit(sorted(new))
 
     # ---------------- 数据入口 ---------------- #
-    def set_loading(self, msg="正在读取帧头…"):
+    def set_loading(self, msg=t("正在读取帧头…")):
         self._state = "loading"
         self._msg = msg
         self._pts = []
@@ -1192,9 +1193,9 @@ class GroupMapView(QWidget):
     def _fname(self, fi):
         """滤镜序号 → 显示名（空名说「未标注」）。"""
         try:
-            return str(self._filters[int(fi)] or "") or "未标注"
+            return str(self._filters[int(fi)] or "") or t("未标注")
         except (IndexError, TypeError, ValueError):
-            return "未标注"
+            return t("未标注")
 
     def paintEvent(self, _ev):
         p = QPainter(self)
@@ -1212,8 +1213,8 @@ class GroupMapView(QWidget):
         if self._state != "ready" or not self._pts:
             p.setPen(QPen(QColor(_TEXT_DIM)))
             p.drawText(self.rect(), Qt.AlignCenter,
-                       self._msg or ("正在读取帧头…" if self._state == "loading"
-                                     else "还没有帧组 —— 先扫描素材"))
+                       self._msg or (t("正在读取帧头…") if self._state == "loading"
+                                     else t("还没有帧组 —— 先扫描素材")))
             return
 
         # 选中集合：贴图层也要用（拼接模式的透明度/高亮），提前算好。
@@ -1365,7 +1366,7 @@ class GroupMapView(QWidget):
                     p.setPen(QPen(QColor(255, 255, 255, 215)))
                     p.setBrush(Qt.NoBrush)
                     p.drawText(QRectF(r.left() + 5.0, r.top() + 3.0, 56.0, 13.0),
-                               Qt.AlignLeft | Qt.AlignVCenter, "第%d片" % (gi + 1))
+                               Qt.AlignLeft | Qt.AlignVCenter, t("第%d片") % (gi + 1))
             self._prod_want = want
             if want and not self._prod_timer.isActive():
                 # 不在 paintEvent 里直接起线程（槽里 update() 等于绘制中重入），
@@ -1478,7 +1479,7 @@ class GroupMapView(QWidget):
         # ②c v3.1.109：拼接模式顶部提示条（左上角，避开右上的按钮排）。
         #    玩法就三句，写在图上比藏在 tooltip 里好找。
         if self._mosaic_on and self._prod_on:
-            tip = "拼接模式：按住拖动调位置 ｜ 选中后方向键微调（Shift 加大）｜ 右键重置"
+            tip = t("拼接模式：按住拖动调位置 ｜ 选中后方向键微调（Shift 加大）｜ 右键重置")
             tw = p.fontMetrics().horizontalAdvance(tip)
             tx = 8.0
             p.setPen(Qt.NoPen)
@@ -1501,8 +1502,8 @@ class GroupMapView(QWidget):
 
         # ④ 右下角：读数
         p.setPen(QPen(QColor("#cfcfcf")))
-        txt = ("门槛 %g%%（中心距≤%.2f°）｜ 视场 %.2f°×%.2f° ｜ %d 片 / %d 滤镜"
-               "（画幅%s）｜ %d 帧 / %d 夜" % (
+        txt = (t("门槛 %g%%（中心距≤%.2f°）｜ 视场 %.2f°×%.2f° ｜ %d 片 / %d 滤镜"
+               "（画幅%s）｜ %d 帧 / %d 夜") % (
                    self._tol_pct, self._r_thr, self._fx, self._fy,
                    len(self._gboxes), max(1, len(self._filters)),
                    _canvas_label(self._canvas_mode),
@@ -1518,14 +1519,14 @@ class GroupMapView(QWidget):
             p.setBrush(QBrush(col))
             p.drawRect(QRectF(lx, ly - 8.0, 8.0, 8.0))
             p.setPen(QPen(QColor(_TEXT_DIM)))
-            tag = "滤镜 %s" % (str(nm or "") or "未标注")
+            tag = t("滤镜 %s") % (str(nm or "") or t("未标注"))
             p.drawText(QPointF(lx + 12.0, ly), tag)
             lx += 12.0 + 11.0 * len(tag) + 14.0
         p.setPen(QPen(QColor(_TOL_COLOR), 1.0, Qt.DashLine))
         p.setBrush(Qt.NoBrush)
         p.drawEllipse(QRectF(lx, ly - 8.0, 8.0, 8.0))
         p.setPen(QPen(QColor(_TEXT_DIM)))
-        p.drawText(QPointF(lx + 12.0, ly), "门槛圆")
+        p.drawText(QPointF(lx + 12.0, ly), t("门槛圆"))
 
         # ⑤b v3.1.117：堆栈分布网格 —— 画在所有框和贴图**之上**（用户 2026-10-26 定）；
         #     关着的时候一次都不算，开了才现算一份（`set_points()` 会清缓存）。
@@ -1550,10 +1551,10 @@ class GroupMapView(QWidget):
                 r = rect_of(cx, cy, bw, bh)
                 b = gb.get(gi)
                 if b is not None:
-                    label = "第%d片 ｜ %s ｜ 画幅 %.2f° × %.2f° ｜ %d 帧" % (
+                    label = t("第%d片 ｜ %s ｜ 画幅 %.2f° × %.2f° ｜ %d 帧") % (
                         gi + 1, self._fname(fi), b[2], b[3], n)
                 else:                       # 最小化档被压没了：报组内跨度
-                    label = "第%d片 ｜ %s ｜ 组内跨度 %.2f° × %.2f° ｜ %d 帧" % (
+                    label = t("第%d片 ｜ %s ｜ 组内跨度 %.2f° × %.2f° ｜ %d 帧") % (
                         gi + 1, self._fname(fi), bw, bh, n)
                 tw = p.fontMetrics().horizontalAdvance(label)
                 tx = min(max(8.0, r.right() - tw - 6.0), max(8.0, w - tw - 8.0))
@@ -1835,9 +1836,9 @@ class GroupMapView(QWidget):
             super().contextMenuEvent(ev)
             return
         menu = RoundMenu(parent=self)
-        act1 = Action("重置这一片", parent=menu)
+        act1 = Action(t("重置这一片"), parent=menu)
         act1.triggered.connect(lambda _c=False, g=gi: self._mosaic_reset([g]))
-        act2 = Action("重置全部", parent=menu)
+        act2 = Action(t("重置全部"), parent=menu)
         act2.triggered.connect(lambda _c=False: self._mosaic_reset(None))
         menu.addAction(act1)
         menu.addAction(act2)

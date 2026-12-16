@@ -14,6 +14,7 @@ v3.1.187 再加「观测地点」：星图右下角那个「地面」开关，�
 本卡不自己解析配置。保存后发 `featherSaved(int)` / `siteSaved(float, float)`，
 主窗口转给星图页即时生效。
 """
+from i18n import t  # i18n
 from PySide6.QtCore import Signal
 from PySide6.QtGui import QIntValidator
 from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout
@@ -42,11 +43,11 @@ class SkymapCard(CardWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(*M.PAD_CARD)
         v.setSpacing(M.ROW_GAP)
-        v.addWidget(Lbl(StrongBodyLabel, "贴图外观", self))
+        v.addWidget(Lbl(StrongBodyLabel, t("贴图外观"), self))
 
         note = Lbl(CaptionLabel,
-                   "「④ 星图」里贴上去的项目成品图，四周做一圈渐隐，让它落进星空里；"
-                   "不做的话照片背景比巡天底图亮，硬边会切出一个浅色方块。", self)
+                   t("「④ 星图」里贴上去的项目成品图，四周做一圈渐隐，让它落进星空里；"
+                   "不做的话照片背景比巡天底图亮，硬边会切出一个浅色方块。"), self)
         note.setWordWrap(True)
         note.setStyleSheet("color:%s;" % _HINT)
         v.addWidget(note)
@@ -56,7 +57,7 @@ class SkymapCard(CardWidget):
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(M.GAP_SM)
-        lb = Lbl(BodyLabel, "边缘柔化宽度", self)
+        lb = Lbl(BodyLabel, t("边缘柔化宽度"), self)
         lb.setFixedWidth(self._w_label)
         row.addWidget(lb)
         self.edit = LineEdit(self)
@@ -64,8 +65,8 @@ class SkymapCard(CardWidget):
         self.edit.setFixedHeight(M.CTRL_H)
         self.edit.setValidator(QIntValidator(int(pm.SKYMAP_FEATHER_MIN),
                                              int(pm.SKYMAP_FEATHER_MAX), self))
-        self.edit.setToolTip("占图片边长的百分比。0 = 不柔化（硬边直切）；"
-                             "默认 %d，可选 %d~%d"
+        self.edit.setToolTip(t("占图片边长的百分比。0 = 不柔化（硬边直切）；"
+                             "默认 %d，可选 %d~%d")
                              % (pm.SKYMAP_FEATHER_DEFAULT, pm.SKYMAP_FEATHER_MIN,
                                 pm.SKYMAP_FEATHER_MAX))
         row.addWidget(self.edit)
@@ -79,7 +80,7 @@ class SkymapCard(CardWidget):
         hrow.setSpacing(0)
         hrow.addSpacing(self._w_label + M.GAP_SM)
         hint = Lbl(CaptionLabel,
-                   "默认 %d；可选 %d~%d，填 0 就是硬边"
+                   t("默认 %d；可选 %d~%d，填 0 就是硬边")
                    % (pm.SKYMAP_FEATHER_DEFAULT, pm.SKYMAP_FEATHER_MIN,
                       pm.SKYMAP_FEATHER_MAX), self)
         hint.setStyleSheet("color:%s;" % _HINT)
@@ -93,21 +94,21 @@ class SkymapCard(CardWidget):
         row2 = QHBoxLayout()
         row2.setContentsMargins(0, 0, 0, 0)
         row2.setSpacing(M.GAP_SM)
-        lb2 = Lbl(BodyLabel, "观测地点", self)
+        lb2 = Lbl(BodyLabel, t("观测地点"), self)
         lb2.setFixedWidth(self._w_label)
         row2.addWidget(lb2)
         self.lat_edit = LineEdit(self)
         self.lat_edit.setFixedWidth(72)
         self.lat_edit.setFixedHeight(M.CTRL_H)
-        self.lat_edit.setToolTip("北纬为正，南纬为负（例如 -33.9 是南纬 33.9°）")
+        self.lat_edit.setToolTip(t("北纬为正，南纬为负（例如 -33.9 是南纬 33.9°）"))
         self.lon_edit = LineEdit(self)
         self.lon_edit.setFixedWidth(72)
         self.lon_edit.setFixedHeight(M.CTRL_H)
-        self.lon_edit.setToolTip("东经为正，西经为负（例如 -70.4 是西经 70.4°）")
-        row2.addWidget(Lbl(BodyLabel, "纬度", self))
+        self.lon_edit.setToolTip(t("东经为正，西经为负（例如 -70.4 是西经 70.4°）"))
+        row2.addWidget(Lbl(BodyLabel, t("纬度"), self))
         row2.addWidget(self.lat_edit)
         row2.addSpacing(M.GAP_MD)
-        row2.addWidget(Lbl(BodyLabel, "经度", self))
+        row2.addWidget(Lbl(BodyLabel, t("经度"), self))
         row2.addWidget(self.lon_edit)
         row2.addStretch(1)
         v.addLayout(row2)
@@ -117,8 +118,8 @@ class SkymapCard(CardWidget):
         hrow2.setSpacing(0)
         hrow2.addSpacing(self._w_label + M.GAP_SM)
         hint2 = Lbl(CaptionLabel,
-                    "星图右下角的「地面」用它算地平线；默认 %.3f / %.3f（北京），"
-                    "换了常去的拍摄地就改这里"
+                    t("星图右下角的「地面」用它算地平线；默认 %.3f / %.3f（北京），"
+                    "换了常去的拍摄地就改这里")
                     % (pm.SKYMAP_SITE_LAT_DEFAULT, pm.SKYMAP_SITE_LON_DEFAULT), self)
         hint2.setStyleSheet("color:%s;" % _HINT)
         hrow2.addWidget(hint2)
@@ -131,10 +132,10 @@ class SkymapCard(CardWidget):
         bar.setContentsMargins(0, 0, 0, 0)
         bar.setSpacing(M.GAP_SM)
         self.lb_err = Lbl(CaptionLabel, "", self)
-        self.b_reset = PBtn("恢复默认", parent=self)
+        self.b_reset = PBtn(t("恢复默认"), parent=self)
         self.b_reset.setFixedHeight(M.CTRL_H)
         self.b_reset.clicked.connect(self._restore)
-        self.b_save = PBtn("保存", primary=True, parent=self)
+        self.b_save = PBtn(t("保存"), primary=True, parent=self)
         self.b_save.setFixedHeight(M.CTRL_H)
         self.b_save.clicked.connect(self._save)
         bar.addWidget(self.lb_err)
@@ -155,7 +156,7 @@ class SkymapCard(CardWidget):
         self.edit.setText(str(pm.SKYMAP_FEATHER_DEFAULT))
         self.lat_edit.setText("%.3f" % pm.SKYMAP_SITE_LAT_DEFAULT)
         self.lon_edit.setText("%.3f" % pm.SKYMAP_SITE_LON_DEFAULT)
-        self._say("已填回默认值，点「保存」后生效", ok=True)
+        self._say(t("已填回默认值，点「保存」后生效"), ok=True)
 
     def _say(self, text, ok=False):
         self.lb_err.setStyleSheet("color:%s;background:transparent;"
@@ -177,34 +178,34 @@ class SkymapCard(CardWidget):
         try:
             n = int(txt)
         except ValueError:
-            self._say("请填整数（%d~%d）" % (pm.SKYMAP_FEATHER_MIN,
+            self._say(t("请填整数（%d~%d）") % (pm.SKYMAP_FEATHER_MIN,
                                               pm.SKYMAP_FEATHER_MAX))
             return
         if not (pm.SKYMAP_FEATHER_MIN <= n <= pm.SKYMAP_FEATHER_MAX):
-            self._say("超出范围：应在 %d ~ %d 之间"
+            self._say(t("超出范围：应在 %d ~ %d 之间")
                       % (pm.SKYMAP_FEATHER_MIN, pm.SKYMAP_FEATHER_MAX))
             return
         lat = self._num(self.lat_edit)
         lon = self._num(self.lon_edit)
         if lat is None or lon is None:
-            self._say("纬度和经度都要填数字（例如 39.904 / 116.407）")
+            self._say(t("纬度和经度都要填数字（例如 39.904 / 116.407）"))
             return
         if not (-pm.SKYMAP_SITE_LAT_LIMIT <= lat <= pm.SKYMAP_SITE_LAT_LIMIT):
-            self._say("纬度超出范围：应在 -%.1f ~ %.1f 之间"
+            self._say(t("纬度超出范围：应在 -%.1f ~ %.1f 之间")
                       % (pm.SKYMAP_SITE_LAT_LIMIT, pm.SKYMAP_SITE_LAT_LIMIT))
             return
         if not (-pm.SKYMAP_SITE_LON_LIMIT <= lon <= pm.SKYMAP_SITE_LON_LIMIT):
-            self._say("经度超出范围：应在 -%.0f ~ %.0f 之间"
+            self._say(t("经度超出范围：应在 -%.0f ~ %.0f 之间")
                       % (pm.SKYMAP_SITE_LON_LIMIT, pm.SKYMAP_SITE_LON_LIMIT))
             return
         if not pm.set_skymap_feather(n):
-            self._say("写入配置失败——配置目录不可写？")
+            self._say(t("写入配置失败——配置目录不可写？"))
             return
         if not pm.set_skymap_site(lat, lon):
-            self._say("写入配置失败——配置目录不可写？")
+            self._say(t("写入配置失败——配置目录不可写？"))
             return
         self.reload()
-        self._say("已保存，星图页立即生效", ok=True)
+        self._say(t("已保存，星图页立即生效"), ok=True)
         self.featherSaved.emit(int(pm.normalize_skymap_feather(n)))
         self.siteSaved.emit(pm.normalize_skymap_lat(lat),
                             pm.normalize_skymap_lon(lon))

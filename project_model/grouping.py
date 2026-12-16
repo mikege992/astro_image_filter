@@ -3,6 +3,7 @@
 
 （自原单文件 `project_model.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
+from i18n import t  # i18n
 import csv
 import json
 import math
@@ -299,9 +300,9 @@ def read_align_offsets(proc_dir):
     frames = {}
     try:
         for row in csv.DictReader(lines[1:]):
-            if str(row.get("状态") or "").strip().upper() != "OK":
+            if str(row.get(t("状态")) or "").strip().upper() != "OK":
                 continue
-            name = os.path.basename(str(row.get("文件") or "").strip())
+            name = os.path.basename(str(row.get(t("文件")) or "").strip())
             if not name:
                 continue
             try:
@@ -891,7 +892,7 @@ _NO_POINTING_KEY = None
 
 def group_level_names():
     """三级规则的中文名（给人看的/写备注用）→ `["尺寸", "滤镜", "位移"]`。"""
-    return {"size": "尺寸", "filter": "滤镜", "pointing": "位移"}
+    return {"size": t("尺寸"), "filter": t("滤镜"), "pointing": t("位移")}
 
 
 def group_key_of(width, height, filter_name):
@@ -1730,7 +1731,7 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None,
         if len(dirs) == 1:
             t["dir"] = dirs[0]
         elif len(dirs) > 1:
-            t["dir"] = "%s 等 %d 个文件夹" % (dirs[0], len(dirs))
+            t["dir"] = t("%s 等 %d 个文件夹") % (dirs[0], len(dirs))
         else:
             t["dir"] = base.get("dir") or ""
         # v3.0.62：跨文件夹的组，`dir` 是给人看的概览串（不是真路径）；
@@ -1742,7 +1743,7 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None,
         # 漂移图，都在，备注列只放位置编号（外加界面追加的「是否堆栈过」）。
         # v3.1.14：只有一片天区时不硬凑「第1片 / 共1片」，直接说「单天区」。
         _single = (n_clusters < 2 and len(buckets) <= 1)
-        t["note"] = "单天区" if _single else ("第%d片 / 共%d片" % (i, n_clusters))
+        t["note"] = t("单天区") if _single else (t("第%d片 / 共%d片") % (i, n_clusters))
         out.append(t)
 
     # 5) 没有坐标的帧、被当「孤立加工产物」剔掉的帧、以及 keep 的组
@@ -1770,18 +1771,18 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None,
                     if k not in szs:
                         szs.append(k)
             t["size_text"] = (szs[0] if len(szs) == 1
-                              else ("%d 种尺寸" % len(szs) if szs else ""))
+                              else (t("%d 种尺寸") % len(szs) if szs else ""))
             # 分别说清楚「为什么没进分组」：读不到坐标，还是被判为加工产物
             n_nc = sum(1 for f in st
                        if pointing_of_frame(f)[0] is None)
             if n_nc == len(st):
-                t["note"] = "无坐标，未能参与按天区分组"
+                t["note"] = t("无坐标，未能参与按天区分组")
             elif n_nc:
-                t["note"] = ("%d 帧无坐标 + %d 帧按「孤立尺寸」排除，未参与分组"
+                t["note"] = (t("%d 帧无坐标 + %d 帧按「孤立尺寸」排除，未参与分组")
                              % (n_nc, len(st) - n_nc))
             else:
-                t["note"] = ("%d 帧按「孤立尺寸」排除（疑似外部软件的中间文件），"
-                             "未参与分组" % len(st))
+                t["note"] = (t("%d 帧按「孤立尺寸」排除（疑似外部软件的中间文件），"
+                             "未参与分组") % len(st))
             stray.append(t)
     return out + stray
 
@@ -1830,7 +1831,7 @@ def _session_from_frames(base, frames, suffix=""):
     if len(dirs) == 1:
         t["dir"] = dirs[0]
     elif len(dirs) > 1:
-        t["dir"] = "%s 等 %d 个文件夹" % (dirs[0], len(dirs))
+        t["dir"] = t("%s 等 %d 个文件夹") % (dirs[0], len(dirs))
     else:
         t["dir"] = ""
     t["open_dir"] = dirs[0] if dirs else ""
@@ -1848,7 +1849,7 @@ def _is_stray_row(s):
     if s.get("stray"):
         return True
     n = str(s.get("note") or "")
-    return n.startswith("无坐标") or ("未参与分组" in n)
+    return n.startswith(t("无坐标")) or (t("未参与分组") in n)
 
 
 def renumber_sessions(sess):
@@ -1896,9 +1897,9 @@ def renumber_sessions(sess):
         # 的去掉、LP IR 去掉、帧数也不需要，只第几片共几片」）。画幅 / 滤镜是独立列、
         # 帧数在「帧数」列、坐标看漂移图，都不丢；「是否堆栈过」由界面追加在这句后面。
         if total < 2:
-            s["note"] = "单天区"
+            s["note"] = t("单天区")
         else:
-            s["note"] = "第%d片 / 共%d片" % (k, total)
+            s["note"] = t("第%d片 / 共%d片") % (k, total)
     return sess
 
 
@@ -1930,7 +1931,7 @@ def merge_sessions(sessions, indices):
         idx = []
     idx = [i for i in idx if 0 <= i < len(sess)]
     if len(idx) < 2:
-        return list(sess), "至少要选 2 个分组才能合并"
+        return list(sess), t("至少要选 2 个分组才能合并")
 
     picked = [sess[i] for i in idx]
     # 画幅 / 滤镜一致性：优先零 IO 取（session 里存的），老项目没存就**读每组第一帧**
@@ -1946,12 +1947,12 @@ def merge_sessions(sessions, indices):
     filts = sorted({(str(k[2] or "") or str(s.get("filter") or "")).strip()
                     for k, s in zip(keys, picked)})
     if len(sizes) > 1:
-        return list(sess), ("画幅不同（%s）—— 混在一起叠，画布会取并集、"
-                            "成品边缘出现黑边，请分别叠。" % " / ".join(sizes))
+        return list(sess), (t("画幅不同（%s）—— 混在一起叠，画布会取并集、"
+                            "成品边缘出现黑边，请分别叠。") % " / ".join(sizes))
     if len(filts) > 1:
-        return list(sess), ("滤镜不同（%s）—— 混在一起叠会把两种滤镜的帧"
-                            "混着平均，请分别叠。"
-                            % " / ".join(f or "未标注" for f in filts))
+        return list(sess), (t("滤镜不同（%s）—— 混在一起叠会把两种滤镜的帧"
+                            "混着平均，请分别叠。")
+                            % " / ".join(f or t("未标注") for f in filts))
 
     base = max(picked, key=lambda s: len(s.get("frames") or []))
     frames, seen = [], set()
@@ -1968,7 +1969,7 @@ def merge_sessions(sessions, indices):
     merged = _session_from_frames(base, frames, suffix="_mg")
     # v3.1.63：来历写进 `edit`，备注统一由 `renumber_sessions()` 生成 ——
     # 编号必须跟在帧组表里的位置走，否则合并后「第几片」和漂移图对不上。
-    merged["edit"] = "手动合并 %d 组" % len(picked)
+    merged["edit"] = t("手动合并 %d 组") % len(picked)
 
     out = []
     for i, s in enumerate(sess):
@@ -1994,17 +1995,17 @@ def split_session_into(session, n_groups, tol_pct=None):
     读不到坐标的帧**不丢**：全部并进第 1 组。返回的顺序按各簇质心 RA 升序。
     """
     if not isinstance(session, dict):
-        return [], "没有选中分组"
+        return [], t("没有选中分组")
     try:
         n = int(n_groups)
     except (TypeError, ValueError):
-        return [], "组数不对"
+        return [], t("组数不对")
     frames = [dict(f) if isinstance(f, dict) else {"path": str(f)}
               for f in (session.get("frames") or [])]
     if n < 2:
-        return [], "至少要拆成 2 组"
+        return [], t("至少要拆成 2 组")
     if len(frames) < n:
-        return [], "这个分组只有 %d 帧，拆不出 %d 组" % (len(frames), n)
+        return [], t("这个分组只有 %d 帧，拆不出 %d 组") % (len(frames), n)
 
     pts, no_coord, fov = [], [], (0.0, 0.0)
     for f in frames:
@@ -2020,7 +2021,7 @@ def split_session_into(session, n_groups, tol_pct=None):
         if fx and fy and fov[0] <= 0:
             fov = (float(fx), float(fy))
     if len(pts) < n:
-        return [], "能读到坐标的只有 %d 帧，拆不出 %d 组" % (len(pts), n)
+        return [], t("能读到坐标的只有 %d 帧，拆不出 %d 组") % (len(pts), n)
 
     pts.sort(key=lambda t: (t[0], t[1], t[2]))
     ratio = normalize_pointing_tol(tol_pct) / 100.0
@@ -2116,8 +2117,8 @@ def split_session_into(session, n_groups, tol_pct=None):
 
     clusters = [c for c in clusters if c]
     if len(clusters) < 2:
-        return [], ("这个分组的帧都挤在同一片天区，按坐标拆不开"
-                    "（门槛内没有自然间隙）——可以调大「天区门槛」后重试。")
+        return [], (t("这个分组的帧都挤在同一片天区，按坐标拆不开"
+                    "（门槛内没有自然间隙）——可以调大「天区门槛」后重试。"))
 
     clusters.sort(key=lambda cl: _stats(cl)[0])
     frame_of = {}
@@ -2134,10 +2135,10 @@ def split_session_into(session, n_groups, tol_pct=None):
         t = _session_from_frames(session, fr, suffix="_sp%d" % (k + 1))
         # v3.1.63：拆完由 `renumber_sessions()` 统一编号（备注里的「第几片」
         # 必须等于它在帧组表里的位置，漂移图也是按这个位置报「第N片」）。
-        t["edit"] = "手动拆分（拆成 %d 组）" % len(clusters)
+        t["edit"] = t("手动拆分（拆成 %d 组）") % len(clusters)
         out.append(t)
     if len(out) < 2:
-        return [], "拆分失败：分出来的帧不足以组成两组"
+        return [], t("拆分失败：分出来的帧不足以组成两组")
     return renumber_sessions(out), ""
 
 
@@ -2251,7 +2252,7 @@ def split_frames_into_folders(sessions, log=None):
             try:
                 os.makedirs(sub, exist_ok=True)
             except OSError as exc:
-                err = "建目录失败：%s" % exc
+                err = t("建目录失败：%s") % exc
                 out.append(s)
                 break
             newfr = []
@@ -2266,7 +2267,7 @@ def split_frames_into_folders(sessions, log=None):
                     nf["path"] = dst
                     newfr.append(nf)
                 except OSError as exc:
-                    err = "移动失败：%s（%s）" % (src, exc)
+                    err = t("移动失败：%s（%s）") % (src, exc)
                     newfr.append(f)
             if newfr:
                 t = dict(s)
@@ -2274,12 +2275,12 @@ def split_frames_into_folders(sessions, log=None):
                 t["frames"] = sorted(newfr, key=lambda x: x.get("path") or "")
                 t["count"] = len(t["frames"])
                 t["dir"] = sub
-                t["note"] = "已按指向分入 pointing_%d" % i
+                t["note"] = t("已按指向分入 pointing_%d") % i
                 out.append(t)
             if err:
                 break
         if log and not err:
-            log("已按指向拆分 %d 组，移动 %d 帧" % (len(groups), moved))
+            log(t("已按指向拆分 %d 组，移动 %d 帧") % (len(groups), moved))
     return moved, out, err
 
 
@@ -2346,7 +2347,7 @@ def move_sessions_into_folders(sessions, log=None):
             try:
                 os.makedirs(sub, exist_ok=True)
             except OSError as exc:
-                err = "建目录失败：%s（%s）" % (sub, exc)
+                err = t("建目录失败：%s（%s）") % (sub, exc)
                 break
             dst = os.path.join(sub, os.path.basename(src))
             if os.path.exists(dst):
@@ -2362,7 +2363,7 @@ def move_sessions_into_folders(sessions, log=None):
                 except OSError:
                     shutil.move(src, dst)     # 跨盘兜底（复制 + 删源）
             except Exception as exc:
-                err = "移动失败：%s（%s）" % (src, exc)
+                err = t("移动失败：%s（%s）") % (src, exc)
                 break
             moved += 1
             nf["path"] = dst
@@ -2382,16 +2383,16 @@ def move_sessions_into_folders(sessions, log=None):
         if len(_dirs) == 1:
             t["dir"] = _dirs[0]
         elif len(_dirs) > 1:
-            t["dir"] = "%s 等 %d 个文件夹" % (_dirs[0], len(_dirs))
+            t["dir"] = t("%s 等 %d 个文件夹") % (_dirs[0], len(_dirs))
         else:
             t["dir"] = ""
         t["open_dir"] = _dirs[0] if _dirs else ""
         if not err:
-            t["note"] = "已整理到 %s 子文件夹" % tag
+            t["note"] = t("已整理到 %s 子文件夹") % tag
         out.append(t)
         if err:
             out.extend(ss[gi:])           # 剩下的组原样接上（别再动）
             break
     if log:
-        log("按天区整理：移动 %d 帧" % moved + ("（中断：%s）" % err if err else ""))
+        log(t("按天区整理：移动 %d 帧") % moved + (t("（中断：%s）") % err if err else ""))
     return moved, out, rows, err

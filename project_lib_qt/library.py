@@ -3,6 +3,7 @@
 
 （自原单文件 `project_lib_qt.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
+from i18n import t  # i18n
 import os
 import time
 import traceback
@@ -68,32 +69,32 @@ class ProjectLibraryPage(QWidget):
         bl = QHBoxLayout(bar)
         bl.setContentsMargins(0, 0, 0, 0)
         bl.setSpacing(M.TOOL_GAP)
-        self.search_edit = Edit(parent=self, placeholder="搜索项目名 / 天体 / 标签")
+        self.search_edit = Edit(parent=self, placeholder=t("搜索项目名 / 天体 / 标签"))
         self.search_edit.setFixedWidth(220)
         self.search_edit.textChanged.connect(self._on_search)
         bl.addWidget(self.search_edit)
 
         self.sort_box = ComboBox(self)
-        self.sort_box.addItems(["最近修改", "最近创建", "名称", "总积分"])
+        self.sort_box.addItems([t("最近修改"), t("最近创建"), t("名称"), t("总积分")])
         self.sort_box.setFixedWidth(120)
         self.sort_box.currentIndexChanged.connect(self._on_sort)
         bl.addWidget(self.sort_box)
 
         bl.addStretch(1)
         # v3.0.15：封面流 / 平铺 视图切换
-        self.btn_view_flow = PBtn("封面流", FluentIcon.PHOTO, parent=self)
-        self.btn_view_tile = PBtn("平铺", FluentIcon.VIEW, parent=self)
+        self.btn_view_flow = PBtn(t("封面流"), FluentIcon.PHOTO, parent=self)
+        self.btn_view_tile = PBtn(t("平铺"), FluentIcon.VIEW, parent=self)
         self.btn_view_flow.setFixedHeight(M.CTRL_H)
         self.btn_view_tile.setFixedHeight(M.CTRL_H)
         self.btn_view_flow.clicked.connect(lambda: self._set_view("flow"))
         self.btn_view_tile.clicked.connect(lambda: self._set_view("tiles"))
         bl.addWidget(self.btn_view_flow)
         bl.addWidget(self.btn_view_tile)
-        self.btn_new = PBtn("新建项目", FluentIcon.ADD, primary=True, parent=self)
+        self.btn_new = PBtn(t("新建项目"), FluentIcon.ADD, primary=True, parent=self)
         self.btn_new.clicked.connect(self.new_project)
-        self.btn_dup = PBtn("复制", FluentIcon.COPY, parent=self)
+        self.btn_dup = PBtn(t("复制"), FluentIcon.COPY, parent=self)
         self.btn_dup.clicked.connect(self.duplicate_project)
-        self.btn_del = PBtn("删除", FluentIcon.DELETE, parent=self)
+        self.btn_del = PBtn(t("删除"), FluentIcon.DELETE, parent=self)
         self.btn_del.clicked.connect(self.delete_project)
         # v3.0.26：删除「配置详情」按钮（用户要求）——打开详情仍可双击封面 / 平铺项
         for b in (self.btn_new, self.btn_dup, self.btn_del):
@@ -163,15 +164,15 @@ class ProjectLibraryPage(QWidget):
         al = QHBoxLayout(acts)
         al.setContentsMargins(0, 0, 0, 0)
         al.setSpacing(M.TOOL_GAP)
-        self.btn_to_filter = PBtn("在筛选页打开", FluentIcon.SEARCH, parent=self)
+        self.btn_to_filter = PBtn(t("在筛选页打开"), FluentIcon.SEARCH, parent=self)
         self.btn_to_filter.clicked.connect(self.open_in_filter_page)
-        self.btn_to_stack = PBtn("在堆栈页打开", FluentIcon.PHOTO, parent=self)
+        self.btn_to_stack = PBtn(t("在堆栈页打开"), FluentIcon.PHOTO, parent=self)
         self.btn_to_stack.clicked.connect(self.open_in_stack_page)
         al.addWidget(self.btn_to_filter)
         al.addWidget(self.btn_to_stack)
         al.addStretch(1)
-        hint = Lbl(CaptionLabel, "滚轮 / ← → 翻页；点左侧空白向左、点右侧空白向右（循环）；"
-                   "点封面选中，再点一次或双击打开详情", self)
+        hint = Lbl(CaptionLabel, t("滚轮 / ← → 翻页；点左侧空白向左、点右侧空白向右（循环）；"
+                   "点封面选中，再点一次或双击打开详情"), self)
         al.addWidget(hint)
         bl2.addWidget(acts)
 
@@ -180,9 +181,9 @@ class ProjectLibraryPage(QWidget):
         gl = QHBoxLayout(gpu_card)
         gl.setContentsMargins(*M.PAD_PANEL)
         gl.setSpacing(M.GAP_SM)
-        self.gpu_lb = Lbl(CaptionLabel, "系统 GPU 状态：点击「检测」查看", self)
+        self.gpu_lb = Lbl(CaptionLabel, t("系统 GPU 状态：点击「检测」查看"), self)
         gl.addWidget(self.gpu_lb, 1)
-        self.btn_gpu_detect = PBtn("检测", FluentIcon.SEARCH, parent=self)
+        self.btn_gpu_detect = PBtn(t("检测"), FluentIcon.SEARCH, parent=self)
         self.btn_gpu_detect.setFixedWidth(72)
         self.btn_gpu_detect.setFixedHeight(M.CTRL_H)
         self.btn_gpu_detect.clicked.connect(self._detect_gpu)
@@ -372,12 +373,12 @@ class ProjectLibraryPage(QWidget):
                 info = None
             if info and info.get("type"):
                 return info["type"]
-        return (tg.get("type") or "").strip() or "未分类"
+        return (tg.get("type") or "").strip() or t("未分类")
 
     def _update_info(self):
         p = self._selected_project()
         if p is None:
-            self.info_lb.setText("共 %d 个项目" % len(self.projects))
+            self.info_lb.setText(t("共 %d 个项目") % len(self.projects))
             return
         st = pm.project_stats(p)
         gear = p.get("gear", {}) or {}
@@ -389,29 +390,29 @@ class ProjectLibraryPage(QWidget):
         # 这里按「记录里的成品是否还有真在的」判；东西没了就如实说，不再替它圆场。
         alive, _miss = pm.live_stack_outputs(p, res)
         if not res:
-            st_state = "未堆栈"
+            st_state = t("未堆栈")
         elif alive or not (res.get("outputs") or []):
-            st_state = "已堆栈"        # 老记录没有 outputs 字段 → 按老口径，不误报
+            st_state = t("已堆栈")        # 老记录没有 outputs 字段 → 按老口径，不误报
         else:
-            st_state = "成品已不在"
+            st_state = t("成品已不在")
         bits = [
             # v3.0.50：开头用项目名称 + 自动识别的天体分类（旧版是「目标：M42（发射星云）」）
             "%s（%s）" % ((p.get("name") or "").strip() or "—", self._sky_type(p)),
             # v3.0.50：状态 = 是否已堆栈（旧版是手填的「进行中」，跟处理进度无关）
             st_state,
             # v3.0.50：「总积分」改名为「素材累计时间」，并并列「堆栈累计时间」
-            "素材累计时间 %.2f h" % (st.get("light_hours", 0.0)),
+            t("素材累计时间 %.2f h") % (st.get("light_hours", 0.0)),
             # v3.1.243：与详情页同一出口（以前直接读 stack_seconds，含已删副本）
-            "堆栈累计时间 %.2f h" % self._stack_hours_of(p),
-            "滤镜：%s" % (" / ".join(st.get("filters", [])) or "—"),
+            t("堆栈累计时间 %.2f h") % self._stack_hours_of(p),
+            t("滤镜：%s") % (" / ".join(st.get("filters", [])) or "—"),
             # v3.0.30：器材参数界面下线后，信息条改显示「拍摄设备名称」（新建时填写）
-            "器材：%s" % (gear.get("telescope") or gear.get("camera_model") or "—"),
-            "修改：%s" % (p.get("modified") or "—"),
+            t("器材：%s") % (gear.get("telescope") or gear.get("camera_model") or "—"),
+            t("修改：%s") % (p.get("modified") or "—"),
         ]
         # v3.0.50：帧组里出现了上次堆栈之后的新素材 → 末尾追加提示
         newf = pm.new_material_frames(p, res)
         if newf:
-            bits.append("有新素材 %d 帧" % len(newf))
+            bits.append(t("有新素材 %d 帧") % len(newf))
         self.info_lb.setText("　｜　".join(bits))
 
     # ---------------- 视图：封面流 / 平铺（v3.0.15） ---------------- #
@@ -458,7 +459,7 @@ class ProjectLibraryPage(QWidget):
                 self._tiles_wait.append((idx, p))
                 pix = cover_placeholder(COVER_W, COVER_H)
             tg = p.get("target", {}) or {}
-            name = p.get("name") or "未命名"
+            name = p.get("name") or t("未命名")
             sub = tg.get("name") or ""
             # v3.0.80：与封面流同一出口（`_cover_note`）——堆栈过的项目多一项
             # 「堆栈 x.xh」；平铺格子窄，不带滤镜
@@ -594,21 +595,21 @@ class ProjectLibraryPage(QWidget):
             info = astack.probe_gpu()
             cuda_n = info.get("cuda_devices", 0)
             cuda_name = info.get("cuda_name") or ""
-            ocl = "支持" if info.get("opencl") else "不支持"
+            ocl = t("支持") if info.get("opencl") else t("不支持")
             if cuda_n > 0:
-                msg = "CUDA 设备 %d 个（%s）；OpenCL %s。" % (cuda_n, cuda_name, ocl)
+                msg = t("CUDA 设备 %d 个（%s）；OpenCL %s。") % (cuda_n, cuda_name, ocl)
             else:
-                msg = ("CUDA 设备 0 个（pip 的 opencv-python 为 CPU 版，与显卡型号无关）；"
-                       "OpenCL %s。" % ocl)
-            self.gpu_lb.setText("系统 GPU 状态：%s" % msg)
+                msg = (t("CUDA 设备 0 个（pip 的 opencv-python 为 CPU 版，与显卡型号无关）；"
+                       "OpenCL %s。") % ocl)
+            self.gpu_lb.setText(t("系统 GPU 状态：%s") % msg)
         except Exception as exc:
             if not silent:
                 try:
-                    InfoBar.warning("检测失败", "GPU 探测异常：%s" % exc, duration=2400,
+                    InfoBar.warning(t("检测失败"), t("GPU 探测异常：%s") % exc, duration=2400,
                                     position=InfoBarPosition.TOP, parent=self)
                 except Exception:
                     pass
-            self.gpu_lb.setText("系统 GPU 状态：探测失败（%s）" % type(exc).__name__)
+            self.gpu_lb.setText(t("系统 GPU 状态：探测失败（%s）") % type(exc).__name__)
 
     # ---------------- 动作 ---------------- #
     def _on_search(self, _t=None):
@@ -705,9 +706,9 @@ class ProjectLibraryPage(QWidget):
         if p is None:
             return
         menu = RoundMenu(parent=self)
-        menu.addAction(Action("重命名", triggered=self.rename_project))
-        menu.addAction(Action("复制项目", triggered=self.duplicate_project))
-        menu.addAction(Action("删除项目", triggered=self.delete_project))
+        menu.addAction(Action(t("重命名"), triggered=self.rename_project))
+        menu.addAction(Action(t("复制项目"), triggered=self.duplicate_project))
+        menu.addAction(Action(t("删除项目"), triggered=self.delete_project))
         try:
             menu.exec(gpos)
         except Exception:
@@ -727,7 +728,7 @@ class ProjectLibraryPage(QWidget):
         if p is None:
             return
         cur = (p.get("name") or "").strip()
-        new = ask_name(self, cur, title="修改项目名称")
+        new = ask_name(self, cur, title=t("修改项目名称"))
         if not new or new == cur:
             return
         p["name"] = new
@@ -743,7 +744,7 @@ class ProjectLibraryPage(QWidget):
         import copy
         dst = copy.deepcopy(src)
         dst["id"] = pm.new_id()
-        dst["name"] = (src.get("name") or "项目") + " 副本"
+        dst["name"] = (src.get("name") or t("项目")) + t(" 副本")
         dst["created"] = dst["modified"] = time.strftime("%Y-%m-%d %H:%M")
         for s in dst.get("sessions", []):
             s["id"] = "s" + pm.new_id()[1:]
@@ -757,9 +758,9 @@ class ProjectLibraryPage(QWidget):
         p = self._selected_project()
         if p is None:
             return
-        box = self._msgbox("删除项目", "确定删除「%s」？\n（只删除库内记录，磁盘上的照片不受影响）"
-                          % (p.get("name") or "未命名"),
-                          yes="删除", cancel="取消")
+        box = self._msgbox(t("删除项目"), t("确定删除「%s」？\n（只删除库内记录，磁盘上的照片不受影响）")
+                          % (p.get("name") or t("未命名")),
+                          yes=t("删除"), cancel=t("取消"))
         if not box.exec():
             return
         i = self._find_index(p)
@@ -875,7 +876,7 @@ class ProjectLibraryPage(QWidget):
         if not self.in_detail():
             self.refresh()
         try:
-            InfoBar.success("已保存", "项目配置已写入项目库", duration=1800,
+            InfoBar.success(t("已保存"), t("项目配置已写入项目库"), duration=1800,
                             position=InfoBarPosition.TOP, parent=self)
         except Exception:
             pass
@@ -896,12 +897,12 @@ class ProjectLibraryPage(QWidget):
             (done, reason)：done=True 表示已排队重建封面。
         """
         if not isinstance(proj, dict):
-            return False, "项目对象无效"
+            return False, t("项目对象无效")
         try:
             action, _path, reason = pm.auto_cover_plan(proj)
         except Exception:
             traceback.print_exc()
-            return False, "封面判定异常"
+            return False, t("封面判定异常")
         if action != pm.COVER_ACTION_UPDATE:
             return False, reason
         try:
@@ -909,7 +910,7 @@ class ProjectLibraryPage(QWidget):
             cover_file_request(proj)
         except Exception:
             traceback.print_exc()
-            return False, "封面重建排队失败"
+            return False, t("封面重建排队失败")
         return True, reason
 
     def _find_project(self, pid=None, out_dir=""):
@@ -937,9 +938,9 @@ class ProjectLibraryPage(QWidget):
 
     def refresh_auto_cover_for_project(self, pid):
         """一键执行成功后调用：按项目 id 更新封面（v3.0.79）。"""
-        return self.refresh_auto_cover(self._find_project(pid=pid), "一键执行")
+        return self.refresh_auto_cover(self._find_project(pid=pid), t("一键执行"))
 
-    def refresh_auto_cover_for_out_dir(self, out_dir, src="手动堆栈"):
+    def refresh_auto_cover_for_out_dir(self, out_dir, src=t("手动堆栈")):
         """手动堆栈成功后调用：栈页不认识项目，按**输出目录**反查（v3.0.79）。"""
         return self.refresh_auto_cover(self._find_project(out_dir=out_dir), src)
 
@@ -1062,7 +1063,7 @@ class ProjectLibraryPage(QWidget):
         cfg = dict(proj.get("process") or {})
         d = self._light_dir(proj)
         if d:
-            cfg["src_mode"] = "指定目录"
+            cfg["src_mode"] = t("指定目录")
             cfg["src_dir"] = d
         out = (proj.get("output", {}) or {}).get("dir") or ""
         if out:

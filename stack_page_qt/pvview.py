@@ -3,6 +3,7 @@
 
 （自原单文件 `stack_page_qt.py` 拆分而来；对外接口由包 `__init__` 再导出。）
 """
+from i18n import t  # i18n
 from PIL import Image
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QColor, QPainter
@@ -25,7 +26,7 @@ class PvView(QWidget):
         self._off_x = 0
         self._off_y = 0
         self._drag = None
-        self.hint = "堆栈完成后在此预览（滚轮缩放 / 拖拽平移）"
+        self.hint = t("堆栈完成后在此预览（滚轮缩放 / 拖拽平移）")
         self.setMinimumSize(240, 180)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
         self.setMouseTracking(True)

@@ -6,6 +6,7 @@
 
 （自 `astro_gui/filterpage.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
+from i18n import t  # i18n
 import csv
 import os
 import sys
@@ -41,8 +42,8 @@ class _TableMixin:
     # ------------------------------------------------------------------ #
     def _row_values(self, row):
         trail_on = row.get("trail_on", True)
-        sat_txt = ("是" if row.get("satellite") else "否") if trail_on else "-"
-        plane_txt = ("是" if row.get("airplane") else "否") if trail_on else "-"
+        sat_txt = (t("是") if row.get("satellite") else t("否")) if trail_on else "-"
+        plane_txt = (t("是") if row.get("airplane") else t("否")) if trail_on else "-"
         return (os.path.basename(row.get("path", "")), row.get("verdict", ""),
                 row.get("n_stars", 0), row.get("mean_fwhm", 0.0),
                 # v2.12.0：亮星口径（最亮 N 颗的 FWHM 中位）—— 跨帧可比的星点大小
@@ -196,7 +197,7 @@ class _TableMixin:
             return
         row = self.rows[idx]
         if row.get("verdict") == "ERROR":
-            self._warn("无法修改", "该帧分析失败（ERROR），无法手动标记 OK/BAD。")
+            self._warn(t("无法修改"), t("该帧分析失败（ERROR），无法手动标记 OK/BAD。"))
             return
         old = row.get("verdict")
         row["verdict"] = "BAD" if old == "OK" else "OK"
@@ -210,11 +211,11 @@ class _TableMixin:
         n_ok = sum(1 for r in self.rows if r.get("verdict") == "OK")
         n_bad = sum(1 for r in self.rows if r.get("verdict") == "BAD")
         n_err = sum(1 for r in self.rows if r.get("verdict") == "ERROR")
-        self.status_lb.setText("OK:%d BAD:%d 错误:%d 共 %d（双击行可手动切换）"
+        self.status_lb.setText(t("OK:%d BAD:%d 错误:%d 共 %d（双击行可手动切换）")
                                % (n_ok, n_bad, n_err, len(self.rows)))
         if self._preview_path and path_key(self._preview_path) == path_key(row.get("path", "")):
             self._preview_info = self._preview_info.replace(
-                "判定=" + old, "判定=" + row["verdict"], 1)
+                t("判定=") + old, t("判定=") + row["verdict"], 1)
             self.pv_info.setText(self._preview_info)
 
     # ------------------------------------------------------------------ #
@@ -237,7 +238,7 @@ class _TableMixin:
             return
         names = "\n".join(os.path.basename(p) for p in paths[:5])
         if len(paths) > 5:
-            names += "\n... 等共 %d 张" % len(paths)
+            names += t("\n... 等共 %d 张") % len(paths)
 
         readonly = [p for p in paths if is_readonly(p)]
         norecycle = []
@@ -247,11 +248,11 @@ class _TableMixin:
                 norecycle.append((p, why_pos))
         tip = ""
         if readonly:
-            tip += ("\n\n注意：其中 %d 张为只读文件（本工具不会自动修改文件属性，"
-                    "若失败请先去除只读）。" % len(readonly))
+            tip += (t("\n\n注意：其中 %d 张为只读文件（本工具不会自动修改文件属性，"
+                    "若失败请先去除只读）。") % len(readonly))
 
-        if not self._ask("删除确认",
-                         "确定删除选中的 %d 张图片并移入%s？\n%s%s"
+        if not self._ask(t("删除确认"),
+                         t("确定删除选中的 %d 张图片并移入%s？\n%s%s")
                          % (len(paths), TRASH_NAME, names, tip)):
             return
 
@@ -259,14 +260,14 @@ class _TableMixin:
             detail = "\n".join("- %s（%s）" % (os.path.basename(p), why)
                                for p, why in norecycle[:8])
             if len(norecycle) > 8:
-                detail += "\n... 等共 %d 张" % len(norecycle)
-            if not self._ask("该位置没有%s，将永久删除" % TRASH_NAME,
-                             "以下 %d 张位于没有%s的位置，删除后无法还原（永久删除）：\n%s\n\n"
-                             "仍要继续吗？" % (len(norecycle), TRASH_NAME, detail)):
+                detail += t("\n... 等共 %d 张") % len(norecycle)
+            if not self._ask(t("该位置没有%s，将永久删除") % TRASH_NAME,
+                             t("以下 %d 张位于没有%s的位置，删除后无法还原（永久删除）：\n%s\n\n"
+                             "仍要继续吗？") % (len(norecycle), TRASH_NAME, detail)):
                 return
 
         QApplication.setOverrideCursor(Qt.WaitCursor)
-        self.status_lb.setText("正在删除 %d 张图片…" % len(paths))
+        self.status_lb.setText(t("正在删除 %d 张图片…") % len(paths))
         QApplication.processEvents()
         removed_keys = set()
         failed = []
@@ -280,8 +281,8 @@ class _TableMixin:
                         continue
                     ok_one, why = send_to_trash(p)
                 except Exception as e:
-                    _write_error_log("删除失败", sys.exc_info())
-                    ok_one, why = False, "未知异常：%s" % e
+                    _write_error_log(t("删除失败"), sys.exc_info())
+                    ok_one, why = False, t("未知异常：%s") % e
                 if ok_one:
                     removed_keys.add(path_key(p))
                 else:
@@ -306,7 +307,7 @@ class _TableMixin:
             self._preview_path = None
             self._preview_info = ""
             self._clear_color_cache()
-            self.view.clear("已删除该帧，请点击其它行预览")
+            self.view.clear(t("已删除该帧，请点击其它行预览"))
             self.pv_info.setText("")
 
         n_done = len(removed_keys)
@@ -316,25 +317,25 @@ class _TableMixin:
                 self._manual_dirty = True
         except Exception:
             pass
-        self.status_lb.setText("已删除 %d 张（移入%s），剩余 %d 张"
+        self.status_lb.setText(t("已删除 %d 张（移入%s），剩余 %d 张")
                                % (n_done, TRASH_NAME, len(self.rows)))
 
         if failed:
             detail = "\n".join("- %s：%s" % (os.path.basename(p), why)
                                for p, why in failed[:10])
             if len(failed) > 10:
-                detail += "\n... 其余 %d 张：%s" % (len(failed) - 10, failed[10][1])
+                detail += t("\n... 其余 %d 张：%s") % (len(failed) - 10, failed[10][1])
             extra = ""
             if missing:
-                extra = "\n另有 %d 张在删除前已不在磁盘上，已按删除处理。" % len(missing)
-            head = (("已移入%s %d 张，%d 张失败：" % (TRASH_NAME, n_done, len(failed))
-                     if n_done else "%d 张全部删除失败：" % len(failed)))
+                extra = t("\n另有 %d 张在删除前已不在磁盘上，已按删除处理。") % len(missing)
+            head = ((t("已移入%s %d 张，%d 张失败：") % (TRASH_NAME, n_done, len(failed))
+                     if n_done else t("%d 张全部删除失败：") % len(failed)))
             if n_done:
-                self._warn("部分删除失败", head + "\n" + detail + extra)
+                self._warn(t("部分删除失败"), head + "\n" + detail + extra)
             else:
-                self._err("删除失败", head + "\n" + detail + extra)
+                self._err(t("删除失败"), head + "\n" + detail + extra)
         elif missing:
-            self._warn("删除完成", "已删除 %d 张；另有 %d 张在删除前已不在磁盘上。"
+            self._warn(t("删除完成"), t("已删除 %d 张；另有 %d 张在删除前已不在磁盘上。")
                         % (n_done, len(missing)))
 
     # ------------------------------------------------------------------ #
@@ -342,14 +343,14 @@ class _TableMixin:
     # ------------------------------------------------------------------ #
     def export_csv(self):
         if not self.rows:
-            self._warn("导出 CSV", "当前没有可导出的识别结果。")
+            self._warn(t("导出 CSV"), t("当前没有可导出的识别结果。"))
             return
         default = os.path.join(
             os.path.dirname(self.input_path()) if os.path.isfile(self.input_path())
             else (self.input_path() or os.path.expanduser("~")),
-            "AstroImageFilter_识别结果.csv")
-        path, _f = QFileDialog.getSaveFileName(self, "导出识别结果 CSV", default,
-                                               "CSV 文件 (*.csv)")
+            t("AstroImageFilter_识别结果.csv"))
+        path, _f = QFileDialog.getSaveFileName(self, t("导出识别结果 CSV"), default,
+                                               t("CSV 文件 (*.csv)"))
         if not path:
             return
         if not path.lower().endswith(".csv"):
@@ -357,10 +358,10 @@ class _TableMixin:
         try:
             with open(path, "w", newline="", encoding="utf-8-sig") as f:
                 w = csv.writer(f)
-                w.writerow(["文件", "完整路径", "判定", "星点数", "平均FWHM",
-                            "中位FWHM", "亮星FWHM", "拉线数", "过曝%", "卫星",
-                            "飞机", "天光",
-                            "水位", "不均衡", "方向性", "耗时s", "原因"])
+                w.writerow([t("文件"), t("完整路径"), t("判定"), t("星点数"), t("平均FWHM"),
+                            t("中位FWHM"), t("亮星FWHM"), t("拉线数"), t("过曝%"), t("卫星"),
+                            t("飞机"), t("天光"),
+                            t("水位"), t("不均衡"), t("方向性"), t("耗时s"), t("原因")])
                 for r in self.rows:
                     trail_on = r.get("trail_on", True)
                     w.writerow([
@@ -371,8 +372,8 @@ class _TableMixin:
                         _fmt_opt(r.get("fwhm_top"), "%.3f"),
                         r.get("n_elongated", 0),
                         "%.4f" % (float(r.get("sat_ratio", 0.0)) * 100),
-                        (("是" if r.get("satellite") else "否") if trail_on else "-"),
-                        (("是" if r.get("airplane") else "否") if trail_on else "-"),
+                        ((t("是") if r.get("satellite") else t("否")) if trail_on else "-"),
+                        ((t("是") if r.get("airplane") else t("否")) if trail_on else "-"),
                         "%.4f" % float(r.get("sky_bg", 0.0)),
                         # v3.1.25：CSV **始终全列**（不受界面「未启用隐藏列」影响）
                         _fmt_opt(r.get("sky_adu"), "%.1f"),
@@ -380,8 +381,8 @@ class _TableMixin:
                         _fmt_opt(r.get("sky_lin"), "%.4f"),
                         "%.2f" % float(r.get("elapsed") or 0.0),
                         r.get("issues", "")])
-            self.status_lb.setText("已导出 %d 行到 %s" % (len(self.rows), path))
-            self._info("导出完成", "已导出 %d 行识别结果：\n%s" % (len(self.rows), path))
+            self.status_lb.setText(t("已导出 %d 行到 %s") % (len(self.rows), path))
+            self._info(t("导出完成"), t("已导出 %d 行识别结果：\n%s") % (len(self.rows), path))
         except Exception as e:
-            _write_error_log("导出 CSV 失败", sys.exc_info())
-            self._err("导出失败", "写入失败：%s: %s" % (type(e).__name__, e))
+            _write_error_log(t("导出 CSV 失败"), sys.exc_info())
+            self._err(t("导出失败"), t("写入失败：%s: %s") % (type(e).__name__, e))

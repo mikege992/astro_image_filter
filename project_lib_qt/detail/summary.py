@@ -11,6 +11,7 @@
 
 （自 `project_lib_qt/detail.py` 拆分后的新模块；对外接口由包 `__init__` 统一再导出。）
 """
+from i18n import t  # i18n
 import traceback
 
 from PySide6.QtCore import Qt, QTimer
@@ -20,8 +21,8 @@ from qfluentwidgets import (BodyLabel, CaptionLabel, MessageBoxBase,
                             SubtitleLabel, TableWidget)
 
 # 详细窗口两张表：先按当前天区分组，再按拍摄者
-_GROUP_COLS = ("天区", "素材帧数", "素材时长", "堆栈帧数", "堆栈时长", "滤镜", "拍摄日期")
-_PERSON_COLS = ("拍摄者", "帧数", "素材时长")
+_GROUP_COLS = (t("天区"), t("素材帧数"), t("素材时长"), t("堆栈帧数"), t("堆栈时长"), t("滤镜"), t("拍摄日期"))
+_PERSON_COLS = (t("拍摄者"), t("帧数"), t("素材时长"))
 
 
 def fmt_span(seconds):
@@ -63,11 +64,11 @@ def summary_head(data):
     if not int(mat.get("frames") or 0):
         return ""
     return " ｜ ".join([
-        "素材累计：%d 帧 · %s" % (int(mat.get("frames") or 0),
+        t("素材累计：%d 帧 · %s") % (int(mat.get("frames") or 0),
                                   fmt_span(mat.get("seconds"))),
-        "堆栈累计：%d 帧 · %s" % (int(st.get("frames") or 0),
+        t("堆栈累计：%d 帧 · %s") % (int(st.get("frames") or 0),
                                   fmt_span(st.get("seconds"))),
-        "%d 片天区" % int(d.get("groups") or 0),
+        t("%d 片天区") % int(d.get("groups") or 0),
     ])
 
 
@@ -86,7 +87,7 @@ def summary_people(data):
     ppl = list((data or {}).get("contributors") or [])
     if not ppl:
         return ""
-    return "拍摄者：" + " | ".join(
+    return t("拍摄者：") + " | ".join(
         "%s(%d)" % (p.get("name"), int(p.get("frames") or 0)) for p in ppl)
 
 
@@ -106,8 +107,8 @@ def summary_tooltip(data):
     lines = []
     ppl = list(d.get("contributors") or [])
     if ppl:
-        lines.append("拍摄者（%d 人，按帧数排序）：" % len(ppl))
-        lines.extend("  %s  %d 帧 · %s" % (p.get("name"), int(p.get("frames") or 0),
+        lines.append(t("拍摄者（%d 人，按帧数排序）：") % len(ppl))
+        lines.extend(t("  %s  %d 帧 · %s") % (p.get("name"), int(p.get("frames") or 0),
                                           fmt_span(p.get("seconds")))
                      for p in ppl)
     src = st.get("source")
@@ -115,16 +116,16 @@ def summary_tooltip(data):
         lines.append("")
         # v3.1.222：记录现在是**优先**来源（不再只是「成品没了」的兜底），
         # 所以不能再写「输出目录里没有成品」。
-        lines.append("堆栈累计取自过程目录的堆栈记录（stack_result.json），"
-                     "按实际参与堆栈的帧数 × 单帧曝光累计；同一画面的重复副本只算一次。")
+        lines.append(t("堆栈累计取自过程目录的堆栈记录（stack_result.json），"
+                     "按实际参与堆栈的帧数 × 单帧曝光累计；同一画面的重复副本只算一次。"))
     elif src == "products":
         lines.append("")
-        lines.append("堆栈累计按输出目录里的成品统计：每个天区取最新一份，"
-                     "读成品头的帧数 × 单帧曝光。")
+        lines.append(t("堆栈累计按输出目录里的成品统计：每个天区取最新一份，"
+                     "读成品头的帧数 × 单帧曝光。"))
     elif src == "foreign":
         lines.append("")
-        lines.append("堆栈累计取自帧组里的外来堆栈成品（别人交来的整文件成品，"
-                     "帧数 × 单帧曝光按成品头算）；本程序还没在这个项目里堆过。")
+        lines.append(t("堆栈累计取自帧组里的外来堆栈成品（别人交来的整文件成品，"
+                     "帧数 × 单帧曝光按成品头算）；本程序还没在这个项目里堆过。"))
     return "\n".join(lines)
 
 
@@ -141,12 +142,12 @@ class ProjectSummaryDialog(MessageBoxBase):
         d = data or {}
         self._data = d              # v3.1.203：「复制」按钮用，别再算一遍
         self.viewLayout.setSpacing(8)
-        self.viewLayout.addWidget(SubtitleLabel("项目信息摘要", self))
+        self.viewLayout.addWidget(SubtitleLabel(t("项目信息摘要"), self))
 
         mat = d.get("material") or {}
         st = d.get("stack") or {}
         head = BodyLabel(
-            "素材累计：%d 帧 · %s　｜　堆栈累计：%d 帧 · %s　｜　%d 片天区"
+            t("素材累计：%d 帧 · %s　｜　堆栈累计：%d 帧 · %s　｜　%d 片天区")
             % (int(mat.get("frames") or 0), fmt_span(mat.get("seconds")),
                int(st.get("frames") or 0), fmt_span(st.get("seconds")),
                int(d.get("groups") or 0)), self)
@@ -156,8 +157,8 @@ class ProjectSummaryDialog(MessageBoxBase):
         self.viewLayout.addWidget(head)
 
         self.viewLayout.addWidget(
-            CaptionLabel("按当前天区分组（堆栈列靠成品的参考帧对位，没对上的显示「—」；"
-                         "「外来」= 别人交来的整文件成品）：",
+            CaptionLabel(t("按当前天区分组（堆栈列靠成品的参考帧对位，没对上的显示「—」；"
+                         "「外来」= 别人交来的整文件成品）："),
                          self))
         self.group_table = self._make_table(
             _GROUP_COLS, self._group_rows(d.get("per_group") or [],
@@ -167,7 +168,7 @@ class ProjectSummaryDialog(MessageBoxBase):
         ppl = list(d.get("contributors") or [])
         if ppl:
             self.viewLayout.addWidget(CaptionLabel(
-                "按拍摄者（取自素材文件夹名；外来成品文件夹没名字时取文件名代号）：", self))
+                t("按拍摄者（取自素材文件夹名；外来成品文件夹没名字时取文件名代号）："), self))
             self.viewLayout.addWidget(self._make_table(
                 _PERSON_COLS,
                 [["%s" % p.get("name"), "%d" % int(p.get("frames") or 0),
@@ -176,18 +177,18 @@ class ProjectSummaryDialog(MessageBoxBase):
         txt_note = ""
         if st.get("source") == "record":
             # v3.1.222：记录优先（见 `pm.project_summary`）—— 成品在不在都用它
-            txt_note = ("堆栈累计取自过程目录里的堆栈记录（stack_result.json），"
-                        "按实际参与帧数 × 单帧曝光累计。")
+            txt_note = (t("堆栈累计取自过程目录里的堆栈记录（stack_result.json），"
+                        "按实际参与帧数 × 单帧曝光累计。"))
         elif st.get("source") == "foreign":
-            txt_note = ("堆栈累计取自帧组里的外来堆栈成品（别人交来的整文件成品）。")
+            txt_note = (t("堆栈累计取自帧组里的外来堆栈成品（别人交来的整文件成品）。"))
         elif st.get("source") == "none":
-            txt_note = "还没有跑过堆栈，堆栈累计为空。"
+            txt_note = t("还没有跑过堆栈，堆栈累计为空。")
         if txt_note:
             note = CaptionLabel(txt_note, self)
             note.setWordWrap(True)
             self.viewLayout.addWidget(note)
 
-        self.yesButton.setText("关闭")
+        self.yesButton.setText(t("关闭"))
         # v3.1.203：「复制」按钮（用户 2026-12-03：弹窗里的字是程序画的、选不中，
         # 要能把拍摄者 / 帧数 / 素材时长 / 堆栈时长拷出来）。
         # ⚠️ 不新建按钮再 insert 到 `buttonLayout`：`MessageBoxBase` 初始化时会把
@@ -195,7 +196,7 @@ class ProjectSummaryDialog(MessageBoxBase):
         #    直接复用自带那个「取消」按钮 —— 断开它原本的 reject，改连复制。
         try:
             self.copyButton = self.cancelButton
-            self.copyButton.setText("复制")
+            self.copyButton.setText(t("复制"))
             self.copyButton.show()
             try:
                 self.copyButton.clicked.disconnect()
@@ -226,8 +227,8 @@ class ProjectSummaryDialog(MessageBoxBase):
         if btn is None:
             return
         try:
-            btn.setText("已复制")
-            QTimer.singleShot(1500, lambda: btn.setText("复制"))
+            btn.setText(t("已复制"))
+            QTimer.singleShot(1500, lambda: btn.setText(t("复制")))
         except Exception:
             traceback.print_exc()
 
@@ -266,8 +267,8 @@ class ProjectSummaryDialog(MessageBoxBase):
         rows = []
         for r in per_group:
             rows.append([
-                ("第 %d 片" % int(r.get("idx") or 0))
-                + ("（外来）" if r.get("foreign") else ""),
+                (t("第 %d 片") % int(r.get("idx") or 0))
+                + (t("（外来）") if r.get("foreign") else ""),
                 "%d" % int(r.get("frames") or 0),
                 fmt_span(r.get("seconds")),
                 ("%d" % int(r.get("stack_frames") or 0)
@@ -280,7 +281,7 @@ class ProjectSummaryDialog(MessageBoxBase):
         # = 「堆栈累计」总数（用户 2026-12-16 同意加这行）
         _uf = int((unassigned or {}).get("frames") or 0)
         if _uf > 0:
-            rows.append(["未归属旧成品", "—", "—", "%d" % _uf,
+            rows.append([t("未归属旧成品"), "—", "—", "%d" % _uf,
                          fmt_span((unassigned or {}).get("seconds")), "—", "—"])
         return rows
 
@@ -326,11 +327,11 @@ def summary_export_text(data):
     mat = d.get("material") or {}
     st = d.get("stack") or {}
     out = ["\t".join([
-        "素材累计：%d 帧 · %s" % (int(mat.get("frames") or 0),
+        t("素材累计：%d 帧 · %s") % (int(mat.get("frames") or 0),
                                   fmt_span(mat.get("seconds"))),
-        "堆栈累计：%d 帧 · %s" % (int(st.get("frames") or 0),
+        t("堆栈累计：%d 帧 · %s") % (int(st.get("frames") or 0),
                                   fmt_span(st.get("seconds"))),
-        "%d 片天区" % int(d.get("groups") or 0),
+        t("%d 片天区") % int(d.get("groups") or 0),
     ])]
     out.append("")
     out.append("\t".join(_GROUP_COLS))

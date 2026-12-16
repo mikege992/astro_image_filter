@@ -3,14 +3,15 @@
 
 （自原单文件 `stack_page_qt.py` 拆分而来；对外接口由包 `__init__` 再导出。）
 """
+from i18n import t  # i18n
 from PySide6.QtWidgets import QSizePolicy
 
 
-OUT_SW_TEXT = "自定义输出目录"
-FITS_SW_TEXT = "堆栈成品 FITS（32 + 16 位）"
-PNG_SW_TEXT = "PNG 预览（界面内可看）"
-REP_SW_TEXT = "对齐报告 CSV"
-CLEAN_SW_TEXT = "运行结束后清理过程文件"
+OUT_SW_TEXT = t("自定义输出目录")
+FITS_SW_TEXT = t("堆栈成品 FITS（32 + 16 位）")
+PNG_SW_TEXT = t("PNG 预览（界面内可看）")
+REP_SW_TEXT = t("对齐报告 CSV")
+CLEAN_SW_TEXT = t("运行结束后清理过程文件")
 
 # ====================================================================== #
 # v3.0.5：左栏（参数区）宽度策略

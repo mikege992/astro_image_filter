@@ -42,6 +42,7 @@
   · 自己接管重绘就别再让 `WM_ERASEBKGND` 走默认（会闪），返回 1 并在
     `WM_PAINT` 里自己填底；`BeginPaint`/`EndPaint` 成对，否则重绘死循环。
 """
+from i18n import t  # i18n
 import ctypes
 import importlib.util
 import os
@@ -113,7 +114,7 @@ def _rgb(t):
 
 # ============================ 对外接口 ============================ #
 
-def start(status="正在准备界面，请稍候…"):
+def start(status=t("正在准备界面，请稍候…")):
     """摆出唯一的提示卡：第一帧就是完整内容（版本 / 本版更新 / 署名）。
 
     v3.1.238：窗口与消息循环跑在独立线程里（`splash-ui`）——主线程加载 PySide6、
@@ -419,7 +420,7 @@ def _read_text(status=""):
         dict: product / version / subtitle / section / items / author / status。
     """
     rel = {"product": "AstroImageFilter", "version": "", "subtitle": "",
-           "section": "本版更新", "items": [], "author": "", "status": status}
+           "section": t("本版更新"), "items": [], "author": "", "status": status}
     here = os.path.dirname(os.path.abspath(__file__))
     for name in ("version", "whatsnew"):
         try:
@@ -740,7 +741,7 @@ def _build(hdc, ctypes, w, u, g, rel, ready=False):
                 DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX, rel["section"]))
     y += 18 + 8
 
-    items = rel["items"] or ["本版无更新说明"]
+    items = rel["items"] or [t("本版无更新说明")]
     for txt in items:
         if txt.startswith("# "):
             # ★ v3.1.143：**主题分组标题**（`whatsnew.HIGHLIGHTS` 用 `# ` 前缀标记）。
@@ -772,13 +773,13 @@ def _build(hdc, ctypes, w, u, g, rel, ready=False):
     # ---- 底栏：加载期＝状态文字；就绪后＝署名（左）+ 开始使用（右）---- #
     left_r = W - _PAD - _BTN_W - 12
     if ready:
-        sign = ("作者：" + rel["author"]) if rel["author"] else rel["product"]
+        sign = (t("作者：") + rel["author"]) if rel["author"] else rel["product"]
         ops.append(("text", "sml", _C_SUB, _PAD, y + 6, left_r, y + 24,
                     DT_LEFT | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX, sign))
         bl, bt = W - _PAD - _BTN_W, y
         ops.append(("round", "btn", bl, bt, bl + _BTN_W, bt + _BTN_H, 6))
         ops.append(("text", "btn", _C_BTN_TXT, bl, bt, bl + _BTN_W, bt + _BTN_H,
-                    DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX, "开始使用"))
+                    DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX, t("开始使用")))
         _BTN = (bl, bt, bl + _BTN_W, bt + _BTN_H)
     else:
         # 加载期没有按钮，状态文字占满整行；署名等就绪后再出现（不提前挤成两截）

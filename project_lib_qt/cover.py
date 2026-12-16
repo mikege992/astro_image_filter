@@ -7,6 +7,7 @@
 `_COVER_FILE_SINKS` …）：其它模块只能用 `.add()/.append()/.clear()` 之类
 **原地变更**，不得重新赋值，否则状态会分叉。
 """
+from i18n import t  # i18n
 import hashlib
 import os
 import traceback
@@ -39,9 +40,9 @@ def _cover_note(proj, stack_hours=0.0, with_filters=True):
     mat = float(st.get("light_hours") or 0.0)
     stk = float(stack_hours or 0.0)
     times = ("%.1fh/%.1fh" % (stk, mat)) if stk > 0 else ("0/%.1fh" % mat)
-    bits = ["%d 帧" % (st.get("light_frames") or 0), times]
+    bits = [t("%d 帧") % (st.get("light_frames") or 0), times]
     if with_filters:
-        bits.append("/".join(st.get("filters", [])[:4]) or "无滤镜")
+        bits.append("/".join(st.get("filters", [])[:4]) or t("无滤镜"))
     return " · ".join(bits)
 
 
@@ -631,7 +632,7 @@ def build_cover_file(proj, w=pm.COVER_FILE_W, h=pm.COVER_FILE_H):
     """
     try:
         if not pm.ensure_cover_dir():
-            return "", "", "封面目录不可用：%s" % pm.cover_dir()
+            return "", "", t("封面目录不可用：%s") % pm.cover_dir()
         target = pm.cover_file_path_for(proj)
         src, origin = pm.auto_cover(proj)
         img = QImage()
@@ -643,16 +644,16 @@ def build_cover_file(proj, w=pm.COVER_FILE_W, h=pm.COVER_FILE_H):
                 img = _read_image_scaled(src, w, h)   # 解码器直出缩略尺寸
         if not img.isNull():
             if img.save(target, "JPG", COVER_FILE_QUALITY):
-                return target, (origin or "自动封面"), ""
-            return "", "", "封面写入失败：%s" % target
+                return target, (origin or t("自动封面")), ""
+            return "", "", t("封面写入失败：%s") % target
         # 没源 / 源读不出来：默认星空封面照落盘（新建项目最常见的情况）
         img = _placeholder_image((proj or {}).get("name") or "astro", w, h)
         if img.isNull() or not img.save(target, "JPG", COVER_FILE_QUALITY):
-            return "", "", "默认封面生成失败：%s" % target
-        err = "" if not src else "封面源读取失败：%s" % src
-        return target, "默认封面", err
+            return "", "", t("默认封面生成失败：%s") % target
+        err = "" if not src else t("封面源读取失败：%s") % src
+        return target, t("默认封面"), err
     except Exception as exc:
-        return "", "", "封面生成异常：%r" % (exc,)
+        return "", "", t("封面生成异常：%r") % (exc,)
 
 
 class _CoverFileWorker(QThread):
@@ -670,7 +671,7 @@ class _CoverFileWorker(QThread):
             try:
                 path, origin, err = build_cover_file(proj)
             except Exception as exc:        # 兜底：绝不让线程死在半路
-                path, origin, err = "", "", "封面生成异常：%r" % (exc,)
+                path, origin, err = "", "", t("封面生成异常：%r") % (exc,)
             self.done_one.emit(pid, path, origin, err)
 
 

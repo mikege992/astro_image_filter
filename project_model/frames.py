@@ -3,6 +3,7 @@
 
 （自原单文件 `project_model.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
+from i18n import t  # i18n
 import math
 import os
 import re
@@ -673,7 +674,7 @@ def scan_frames(root, exts=None, on_progress=None, coord_fix=None, dups=None):
             for _c, _k in _dropped:
                 dups.append({"copy": os.path.join(dirpath, _c),
                              "keep": os.path.join(dirpath, _k),
-                             "why": "同目录副本"})
+                             "why": t("同目录副本")})
         for fn in files:
             ext = os.path.splitext(fn)[1].lower()
             if ext not in exts or ext in SCAN_SKIP_EXTS:
@@ -719,7 +720,7 @@ def scan_frames(root, exts=None, on_progress=None, coord_fix=None, dups=None):
                     if _prev is not None:
                         if dups is not None:
                             dups.append({"copy": fp, "keep": _prev,
-                                         "why": "同内容"})
+                                         "why": t("同内容")})
                         continue
                     _seen_obs[_dk] = fp
             _pt = pointing_from_cards(cards)   # v3.1.61：坐标随扫描一起存

@@ -34,6 +34,7 @@
 - 读项目库一律走 `model.load_library()`，写走本模块内部 `_write_library()`
   （它要能写到**指定路径**，不能受 `config_dir()` 影响）。
 """
+from i18n import t  # i18n
 import json
 import os
 import shutil
@@ -213,9 +214,9 @@ def rewrite_prefix(old_root, new_root, apply=True):
     """
     old, new = _abs(old_root), _abs(new_root)
     if not old or not new:
-        return 0, 0, "旧位置和新位置都要填"
+        return 0, 0, t("旧位置和新位置都要填")
     if _same(old, new):
-        return 0, 0, "旧位置和新位置相同，没有什么可改的"
+        return 0, 0, t("旧位置和新位置相同，没有什么可改的")
     lib = _load_library()
     n_proj, n_path = 0, 0
     for p in lib:
@@ -229,11 +230,11 @@ def rewrite_prefix(old_root, new_root, apply=True):
     if not apply:
         return n_proj, n_path, ""
     if not n_path:
-        return 0, 0, "项目库里没有以这个旧位置开头的路径"
+        return 0, 0, t("项目库里没有以这个旧位置开头的路径")
     try:
         _write_library(os.path.join(config_dir(), LIBRARY_NAME), lib)
     except Exception as e:
-        return n_proj, n_path, "写项目库失败：%s" % e
+        return n_proj, n_path, t("写项目库失败：%s") % e
     return n_proj, n_path, ""
 
 
@@ -288,18 +289,18 @@ def migrate_data_dir(dst):
     src = config_dir()
     dst = _abs(dst)
     if not dst:
-        return False, "没有指定新位置"
+        return False, t("没有指定新位置")
     if _same(src, dst):
-        return False, "新位置就是当前位置，不用搬"
+        return False, t("新位置就是当前位置，不用搬")
     if _inside(dst, src) or _inside(src, dst):
-        return False, ("两个目录不能互相包含。请选一个独立文件夹"
-                       "（别选在当前数据目录里面，也别把当前目录选在它里面）。")
+        return False, (t("两个目录不能互相包含。请选一个独立文件夹"
+                       "（别选在当前数据目录里面，也别把当前目录选在它里面）。"))
     try:
         os.makedirs(dst, exist_ok=True)
     except OSError as e:
-        return False, "创建目标文件夹失败：%s" % e
+        return False, t("创建目标文件夹失败：%s") % e
     if not os.access(dst, os.W_OK):
-        return False, "目标文件夹不可写：%s" % dst
+        return False, t("目标文件夹不可写：%s") % dst
 
     # ① 项目库：读成内存 → 改掉所有指向旧目录的绝对路径 → 原子写
     lib = _load_library()
@@ -308,7 +309,7 @@ def migrate_data_dir(dst):
     try:
         _write_library(os.path.join(dst, LIBRARY_NAME), lib)
     except Exception as e:
-        return False, "写项目库失败（目标盘满了 / 只读？）：%s" % e
+        return False, t("写项目库失败（目标盘满了 / 只读？）：%s") % e
 
     # ② 其它配置文件原样复制
     for name in DATA_FILES:
@@ -319,7 +320,7 @@ def migrate_data_dir(dst):
             try:
                 _copy_file(s, os.path.join(dst, name))
             except OSError as e:
-                return False, "复制 %s 失败：%s" % (name, e)
+                return False, t("复制 %s 失败：%s") % (name, e)
 
     # ③ 封面、画布缩略图与过程文件
     n_files, size = 0, 0
@@ -334,9 +335,9 @@ def migrate_data_dir(dst):
     else:
         ok, msg = set_data_dir(dst)
     if not ok:
-        return False, "文件已复制到新位置，但切换失败：%s" % msg
-    return True, ("已搬到 %s\n\n项目库 + %d 个封面/缓存文件（%s）。"
-                  "旧位置的文件没有删除。" % (dst, n_files, fmt_size(size)))
+        return False, t("文件已复制到新位置，但切换失败：%s") % msg
+    return True, (t("已搬到 %s\n\n项目库 + %d 个封面/缓存文件（%s）。"
+                  "旧位置的文件没有删除。") % (dst, n_files, fmt_size(size)))
 
 
 # --------------------------------------------------------------------------- #
@@ -347,15 +348,15 @@ def backup_to(dst):
     src = config_dir()
     dst = _abs(dst)
     if not dst:
-        return False, "没有指定备份到哪儿"
+        return False, t("没有指定备份到哪儿")
     if _same(src, dst) or _inside(dst, src):
-        return False, "备份文件夹不能是数据目录本身或它的子文件夹"
+        return False, t("备份文件夹不能是数据目录本身或它的子文件夹")
     try:
         os.makedirs(dst, exist_ok=True)
     except OSError as e:
-        return False, "创建备份文件夹失败：%s" % e
+        return False, t("创建备份文件夹失败：%s") % e
     if not os.access(dst, os.W_OK):
-        return False, "备份文件夹不可写：%s" % dst
+        return False, t("备份文件夹不可写：%s") % dst
 
     n, size = 0, 0
     for name in DATA_FILES:
@@ -365,15 +366,15 @@ def backup_to(dst):
                 size += _copy_file(s, os.path.join(dst, name))
                 n += 1
             except OSError as e:
-                return False, "备份 %s 失败：%s" % (name, e)
+                return False, t("备份 %s 失败：%s") % (name, e)
     for name in DATA_DIRS:
         a, b = _copy_dir(os.path.join(src, name), os.path.join(dst, name))
         n += a
         size += b
     if not n:
-        return False, "当前数据目录里没有可备份的文件"
-    return True, ("已备份 %d 个文件（%s）到：\n%s\n\n"
-                  "把这个文件夹拷到新电脑，用「从备份恢复」指过来即可。"
+        return False, t("当前数据目录里没有可备份的文件")
+    return True, (t("已备份 %d 个文件（%s）到：\n%s\n\n"
+                  "把这个文件夹拷到新电脑，用「从备份恢复」指过来即可。")
                   % (n, fmt_size(size), dst))
 
 
@@ -386,19 +387,19 @@ def restore_from(src):
     dst = config_dir()
     src = _abs(src)
     if not src or not os.path.isdir(src):
-        return False, "这个文件夹不存在：%s" % src
+        return False, t("这个文件夹不存在：%s") % src
     if _same(src, dst):
-        return False, "这就是当前数据目录，不用恢复"
+        return False, t("这就是当前数据目录，不用恢复")
     lib_file = os.path.join(src, LIBRARY_NAME)
     if not os.path.isfile(lib_file):
-        return False, "这个文件夹里没有 %s，看起来不是数据目录的备份" % LIBRARY_NAME
+        return False, t("这个文件夹里没有 %s，看起来不是数据目录的备份") % LIBRARY_NAME
     try:
         with open(lib_file, "r", encoding="utf-8-sig") as f:
             data = json.load(f)
         if not isinstance(data, dict) or not isinstance(data.get("projects"), list):
-            return False, "备份里的项目库格式不对（projects 不是列表），已放弃恢复"
+            return False, t("备份里的项目库格式不对（projects 不是列表），已放弃恢复")
     except Exception as e:
-        return False, "备份里的项目库读不出来：%s" % e
+        return False, t("备份里的项目库读不出来：%s") % e
 
     # ① 现有数据先另存一份（同目录下 backup_<时间>），恢复错了还能回去
     stamp = time.strftime("%Y%m%d_%H%M%S")
@@ -421,7 +422,7 @@ def restore_from(src):
             try:
                 _copy_file(s, os.path.join(dst, name))
             except OSError as e:
-                return False, "恢复 %s 失败：%s" % (name, e)
+                return False, t("恢复 %s 失败：%s") % (name, e)
     for name in MOVE_DIRS:
         _copy_dir(os.path.join(src, name), os.path.join(dst, name))
 
@@ -437,9 +438,9 @@ def restore_from(src):
                 _rewrite_obj(p, src, dst)
         _write_library(os.path.join(dst, LIBRARY_NAME), lib)
     except Exception as e:
-        return False, "恢复完成但整理路径时出错：%s" % e
+        return False, t("恢复完成但整理路径时出错：%s") % e
 
-    extra = ("\n其中 %d 个项目、%d 条路径已改到当前数据目录。" % (n_proj, n_path)
+    extra = (t("\n其中 %d 个项目、%d 条路径已改到当前数据目录。") % (n_proj, n_path)
              if n_path else "")
-    tail = ("\n\n现有数据已另存到：%s" % safety) if safety else ""
-    return True, "已恢复，请重启程序。%s%s" % (extra, tail)
+    tail = (t("\n\n现有数据已另存到：%s") % safety) if safety else ""
+    return True, t("已恢复，请重启程序。%s%s") % (extra, tail)

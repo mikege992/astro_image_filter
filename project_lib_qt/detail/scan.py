@@ -7,6 +7,7 @@
 
 （自 `project_lib_qt/detail.py` 拆分而来；对外接口由包 `__init__` 统一再导出。）
 """
+from i18n import t  # i18n
 import os
 import traceback
 
@@ -28,8 +29,8 @@ _COV_WARN = "#e5a14a"
 # 表格列（7 列）：漂移 X / Y 分开显示（用户 2026-10-17 明确要求「x y 两轴都显示」），
 # v3.1.83 再补一列「径向」—— 判据已改成「中心点直线距离 < 短边×门槛%」，
 # 真正拿尺量的是这一列；X / Y 两列留着给人看方向。
-_SPLIT_COLS = ("组", "帧数", "画幅 / 滤镜", "漂移 X", "漂移 Y", "径向",
-               "组内重叠率")
+_SPLIT_COLS = (t("组"), t("帧数"), t("画幅 / 滤镜"), t("漂移 X"), t("漂移 Y"), t("径向"),
+               t("组内重叠率"))
 
 
 # v3.1.242：主程序（astro_gui）启动时把「移到回收站」实现注入进来 ——
@@ -70,8 +71,8 @@ class _SplitReportDialog(MessageBoxBase):
             n = CaptionLabel(note, self)
             n.setWordWrap(True)
             self.viewLayout.addWidget(n)
-        self.yesButton.setText("按此口径重组")
-        self.cancelButton.setText("暂不处理")
+        self.yesButton.setText(t("按此口径重组"))
+        self.cancelButton.setText(t("暂不处理"))
         # 宽度**定死**：概述那段是自动换行的长文本，QLabel 的 sizeHint 按「一行」算，
         # 不设上限会把弹窗撑到整屏宽（实测 1887px，1920 屏上几乎铺满）。
         try:
@@ -114,7 +115,7 @@ class _SplitReportDialog(MessageBoxBase):
 
     def _fill_row(self, t, i, c):
         cnt = int(c.get("count") or 0)
-        it = QTableWidgetItem("组%d" % (i + 1))
+        it = QTableWidgetItem(t("组%d") % (i + 1))
         t.setItem(i, 0, it)
         it = QTableWidgetItem(str(cnt))
         it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -126,10 +127,10 @@ class _SplitReportDialog(MessageBoxBase):
             fov = float(c.get("fov_%s" % ax) or 0.0)
             txt = "—" if pct is None else "%.1f%%" % pct
             if fov > 0:
-                tip = ("%s 方向跨度 %.3f°（视场%s %.2f°）"
-                       % (ax.upper(), span, "宽" if ax == "x" else "高", fov))
+                tip = (t("%s 方向跨度 %.3f°（视场%s %.2f°）")
+                       % (ax.upper(), span, t("宽") if ax == "x" else t("高"), fov))
             else:
-                tip = "%s 方向跨度 %.3f°（视场读不到）" % (ax.upper(), span)
+                tip = t("%s 方向跨度 %.3f°（视场读不到）") % (ax.upper(), span)
             it = QTableWidgetItem(txt)
             it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             it.setToolTip(tip)
@@ -140,11 +141,11 @@ class _SplitReportDialog(MessageBoxBase):
         fshort = float(c.get("fov_short") or 0.0)
         rtxt = "—" if rpct is None else "%.1f%%" % rpct
         if fshort > 0:
-            rtip = ("组内中心点最大距离 %.3f°（短边视场 %.2f°）\n"
-                    "判据：这个数 < 门槛 %% 才算同一片天区"
+            rtip = (t("组内中心点最大距离 %.3f°（短边视场 %.2f°）\n"
+                    "判据：这个数 < 门槛 %% 才算同一片天区")
                     % (span_r, fshort))
         else:
-            rtip = "组内中心点最大距离 %.3f°（视场读不到）" % span_r
+            rtip = t("组内中心点最大距离 %.3f°（视场读不到）") % span_r
         it = QTableWidgetItem(rtxt)
         it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
         it.setToolTip(rtip)
@@ -155,10 +156,10 @@ class _SplitReportDialog(MessageBoxBase):
         sx = float(c.get("span_x") or 0.0)
         sy = float(c.get("span_y") or 0.0)
         if cov is None:
-            txt, tip = "—", "视场读不到，算不出覆盖率"
+            txt, tip = "—", t("视场读不到，算不出覆盖率")
         else:
             txt = "%.0f%%" % (cov * 100.0)
-            tip = ("最小可用画幅 ≈ %.0f%% × %.0f%%（相对单帧；= 组内所有帧共同覆盖的面积）"
+            tip = (t("最小可用画幅 ≈ %.0f%% × %.0f%%（相对单帧；= 组内所有帧共同覆盖的面积）")
                    % (max(0.0, (1.0 - sx / fx) * 100.0) if fx > 0 else 0.0,
                       max(0.0, (1.0 - sy / fy) * 100.0) if fy > 0 else 0.0))
         it = QTableWidgetItem(txt)
@@ -166,7 +167,7 @@ class _SplitReportDialog(MessageBoxBase):
         it.setToolTip(tip)
         if cov is not None and cov < pm.SUGGEST_COV_MIN_INSIDE:
             it.setForeground(QBrush(QColor(_COV_WARN)))
-            it.setToolTip(tip + "\n低于 %.0f%%：这一组里可能塞进了两片天区"
+            it.setToolTip(tip + t("\n低于 %.0f%%：这一组里可能塞进了两片天区")
                           % (pm.SUGGEST_COV_MIN_INSIDE * 100.0))
         t.setItem(i, 6, it)
 
@@ -240,7 +241,7 @@ class _ScanMixin:
     """扫描 / 重新分组 / 指向分裂检测与拆分。"""
 
     def _pick_raw_dir(self):
-        d = QFileDialog.getExistingDirectory(self, "选择素材目录",
+        d = QFileDialog.getExistingDirectory(self, t("选择素材目录"),
                                             self.raw_dir_edit.text())
         if d:
             self.raw_dir_edit.setText(d)
@@ -249,7 +250,7 @@ class _ScanMixin:
         root = self.raw_dir_edit.text().strip()
         if not root or not os.path.isdir(root):
             try:
-                InfoBar.warning("未选择目录", "请先选择素材目录",
+                InfoBar.warning(t("未选择目录"), t("请先选择素材目录"),
                                 duration=2000, position=InfoBarPosition.TOP,
                                 parent=self)
             except Exception:
@@ -259,7 +260,7 @@ class _ScanMixin:
         # 结果灌进新项目）→ 正在扫就直接忽略第二次点击。
         w0 = getattr(self, "_scan_worker", None)
         if w0 is not None and w0.isRunning():
-            self._info("正在扫描", "上一次扫描还没结束，请稍候…", 2500)
+            self._info(t("正在扫描"), t("上一次扫描还没结束，请稍候…"), 2500)
             return
         # v3.0.61：扫描期间显示进度条 + 「已读 N 帧」，扫完在 _on_scan_done 收起
         self._scan_begin()
@@ -333,7 +334,7 @@ class _ScanMixin:
         """扫描开始：进度条 + 帧数提示就位（v3.0.61 / v3.1.79 走 `_scan_ui`）。"""
         try:
             self.scan_bar.setRange(0, 0)           # 循环态（总数未知）
-            self.scan_hint.setText("扫描中…")
+            self.scan_hint.setText(t("扫描中…"))
             self._scan_ui(True)
         except Exception:
             pass
@@ -356,7 +357,7 @@ class _ScanMixin:
     def _on_scan_progress(self, n, name):
         """扫描进度回调（v3.0.61）：只更新帧数提示，进度条走循环态。"""
         try:
-            self.scan_hint.setText("已读 %d 帧" % int(n))
+            self.scan_hint.setText(t("已读 %d 帧") % int(n))
         except Exception:
             pass
 
@@ -382,7 +383,7 @@ class _ScanMixin:
                 self._scan_ui(False)
             except Exception:
                 pass
-            self._info("扫描结果已丢弃", "扫描期间切换了项目，本次结果未写入", 3000)
+            self._info(t("扫描结果已丢弃"), t("扫描期间切换了项目，本次结果未写入"), 3000)
             return
         self._scan_end()
         # v3.1.61：素材刚重读过一遍，之前记下的坐标 / 画幅可能已经过期（换过滤镜、
@@ -431,13 +432,13 @@ class _ScanMixin:
             self._merge_frame_coords(sessions)
             if pm.needs_regroup(self.proj):
                 if self._resplit_by_tol(
-                        cur_pct, why="扫描：素材无增减，按当前分组算法补算一次"):
+                        cur_pct, why=t("扫描：素材无增减，按当前分组算法补算一次")):
                     self._refresh_stat()
                     self._refresh_inherit_hint()
                     self._kick_suggest_if_stale(sessions)
                     return
             self._fill_sessions(self.proj.get("sessions") or [])
-            self._info("已重新扫描", "无增减，分组不变", 3000)
+            self._info(t("已重新扫描"), t("无增减，分组不变"), 3000)
             self._refresh_stat()
             self._refresh_inherit_hint()
             # v3.1.73：素材没变也要检查一次「建议值是不是老算法算的」—— 否则算法
@@ -449,7 +450,7 @@ class _ScanMixin:
         if not has_change and not is_first and tol_moved and not sessions_empty:
             self._fill_sessions(self.proj.get("sessions") or [])
             self.proj["scan_manifest"] = new_manifest
-            self._resplit_by_tol(cur_pct, why="扫描：素材无增减，门槛值有改动")
+            self._resplit_by_tol(cur_pct, why=t("扫描：素材无增减，门槛值有改动"))
             self._refresh_stat()
             self._refresh_inherit_hint()
             return
@@ -567,32 +568,32 @@ class _ScanMixin:
 
         # 提示文案：说清楚是首次 / 增加了多少 / 减少了多少
         if is_first:
-            msg = "识别 %d 个分组、共 %d 帧原始帧" % (len(sessions), total)
+            msg = t("识别 %d 个分组、共 %d 帧原始帧") % (len(sessions), total)
             if sug is not None:
-                msg += ("。位移门槛已按素材自动建议为视场 %s"
+                msg += (t("。位移门槛已按素材自动建议为视场 %s")
                         % pm.format_pointing_tol_range(sug))
         else:
             bits = []
             if added:
-                bits.append("增加 %d 帧" % len(added))
+                bits.append(t("增加 %d 帧") % len(added))
             if removed:
-                bits.append("减少 %d 帧" % len(removed))
+                bits.append(t("减少 %d 帧") % len(removed))
             if sessions_empty:
                 # v3.1.120：素材没变、是「分组被删空」触发的重跑 —— 别再说「素材有变化」
-                msg = ("分组已清空 → 已按素材重新分组：现共 %d 帧、%d 个分组，"
-                       "门槛取门槛框里的 %g%%" % (total, len(sessions), use_pct))
+                msg = (t("分组已清空 → 已按素材重新分组：现共 %d 帧、%d 个分组，"
+                       "门槛取门槛框里的 %g%%") % (total, len(sessions), use_pct))
             else:
-                msg = ("素材%s（现共 %d 帧、%d 个分组）→ 已按"
-                       "「尺寸 → 滤镜 → 位移」重新分组，门槛取门槛框里的 %g%%"
-                       % ("，".join(bits) or "有变化", total, len(sessions), use_pct))
+                msg = (t("素材%s（现共 %d 帧、%d 个分组）→ 已按"
+                       "「尺寸 → 滤镜 → 位移」重新分组，门槛取门槛框里的 %g%%")
+                       % ("，".join(bits) or t("有变化"), total, len(sessions), use_pct))
             if sug is not None:
                 if keep_box:
-                    msg += ("；按新素材重算的门槛建议为视场 %s，你手填的值未改动"
+                    msg += (t("；按新素材重算的门槛建议为视场 %s，你手填的值未改动")
                             % pm.format_pointing_tol_range(sug))
                 else:
-                    msg += ("；门槛建议按新素材重算为视场 %s，已同步到门槛框"
+                    msg += (t("；门槛建议按新素材重算为视场 %s，已同步到门槛框")
                             % pm.format_pointing_tol_range(sug))
-        self._success("扫描完成", msg, 4200 if sug is not None else 3500)
+        self._success(t("扫描完成"), msg, 4200 if sug is not None else 3500)
 
         # v3.1.242：扫描发现了重复副本 → 问要不要移到回收站（用户 2026-12-15：
         #   「只要还有重复帧存在，就每次都提示」）。选「先不处理」= 什么都不做。
@@ -626,29 +627,29 @@ class _ScanMixin:
             total_mb = 0.0
         lines = []
         for x in dups[:8]:
-            lines.append("● %s\n    保留 %s（%s）" % (
+            lines.append(t("● %s\n    保留 %s（%s）") % (
                 os.path.basename(x["copy"]),
                 os.path.basename(str(x.get("keep") or "")),
-                x.get("why") or "重复"))
+                x.get("why") or t("重复")))
         if len(dups) > 8:
-            lines.append("… 还有 %d 个副本" % (len(dups) - 8))
-        text = ("扫描时发现 %d 个重复帧副本（共约 %.1f MB），"
+            lines.append(t("… 还有 %d 个副本") % (len(dups) - 8))
+        text = (t("扫描时发现 %d 个重复帧副本（共约 %.1f MB），"
                 "它们没有被重复收进分组：\n\n%s\n\n"
                 "要把多余的副本移到回收站吗？移入后随时可恢复；"
-                "选「先不处理」则留在盘上，下次扫描还会提示。"
+                "选「先不处理」则留在盘上，下次扫描还会提示。")
                 % (len(dups), total_mb, "\n".join(lines)))
         fn = _TRASH_FN
         if fn is None:
             try:
-                self._info("发现重复帧",
-                           "%d 个重复副本（约 %.1f MB），当前环境无法移入回收站"
+                self._info(t("发现重复帧"),
+                           t("%d 个重复副本（约 %.1f MB），当前环境无法移入回收站")
                            % (len(dups), total_mb), 4000)
             except Exception:
                 pass
             return
         try:
-            box = self._msgbox("发现重复帧", text, yes="移到回收站",
-                               cancel="先不处理")
+            box = self._msgbox(t("发现重复帧"), text, yes=t("移到回收站"),
+                               cancel=t("先不处理"))
             if not box.exec():
                 return
         except Exception:
@@ -665,12 +666,12 @@ class _ScanMixin:
             else:
                 bad.append("%s：%s" % (os.path.basename(x["copy"]), why))
         if bad:
-            self._info("部分副本未移走",
-                       "已移入回收站 %d 个，%d 个失败：%s"
+            self._info(t("部分副本未移走"),
+                       t("已移入回收站 %d 个，%d 个失败：%s")
                        % (ok_n, len(bad), "；".join(bad[:3])), 5000)
         else:
-            self._success("已移入回收站",
-                          "%d 个重复副本已移入回收站（可恢复）" % ok_n, 3500)
+            self._success(t("已移入回收站"),
+                          t("%d 个重复副本已移入回收站（可恢复）") % ok_n, 3500)
 
     def _resplit_by_tol(self, pct, why=""):
         """同步重算第三层（**扫描结束那两条路用**）→ 返回 True = 变了并已落表。
@@ -710,20 +711,20 @@ class _ScanMixin:
         _was_manual = bool(self.proj.get("sessions_manual"))
         self.proj["sessions_manual"] = False
         if not changed:
-            self._info("分组不变",
-                       "%s：按视场 %g%% 重算，分组结果没有变化"
-                       "%s" % (why or "门槛", pct,
-                               "；手动划分的标记已清除" if _was_manual else ""),
+            self._info(t("分组不变"),
+                       t("%s：按视场 %g%% 重算，分组结果没有变化"
+                       "%s") % (why or t("门槛"), pct,
+                               t("；手动划分的标记已清除") if _was_manual else ""),
                        3000)
             return False
         self.proj["sessions"] = new
         self._fill_sessions(new)
         self._refresh_stat()
         self._refresh_inherit_hint()
-        self._success("已重新分组（尺寸 → 滤镜 → 位移）",
-                      "%d 个帧组 → %d 组（位移门槛：视场 %g%%）%s"
+        self._success(t("已重新分组（尺寸 → 滤镜 → 位移）"),
+                      t("%d 个帧组 → %d 组（位移门槛：视场 %g%%）%s")
                       % (len(sessions), len(new), pct,
-                         "；手动合并 / 拆分的结果已作废" if _was_manual else ""),
+                         t("；手动合并 / 拆分的结果已作废") if _was_manual else ""),
                       4000)
         return True
 
@@ -737,11 +738,11 @@ class _ScanMixin:
             # ★ v3.1.120：分组被删空后点「重新分组」本来就是死路（没东西可拆），
             #   以前是**静默** return —— 用户点了毫无反应，还以为按钮坏了。
             #   直接指路到「扫描」。
-            self._info("没有分组可重算",
-                       "分组已清空，点「扫描」可按素材重新分出来", 3500)
+            self._info(t("没有分组可重算"),
+                       t("分组已清空，点「扫描」可按素材重新分出来"), 3500)
             return False
         if getattr(self, "_resplit_busy", False):
-            self._info("正在重算", "上一次「重新分组」还没算完，请稍候…", 2500)
+            self._info(t("正在重算"), t("上一次「重新分组」还没算完，请稍候…"), 2500)
             return False
         self._resplit_busy = True
         self._resplit_why = why
@@ -762,7 +763,7 @@ class _ScanMixin:
             return
         try:
             btn.setEnabled(not on)
-            btn.setText("重算中…" if on else "重新分组")
+            btn.setText(t("重算中…") if on else t("重新分组"))
         except Exception:
             pass
 
@@ -770,7 +771,7 @@ class _ScanMixin:
         """进度条 + 提示就位（复用扫描那一条，位置本来就挨着这个按钮）。"""
         try:
             self.scan_bar.setRange(0, 0)          # 循环态（总数已知前先转圈）
-            self.scan_hint.setText("正在重算分组…")
+            self.scan_hint.setText(t("正在重算分组…"))
             self._scan_ui(True)
         except Exception:
             pass
@@ -778,9 +779,9 @@ class _ScanMixin:
     def _on_resplit_progress(self, n, total):
         try:
             if total > 0:
-                self.scan_hint.setText("正在重算分组… %d / %d 帧" % (n, total))
+                self.scan_hint.setText(t("正在重算分组… %d / %d 帧") % (n, total))
             else:
-                self.scan_hint.setText("正在重算分组… 已处理 %d 帧" % n)
+                self.scan_hint.setText(t("正在重算分组… 已处理 %d 帧") % n)
         except Exception:
             pass
 
@@ -805,7 +806,7 @@ class _ScanMixin:
             return
         if err:
             try:
-                InfoBar.warning("重算失败", "按坐标重新分组时出错：%s" % err,
+                InfoBar.warning(t("重算失败"), t("按坐标重新分组时出错：%s") % err,
                                  duration=5000, position=InfoBarPosition.TOP,
                                  parent=self)
             except Exception:
@@ -978,8 +979,8 @@ class _ScanMixin:
                 except Exception:
                     traceback.print_exc()
             if sug is not None:
-                self._info("门槛建议已更新",
-                           "按新算法重算：视场 %s"
+                self._info(t("门槛建议已更新"),
+                           t("按新算法重算：视场 %s")
                            % pm.format_pointing_tol_range(sug), 4000)
         except Exception:
             traceback.print_exc()
@@ -1024,11 +1025,11 @@ class _ScanMixin:
             # ★ v3.1.105：算不出建议时不再「整条隐藏」—— 以前隐藏了，用户只会觉得
             #   功能丢了（「门槛建议的黄色提示文字也不见」），而且配上一个 bug 之后
             #   重扫也永远不回来。这里给一句灰字说明，**不可点**（点了没东西可填）。
-            h.apply("没算出建议区间（素材过于分散）",
+            h.apply(t("没算出建议区间（素材过于分散）"),
                     warn=False, clickable=False,
-                    tip="这个项目里各片天区有的几乎重合、有的又散得很开，找不到一个"
+                    tip=t("这个项目里各片天区有的几乎重合、有的又散得很开，找不到一个"
                         "既能把同一天区归拢、又不会把相邻天区并到一起的门槛，所以不给建议。"
-                        "可以先试一个值，对照漂移图上各组的相对位置看。")
+                        "可以先试一个值，对照漂移图上各组的相对位置看。"))
             return
         txt = pm.format_pointing_tol_range(d)
         try:
@@ -1040,22 +1041,22 @@ class _ScanMixin:
         # 的来源；缺了就少说一句，不影响显示。
         bits = []
         if d.get("clusters"):
-            bits.append("共分 %d 片" % d["clusters"])
+            bits.append(t("共分 %d 片") % d["clusters"])
         if d.get("cov_in") is not None:
-            bits.append("片内最松处重合 %.0f%%" % (d["cov_in"] * 100))
+            bits.append(t("片内最松处重合 %.0f%%") % (d["cov_in"] * 100))
             if d.get("cov_out") is not None:
-                bits.append("片间最密处重合 %.0f%%" % (d["cov_out"] * 100))
+                bits.append(t("片间最密处重合 %.0f%%") % (d["cov_out"] * 100))
         more = "（%s）" % "，".join(bits) if bits else ""
-        tip = ("建议 %s%s：这一段里任取一值，分组结果相同。\n"
+        tip = (t("建议 %s%s：这一段里任取一值，分组结果相同。\n"
                "「片内最松处」低于 %.0f%% 说明一片里塞了两片天区（成品会看到"
                "两块背景拼在一起）；\n「片间最密处」比它高，说明同一片被拆碎了。\n"
-               "点一下把 %g%% 填入门槛框；真分组仍要点「重新分组」。"
+               "点一下把 %g%% 填入门槛框；真分组仍要点「重新分组」。")
                % (txt, more, pm.SUGGEST_COV_MIN_INSIDE * 100, d["mid"]))
         if cur is not None and not (d["lo"] - 1e-9 <= cur <= d["hi"] + 1e-9):
-            h.apply("建议 %s（当前 %g 在区间外）" % (txt, cur),
+            h.apply(t("建议 %s（当前 %g 在区间外）") % (txt, cur),
                     warn=True, clickable=True, tip=tip)
         else:
-            h.apply("建议 %s" % txt, warn=False, clickable=True, tip=tip)
+            h.apply(t("建议 %s") % txt, warn=False, clickable=True, tip=tip)
         # v3.1.43：目录行装不下这条小字时（≤ 993px）它不在任何布局里 ——
         # 必须压住，否则 show() 后会浮在 (0,0) 盖住别的控件。
         if not getattr(self, "_dir_show_hint", True):
@@ -1074,8 +1075,8 @@ class _ScanMixin:
             self.tol_edit.setText("%g" % d["mid"])
         except Exception:
             return
-        self._info("已填入建议门槛",
-                   "视场 %g%% —— 点「重新分组」才会按它重分" % d["mid"], 3000)
+        self._info(t("已填入建议门槛"),
+                   t("视场 %g%% —— 点「重新分组」才会按它重分") % d["mid"], 3000)
 
     def _resplit_pointing(self):
         """「重新分组」按钮 —— 按门槛框里的值重算第三层（v3.1.3 重写，v3.1.121 改为一律重算）。
@@ -1097,7 +1098,7 @@ class _ScanMixin:
             return
         sessions = self.proj.get("sessions") or []
         if not sessions:
-            self._info("还没扫描", "请先点「扫描」读取帧组", 2000)
+            self._info(t("还没扫描"), t("请先点「扫描」读取帧组"), 2000)
             return
         cur_pct = self._tol_pct()
         # 把框里的写法规格化（'50' → '50'，'50.0' → '50'），避免光标位置歧义
@@ -1115,10 +1116,10 @@ class _ScanMixin:
         #    「点了没反应」值。原来那条「算法版本不一致才补算」的分支也一并去掉，
         #    因为重算必然写入 `group_algo`，覆盖面更全。
         if pm.tol_changed(self.proj, cur_pct):
-            why = ("门槛已从视场 %g%% 改为 %g%%，按新门槛重算"
+            why = (t("门槛已从视场 %g%% 改为 %g%%，按新门槛重算")
                    % (pm.group_tol_pct_of(self.proj), cur_pct))
         else:
-            why = "门槛未改动（视场 %g%%），按此门槛重算" % cur_pct
+            why = t("门槛未改动（视场 %g%%），按此门槛重算") % cur_pct
         self._resplit_async(cur_pct, why=why)
 
     def _check_pointing_split(self):
@@ -1143,31 +1144,31 @@ class _ScanMixin:
             return
 
         reason_txt = {
-            "size": "画幅尺寸不同",
-            "filter": "滤镜不同",
-            "pointing": "拍摄指向（位移）超出门槛",
-        }.get(rep.get("split_reason") or "", "素材属性不同")
+            "size": t("画幅尺寸不同"),
+            "filter": t("滤镜不同"),
+            "pointing": t("拍摄指向（位移）超出门槛"),
+        }.get(rep.get("split_reason") or "", t("素材属性不同"))
 
         cl = rep.get("clusters") or []
-        src = "帧头" if rep.get("fov_source") == "header" else "默认"
+        src = t("帧头") if rep.get("fov_source") == "header" else t("默认")
 
         # v3.1.49：正文从「一行一句罗列前 8 组」改成**表格**（用户 2026-10-17：
         # 「描述得详细一些，以表格形式展现：有多少组、每组多少帧、漂移距离、
         # 组内重叠率覆盖率」）。概况仍用一句话交代总量 / 原因 / 门槛。
-        summary = ("这次扫描的 %d 个帧组、共 %d 帧，按「尺寸 → 滤镜 → 位移」三级规则"
+        summary = (t("这次扫描的 %d 个帧组、共 %d 帧，按「尺寸 → 滤镜 → 位移」三级规则"
                    "会分成 %d 组（主要因为%s）。\n"
                    "门槛：组内中心点距离超过短边视场的 %g%%（视场按%s算）就算另一片天区；"
                    "下表「径向」就是拿这把尺量的，「漂移 X / Y」只作方向参考；"
-                   "「组内重叠率」即这一片堆出来最保守还能保住的画幅（相对单帧）。"
+                   "「组内重叠率」即这一片堆出来最保守还能保住的画幅（相对单帧）。")
                    % (n_sess, rep.get("n_total", 0), rep.get("n_clusters", 0),
                       reason_txt, rep.get("tol_pct", 0), src))
         notes = []
         if rep.get("n_dropped"):
-            notes.append("另有 %d 帧按「孤立尺寸」排除，不参与分组。" % rep["n_dropped"])
+            notes.append(t("另有 %d 帧按「孤立尺寸」排除，不参与分组。") % rep["n_dropped"])
         if rep.get("n_no_coord"):
-            notes.append("另有 %d 帧读不到坐标，进不了分组。" % rep["n_no_coord"])
-        notes.append("同一组的帧会合成一大组，硬盘上的原始素材不动。")
-        box = _SplitReportDialog("扫描结果会分成 %d 组" % rep.get("n_clusters", 0),
+            notes.append(t("另有 %d 帧读不到坐标，进不了分组。") % rep["n_no_coord"])
+        notes.append(t("同一组的帧会合成一大组，硬盘上的原始素材不动。"))
+        box = _SplitReportDialog(t("扫描结果会分成 %d 组") % rep.get("n_clusters", 0),
                                  summary, cl, note="".join(notes), parent=self)
         # v3.0.63：这里原来有一句把 yesButton 的 clicked 信号整个 disconnect 掉的代码，
         # 它连 qfluentwidgets MessageBox 里 yesButton 默认的 accept() 也一并断掉了 ——
@@ -1201,17 +1202,17 @@ class _ScanMixin:
         # v3.1.60：重新分组 = 回到「按坐标算」→ 手动划分标记作废（结果没变也清）
         self.proj["sessions_manual"] = False
         if not self._groups_differ(sessions, new):
-            self._info("无需重组",
-                       "按「尺寸 → 滤镜 → 位移」三级规则，分组结果没有变化", 2500)
+            self._info(t("无需重组"),
+                       t("按「尺寸 → 滤镜 → 位移」三级规则，分组结果没有变化"), 2500)
             return
         self.proj["sessions"] = new
         self._fill_sessions(new)
         self._refresh_stat()
         self._refresh_inherit_hint()
         self._success(
-            "已按三级口径重组",
-            "%d 个帧组 → %d 组（尺寸 → 滤镜 → 位移；硬盘上的原始素材没有动）。\n"
-            "一键执行会为每组各出一张成品。"
+            t("已按三级口径重组"),
+            t("%d 个帧组 → %d 组（尺寸 → 滤镜 → 位移；硬盘上的原始素材没有动）。\n"
+            "一键执行会为每组各出一张成品。")
             % (len(sessions), len(new)), 5000)
 
     def _split_on_disk(self, session):
@@ -1226,7 +1227,7 @@ class _ScanMixin:
                                        tol_pct=self._tol_pct())
         if not rep.get("has_split"):
             try:
-                InfoBar.info("无需拆分", "这个分组没有检测到多个指向",
+                InfoBar.info(t("无需拆分"), t("这个分组没有检测到多个指向"),
                              duration=2000, position=InfoBarPosition.TOP,
                              parent=self)
             except Exception:
@@ -1235,20 +1236,20 @@ class _ScanMixin:
         cl = rep.get("clusters") or []
         folder = session.get("dir") or ""
         box = self._msgbox(
-            "按坐标拆分到文件夹",
-            "将在这个分组所在目录下新建 pointing_1 / pointing_2 … 子文件夹，\n"
+            t("按坐标拆分到文件夹"),
+            t("将在这个分组所在目录下新建 pointing_1 / pointing_2 … 子文件夹，\n"
             "把 %d 片天区各自 %s 帧分进去（移动，不复制）：\n\n%s\n\n"
-            "注意：移动后已有的堆栈记录会对不上，需要重新扫描。确定要做吗？"
+            "注意：移动后已有的堆栈记录会对不上，需要重新扫描。确定要做吗？")
             % (len(cl), "/".join(str(c.get("count", 0)) for c in cl),
-               folder or "（未知目录）"),
-            yes="开始移动", cancel="取消")
+               folder or t("（未知目录）")),
+            yes=t("开始移动"), cancel=t("取消"))
         if not box.exec():
             return
         sessions = self.proj.get("sessions") or []
         moved, new, err = pm.split_frames_into_folders(sessions)
         if err:
             try:
-                InfoBar.error("拆分未完成", err, duration=4000,
+                InfoBar.error(t("拆分未完成"), err, duration=4000,
                               position=InfoBarPosition.TOP, parent=self)
             except Exception:
                 pass
@@ -1260,8 +1261,8 @@ class _ScanMixin:
         self._refresh_inherit_hint()
         if not err:
             try:
-                InfoBar.success("已按坐标拆分到文件夹",
-                                "移动了 %d 帧，分入 pointing_* 子文件夹" % moved,
+                InfoBar.success(t("已按坐标拆分到文件夹"),
+                                t("移动了 %d 帧，分入 pointing_* 子文件夹") % moved,
                                 duration=3500, position=InfoBarPosition.TOP,
                                 parent=self)
             except Exception:

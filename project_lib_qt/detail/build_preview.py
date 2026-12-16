@@ -7,6 +7,7 @@
 `PvView`（缺包时退化为一行提示），漂移图是 `GroupMapView`。
 本文件的 `_PreviewMixin` 由 `page.ProjectDetailView` 组装。
 """
+from i18n import t  # i18n
 import os
 import traceback
 
@@ -84,12 +85,12 @@ class _PreviewMixin:
         l0.setSpacing(M.TITLE_GAP)
         if PvView is None:                    # pragma: no cover - 仅包缺失时走
             self.pv_raw = None
-            l0.addWidget(Lbl(CaptionLabel, "预览控件不可用（堆栈页模块未加载）",
+            l0.addWidget(Lbl(CaptionLabel, t("预览控件不可用（堆栈页模块未加载）"),
                              pg_raw), 1)
         else:
             self.pv_raw = PvView(pg_raw)
             self.pv_raw.setMinimumHeight(PREVIEW_MIN_H)
-            self.pv_raw.clear("在左边「帧组」表里点一行，这里显示那一组的原始帧")
+            self.pv_raw.clear(t("在左边「帧组」表里点一行，这里显示那一组的原始帧"))
             l0.addWidget(self.pv_raw, 1)
         self.lb_raw = Lbl(CaptionLabel, "", pg_raw)
         self.lb_raw.setObjectName("rawFrameCaption")
@@ -112,7 +113,7 @@ class _PreviewMixin:
         l2.setSpacing(M.TITLE_GAP)
         if PvView is None:                    # pragma: no cover - 仅包缺失时走
             self.pv = None
-            l2.addWidget(Lbl(CaptionLabel, "预览控件不可用（堆栈页模块未加载）",
+            l2.addWidget(Lbl(CaptionLabel, t("预览控件不可用（堆栈页模块未加载）"),
                              pg_pv), 1)
         else:
             self.pv = PvView(pg_pv)
@@ -195,8 +196,8 @@ class _PreviewMixin:
         if not items:
             self._pv_index = -1
             if getattr(self, "pv", None) is not None:
-                self.pv.clear("还没有成品。跑一次「一键执行本项目」，"
-                              "成品会出现在这里（滚轮缩放 / 拖拽平移）。")
+                self.pv.clear(t("还没有成品。跑一次「一键执行本项目」，"
+                              "成品会出现在这里（滚轮缩放 / 拖拽平移）。"))
             self._rebuild_preview_bar()
             return
         index = max(0, min(int(index), len(items) - 1))
@@ -210,9 +211,9 @@ class _PreviewMixin:
                 self.pv.set_pil(pil, reset_view=reset_view)
             except Exception as exc:
                 traceback.print_exc()
-                self.pv.clear("成品读取失败：%s" % exc)
+                self.pv.clear(t("成品读取失败：%s") % exc)
                 try:                                    # 失败也要看得见原因
-                    self._info("成品预览", "读取失败：%s" % exc)
+                    self._info(t("成品预览"), t("读取失败：%s") % exc)
                 except Exception:
                     pass
         self._rebuild_preview_bar()
@@ -301,10 +302,10 @@ class _PreviewMixin:
 
         if show_n < len(items):
             rest = len(items) - show_n
-            more = PBtn("更多 %d" % rest, None, primary=(cur >= show_n),
+            more = PBtn(t("更多 %d") % rest, None, primary=(cur >= show_n),
                         parent=self._pv_bar_host)
             more.setFixedSize(PV_BTN_W, FORM_CTRL_H)
-            more.setToolTip("还有 %d 张成品没摆下，点这里选" % rest)
+            more.setToolTip(t("还有 %d 张成品没摆下，点这里选") % rest)
             more.clicked.connect(self._pv_more_menu)
             bar.addWidget(more)
             self._pv_more_btn = more
@@ -323,7 +324,7 @@ class _PreviewMixin:
             path, label = items[i]
             txt = _pv_short_label(label)
             if i == cur:
-                txt += "（当前）"
+                txt += t("（当前）")
             menu.addAction(Action(txt, triggered=(
                 lambda _c=False, k=i: self.show_preview(k))))
         menu.exec(btn.mapToGlobal(QPoint(0, btn.height() + 4)))

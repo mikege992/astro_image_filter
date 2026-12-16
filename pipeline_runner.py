@@ -99,6 +99,7 @@ v3.0.50：堆栈成功后额外把结果落盘（`pm.save_stack_result`，写进
 stack_result.json）——库首页信息行的「已堆栈 / 堆栈累计时间 / 有新素材」全靠它。
 落盘失败不影响本次处理结果（包在 try 里）。
 """
+from i18n import t  # i18n
 import copy
 import json
 import os
@@ -255,17 +256,17 @@ def _apply_sky_auto(proj, rows, sp, log=None):
     live = [r for r in (rows or []) if isinstance(r, dict)]
     if not live:
         if log:
-            log("天光归一化：档位=全自动，但本次没有筛选结论 → 按「只做组归一化 · "
-                "加性平移」执行（同不启用该档时的行为）")
+            log(t("天光归一化：档位=全自动，但本次没有筛选结论 → 按「只做组归一化 · "
+                "加性平移」执行（同不启用该档时的行为）"))
         return sp
     n_water = n_grad = n_lin = 0
     for r in live:
         txt = str(r.get("issues") or "")
-        if "(水位)" in txt:
+        if t("(水位)") in txt:
             n_water += 1
-        if "(坡度)" in txt:
+        if t("(坡度)") in txt:
             n_grad += 1
-        if "(方向性)" in txt:
+        if t("(方向性)") in txt:
             n_lin += 1
     use_group = n_water > 0
     use_flat = (n_grad > 0) and (n_grad > n_lin)
@@ -274,15 +275,15 @@ def _apply_sky_auto(proj, rows, sp, log=None):
         sp["sky_norm_mode"] = "add"        # 全自动只用无损的加性档
     sp["sky_flat"] = bool(use_flat)
     if log:
-        log("天光归一化（全自动）：组归一化 %s ｜ 帧内减曲面 %s ｜ 依据（本批 %d 帧）："
-            "水位超标 %d 帧、坡度超标 %d 帧、方向性超标 %d 帧"
-            % ("开" if use_group else "关",
-               ("开（%d 阶）" % int(sp.get("sky_flat_order") or 1)) if use_flat else "关",
+        log(t("天光归一化（全自动）：组归一化 %s ｜ 帧内减曲面 %s ｜ 依据（本批 %d 帧）："
+            "水位超标 %d 帧、坡度超标 %d 帧、方向性超标 %d 帧")
+            % (t("开") if use_group else t("关"),
+               (t("开（%d 阶）") % int(sp.get("sky_flat_order") or 1)) if use_flat else t("关"),
                len(live), n_water, n_grad, n_lin))
         if use_flat:
-            log("  └ 坡度超标多于方向性超标 → 这批的脏是「规整倾斜」，减曲面修得掉，故开帧内")
+            log(t("  └ 坡度超标多于方向性超标 → 这批的脏是「规整倾斜」，减曲面修得掉，故开帧内"))
         elif n_grad > 0:
-            log("  └ 方向性超标不比坡度少 → 这批的脏属「杂乱斑块」，减曲面修不了，故不开帧内")
+            log(t("  └ 方向性超标不比坡度少 → 这批的脏属「杂乱斑块」，减曲面修不了，故不开帧内"))
     return sp
 
 
@@ -443,12 +444,12 @@ def _groups_of_sessions(proj, sess, manual=False):
             bits.append(tag)
         if ra_c is not None and dec_c is not None:
             bits.append("RA %.3f DEC %.3f" % (ra_c, dec_c))
-        note = ("第%d片 / 共%d片，%d 帧（%s）"
+        note = (t("第%d片 / 共%d片，%d 帧（%s）")
                 % (i, n, len(frames), "；".join(bits)) if bits else
-                "第%d片 / 共%d片，%d 帧" % (i, n, len(frames)))
+                t("第%d片 / 共%d片，%d 帧") % (i, n, len(frames)))
         groups.append({
             "frames": frames,
-            "label": "第%d片" % i,
+            "label": t("第%d片") % i,
             "note": note,
             "dir": pan_core_dir(frames),
             "date": "",
@@ -613,7 +614,7 @@ def pan_core_dir(paths):
         return ""
     if len(dirs) == 1:
         return dirs[0]
-    return "%s 等 %d 个文件夹" % (dirs[0], len(dirs))
+    return t("%s 等 %d 个文件夹") % (dirs[0], len(dirs))
 
 
 # --------------------------------------------------------------------------- #
@@ -643,7 +644,7 @@ def _screen_with_cache(proj, files, params, worker):
     #   而不是让每一帧各自抛异常、把 ERROR 一行行写进缓存（那会把正确的筛选结论
     #   整份覆盖掉，下次直接「OK 0 / BAD 0」，用户完全查不到原因）。
     if not isinstance(params, dict):
-        raise RuntimeError("筛选参数缺失（%r）：运行计划没有把参数传下来"
+        raise RuntimeError(t("筛选参数缺失（%r）：运行计划没有把参数传下来")
                            % (params,))
     cache = pm.load_screen_cache(proj)
     cached = {}
@@ -673,8 +674,8 @@ def _screen_with_cache(proj, files, params, worker):
     n_total = len(files)
     n_hit = len(hits)
     if n_hit:
-        worker.sig_log.emit("筛选复用：%d 帧直接吃上次结论（指纹未变），"
-                            "需重算 %d 帧" % (n_hit, len(todo)))
+        worker.sig_log.emit(t("筛选复用：%d 帧直接吃上次结论（指纹未变），"
+                            "需重算 %d 帧") % (n_hit, len(todo)))
 
     new_rows = []
     if todo:
@@ -773,7 +774,7 @@ def _ensure_align(proj, files, sp, log=None):
                "save_png": False, "save_fits": False, "save_fits16": False,
                "save_report": False})
     if callable(log):
-        log("先算一遍对齐数据（只对齐、不出图），用来找出偏移过大的帧…")
+        log(t("先算一遍对齐数据（只对齐、不出图），用来找出偏移过大的帧…"))
     try:
         res = ast.run_stack(files, p2, log=log)
     except Exception:
@@ -858,7 +859,7 @@ class _ProjectWorker(QThread):
                            and r.get("verdict") == "OK" and r.get("path"))
         if not ok_frames:
             return [], [], n_ok, n_bad, False, \
-                "筛选完成但没有 OK 帧可堆栈（OK 0 / BAD %d）" % n_bad
+                t("筛选完成但没有 OK 帧可堆栈（OK 0 / BAD %d）") % n_bad
 
         # ② 对齐 → ③ 叠加输出
         sp = dict(sp_base)
@@ -871,7 +872,7 @@ class _ProjectWorker(QThread):
             hint = _build_reg_hint(reg_hint_proj, ok_frames, default_reg_out(proj))
             sp.update(hint)
             if hint.get("reg_in"):
-                self.sig_log.emit("复用上次的对齐数据：%s"
+                self.sig_log.emit(t("复用上次的对齐数据：%s")
                                   % os.path.basename(hint["reg_in"]))
         except Exception:
             traceback.print_exc()
@@ -897,8 +898,8 @@ class _ProjectWorker(QThread):
                         sp["reg_out"] = ""
                     _mx = max(max(abs(d[1]), abs(d[2])) for d in _drop)
                     self.sig_log.emit(
-                        "自动跳过 %d 帧偏移过大的素材（最大 %.0f px）—— 最小化画幅"
-                        "不再被它们压窄；门槛在处理卡「自动跳过门槛」里改，0 = 关闭"
+                        t("自动跳过 %d 帧偏移过大的素材（最大 %.0f px）—— 最小化画幅"
+                        "不再被它们压窄；门槛在处理卡「自动跳过门槛」里改，0 = 关闭")
                         % (len(_drop), _mx))
         except Exception:
             traceback.print_exc()
@@ -921,13 +922,13 @@ class _ProjectWorker(QThread):
         # → 堆栈失败被当成成功，界面报「完成」但磁盘没有成品。
         ok_res, bad_res = _split_results(results)
         for r in bad_res[:8]:
-            self.sig_log.emit("✗ 堆栈失败：%s" % (r.get("error") or "引擎未给出原因"))
+            self.sig_log.emit(t("✗ 堆栈失败：%s") % (r.get("error") or t("引擎未给出原因")))
         if len(bad_res) > 8:
-            self.sig_log.emit("✗ 另有 %d 处堆栈失败（原因同上）" % (len(bad_res) - 8))
+            self.sig_log.emit(t("✗ 另有 %d 处堆栈失败（原因同上）") % (len(bad_res) - 8))
         if bad_res and not ok_res:
             return ok_frames, results, n_ok, n_bad, False, \
-                "堆栈失败（%d 处，全部没有产出）：%s" % (
-                    len(bad_res), bad_res[0].get("error") or "引擎未给出原因")
+                t("堆栈失败（%d 处，全部没有产出）：%s") % (
+                    len(bad_res), bad_res[0].get("error") or t("引擎未给出原因"))
         return ok_frames, results, n_ok, n_bad, False, ""
 
     def run(self):
@@ -941,19 +942,19 @@ class _ProjectWorker(QThread):
             (proj.get("output") or {}).get("dir"), raw)
         self._runlog = applog.open_run(
             _logdir,
-            "一键执行",
-            head=["项目：%s（%s）" % (proj.get("name") or "-",
+            t("一键执行"),
+            head=[t("项目：%s（%s）") % (proj.get("name") or "-",
                                      proj.get("id") or "-"),
-                  "素材目录：%s" % (raw or "-")])
+                  t("素材目录：%s") % (raw or "-")])
         if self._runlog:
             # 已有的日志信号直接挂到文件上 —— 之后所有 sig_log 自动进流水，
             # 不必在几十个 emit 点上逐个改（改动面最小的接法）。
             self.sig_log.connect(self._runlog.write)
         try:
             if af is None:
-                raise RuntimeError("识别引擎 astro_image_filter 不可用")
+                raise RuntimeError(t("识别引擎 astro_image_filter 不可用"))
             if ast is None:
-                raise RuntimeError("堆栈引擎 astro_stack 不可用")
+                raise RuntimeError(t("堆栈引擎 astro_stack 不可用"))
 
             # v3.1.74：走「运行计划」——判断与执行共用 `plan_groups()` 这一份结果，
             # 界面把哪组标红（有新素材），这里就正好跑哪组。
@@ -966,12 +967,12 @@ class _ProjectWorker(QThread):
             _fkey, _skey = _pack["filter_key"], _pack["stack_key"]
             if self._runlog:
                 # 参数快照：出问题时第一个要问的就是「当时是怎么设的」
-                for tag, d in (("筛选参数", params), ("堆栈参数", sp_base)):
+                for tag, d in ((t("筛选参数"), params), (t("堆栈参数"), sp_base)):
                     try:
                         s = json.dumps(d, ensure_ascii=False, sort_keys=True,
                                        default=str)
                     except Exception:
-                        s = "<无法序列化>"
+                        s = t("<无法序列化>")
                     self._runlog.write("[%s] %s" % (tag, s[:4000]))
 
             # v3.0.64：**按拍摄坐标**把全项目帧聚成 N 片天区 → 每片各出一张成品。
@@ -992,12 +993,12 @@ class _ProjectWorker(QThread):
                 else:
                     todo, skipped = list(_plan), []
                 if skipped:
-                    self.sig_log.emit("已是最新、本次跳过 %d 组：%s"
+                    self.sig_log.emit(t("已是最新、本次跳过 %d 组：%s")
                                       % (len(skipped), "、".join(
                                           "%s（%s）" % (it["group"]["label"], it["why"])
                                           for it in skipped[:8])))
                 if not todo:
-                    msg = "没有需要重做的天区：%d 组都已是最新" % len(_plan)
+                    msg = t("没有需要重做的天区：%d 组都已是最新") % len(_plan)
                     self._last_msg = msg
                     self.sig_log.emit(msg)
                     self.sig_done.emit({"ok": True, "stopped": False,
@@ -1007,14 +1008,14 @@ class _ProjectWorker(QThread):
                     return
                 if self._mode != RUN_MODE_ALL:
                     if self._mode == RUN_MODE_ONLY:
-                        self.sig_log.emit("本次只处理选中的 %d 组（共 %d 组）"
+                        self.sig_log.emit(t("本次只处理选中的 %d 组（共 %d 组）")
                                           % (len(todo), len(_plan)))
                     else:
-                        self.sig_log.emit("本次只处理有变化的 %d 组（共 %d 组，"
-                                          "跳过 %d 组）"
+                        self.sig_log.emit(t("本次只处理有变化的 %d 组（共 %d 组，"
+                                          "跳过 %d 组）")
                                           % (len(todo), len(_plan), len(skipped)))
                 else:
-                    self.sig_log.emit("检测到 %d 片天区，分别处理（各出一张成品）"
+                    self.sig_log.emit(t("检测到 %d 片天区，分别处理（各出一张成品）")
                                       % len(groups))
                 all_results, all_ok = [], []
                 total_ok = total_bad = 0
@@ -1026,10 +1027,10 @@ class _ProjectWorker(QThread):
                         break
                     frames = [f for f in g["frames"] if os.path.isfile(f)]
                     if not frames:
-                        self.sig_log.emit("%s：素材文件已不存在，跳过"
+                        self.sig_log.emit(t("%s：素材文件已不存在，跳过")
                                           % g["label"])
                         continue
-                    self.sig_log.emit("— %s：%d 帧，开始筛选对齐 —"
+                    self.sig_log.emit(t("— %s：%d 帧，开始筛选对齐 —")
                                       % (g["label"], len(frames)))
                     # v3.0.72：告诉进度卡片「现在是第几片 / 共几片 / 本片多少帧」
                     # （v3.1.74：只跑部分组时 seq 仍是全局组号、total 仍是总组数，
@@ -1046,11 +1047,11 @@ class _ProjectWorker(QThread):
                     total_bad += n_bad
                     if stopped or self._stop:
                         self.sig_done.emit({"ok": False, "stopped": True,
-                                            "msg": "已在 %s 阶段中止"
+                                            "msg": t("已在 %s 阶段中止")
                                                    % g["label"]})
                         return
                     if err:
-                        self.sig_log.emit("%s 失败：%s（继续下一组）"
+                        self.sig_log.emit(t("%s 失败：%s（继续下一组）")
                                           % (g["label"], err))
                         group_fail.append(g["label"])
                         # v3.1.201：一帧都没出 → 记「这组最后一次是失败的」，
@@ -1066,13 +1067,13 @@ class _ProjectWorker(QThread):
                         except Exception:
                             traceback.print_exc()
                         continue
-                    self.sig_log.emit("%s 完成：OK %d / BAD %d"
+                    self.sig_log.emit(t("%s 完成：OK %d / BAD %d")
                                       % (g["label"], n_ok, n_bad))
                     # v3.0.69：只把**真出了片**的结果并进总账（原来无脑 extend，
                     # 失败项也算数 → 后面 `if not all_results` 永远不成立）。
                     ok_only, bad_only = _split_results(results)
                     if bad_only:
-                        self.sig_log.emit("%s 有 %d 处未出片（成品照常给出）"
+                        self.sig_log.emit(t("%s 有 %d 处未出片（成品照常给出）")
                                           % (g["label"], len(bad_only)))
                     all_ok.extend(ok_f)
                     all_results.extend(ok_only or results)
@@ -1093,7 +1094,7 @@ class _ProjectWorker(QThread):
                             moved = pm.archive_old_outputs(proj, rec, keep=outs)
                             if moved:
                                 self.sig_log.emit(
-                                    "%s：上一版成品已移到「旧成品」（%d 个）"
+                                    t("%s：上一版成品已移到「旧成品」（%d 个）")
                                     % (g["label"], len(moved)))
                         _key = (rec or {}).get("_key") or pm.new_key(_runs)
                         pm.update_entry(_runs, _key, g.get("frames") or [],
@@ -1113,16 +1114,16 @@ class _ProjectWorker(QThread):
 
                 if not all_results:
                     detail = ("；".join(group_fail[:4]) if group_fail
-                              else "请检查素材与筛选阈值")
-                    raise RuntimeError("所有天区都没有产出：%s" % detail)
-                msg = ("完成：%d 片天区，OK %d / BAD %d"
+                              else t("请检查素材与筛选阈值"))
+                    raise RuntimeError(t("所有天区都没有产出：%s") % detail)
+                msg = (t("完成：%d 片天区，OK %d / BAD %d")
                        % (len(todo), total_ok, total_bad))
                 # v3.1.74：只有「只做有变化的」才有「其余组已是最新」这层意思；
                 # 「执行选中的组」没跑的组只是没选中，说成「已是最新」是撒谎。
                 if self._mode == RUN_MODE_CHANGED and len(todo) != len(groups):
-                    msg += "（另 %d 组已是最新，未重做）" % (len(groups) - len(todo))
+                    msg += t("（另 %d 组已是最新，未重做）") % (len(groups) - len(todo))
                 if group_fail:
-                    msg += "；%d 片失败（%s）" % (len(group_fail),
+                    msg += t("；%d 片失败（%s）") % (len(group_fail),
                                                  "、".join(group_fail[:3]))
                 self._last_msg = msg
                 self._done_results = list(all_results)   # v3.0.71：供收尾记账
@@ -1135,25 +1136,25 @@ class _ProjectWorker(QThread):
                 return
 
             # ---- 以下为「整目录单次堆栈」路径（只有 1 片天区 / 未扫描时走这里）----
-            self.sig_log.emit("整片天区一起堆栈（未检测到多个拍摄指向）")
+            self.sig_log.emit(t("整片天区一起堆栈（未检测到多个拍摄指向）"))
             self.sig_stage.emit("filter", 0, 0)
             files = af.collect_files(raw, af.SUPPORTED_EXTS)
             files = [f for f in files
                      if not os.path.basename(f).upper().startswith("STACK_")]
             if not files:
-                raise RuntimeError("素材目录里没有可识别的图像文件")
+                raise RuntimeError(t("素材目录里没有可识别的图像文件"))
             ok_frames, results, n_ok, n_bad, stopped, err = self._run_one(
                 proj, files, params, sp_base, proj)
             if stopped or self._stop:
                 self.sig_done.emit({"ok": False, "stopped": True,
-                                    "msg": "已在筛选阶段中止"})
+                                    "msg": t("已在筛选阶段中止")})
                 return
             if err:
                 raise RuntimeError(err)
-            self.sig_log.emit("筛选完成：OK %d / BAD %d，开始对齐堆栈" % (n_ok, n_bad))
+            self.sig_log.emit(t("筛选完成：OK %d / BAD %d，开始对齐堆栈") % (n_ok, n_bad))
             if self._stop:
                 self.sig_done.emit({"ok": False, "stopped": True,
-                                    "msg": "已在堆栈阶段中止"})
+                                    "msg": t("已在堆栈阶段中止")})
                 return
             # v3.0.50：堆栈结果落盘 —— 库首页信息行的「已堆栈 / 堆栈累计时间 /
             # 有新素材」全靠这份文件。落在输出目录，失败不影响本次处理结果。
@@ -1165,9 +1166,9 @@ class _ProjectWorker(QThread):
                 pm.save_stack_result(proj, ok_frames, outs, extra)
             except Exception:
                 pass
-            msg = "完成：OK %d / BAD %d" % (n_ok, n_bad)
+            msg = t("完成：OK %d / BAD %d") % (n_ok, n_bad)
             if bad_only:
-                msg += "；%d 处未出片（详见上方日志）" % len(bad_only)
+                msg += t("；%d 处未出片（详见上方日志）") % len(bad_only)
             self._last_msg = msg
             self._done_results = list(ok_only or results)   # v3.0.71：供收尾记账
             self.sig_done.emit({"ok": True, "stopped": False,
@@ -1190,7 +1191,7 @@ class _ProjectWorker(QThread):
             # 故整段吞异常，只留个 traceback。
             try:
                 run_ledger.finish_run(
-                    proj, "一键执行", rows=self._screen_rows,
+                    proj, t("一键执行"), rows=self._screen_rows,
                     results=self._done_results, ok=ok, msg=self._last_msg,
                     proc_dir=pm.process_dir_of(proj))   # v3.0.81：与其它过程文件同处
             except Exception:
@@ -1318,11 +1319,11 @@ class ProjectPipelineQueue(QObject):
         items = []
         if self._current is not None:
             items.append({"id": self._current.get("id"),
-                          "name": self._current.get("name") or "未命名",
+                          "name": self._current.get("name") or t("未命名"),
                           "state": "running"})
         for p in self._pending:
             items.append({"id": p.get("id"),
-                          "name": p.get("name") or "未命名",
+                          "name": p.get("name") or t("未命名"),
                           "state": "pending"})
         return items
 
@@ -1410,7 +1411,7 @@ class ProjectPipelineQueue(QObject):
     def _on_done(self, info):
         pid = (self._current or {}).get("id")
         ok = bool((info or {}).get("ok"))
-        msg = (info or {}).get("msg") or ("完成" if ok else "已中止")
+        msg = (info or {}).get("msg") or (t("完成") if ok else t("已中止"))
         self._finish(pid, ok, msg)
 
     def _on_error(self, msg, tb):

@@ -5,6 +5,7 @@
 
 修订：v3.1.225 2026-12-08 主窗口显示前预建星图网页，消除首次切到星图时的闪烁。
 """
+from i18n import t  # i18n
 import os
 import sys
 import traceback
@@ -106,10 +107,10 @@ def main():
     except Exception:
         pass
     if not args["selftest"]:
-        print("AstroImageFilter v%s（Qt/Fluent GUI）—— 识别引擎 astro_image_filter 未改动；"
+        print(t("AstroImageFilter v%s（Qt/Fluent GUI）—— 识别引擎 astro_image_filter 未改动；"
               "堆栈引擎 astro_stack v1.19.0（新增天光背景归一化，默认关闭，"
-              "关闭时与 v1.18.0 逐位一致）" % __version__)
-        print("配置：%s" % config_path())
+              "关闭时与 v1.18.0 逐位一致）") % __version__)
+        print(t("配置：%s") % config_path())
     if args["selftest"] == "shots":
         win.selftest_shots(args["out_dir"] or os.path.join(os.getcwd(), "shots"))
     elif args["selftest"] == "filter":

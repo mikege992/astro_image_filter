@@ -3,6 +3,7 @@
 
 （v3.1.133 自 `settings_page_qt.py` 拆出；正文逐行搬运，逻辑未改。）
 """
+from i18n import t  # i18n
 from PySide6.QtGui import QIntValidator, QDoubleValidator
 from PySide6.QtWidgets import QVBoxLayout, QHBoxLayout
 
@@ -41,12 +42,12 @@ class IsolatedSizeCard(CardWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(*M.PAD_CARD)
         v.setSpacing(M.ROW_GAP)      # 段内行距 4；段与段之间靠 addSpacing 再补（见下）
-        v.addWidget(Lbl(StrongBodyLabel, "孤立尺寸剔除", self))
+        v.addWidget(Lbl(StrongBodyLabel, t("孤立尺寸剔除"), self))
 
         note = Lbl(CaptionLabel,
-                   "外挂软件（Siril / PixInsight 等）逐帧裁出来的中间文件，画幅尺寸"
+                   t("外挂软件（Siril / PixInsight 等）逐帧裁出来的中间文件，画幅尺寸"
                    "往往独一份；与原始素材混在一起叠加会让画布取并集、成品边缘出现"
-                   "黑条。这里按「画幅尺寸出现次数」把它们挡在分组之外。", self)
+                   "黑条。这里按「画幅尺寸出现次数」把它们挡在分组之外。"), self)
         note.setWordWrap(True)
         note.setStyleSheet("color:%s;" % _HINT)
         v.addWidget(note)
@@ -57,7 +58,7 @@ class IsolatedSizeCard(CardWidget):
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(M.GAP_SM)
-        lb = Lbl(BodyLabel, "同尺寸出现次数上限", self)
+        lb = Lbl(BodyLabel, t("同尺寸出现次数上限"), self)
         lb.setFixedWidth(self._w_label)
         row.addWidget(lb)
         self.edit = LineEdit(self)
@@ -65,14 +66,14 @@ class IsolatedSizeCard(CardWidget):
         self.edit.setFixedHeight(M.CTRL_H)
         self.edit.setValidator(QIntValidator(int(pm.ISOLATED_SIZE_MAX_N_MIN),
                                              int(pm.ISOLATED_SIZE_MAX_N_MAX), self))
-        self.edit.setToolTip("出现次数 ≤ 此值的画幅，视为加工产物剔除。"
-                             "默认 %d，可选 %d~%d"
+        self.edit.setToolTip(t("出现次数 ≤ 此值的画幅，视为加工产物剔除。"
+                             "默认 %d，可选 %d~%d")
                              % (pm.DEFAULT_ISOLATED_SIZE_MAX_N,
                                 pm.ISOLATED_SIZE_MAX_N_MIN,
                                 pm.ISOLATED_SIZE_MAX_N_MAX))
         row.addWidget(self.edit)
         hint = Lbl(CaptionLabel,
-                   "默认 %d；可选 %d~%d（数值越大剔得越狠）"
+                   t("默认 %d；可选 %d~%d（数值越大剔得越狠）")
                    % (pm.DEFAULT_ISOLATED_SIZE_MAX_N,
                       pm.ISOLATED_SIZE_MAX_N_MIN, pm.ISOLATED_SIZE_MAX_N_MAX), self)
         hint.setStyleSheet("color:%s;" % _HINT)
@@ -87,10 +88,10 @@ class IsolatedSizeCard(CardWidget):
         bar.setContentsMargins(0, 0, 0, 0)
         bar.setSpacing(M.GAP_SM)
         self.lb_err = Lbl(CaptionLabel, "", self)
-        self.b_reset = PBtn("恢复默认", parent=self)
+        self.b_reset = PBtn(t("恢复默认"), parent=self)
         self.b_reset.setFixedHeight(M.CTRL_H)
         self.b_reset.clicked.connect(self._restore)
-        self.b_save = PBtn("保存", primary=True, parent=self)
+        self.b_save = PBtn(t("保存"), primary=True, parent=self)
         self.b_save.setFixedHeight(M.CTRL_H)
         self.b_save.clicked.connect(self._save)
         bar.addWidget(self.lb_err)
@@ -106,7 +107,7 @@ class IsolatedSizeCard(CardWidget):
 
     def _restore(self):
         self.edit.setText(str(pm.DEFAULT_ISOLATED_SIZE_MAX_N))
-        self._say("已填回默认值，点「保存」后生效", ok=True)
+        self._say(t("已填回默认值，点「保存」后生效"), ok=True)
 
     def _say(self, text, ok=False):
         self.lb_err.setStyleSheet("color:%s;background:transparent;"
@@ -118,20 +119,20 @@ class IsolatedSizeCard(CardWidget):
         try:
             n = int(txt)
         except ValueError:
-            self._say("请填整数（%d~%d）"
+            self._say(t("请填整数（%d~%d）")
                       % (pm.ISOLATED_SIZE_MAX_N_MIN,
                          pm.ISOLATED_SIZE_MAX_N_MAX))
             return
         if not (pm.ISOLATED_SIZE_MAX_N_MIN <= n <= pm.ISOLATED_SIZE_MAX_N_MAX):
-            self._say("超出范围：应在 %d ~ %d 之间"
+            self._say(t("超出范围：应在 %d ~ %d 之间")
                       % (pm.ISOLATED_SIZE_MAX_N_MIN,
                          pm.ISOLATED_SIZE_MAX_N_MAX))
             return
         if not pm.set_isolated_size_max_n(n):
-            self._say("写入配置失败——配置目录不可写？")
+            self._say(t("写入配置失败——配置目录不可写？"))
             return
         self.reload()
-        self._say("已保存，所有项目共用（重新分组时生效）", ok=True)
+        self._say(t("已保存，所有项目共用（重新分组时生效）"), ok=True)
 
 
 class AlignCard(CardWidget):
@@ -153,11 +154,11 @@ class AlignCard(CardWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(*M.PAD_CARD)
         v.setSpacing(M.ROW_GAP)
-        v.addWidget(Lbl(StrongBodyLabel, "堆栈对齐参数", self))
+        v.addWidget(Lbl(StrongBodyLabel, t("堆栈对齐参数"), self))
 
         note = Lbl(CaptionLabel,
-                   "对齐阶段怎么把每一帧对准参考帧。与具体项目无关，所有项目共用；"
-                   "一键执行与堆栈页都按这里的设置运行。", self)
+                   t("对齐阶段怎么把每一帧对准参考帧。与具体项目无关，所有项目共用；"
+                   "一键执行与堆栈页都按这里的设置运行。"), self)
         note.setWordWrap(True)
         note.setStyleSheet("color:%s;" % _HINT)
         v.addWidget(note)
@@ -169,7 +170,7 @@ class AlignCard(CardWidget):
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(M.GAP_SM)
-        lb = Lbl(BodyLabel, "旋转上限", self)
+        lb = Lbl(BodyLabel, t("旋转上限"), self)
         lb.setFixedWidth(self._w_label)
         row.addWidget(lb)
         self.rot_edit = LineEdit(self)
@@ -178,13 +179,13 @@ class AlignCard(CardWidget):
         _dv = QDoubleValidator(pm.ALIGN_MAX_ROT_MIN, pm.ALIGN_MAX_ROT_MAX, 1, self)
         _dv.setNotation(QDoubleValidator.StandardNotation)
         self.rot_edit.setValidator(_dv)
-        self.rot_edit.setToolTip("单帧旋转超过这个角度就判「旋转异常」、回退纯平移。"
-                                 "跨夜长焦距场旋大，默认 %g°；给到 %g° 以内容许更大的场旋。"
+        self.rot_edit.setToolTip(t("单帧旋转超过这个角度就判「旋转异常」、回退纯平移。"
+                                 "跨夜长焦距场旋大，默认 %g°；给到 %g° 以内容许更大的场旋。")
                                  % (pm.ALIGN_DEFAULTS["max_rot_deg"],
                                     pm.ALIGN_MAX_ROT_MAX))
         row.addWidget(self.rot_edit)
         hint = Lbl(CaptionLabel,
-                   "默认 %g°；可选 %g~%g°（越大越能校住大场旋，过大会把误匹配也当旋转接受）"
+                   t("默认 %g°；可选 %g~%g°（越大越能校住大场旋，过大会把误匹配也当旋转接受）")
                    % (pm.ALIGN_DEFAULTS["max_rot_deg"],
                       pm.ALIGN_MAX_ROT_MIN, pm.ALIGN_MAX_ROT_MAX), self)
         hint.setStyleSheet("color:%s;" % _HINT)
@@ -194,14 +195,14 @@ class AlignCard(CardWidget):
 
         # ---- 星点数上限（整数 SpinBox）----
         self.lb_stars, self.stars_spin = self._spin_row(
-            v, "星点数上限",
-            "每帧最多取多少颗最亮的星参与对齐。默认 %d；给得越多、星点在图上分布越均匀，"
-            "拟合出的变换在边缘也越准（亮星集中在一侧时小值会有偏）。"
+            v, t("星点数上限"),
+            t("每帧最多取多少颗最亮的星参与对齐。默认 %d；给得越多、星点在图上分布越均匀，"
+            "拟合出的变换在边缘也越准（亮星集中在一侧时小值会有偏）。")
             % pm.ALIGN_DEFAULTS["max_stars"])
         self.stars_spin.setRange(int(pm.ALIGN_MAX_STARS_MIN),
                                  int(pm.ALIGN_MAX_STARS_MAX))
         hint2 = Lbl(CaptionLabel,
-                    "默认 %d；可选 %d~%d（越多越准也越慢）"
+                    t("默认 %d；可选 %d~%d（越多越准也越慢）")
                     % (pm.ALIGN_DEFAULTS["max_stars"],
                        pm.ALIGN_MAX_STARS_MIN, pm.ALIGN_MAX_STARS_MAX), self)
         hint2.setStyleSheet("color:%s;" % _HINT)
@@ -210,51 +211,51 @@ class AlignCard(CardWidget):
 
         # ---- 三个开关 ----
         self.sw_local = self._switch_row(
-            v, "残差场局部修正",
-            "全局变换拟合后，用内点星的残差建一张位移图，对每一帧做局部微调。"
+            v, t("残差场局部修正"),
+            t("全局变换拟合后，用内点星的残差建一张位移图，对每一帧做局部微调。"
             "治「场旋在天区不同位置偏移不同」——星点不再被抹开（LBN 576 实测星点"
-            "胖 18%% 的主因）。默认开。")
+            "胖 18%% 的主因）。默认开。"))
         self.sw_quality = self._switch_row(
-            v, "对齐质量筛选",
-            "堆栈前按对齐残差挑帧：残差明显大于中位水平的帧不进堆栈，"
-            "避免个别脏帧把星点拖花。默认开。")
+            v, t("对齐质量筛选"),
+            t("堆栈前按对齐残差挑帧：残差明显大于中位水平的帧不进堆栈，"
+            "避免个别脏帧把星点拖花。默认开。"))
         self.sw_refine = self._switch_row(
-            v, "迭代精修",
-            "第一次拟合后再用内点星迭代一轮。引擎内部本就有精修，这一轮增益很小、"
-            "每帧多花几毫秒；默认关，需要时再开。")
+            v, t("迭代精修"),
+            t("第一次拟合后再用内点星迭代一轮。引擎内部本就有精修，这一轮增益很小、"
+            "每帧多花几毫秒；默认关，需要时再开。"))
 
         # ---- 成像质量两项（v3.1.66）：星点发胖的两个真凶 ----
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(M.GAP_SM)
-        lb = Lbl(BodyLabel, "重采样插值", self)
+        lb = Lbl(BodyLabel, t("重采样插值"), self)
         lb.setFixedWidth(self._w_label)
         row.addWidget(lb)
         self.warp_box = ComboBox(self)
         self.warp_box.setFixedWidth(160)
-        self.warp_box.addItem("双线性（平滑，默认）", userData="linear")
-        self.warp_box.addItem("Lanczos4（锐，略慢）", userData="lanczos4")
+        self.warp_box.addItem(t("双线性（平滑，默认）"), userData="linear")
+        self.warp_box.addItem(t("Lanczos4（锐，略慢）"), userData="lanczos4")
         self.warp_box.setToolTip(
-            "对齐时每帧都要重采样一次。双线性平滑、不会在亮星边缘锐出过冲暗点，"
+            t("对齐时每帧都要重采样一次。双线性平滑、不会在亮星边缘锐出过冲暗点，"
             "但帧带一点旋转时会把星点固定加宽 0.19~0.21px；Lanczos4 更锐、几乎不加宽，"
-            "代价是粗采样（每像素 >3″）时亮星边缘会出现黑点式过冲。")
+            "代价是粗采样（每像素 >3″）时亮星边缘会出现黑点式过冲。"))
         row.addWidget(self.warp_box)
-        hint_w = Lbl(CaptionLabel, "默认双线性（星点边缘更干净）；嫌星点胖可切 Lanczos4", self)
+        hint_w = Lbl(CaptionLabel, t("默认双线性（星点边缘更干净）；嫌星点胖可切 Lanczos4"), self)
         hint_w.setStyleSheet("color:%s;" % _HINT)
         row.addWidget(hint_w)
         row.addStretch(1)
         v.addLayout(row)
 
         self.sw_debayer = self._switch_row(
-            v, "高质量去马赛克",
-            "单通道拜耳原始帧转彩色时的插值算法。关闭＝OpenCV 双线性（平滑）：星点边缘"
+            v, t("高质量去马赛克"),
+            t("单通道拜耳原始帧转彩色时的插值算法。关闭＝OpenCV 双线性（平滑）：星点边缘"
             "不会出现黑点，代价是亮度星点被撑宽约 0.48px，R/B 比 G 还胖"
             "（LBN 576 实测 R 3.66 / G 3.18 / B 3.52）。"
             "开启＝Malvar-He-Cutler 5x5 核（更锐）：亮度只多 0.14px、三通道齐平，"
             "但在每像素 3~4 角秒的粗采样上会把亮星边缘叠出黑点。"
-            "默认关；开启后每帧多约 0.3 秒。")
+            "默认关；开启后每帧多约 0.3 秒。"))
         hint_d = Lbl(CaptionLabel,
-                     "默认关（平滑，星点边缘更干净）；星点偏胖时才开", self)
+                     t("默认关（平滑，星点边缘更干净）；星点偏胖时才开"), self)
         hint_d.setStyleSheet("color:%s;" % _HINT)
         hint_d.setContentsMargins(self._w_label + M.GAP_SM, 0, 0, 0)
         v.addWidget(hint_d)
@@ -266,10 +267,10 @@ class AlignCard(CardWidget):
         bar.setContentsMargins(0, 0, 0, 0)
         bar.setSpacing(M.GAP_SM)
         self.lb_err = Lbl(CaptionLabel, "", self)
-        self.b_reset = PBtn("恢复默认", parent=self)
+        self.b_reset = PBtn(t("恢复默认"), parent=self)
         self.b_reset.setFixedHeight(M.CTRL_H)
         self.b_reset.clicked.connect(self._restore)
-        self.b_save = PBtn("保存", primary=True, parent=self)
+        self.b_save = PBtn(t("保存"), primary=True, parent=self)
         self.b_save.setFixedHeight(M.CTRL_H)
         self.b_save.clicked.connect(self._save)
         bar.addWidget(self.lb_err)
@@ -343,7 +344,7 @@ class AlignCard(CardWidget):
         self.sw_refine.setChecked(bool(pm.ALIGN_DEFAULTS["refine"]))
         self.sw_debayer.setChecked(bool(pm.ALIGN_DEFAULTS["demosaic_quality"]))
         self._set_warp_box(pm.ALIGN_DEFAULTS["warp_interp"])
-        self._say("已填回默认值，点「保存」后生效", ok=True)
+        self._say(t("已填回默认值，点「保存」后生效"), ok=True)
 
     def _say(self, text, ok=False):
         self.lb_err.setStyleSheet("color:%s;background:transparent;"
@@ -355,11 +356,11 @@ class AlignCard(CardWidget):
         try:
             rot = float(txt)
         except ValueError:
-            self._say("旋转上限请填数字（%g~%g）"
+            self._say(t("旋转上限请填数字（%g~%g）")
                       % (pm.ALIGN_MAX_ROT_MIN, pm.ALIGN_MAX_ROT_MAX))
             return
         if not (pm.ALIGN_MAX_ROT_MIN <= rot <= pm.ALIGN_MAX_ROT_MAX):
-            self._say("旋转上限超出范围：应在 %g ~ %g 之间"
+            self._say(t("旋转上限超出范围：应在 %g ~ %g 之间")
                       % (pm.ALIGN_MAX_ROT_MIN, pm.ALIGN_MAX_ROT_MAX))
             return
         if not pm.set_align_settings(
@@ -371,10 +372,10 @@ class AlignCard(CardWidget):
                 demosaic_quality=bool(self.sw_debayer.isChecked()),
                 warp_interp=str(self.warp_box.currentData()
                                 or pm.ALIGN_DEFAULTS["warp_interp"])):
-            self._say("写入配置失败——配置目录不可写？")
+            self._say(t("写入配置失败——配置目录不可写？"))
             return
         self.reload()
-        self._say("已保存，所有项目共用（下次堆栈生效）", ok=True)
+        self._say(t("已保存，所有项目共用（下次堆栈生效）"), ok=True)
 
 
 class PerfCard(CardWidget):
@@ -399,11 +400,11 @@ class PerfCard(CardWidget):
         v = QVBoxLayout(self)
         v.setContentsMargins(*M.PAD_CARD)
         v.setSpacing(M.ROW_GAP)
-        v.addWidget(Lbl(StrongBodyLabel, "性能", self))
+        v.addWidget(Lbl(StrongBodyLabel, t("性能"), self))
 
         note = Lbl(CaptionLabel,
-                   "堆栈时的并行档位、内存预算与 GPU 加速。这几项与具体项目无关，"
-                   "所有项目共用；一键执行按这里的设置运行。", self)
+                   t("堆栈时的并行档位、内存预算与 GPU 加速。这几项与具体项目无关，"
+                   "所有项目共用；一键执行按这里的设置运行。"), self)
         note.setWordWrap(True)
         note.setStyleSheet("color:%s;" % _HINT)
         v.addWidget(note)
@@ -411,22 +412,22 @@ class PerfCard(CardWidget):
         # 段间分级（v3.1.57）：说明 → 首个设置行 8（= 行距 4 + 额外 4）
         v.addSpacing(M.GAP_XS)
 
-        self.par_box = self._row(v, "并行档位", list(pm.PAR_VALUES.values()),
-                                 "每帧的读图与对齐解算怎么并行："
+        self.par_box = self._row(v, t("并行档位"), list(pm.PAR_VALUES.values()),
+                                 t("每帧的读图与对齐解算怎么并行："
                                  "省电＝单进程；均衡＝物理核-1（推荐）；"
                                  "激进＝逻辑核-1（最快，占满 CPU）；"
-                                 "自定义＝用下面一行填的进程数")[1]
+                                 "自定义＝用下面一行填的进程数"))[1]
         # v3.1.24：第 4 档「自定义」——进程数自己填。引擎的 parallel_workers 一直支持，
         # 只是界面此前把它写死成 0（＝按档位自动）。只在选中该档时显示这一行。
         self.lb_workers, self.worker_spin = self._spin_row(
-            v, "进程数", "并行档位选「自定义」时生效：星点检测 / 对齐 / 分带叠加各起"
-                         "多少个进程。留一两个核给系统更稳；超过逻辑核数没有意义。")
+            v, t("进程数"), t("并行档位选「自定义」时生效：星点检测 / 对齐 / 分带叠加各起"
+                         "多少个进程。留一两个核给系统更稳；超过逻辑核数没有意义。"))
         self.par_box.currentTextChanged.connect(lambda _t: self._sync_workers_row())
 
-        self.mem_box = self._row(v, "内存预算", list(pm.MEM_PCT_VALUES.values()),
-                                 "叠加时分几条带跑，由「当前可用物理内存 − 预留 2GB」"
+        self.mem_box = self._row(v, t("内存预算"), list(pm.MEM_PCT_VALUES.values()),
+                                 t("叠加时分几条带跑，由「当前可用物理内存 − 预留 2GB」"
                                  "乘这个百分比决定。带数越少速度越快，代价是运行时占用"
-                                 "的内存更多（每次开始堆栈时重新探测，不写死数值）。")[1]
+                                 "的内存更多（每次开始堆栈时重新探测，不写死数值）。"))[1]
         self.mem_box.currentTextChanged.connect(lambda _t: self._sync_mem_note())
         self.lb_mem_note = Lbl(CaptionLabel, "", self)
         self.lb_mem_note.setWordWrap(True)
@@ -434,10 +435,10 @@ class PerfCard(CardWidget):
         self.lb_mem_note.setContentsMargins(self._w_label + M.GAP_SM, 0, 0, 0)
         v.addWidget(self.lb_mem_note)
 
-        self.gpu_box = self._row(v, "GPU 加速", list(pm.GPU_VALUES.values()),
-                                 "CUDA 加速尚未开发：本程序当前没有一处计算跑在 GPU 上"
+        self.gpu_box = self._row(v, t("GPU 加速"), list(pm.GPU_VALUES.values()),
+                                 t("CUDA 加速尚未开发：本程序当前没有一处计算跑在 GPU 上"
                                  "（与显卡型号无关），「自动」与「关闭」眼下效果相同；"
-                                 "待到 CUDA 支持落地，选「自动」即会启用。")[1]
+                                 "待到 CUDA 支持落地，选「自动」即会启用。"))[1]
 
         # 段间分级（v3.1.57）：配置区 → 操作区（按钮行）12（= 行距 4 + 额外 8）
         v.addSpacing(M.GAP_SM)
@@ -446,10 +447,10 @@ class PerfCard(CardWidget):
         bar.setContentsMargins(0, 0, 0, 0)
         bar.setSpacing(M.GAP_SM)
         self.lb_err = Lbl(CaptionLabel, "", self)
-        self.b_reset = PBtn("恢复默认", parent=self)
+        self.b_reset = PBtn(t("恢复默认"), parent=self)
         self.b_reset.setFixedHeight(M.CTRL_H)
         self.b_reset.clicked.connect(self._restore)
-        self.b_save = PBtn("保存", primary=True, parent=self)
+        self.b_save = PBtn(t("保存"), primary=True, parent=self)
         self.b_save.setFixedHeight(M.CTRL_H)
         self.b_save.clicked.connect(self._save)
         bar.addWidget(self.lb_err)
@@ -542,7 +543,7 @@ class PerfCard(CardWidget):
             self.lb_mem_note.setText("")
             return
         if not avail:
-            self.lb_mem_note.setText("本机可用内存探测失败 —— 运行时自动回退保守值")
+            self.lb_mem_note.setText(t("本机可用内存探测失败 —— 运行时自动回退保守值"))
             return
         pct_txt = ("%.0f%%" % (frac * 100)) if frac else (
             "%.0f%%" % (ast.MEM_AUTO_FRAC * 100))
@@ -552,9 +553,9 @@ class PerfCard(CardWidget):
         except Exception:
             _ceil = budget
         if budget >= _ceil:
-            tail = "（已到本机上限）"
+            tail = t("（已到本机上限）")
         self.lb_mem_note.setText(
-            "本机当前可用 %.1f GB，预留 %.1f GB 给系统 → 本次预算约 %.1f GB（取 %s）%s"
+            t("本机当前可用 %.1f GB，预留 %.1f GB 给系统 → 本次预算约 %.1f GB（取 %s）%s")
             % (avail / 1024.0, ast.MEM_RESERVE_MB / 1024.0, budget / 1024.0,
                pct_txt, tail))
 
@@ -574,7 +575,7 @@ class PerfCard(CardWidget):
         self.worker_spin.setValue(self._default_workers())
         self._sync_workers_row()
         self._sync_mem_note()
-        self._say("已填回默认值，点「保存」后生效", ok=True)
+        self._say(t("已填回默认值，点「保存」后生效"), ok=True)
 
     def _say(self, text, ok=False):
         self.lb_err.setStyleSheet("color:%s;background:transparent;"
@@ -589,7 +590,7 @@ class PerfCard(CardWidget):
         gpu = {v: k for k, v in pm.GPU_VALUES.items()}.get(
             self.gpu_box.currentText(), pm.DEFAULT_PERF_GPU)
         if not pm.set_perf_settings(par, workers, mem, gpu):
-            self._say("写入配置失败——配置目录不可写？")
+            self._say(t("写入配置失败——配置目录不可写？"))
             return
         self.reload()
-        self._say("已保存，所有项目共用（下次运行生效）", ok=True)
+        self._say(t("已保存，所有项目共用（下次运行生效）"), ok=True)

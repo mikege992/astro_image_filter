@@ -23,6 +23,7 @@
     就算同一组（`match_entries`）；
   · 组键只是个稳定的抽屉号（`g001`、`g002`…），第一次见到这组时分配，此后不变。
 """
+from i18n import t  # i18n
 import json
 import os
 
@@ -153,27 +154,27 @@ def group_changed(rec, frames, filter_key, stack_key, check_outs=True,
         screened_at: 项目里这一组当前的手动筛选时间（`pm.manual_screened_at()`）。
     """
     if not rec:
-        return True, "没有运行记录"
+        return True, t("没有运行记录")
     old = {_frame_key(p) for p in (rec.get("frames") or []) if p}
     new = {_frame_key(p) for p in (frames or []) if p}
     added, removed = new - old, old - new
     if added:
-        return True, "新增 %d 帧" % len(added)
+        return True, t("新增 %d 帧") % len(added)
     if removed:
-        return True, "减少 %d 帧" % len(removed)
+        return True, t("减少 %d 帧") % len(removed)
     if str(rec.get("filter_key") or "") != str(filter_key or ""):
-        return True, "筛选参数改了"
+        return True, t("筛选参数改了")
     if str(rec.get("stack_key") or "") != str(stack_key or ""):
-        return True, "堆叠参数改了"
+        return True, t("堆叠参数改了")
     if "screened_at" in rec and str(rec.get("screened_at") or "") \
             != str(screened_at or ""):
-        return True, "手动筛选改过结论"
+        return True, t("手动筛选改过结论")
     if not check_outs:
-        return False, "已是最新"
+        return False, t("已是最新")
     outs = [p for p in (rec.get("outs") or []) if p]
     if not outs or not any(os.path.isfile(p) for p in outs):
-        return True, "成品不在了"
-    return False, "已是最新"
+        return True, t("成品不在了")
+    return False, t("已是最新")
 
 
 def new_key(runs):
@@ -264,7 +265,7 @@ def archive_old_outputs(proj, rec, keep=()):
     d = process_dir_of(proj)
     if not d:
         return []
-    dst_dir = os.path.join(d, "旧成品")
+    dst_dir = os.path.join(d, t("旧成品"))
     keep_keys = {_frame_key(p) for p in (keep or []) if p}
     moved = []
     try:

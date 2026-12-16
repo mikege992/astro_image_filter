@@ -47,6 +47,7 @@
 v3.0.13 2026-09-30  首次加入：智能望远镜 + 常用天文相机预设；默认 Seestar S30 Pro。
 """
 
+from i18n import t  # i18n
 DEFAULT_PRESET_KEY = "seestar_s30pro"
 
 # --------------------------------------------------------------------------- #
@@ -58,19 +59,19 @@ SMART_SCOPES = [
         "name": "ZWO Seestar S30 Pro",
         "kind": "smart",
         "camera_type": "osc",
-        "sensor": "Sony IMX585（长焦）/ IMX586（广角）",
+        "sensor": t("Sony IMX585（长焦）/ IMX586（广角）"),
         "pixel_size": 2.9,
         "resolution": "3840×2160（8.3MP）",
         "aperture": 30,
         "focal": 160,
         "f_ratio": 5.3,
         "filters": ["UV/IR Cut", "Ha", "OIII"],
-        "mount": "经纬仪（支持赤道仪模式）",
-        "guiding": "内置自动寻星跟踪",
-        "fov": "4.6°（长焦）",
+        "mount": t("经纬仪（支持赤道仪模式）"),
+        "guiding": t("内置自动寻星跟踪"),
+        "fov": t("4.6°（长焦）"),
         "formats": "JPEG / FITS",
-        "note": "4 片式 APO（含 ED 玻璃）；内置 UV/IR-Cut + 双窄带滤镜"
-                "（OIII 30nm / Hα 20nm）+ 暗场滤镜；60s 长曝光需赤道仪模式",
+        "note": t("4 片式 APO（含 ED 玻璃）；内置 UV/IR-Cut + 双窄带滤镜"
+                "（OIII 30nm / Hα 20nm）+ 暗场滤镜；60s 长曝光需赤道仪模式"),
         "source": "https://us.seestar.com/products/seestar-s30-pro",
     },
     {
@@ -78,19 +79,19 @@ SMART_SCOPES = [
         "name": "ZWO Seestar S50 Pro",
         "kind": "smart",
         "camera_type": "osc",
-        "sensor": "OmniVision OS08B10（长焦）/ Sony IMX586（广角）",
+        "sensor": t("OmniVision OS08B10（长焦）/ Sony IMX586（广角）"),
         "pixel_size": 2.9,
         "resolution": "3840×2160（8.3MP）",
         "aperture": 50,
         "focal": 260,
         "f_ratio": 5.2,
         "filters": ["UV/IR Cut", "Ha", "OIII"],
-        "mount": "经纬仪（支持赤道仪模式）",
-        "guiding": "内置自动寻星跟踪",
-        "fov": "2.8°（长焦）",
+        "mount": t("经纬仪（支持赤道仪模式）"),
+        "guiding": t("内置自动寻星跟踪"),
+        "fov": t("2.8°（长焦）"),
         "formats": "JPEG / FITS",
-        "note": "4 片式 APO（含 ED 玻璃）；50mm 口径、10000mAh、128GB；"
-                "35mm 等效 880mm；支持 8K 马赛克拼接",
+        "note": t("4 片式 APO（含 ED 玻璃）；50mm 口径、10000mAh、128GB；"
+                "35mm 等效 880mm；支持 8K 马赛克拼接"),
         "source": "https://us.seestar.com/products/seestar-s50-pro-smart-telescope",
     },
     {
@@ -105,11 +106,11 @@ SMART_SCOPES = [
         "focal": 250,
         "f_ratio": 5.0,
         "filters": ["UV/IR Cut", "Ha", "OIII"],
-        "mount": "经纬仪（支持赤道仪模式）",
-        "guiding": "内置自动寻星跟踪",
+        "mount": t("经纬仪（支持赤道仪模式）"),
+        "guiding": t("内置自动寻星跟踪"),
         "fov": "1.29°×0.73°",
         "formats": "JPEG / FITS",
-        "note": "3 片式 APO（含 ED 玻璃）；内置 UV/IR-Cut + 双窄带滤镜",
+        "note": t("3 片式 APO（含 ED 玻璃）；内置 UV/IR-Cut + 双窄带滤镜"),
         "source": "https://eu.seestar.com/collections/all-products/products/seestar-s50",
     },
     {
@@ -124,11 +125,11 @@ SMART_SCOPES = [
         "focal": 150,
         "f_ratio": 5.0,
         "filters": ["UV/IR Cut", "Ha", "OIII"],
-        "mount": "经纬仪（支持赤道仪模式）",
-        "guiding": "内置自动寻星跟踪",
+        "mount": t("经纬仪（支持赤道仪模式）"),
+        "guiding": t("内置自动寻星跟踪"),
         "fov": "2.46°×1.38°",
         "formats": "JPEG / FITS",
-        "note": "3 片式 APO；带 1080p 广角辅助相机（23.2°）",
+        "note": t("3 片式 APO；带 1080p 广角辅助相机（23.2°）"),
         "source": "https://www.highpointscientific.com/zwo-seestar-s30-all-in-one-smart-telescope",
     },
     {
@@ -142,13 +143,13 @@ SMART_SCOPES = [
         "aperture": 35,
         "focal": 150,
         "f_ratio": 4.3,
-        "filters": ["无（黑白）", "Ha", "OIII"],
-        "mount": "经纬仪（支持赤道仪模式）",
-        "guiding": "内置自动寻星跟踪",
-        "fov": "2.9°（长焦）",
+        "filters": [t("无（黑白）"), "Ha", "OIII"],
+        "mount": t("经纬仪（支持赤道仪模式）"),
+        "guiding": t("内置自动寻星跟踪"),
+        "fov": t("2.9°（长焦）"),
         "formats": "JPEG / PNG / FITS / TIFF",
-        "note": "内置 VIS / Astro / 双窄带（OIII+Hα+Hβ）三档滤镜；"
-                "EQ 模式最长 60s 曝光；35mm 等效 737mm",
+        "note": t("内置 VIS / Astro / 双窄带（OIII+Hα+Hβ）三档滤镜；"
+                "EQ 模式最长 60s 曝光；35mm 等效 737mm"),
         "source": "https://www.dwarflab.com/cn/products/dwarf-3-smart-telescope",
     },
     {
@@ -162,12 +163,12 @@ SMART_SCOPES = [
         "aperture": 24,
         "focal": 100,
         "f_ratio": 4.2,
-        "filters": ["无（黑白）"],
-        "mount": "经纬仪",
-        "guiding": "内置自动寻星跟踪",
-        "fov": "3°（长焦）",
+        "filters": [t("无（黑白）")],
+        "mount": t("经纬仪"),
+        "guiding": t("内置自动寻星跟踪"),
+        "fov": t("3°（长焦）"),
         "formats": "JPEG / FITS / TIFF",
-        "note": "4 片式 f/4.2 潜望结构；35mm 等效 675mm；像素尺寸按 1/2.8\" 幅面推算",
+        "note": t("4 片式 f/4.2 潜望结构；35mm 等效 675mm；像素尺寸按 1/2.8\" 幅面推算"),
         "source": "https://www.astroshop.eu/telescopes/dwarflab-smart-telescope-ap-24-100-dwarf-ii-deluxe-edition/p,77491",
     },
     {
@@ -181,12 +182,12 @@ SMART_SCOPES = [
         "aperture": 114,
         "focal": 450,
         "f_ratio": 4.0,
-        "filters": ["无（黑白）"],
-        "mount": "经纬仪（电动）",
-        "guiding": "自动天体跟踪（Automated Celestial Tracking）",
+        "filters": [t("无（黑白）")],
+        "mount": t("经纬仪（电动）"),
+        "guiding": t("自动天体跟踪（Automated Celestial Tracking）"),
         "fov": "0.57°×0.76°",
         "formats": "JPEG / FITS",
-        "note": "带 Nikon 电子目镜；像素尺寸官方未公开（未填）",
+        "note": t("带 Nikon 电子目镜；像素尺寸官方未公开（未填）"),
         "source": "https://www.unistellar.com",
     },
     {
@@ -200,12 +201,12 @@ SMART_SCOPES = [
         "aperture": 114,
         "focal": 450,
         "f_ratio": 4.0,
-        "filters": ["无（黑白）"],
-        "mount": "经纬仪（电动）",
-        "guiding": "自动天体跟踪",
+        "filters": [t("无（黑白）")],
+        "mount": t("经纬仪（电动）"),
+        "guiding": t("自动天体跟踪"),
         "fov": "0.54°×0.76°",
         "formats": "JPEG / FITS",
-        "note": "eVscope 2 的无目镜版本，11h 续航；像素尺寸官方未公开（未填）",
+        "note": t("eVscope 2 的无目镜版本，11h 续航；像素尺寸官方未公开（未填）"),
         "source": "https://www.unistellar.com/fr/expert/",
     },
     {
@@ -219,12 +220,12 @@ SMART_SCOPES = [
         "aperture": 85,
         "focal": 320,
         "f_ratio": 4.0,
-        "filters": ["无（黑白）"],
-        "mount": "经纬仪（电动）",
-        "guiding": "自动天体跟踪",
+        "filters": [t("无（黑白）")],
+        "mount": t("经纬仪（电动）"),
+        "guiding": t("自动天体跟踪"),
         "fov": "0.56°×0.75°",
         "formats": "JPEG / FITS",
-        "note": "轻量款（4kg）；像素尺寸官方未公开（未填）",
+        "note": t("轻量款（4kg）；像素尺寸官方未公开（未填）"),
         "source": "https://www.telescopeadvisor.com/top-10-smart-telescopes.php",
     },
     {
@@ -238,12 +239,12 @@ SMART_SCOPES = [
         "aperture": 152,
         "focal": 335,
         "f_ratio": 2.2,
-        "filters": ["无（黑白）"],
-        "mount": "经纬仪（支持赤道仪模式）",
-        "guiding": "StarSense 自动导星（Mark II）",
+        "filters": [t("无（黑白）")],
+        "mount": t("经纬仪（支持赤道仪模式）"),
+        "guiding": t("StarSense 自动导星（Mark II）"),
         "fov": "1.27°×0.85°",
         "formats": "JPEG / FITS",
-        "note": "6\" RASA f/2.2，同级最大口径最快的焦比；像素尺寸官方未公开（未填）",
+        "note": t("6\" RASA f/2.2，同级最大口径最快的焦比；像素尺寸官方未公开（未填）"),
         "source": "https://www.telescopeadvisor.com/top-10-smart-telescopes.php",
     },
     {
@@ -257,17 +258,17 @@ SMART_SCOPES = [
         "aperture": 50,
         "focal": 250,
         "f_ratio": 5.0,
-        "filters": ["无（黑白）", "Ha", "OIII"],
-        "mount": "经纬仪",
-        "guiding": "内置自动寻星跟踪",
+        "filters": [t("无（黑白）"), "Ha", "OIII"],
+        "mount": t("经纬仪"),
+        "guiding": t("内置自动寻星跟踪"),
         "fov": "2.5°×1.4°",
         "formats": "JPEG / PNG / FITS / TIFF",
-        "note": "同级最广视场；1.25\" 滤镜槽（可选双窄带 / 太阳滤镜）",
+        "note": t("同级最广视场；1.25\" 滤镜槽（可选双窄带 / 太阳滤镜）"),
         "source": "https://www.telescopeadvisor.com/top-10-smart-telescopes.php",
     },
     {
         "key": "vaonis_vespera",
-        "name": "Vaonis Vespera（一代）",
+        "name": t("Vaonis Vespera（一代）"),
         "kind": "smart",
         "camera_type": "osc",
         "sensor": "Sony IMX462",
@@ -276,12 +277,12 @@ SMART_SCOPES = [
         "aperture": 50,
         "focal": 200,
         "f_ratio": 4.0,
-        "filters": ["无（黑白）"],
-        "mount": "经纬仪",
-        "guiding": "内置自动寻星跟踪",
+        "filters": [t("无（黑白）")],
+        "mount": t("经纬仪"),
+        "guiding": t("内置自动寻星跟踪"),
         "fov": "1.6°×0.9°",
         "formats": "JPEG / PNG / FITS / TIFF",
-        "note": "一代机型（2MP）；二代为 Vespera II",
+        "note": t("一代机型（2MP）；二代为 Vespera II"),
         "source": "https://www.telescopeadvisor.com/top-10-smart-telescopes.php",
     },
 ]
@@ -303,7 +304,7 @@ CAMERAS = [
         "mount": "", "guiding": "",
         "fov": "",
         "formats": "FITS / RAW",
-        "note": "黑白制冷相机，双级 TEC（ΔT≈-35℃）；口径/焦距请按实际镜头填",
+        "note": t("黑白制冷相机，双级 TEC（ΔT≈-35℃）；口径/焦距请按实际镜头填"),
         "source": "https://www.zwoastro.com/product/asi2600mm-pro/",
     },
     {
@@ -311,7 +312,7 @@ CAMERAS = [
         "name": "ZWO ASI2600MC Pro",
         "kind": "camera",
         "camera_type": "osc",
-        "sensor": "Sony IMX571（彩色）",
+        "sensor": t("Sony IMX571（彩色）"),
         "pixel_size": 3.76,
         "resolution": "6248×4176（26MP，APS-C）",
         "aperture": 0, "focal": 0, "f_ratio": 0.0,
@@ -319,7 +320,7 @@ CAMERAS = [
         "mount": "", "guiding": "",
         "fov": "",
         "formats": "FITS / RAW",
-        "note": "彩色制冷相机（同 IMX571）；口径/焦距请按实际镜头填",
+        "note": t("彩色制冷相机（同 IMX571）；口径/焦距请按实际镜头填"),
         "source": "https://www.zwoastro.com/product/asi2600mc-pro/",
     },
     {
@@ -329,13 +330,13 @@ CAMERAS = [
         "camera_type": "mono",
         "sensor": "Sony IMX533",
         "pixel_size": 3.76,
-        "resolution": "3008×3008（9MP，1\" 方帧）",
+        "resolution": t("3008×3008（9MP，1\" 方帧）"),
         "aperture": 0, "focal": 0, "f_ratio": 0.0,
         "filters": ["L", "R", "G", "B", "Ha", "OIII", "SII"],
         "mount": "", "guiding": "",
         "fov": "",
         "formats": "FITS / RAW",
-        "note": "方形传感器，无辉光（no amp glow）；口径/焦距请按实际镜头填",
+        "note": t("方形传感器，无辉光（no amp glow）；口径/焦距请按实际镜头填"),
         "source": "https://www.zwoastro.com/product/asi533mm-pro/",
     },
     {
@@ -343,15 +344,15 @@ CAMERAS = [
         "name": "ZWO ASI533MC Pro",
         "kind": "camera",
         "camera_type": "osc",
-        "sensor": "Sony IMX533（彩色）",
+        "sensor": t("Sony IMX533（彩色）"),
         "pixel_size": 3.76,
-        "resolution": "3008×3008（9MP，1\" 方帧）",
+        "resolution": t("3008×3008（9MP，1\" 方帧）"),
         "aperture": 0, "focal": 0, "f_ratio": 0.0,
         "filters": ["UV/IR Cut", "L-eXtreme"],
         "mount": "", "guiding": "",
         "fov": "",
         "formats": "FITS / RAW",
-        "note": "彩色方帧；口径/焦距请按实际镜头填",
+        "note": t("彩色方帧；口径/焦距请按实际镜头填"),
         "source": "https://www.zwoastro.com/product/asi533mc-pro/",
     },
     {
@@ -367,7 +368,7 @@ CAMERAS = [
         "mount": "", "guiding": "",
         "fov": "",
         "formats": "FITS / RAW",
-        "note": "大像素高灵敏；口径/焦距请按实际镜头填",
+        "note": t("大像素高灵敏；口径/焦距请按实际镜头填"),
         "source": "https://www.zwoastro.com/product/asi294mc-pro/",
     },
     {
@@ -383,7 +384,7 @@ CAMERAS = [
         "mount": "", "guiding": "",
         "fov": "",
         "formats": "FITS / RAW",
-        "note": "小像素高分辨率，适合短焦；口径/焦距请按实际镜头填",
+        "note": t("小像素高分辨率，适合短焦；口径/焦距请按实际镜头填"),
         "source": "https://www.zwoastro.com/product/asi183mm-pro/",
     },
     {
@@ -393,13 +394,13 @@ CAMERAS = [
         "camera_type": "mono",
         "sensor": "Sony IMX455",
         "pixel_size": 3.76,
-        "resolution": "9576×6388（61MP，全画幅）",
+        "resolution": t("9576×6388（61MP，全画幅）"),
         "aperture": 0, "focal": 0, "f_ratio": 0.0,
         "filters": ["L", "R", "G", "B", "Ha", "OIII", "SII"],
         "mount": "", "guiding": "",
         "fov": "",
         "formats": "FITS / RAW",
-        "note": "全画幅黑白；口径/焦距请按实际镜头填",
+        "note": t("全画幅黑白；口径/焦距请按实际镜头填"),
         "source": "https://www.zwoastro.com/product/asi6200mm-pro/",
     },
     {
@@ -415,7 +416,7 @@ CAMERAS = [
         "mount": "", "guiding": "",
         "fov": "",
         "formats": "FITS / RAW",
-        "note": "经典 4/3\" 黑白机型；口径/焦距请按实际镜头填",
+        "note": t("经典 4/3\" 黑白机型；口径/焦距请按实际镜头填"),
         "source": "https://www.zwoastro.com/product/asi1600mm-pro/",
     },
 ]
@@ -500,15 +501,15 @@ def preset_tip(preset):
     if not preset:
         return ""
     bits = []
-    for label, key in (("分辨率", "resolution"), ("传感器", "sensor"),
-                       ("视场", "fov"), ("输出", "formats")):
+    for label, key in ((t("分辨率"), "resolution"), (t("传感器"), "sensor"),
+                       (t("视场"), "fov"), (t("输出"), "formats")):
         v = preset.get(key)
         if v:
             bits.append("%s：%s" % (label, v))
     if preset.get("note"):
         bits.append(preset["note"])
     if preset.get("source"):
-        bits.append("规格来源：%s" % preset["source"])
+        bits.append(t("规格来源：%s") % preset["source"])
     return "\n".join(bits)
 
 
@@ -518,7 +519,7 @@ if __name__ == "__main__":      # 自检：默认存在、字段完整、应用�
     assert d["pixel_size"] == 2.9 and d["aperture"] == 30
     assert d["focal"] == 160 and abs(d["f_ratio"] - 5.3) < 1e-9
     names = preset_names()
-    assert len(names) == len(set(names)), "预设名重复"
+    assert len(names) == len(set(names)), t("预设名重复")
     g = {"pixel_size": 0.0, "aperture": 0, "focal": 0, "f_ratio": 0.0,
          "camera_type": "osc", "camera_model": "", "filters": [],
          "telescope": "", "mount": "", "guiding": "", "sensor": ""}
@@ -531,5 +532,5 @@ if __name__ == "__main__":      # 自检：默认存在、字段完整、应用�
     apply_preset(g2, find_by_key("asi2600mm"))
     assert g2["telescope"] == "ZWO Seestar S30 Pro"
     assert g2["pixel_size"] == 3.76 and g2["aperture"] == 30   # 口径 0 = 不覆盖
-    print("gear_presets selftest ok（%d 款预设，默认 %s）"
+    print(t("gear_presets selftest ok（%d 款预设，默认 %s）")
           % (len(all_presets()), d["name"]))

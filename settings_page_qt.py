@@ -126,6 +126,7 @@ v3.0.84 改版（用户：「全局设置界面展开后，不要将全部内容
           环境变量隔离运行时两者不同（自检、绿色启动）。
 """
 
+from i18n import t  # i18n
 from PySide6.QtCore import Qt, QSize
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QStackedWidget,
                                QListWidgetItem, QAbstractButton, QComboBox, QLineEdit)
@@ -138,6 +139,7 @@ import ui_metrics as M
 
 # 卡片本体已按主题拆到 `settings_cards/`（v3.1.133）；这里把它们的名字全部再导出，
 # `settings_page_qt.AlignCard` / `settings_page_qt.ScreenPresetCard` 等老写法照旧可用。
+from settings_cards.lang import LanguageCard
 from settings_cards import (_ClickRow, ScreenSection, ScreenJudgeCard,       # noqa: F401
                             ScreenPresetCard, IsolatedSizeCard, AlignCard,
                             PerfCard, DataDirCard, SkymapCard, SkymapSolveCard,
@@ -175,7 +177,7 @@ class _Placeholder(CardWidget):
         # 段间分级（v3.1.57）：清单 → 结尾说明 8（= 行距 4 + 额外 4）
         v.addSpacing(M.GAP_XS)
 
-        tail = Lbl(CaptionLabel, "以上各项将在后续版本里逐项接入。", self)
+        tail = Lbl(CaptionLabel, t("以上各项将在后续版本里逐项接入。"), self)
         tail.setStyleSheet("color:%s;" % _HINT)
         v.addWidget(tail)
 
@@ -219,38 +221,40 @@ def _skymap_section(parent):
 
 
 SETTINGS_SECTIONS = (
-    ("screen", "筛选与判据", "坏帧判据阈值与三档预设",
+    ("lang", t("界面语言"), t("中文 / English（重启程序后生效）"),
+     lambda parent: LanguageCard(parent)),
+    ("screen", t("筛选与判据"), t("坏帧判据阈值与三档预设"),
      lambda parent: ScreenPresetCard(parent)),
-    ("group", "素材与分组", "筛选素材时如何分组、如何排掉非原始文件",
+    ("group", t("素材与分组"), t("筛选素材时如何分组、如何排掉非原始文件"),
      lambda parent: IsolatedSizeCard(parent)),
-    ("data", "项目数据与备份", "项目信息存在哪、怎么备份、换电脑怎么搬",
+    ("data", t("项目数据与备份"), t("项目信息存在哪、怎么备份、换电脑怎么搬"),
      lambda parent: DataDirCard(parent)),
-    ("paths", "文件与路径", "外部程序与星图 / 星表位置",
-     _placeholder("文件与路径", "这里集中放各类外部文件的位置，供对齐、解析与后期调用。",
-                  ("Siril 命令行（siril-cli）路径",
-                   "GraXpert 可执行文件路径",
-                   "本地星图 / 星表数据路径",
-                   "默认素材目录 / 输出目录 / 过程文件目录"))),
-    ("process", "处理默认值", "堆栈对齐参数（所有项目共用）",
+    ("paths", t("文件与路径"), t("外部程序与星图 / 星表位置"),
+     _placeholder(t("文件与路径"), t("这里集中放各类外部文件的位置，供对齐、解析与后期调用。"),
+                  (t("Siril 命令行（siril-cli）路径"),
+                   t("GraXpert 可执行文件路径"),
+                   t("本地星图 / 星表数据路径"),
+                   t("默认素材目录 / 输出目录 / 过程文件目录")))),
+    ("process", t("处理默认值"), t("堆栈对齐参数（所有项目共用）"),
      lambda parent: AlignCard(parent)),
-    ("perf", "性能", "并行进程数、内存预算；GPU 加速待开发（所有项目共用）",
+    ("perf", t("性能"), t("并行进程数、内存预算；GPU 加速待开发（所有项目共用）"),
      lambda parent: PerfCard(parent)),
-    ("canvas", "无限画布", "开发中 · 暂未开放（上线后在这里配置）",
-     _placeholder("无限画布（开发中，暂未开放）",
-                  "这个功能还在开发，当前版本用不了，也没有入口。上线之后，"
-                  "画布用到的外部程序与资源位置会在这里配置。",
-                  ("画布相关第三方程序路径",
-                   "素材库 / 资源库所在位置",
-                   "画布缓存目录"))),
+    ("canvas", t("无限画布"), t("开发中 · 暂未开放（上线后在这里配置）"),
+     _placeholder(t("无限画布（开发中，暂未开放）"),
+                  t("这个功能还在开发，当前版本用不了，也没有入口。上线之后，"
+                  "画布用到的外部程序与资源位置会在这里配置。"),
+                  (t("画布相关第三方程序路径"),
+                   t("素材库 / 资源库所在位置"),
+                   t("画布缓存目录")))),
     # v3.1.192：星图分页——贴图定位方式与在线星点解析服务
     # v3.1.193：同页合并「贴图外观」（柔化宽度 + 观测地点），不再单列「界面与显示」
-    ("skymap", "星图", "贴图外观与定位；定位可用在线星点解析",
+    ("skymap", t("星图"), t("贴图外观与定位；定位可用在线星点解析"),
      _skymap_section),
-    ("adv", "高级与诊断", "日志、缓存与配置的维护入口",
-     _placeholder("高级与诊断", "出问题时要看、要清、要备份的东西都在这一类。",
-                  ("日志目录（运行流水 / 错误日志）",
-                   "缓存占用与一键清理",
-                   "配置备份与恢复、恢复出厂设置"))),
+    ("adv", t("高级与诊断"), t("日志、缓存与配置的维护入口"),
+     _placeholder(t("高级与诊断"), t("出问题时要看、要清、要备份的东西都在这一类。"),
+                  (t("日志目录（运行流水 / 错误日志）"),
+                   t("缓存占用与一键清理"),
+                   t("配置备份与恢复、恢复出厂设置")))),
 )
 
 
@@ -276,8 +280,8 @@ class GlobalSettingsPage(QWidget):
         lv = QVBoxLayout(left)
         lv.setContentsMargins(0, 0, 0, 0)
         lv.setSpacing(M.GAP_SM)
-        lv.addWidget(Lbl(StrongBodyLabel, "全局设置", left))
-        sub = Lbl(CaptionLabel, "所有项目共用", left)
+        lv.addWidget(Lbl(StrongBodyLabel, t("全局设置"), left))
+        sub = Lbl(CaptionLabel, t("所有项目共用"), left)
         sub.setStyleSheet("color:%s;" % _HINT)
         lv.addWidget(sub)
 
@@ -358,7 +362,7 @@ class GlobalSettingsPage(QWidget):
         save_ids = set()
         for b in self.findChildren(QAbstractButton):
             try:
-                if str(b.text() or "").strip() == "保存":
+                if str(b.text() or "").strip() == t("保存"):
                     save_ids.add(id(b))
                     b.clicked.connect(self._mark_clean)
             except Exception:

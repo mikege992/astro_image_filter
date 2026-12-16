@@ -41,6 +41,7 @@
 尺度差异在匹配前就消掉了；搜索窗按先验（头坐标差）圈定，不会匹配到天区外的假峰。
 """
 
+from i18n import t  # i18n
 import hashlib
 import json
 import math
@@ -582,7 +583,7 @@ def compute(items, on_step=None):
             recs[int(it["gi"])] = rec
         if on_step is not None:
             try:
-                on_step(n + 1, total, "读图")
+                on_step(n + 1, total, t("读图"))
             except Exception:
                 pass
     if len(recs) < 2:
@@ -591,6 +592,6 @@ def compute(items, on_step=None):
 
     def _cb(done, total):
         if on_step is not None:
-            on_step(done, total, "匹配")
+            on_step(done, total, t("匹配"))
 
     return align_all(recs, order, on_step=_cb)

@@ -3,6 +3,7 @@
 
 （自原单文件 `astro_filter_gui_qt.py` 拆分而来；对外接口由包 `__init__` 再导出。）
 """
+from i18n import t  # i18n
 import json
 import os
 import re
@@ -62,7 +63,7 @@ def save_config(data):
         os.replace(tmp, path)
         return True
     except Exception:
-        _write_error_log("配置写入失败", sys.exc_info())
+        _write_error_log(t("配置写入失败"), sys.exc_info())
         return False
 
 

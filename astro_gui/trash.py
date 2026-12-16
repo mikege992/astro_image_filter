@@ -3,6 +3,7 @@
 
 （自原单文件 `astro_filter_gui_qt.py` 拆分而来；对外接口由包 `__init__` 再导出。）
 """
+from i18n import t  # i18n
 import os
 import subprocess
 import sys
@@ -11,17 +12,17 @@ import unicodedata
 from .config import _write_error_log
 
 
-TRASH_NAME = {"win32": "回收站", "darwin": "废纸篓"}.get(sys.platform, "回收站")
+TRASH_NAME = {"win32": t("回收站"), "darwin": t("废纸篓")}.get(sys.platform, t("回收站"))
 
 SHFILE_ERR = {
-    0x71: "源与目标是同一个文件", 0x72: "源与目标的映射关系不合法",
-    0x73: "源与目标不在同一目录", 0x74: "源目录为根目录", 0x75: "操作被中断",
-    0x76: "目标位于源目录树内", 0x78: "拒绝访问（只读 / 被其他程序占用 / 权限不足）",
-    0x79: "路径层级过深", 0x7A: "目标多于一个", 0x7C: "文件名无效（含非法字符）",
-    0x7D: "目标与源是同一目录树", 0x7E: "目标中的目录与文件重名",
-    0x80: "源与目标类型不匹配", 0x81: "文件名过长", 0x85: "文件超过可删除体积上限",
-    0x88: "系统内部错误", 0xB7: "安全性错误（权限不足）", 0xB8: "未链接错误（卷不支持）",
-    0x402: "文件被其他程序占用（共享冲突）",
+    0x71: t("源与目标是同一个文件"), 0x72: t("源与目标的映射关系不合法"),
+    0x73: t("源与目标不在同一目录"), 0x74: t("源目录为根目录"), 0x75: t("操作被中断"),
+    0x76: t("目标位于源目录树内"), 0x78: t("拒绝访问（只读 / 被其他程序占用 / 权限不足）"),
+    0x79: t("路径层级过深"), 0x7A: t("目标多于一个"), 0x7C: t("文件名无效（含非法字符）"),
+    0x7D: t("目标与源是同一目录树"), 0x7E: t("目标中的目录与文件重名"),
+    0x80: t("源与目标类型不匹配"), 0x81: t("文件名过长"), 0x85: t("文件超过可删除体积上限"),
+    0x88: t("系统内部错误"), 0xB7: t("安全性错误（权限不足）"), 0xB8: t("未链接错误（卷不支持）"),
+    0x402: t("文件被其他程序占用（共享冲突）"),
 }
 
 
@@ -57,23 +58,23 @@ def trash_target_ok(path, plat=None):
             import ctypes
             drive = os.path.splitdrive(os.path.abspath(path))[0]
             if not drive:
-                return False, "UNC 网络路径"
+                return False, t("UNC 网络路径")
             dtype = ctypes.windll.kernel32.GetDriveTypeW(drive + "\\")
         except Exception:
             return True, ""
         if dtype == 2:
-            return False, "可移动磁盘"
+            return False, t("可移动磁盘")
         if dtype == 4:
-            return False, "网络位置"
+            return False, t("网络位置")
         if dtype == 5:
-            return False, "光盘"
+            return False, t("光盘")
         if dtype == 6:
-            return False, "内存盘"
+            return False, t("内存盘")
         return True, ""
     try:
         folder = os.path.dirname(os.path.abspath(path)) or "."
         if not os.access(folder, os.W_OK):
-            return False, "所在目录不可写"
+            return False, t("所在目录不可写")
     except Exception:
         pass
     return True, ""
@@ -108,8 +109,8 @@ def _trash_windows(path):
     if res == 0 and not op.fAnyOperationsAborted:
         return True, ""
     if op.fAnyOperationsAborted:
-        return False, "操作被中断（可能已移入回收站，请确认后再试）"
-    return False, "系统回收站接口返回 0x%X —— %s" % (res, SHFILE_ERR.get(res, "未知错误码"))
+        return False, t("操作被中断（可能已移入回收站，请确认后再试）")
+    return False, t("系统回收站接口返回 0x%X —— %s") % (res, SHFILE_ERR.get(res, t("未知错误码")))
 
 
 def _trash_macos(path):
@@ -123,7 +124,7 @@ def _trash_macos(path):
             _s2t(path)
             return True, ""
         except Exception as e:
-            return False, "移入废纸篓失败：%s" % e
+            return False, t("移入废纸篓失败：%s") % e
     try:
         esc = path.replace("\\", "\\\\").replace('"', '\\"')
         script = 'tell application "Finder" to delete (POSIX file "%s" as alias)' % esc
@@ -132,9 +133,9 @@ def _trash_macos(path):
         if r.returncode == 0:
             return True, ""
         err = (r.stderr or b"").decode("utf-8", "replace").strip().splitlines()
-        return False, "Finder 删除失败：%s" % (err[-1] if err else "退出码 %d" % r.returncode)
+        return False, t("Finder 删除失败：%s") % (err[-1] if err else t("退出码 %d") % r.returncode)
     except Exception as e:
-        return False, "无法调用废纸篓（建议执行 pip install send2trash 后重试）：%s" % e
+        return False, t("无法调用废纸篓（建议执行 pip install send2trash 后重试）：%s") % e
 
 
 def _trash_generic(path):
@@ -142,12 +143,12 @@ def _trash_generic(path):
     try:
         from send2trash import send2trash as _s2t
     except Exception:
-        return False, "当前系统未安装 send2trash，无法移入回收站（pip install send2trash）"
+        return False, t("当前系统未安装 send2trash，无法移入回收站（pip install send2trash）")
     try:
         _s2t(path)
         return True, ""
     except Exception as e:
-        return False, "移入回收站失败：%s" % e
+        return False, t("移入回收站失败：%s") % e
 
 
 def send_to_trash(path, plat=None):
@@ -155,13 +156,13 @@ def send_to_trash(path, plat=None):
     plat = plat or sys.platform
     base = os.path.basename(path)
     if not os.path.lexists(path):
-        return False, "文件不存在（可能已被外部移动或删除）"
+        return False, t("文件不存在（可能已被外部移动或删除）")
     if os.path.isdir(path):
-        return False, "是目录，本工具只删除图片文件"
+        return False, t("是目录，本工具只删除图片文件")
     if not os.path.isfile(path):
-        return False, "不是普通文件（软链接 / 特殊文件），已跳过"
+        return False, t("不是普通文件（软链接 / 特殊文件），已跳过")
     if plat == "darwin" and base.startswith("."):
-        return False, "macOS 隐藏文件（. 或 ._ 开头），已跳过"
+        return False, t("macOS 隐藏文件（. 或 ._ 开头），已跳过")
     try:
         if plat == "win32":
             ok, why = _trash_windows(path)
@@ -170,8 +171,8 @@ def send_to_trash(path, plat=None):
         else:
             ok, why = _trash_generic(path)
     except Exception as e:
-        _write_error_log("删除失败", sys.exc_info())
-        return False, "调用系统接口异常：%s" % e
+        _write_error_log(t("删除失败"), sys.exc_info())
+        return False, t("调用系统接口异常：%s") % e
     if not ok and is_readonly(path):
-        why += "；该文件为只读属性，本工具不会自动改属性，请去除只读后重试"
+        why += t("；该文件为只读属性，本工具不会自动改属性，请去除只读后重试")
     return ok, why
