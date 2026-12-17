@@ -1701,50 +1701,50 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None,
         ci = [p for p in pts if _frame_key(p[2]) in cluster_keys]
         ra_c = sum(p[0] for p in ci) / len(ci) if ci else 0.0
         dec_c = sum(p[1] for p in ci) / len(ci) if ci else 0.0
-        t = dict(base)
-        t["id"] = "%s_pt%d" % (base.get("id") or "s", i)
+        _ns = dict(base)
+        _ns["id"] = "%s_pt%d" % (base.get("id") or "s", i)
         # v3.1.8：质心另存字段 —— 一键执行侧直接读它写日志，不必再读一遍盘
-        t["ra"] = ra_c
-        t["dec"] = dec_c
-        t["frames"] = fr
-        t["count"] = len(fr)
-        t["gain"] = fr[0].get("gain", base.get("gain"))
-        t["temp"] = fr[0].get("temp", base.get("temp"))
+        _ns["ra"] = ra_c
+        _ns["dec"] = dec_c
+        _ns["frames"] = fr
+        _ns["count"] = len(fr)
+        _ns["gain"] = fr[0].get("gain", base.get("gain"))
+        _ns["temp"] = fr[0].get("temp", base.get("temp"))
         # v3.1.0：本片的画幅与滤镜（三级分组键）——表格据此新增「画幅」列，
         # 备注里也带一段，用户一眼看得出「这一片是什么尺寸 / 什么滤镜」。
         # v3.1.2：改从统一入口上取（`bucket_of` 是分桶键表，语义相同）。
         sk = bucket_of.get(_frame_key(fr[0]["path"]))
-        t["size_key"] = sk
+        _ns["size_key"] = sk
         size_txt = ("%d×%d" % (sk[0], sk[1])) if (sk and sk[0] and sk[1]) else ""
         filt_txt = (sk[2] if sk else "") or str(fr[0].get("filter") or "")
-        t["size_text"] = size_txt
+        _ns["size_text"] = size_txt
         # 滤镜 / 曝光：三级分组后**同组内必然一致**，取自簇内第一帧（比 base 准——
         # base 是「哪片先来算哪片」，可能与本片实际滤镜不符）。
-        t["filter"] = filt_txt or base.get("filter")
+        _ns["filter"] = filt_txt or base.get("filter")
         if fr and fr[0].get("exposure") is not None:
-            t["exposure"] = fr[0].get("exposure")
+            _ns["exposure"] = fr[0].get("exposure")
         # 日期不再单值：给出跨度（首尾）
         dates = sorted({str(x.get("date") or "") for x in fr if x.get("date")})
-        t["date"] = ("%s~%s" % (dates[0], dates[-1])
+        _ns["date"] = ("%s~%s" % (dates[0], dates[-1])
                      if len(dates) > 1 else (dates[0] if dates
                                              else base.get("date")))
         if len(dirs) == 1:
-            t["dir"] = dirs[0]
+            _ns["dir"] = dirs[0]
         elif len(dirs) > 1:
-            t["dir"] = t("%s 等 %d 个文件夹") % (dirs[0], len(dirs))
+            _ns["dir"] = t("%s 等 %d 个文件夹") % (dirs[0], len(dirs))
         else:
-            t["dir"] = base.get("dir") or ""
+            _ns["dir"] = base.get("dir") or ""
         # v3.0.62：跨文件夹的组，`dir` 是给人看的概览串（不是真路径）；
         # 另存 `open_dir` = 第一个真实文件夹，供右键「打开文件夹」用。
-        t["open_dir"] = dirs[0] if dirs else (base.get("dir") or "")
+        _ns["open_dir"] = dirs[0] if dirs else (base.get("dir") or "")
         # v3.1.200：备注只留「第几片 / 共几片」。原来这里是「第3片 / 共11片，120 帧
         # （2160×3840 / LP；RA 05.123 DEC -34.567）」，备注列被撑满，用户 2026-12-02
         # 要求把这些字撤掉 —— 画幅 / 滤镜本来就是独立列、帧数在「帧数」列、坐标看
         # 漂移图，都在，备注列只放位置编号（外加界面追加的「是否堆栈过」）。
         # v3.1.14：只有一片天区时不硬凑「第1片 / 共1片」，直接说「单天区」。
         _single = (n_clusters < 2 and len(buckets) <= 1)
-        t["note"] = t("单天区") if _single else (t("第%d片 / 共%d片") % (i, n_clusters))
-        out.append(t)
+        _ns["note"] = t("单天区") if _single else (t("第%d片 / 共%d片") % (i, n_clusters))
+        out.append(_ns)
 
     # 5) 没有坐标的帧、被当「孤立加工产物」剔掉的帧、以及 keep 的组
     #    → 作为「未分组」附回，别丢帧（v3.1.0 起删除项也走这里）
@@ -1758,10 +1758,10 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None,
               if isinstance(f, dict) and f.get("path")
               and _frame_key(f["path"]) not in in_any]
         if st:
-            t = dict(s)
-            t["id"] = "%s_nc" % (s.get("id") or "s")
-            t["frames"] = st
-            t["count"] = len(st)
+            _ns2 = dict(s)
+            _ns2["id"] = "%s_nc" % (s.get("id") or "s")
+            _ns2["frames"] = st
+            _ns2["count"] = len(st)
             # v3.1.0：也让表格的「画幅」列有值（这组里可能有多种尺寸）
             szs = []
             for f in st:
@@ -1770,20 +1770,20 @@ def split_sessions_by_pointing(sessions, keep_together=None, tol_pct=None,
                     k = "%d×%d" % (bk[0], bk[1])
                     if k not in szs:
                         szs.append(k)
-            t["size_text"] = (szs[0] if len(szs) == 1
+            _ns2["size_text"] = (szs[0] if len(szs) == 1
                               else (t("%d 种尺寸") % len(szs) if szs else ""))
             # 分别说清楚「为什么没进分组」：读不到坐标，还是被判为加工产物
             n_nc = sum(1 for f in st
                        if pointing_of_frame(f)[0] is None)
             if n_nc == len(st):
-                t["note"] = t("无坐标，未能参与按天区分组")
+                _ns2["note"] = t("无坐标，未能参与按天区分组")
             elif n_nc:
-                t["note"] = (t("%d 帧无坐标 + %d 帧按「孤立尺寸」排除，未参与分组")
+                _ns2["note"] = (t("%d 帧无坐标 + %d 帧按「孤立尺寸」排除，未参与分组")
                              % (n_nc, len(st) - n_nc))
             else:
-                t["note"] = (t("%d 帧按「孤立尺寸」排除（疑似外部软件的中间文件），"
+                _ns2["note"] = (t("%d 帧按「孤立尺寸」排除（疑似外部软件的中间文件），"
                              "未参与分组") % len(st))
-            stray.append(t)
+            stray.append(_ns2)
     return out + stray
 
 
@@ -1813,15 +1813,15 @@ def _session_from_frames(base, frames, suffix=""):
     `id` 加后缀避免与原来那一组撞号；`ra` / `dec`（质心）**丢掉**：既然成员变了，
     留着旧质心只会误导下游，宁可不给。
     """
-    t = dict(base)
-    t["id"] = "%s%s" % (base.get("id") or "s", suffix)
-    t["frames"] = frames
-    t["count"] = len(frames)
-    t.pop("ra", None)
-    t.pop("dec", None)
+    _ns = dict(base)
+    _ns["id"] = "%s%s" % (base.get("id") or "s", suffix)
+    _ns["frames"] = frames
+    _ns["count"] = len(frames)
+    _ns.pop("ra", None)
+    _ns.pop("dec", None)
     dates = sorted({str(f.get("date") or "") for f in frames if f.get("date")})
     if dates:
-        t["date"] = (dates[0] if len(dates) == 1
+        _ns["date"] = (dates[0] if len(dates) == 1
                      else "%s~%s" % (dates[0], dates[-1]))
     dirs = []
     for f in frames:
@@ -1829,14 +1829,14 @@ def _session_from_frames(base, frames, suffix=""):
         if d and d not in dirs:
             dirs.append(d)
     if len(dirs) == 1:
-        t["dir"] = dirs[0]
+        _ns["dir"] = dirs[0]
     elif len(dirs) > 1:
-        t["dir"] = t("%s 等 %d 个文件夹") % (dirs[0], len(dirs))
+        _ns["dir"] = t("%s 等 %d 个文件夹") % (dirs[0], len(dirs))
     else:
-        t["dir"] = ""
-    t["open_dir"] = dirs[0] if dirs else ""
-    t["note"] = ""
-    return t
+        _ns["dir"] = ""
+    _ns["open_dir"] = dirs[0] if dirs else ""
+    _ns["note"] = ""
+    return _ns
 
 
 _EDIT_RE = re.compile(r"^(手动合并 \d+ 组|手动拆分[^，]*)")
@@ -2132,11 +2132,11 @@ def split_session_into(session, n_groups, tol_pct=None):
             fr.extend(no_coord)       # 读不到坐标的帧不丢，并进第 1 组
         if not fr:
             continue
-        t = _session_from_frames(session, fr, suffix="_sp%d" % (k + 1))
+        _ns = _session_from_frames(session, fr, suffix="_sp%d" % (k + 1))
         # v3.1.63：拆完由 `renumber_sessions()` 统一编号（备注里的「第几片」
         # 必须等于它在帧组表里的位置，漂移图也是按这个位置报「第N片」）。
-        t["edit"] = t("手动拆分（拆成 %d 组）") % len(clusters)
-        out.append(t)
+        _ns["edit"] = t("手动拆分（拆成 %d 组）") % len(clusters)
+        out.append(_ns)
     if len(out) < 2:
         return [], t("拆分失败：分出来的帧不足以组成两组")
     return renumber_sessions(out), ""
@@ -2270,13 +2270,13 @@ def split_frames_into_folders(sessions, log=None):
                     err = t("移动失败：%s（%s）") % (src, exc)
                     newfr.append(f)
             if newfr:
-                t = dict(s)
-                t["id"] = "%s_p%d" % (s.get("id") or "s", i)
-                t["frames"] = sorted(newfr, key=lambda x: x.get("path") or "")
-                t["count"] = len(t["frames"])
-                t["dir"] = sub
-                t["note"] = t("已按指向分入 pointing_%d") % i
-                out.append(t)
+                _ns = dict(s)
+                _ns["id"] = "%s_p%d" % (s.get("id") or "s", i)
+                _ns["frames"] = sorted(newfr, key=lambda x: x.get("path") or "")
+                _ns["count"] = len(_ns["frames"])
+                _ns["dir"] = sub
+                _ns["note"] = t("已按指向分入 pointing_%d") % i
+                out.append(_ns)
             if err:
                 break
         if log and not err:
@@ -2369,9 +2369,9 @@ def move_sessions_into_folders(sessions, log=None):
             nf["path"] = dst
             newfr.append(nf)
             rows.append((tag, src, dst))
-        t = dict(s)
-        t["frames"] = newfr
-        t["count"] = len(newfr)
+        _ns = dict(s)
+        _ns["frames"] = newfr
+        _ns["count"] = len(newfr)
         # ★★ v3.1.142：`dir` / `open_dir` 必须**跟着重算** —— 它们原来是扫描时算的，
         #   整理到 g<N> 之后就不对了：表里「目录」那列会一直显示整理前的旧目录
         #   （用户 2026-10-27 实测：硬盘已经是 g1/g2/g3 平级，表里却显示 g2/g1/g1）。
@@ -2381,15 +2381,15 @@ def move_sessions_into_folders(sessions, log=None):
             if _d and _d not in _dirs:
                 _dirs.append(_d)
         if len(_dirs) == 1:
-            t["dir"] = _dirs[0]
+            _ns["dir"] = _dirs[0]
         elif len(_dirs) > 1:
-            t["dir"] = t("%s 等 %d 个文件夹") % (_dirs[0], len(_dirs))
+            _ns["dir"] = t("%s 等 %d 个文件夹") % (_dirs[0], len(_dirs))
         else:
-            t["dir"] = ""
-        t["open_dir"] = _dirs[0] if _dirs else ""
+            _ns["dir"] = ""
+        _ns["open_dir"] = _dirs[0] if _dirs else ""
         if not err:
-            t["note"] = t("已整理到 %s 子文件夹") % tag
-        out.append(t)
+            _ns["note"] = t("已整理到 %s 子文件夹") % tag
+        out.append(_ns)
         if err:
             out.extend(ss[gi:])           # 剩下的组原样接上（别再动）
             break

@@ -483,14 +483,14 @@ class PipelineCard(QWidget):
         now = time.time()
         el = int(now - (self._run_start or now))
         hh, mm, ss = el // 3600, (el % 3600) // 60, el % 60
-        t = ("%d:%02d:%02d" % (hh, mm, ss)) if hh else ("%02d:%02d" % (mm, ss))
+        _el = ("%d:%02d:%02d" % (hh, mm, ss)) if hh else ("%02d:%02d" % (mm, ss))
         idle = int(now - (self._last_active or now))
         if idle >= 120:
             # 长时间无进度刷新：大 mosaic 在「天光估计 / 背景压平」阶段确实要算好几分钟，
             # 这会儿进度条不动，但引擎在算——点明，别让用户误以为卡死去点停止。
-            self.idle_lb.setText(t("已运行 %s ｜ 正在计算大量数据（非卡死）") % t)
+            self.idle_lb.setText(t("已运行 %s ｜ 正在计算大量数据（非卡死）") % _el)
         else:
-            self.idle_lb.setText(t("已运行 %s") % t)
+            self.idle_lb.setText(t("已运行 %s") % _el)
 
     # ---------------- 队列事件 ---------------- #
     def on_snapshot(self, items):

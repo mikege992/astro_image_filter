@@ -646,7 +646,15 @@ try:
 except Exception:                                   # 独立运行时的兜底
     af = None
 
-__version__ = "1.31.22"
+__version__ = "1.31.23"    # v3.1.246: log / error text follows UI language (CPU/output unchanged)
+
+# v3.1.246: log / error text follows the UI language (English when the app is set to English).
+# i18n is plain stdlib; when unavailable (standalone engine) text stays as-is.
+try:
+    from i18n import t as _t
+except Exception:
+    def _t(_s):
+        return _s
 
 
 # --------------------------------------------------------------------------- #
@@ -1134,7 +1142,7 @@ def mem_ceiling_mb(log=None):
     total = total_memory_mb()
     if total is None or int(total) <= 0:
         if log:
-            log("内存上限：探测物理内存总量失败，回退保守值 %dMB"
+            log(_t("内存上限：探测物理内存总量失败，回退保守值 %dMB")
                 % MEM_CEILING_FALLBACK_MB)
         return MEM_CEILING_FALLBACK_MB
     return max(64, int(total) - MEM_RESERVE_MB)
@@ -1165,13 +1173,13 @@ def auto_mem_budget_mb(log=None, avail_mb=None, frac=None):
     ceiling = mem_ceiling_mb(log=log)
     if avail_mb is None or int(avail_mb) <= 0:
         if log:
-            log("内存预算：探测可用物理内存失败，回退保守值 %dMB" % MEM_FALLBACK_MB)
+            log(_t("内存预算：探测可用物理内存失败，回退保守值 %dMB") % MEM_FALLBACK_MB)
         return MEM_FALLBACK_MB
     usable = max(0, int(avail_mb) - MEM_RESERVE_MB)
     budget = max(64, min(ceiling, int(round(usable * frac))))
     if log:
-        _top = "" if budget < ceiling else "（已到本机上限 %dMB）" % ceiling
-        log("内存预算：可用物理内存 %dMB，预留 %dMB 后取 %.0f%% → 自动预算 %dMB%s"
+        _top = "" if budget < ceiling else _t("（已到本机上限 %dMB）") % ceiling
+        log(_t("内存预算：可用物理内存 %dMB，预留 %dMB 后取 %.0f%% → 自动预算 %dMB%s")
             % (int(avail_mb), MEM_RESERVE_MB, frac * 100.0, budget, _top))
     return budget
 
@@ -1206,10 +1214,10 @@ def resolve_parallel_workers(p, n_tasks=None, log=None):
     if not bool(p.get("parallel_enable", True)):
         want = 1
     if log:
-        log("并行档位：%s → %d 进程（物理核 %d / 逻辑核 %d%s）"
-            % (PARALLEL_LEVEL_TEXT.get(lvl, lvl), want, phys, logical,
-               "，手动指定" if explicit > 0 else
-               ("，已按要求关闭并行" if want == 1 else "")))
+        log(_t("并行档位：%s → %d 进程（物理核 %d / 逻辑核 %d%s）")
+            % (_t(PARALLEL_LEVEL_TEXT.get(lvl, lvl)), want, phys, logical,
+               _t("，手动指定") if explicit > 0 else
+               (_t("，已按要求关闭并行") if want == 1 else "")))
     return int(want)
 
 
@@ -1267,8 +1275,8 @@ def limit_workers_by_memory(workers, width, height, channels, bayer_pat, p,
     if fit >= workers:
         return workers
     if log:
-        log("并行进程按内存收敛：%d → %d（可用 %dMB，每个进程约需 %.0fMB：常驻 %.0f "
-            "+ 整帧 %.0f + 去马赛克等）"
+        log(_t("并行进程按内存收敛：%d → %d（可用 %dMB，每个进程约需 %.0fMB：常驻 %.0f "
+            "+ 整帧 %.0f + 去马赛克等）")
             % (workers, fit, int(avail), per, WORKER_BASE_MB,
                per - WORKER_BASE_MB - WORKER_SCRATCH_MB))
     return int(fit)
@@ -1331,12 +1339,12 @@ def resolve_gpu_backend(p, log=None):
             backend = "cpu"       # 启用失败：静默回退 CPU，绝不因此中断任务
     info["backend"] = backend
     if log:
-        log("GPU 旁路探测：CUDA 设备 %d 个%s ｜ OpenCL %s%s → 计算后端 %s"
+        log(_t("GPU 旁路探测：CUDA 设备 %d 个%s ｜ OpenCL %s%s → 计算后端 %s")
             % (info["cuda_devices"],
                ("（%s）" % info["cuda_name"]) if info["cuda_name"] else "",
-               "可用" if info["opencl"] else "不可用",
+               _t("可用") if info["opencl"] else _t("不可用"),
                ("（%s）" % info["opencl_name"]) if info["opencl_name"] else "",
-               GPU_BACKEND_TEXT.get(backend, backend)))
+               _t(GPU_BACKEND_TEXT.get(backend, backend))))
     return backend, info
 
 
@@ -1563,10 +1571,10 @@ def solve_align_parallel(sel, ref_i, star_pts, smalls, ref_pts, ref_small, p,
             return "#%d" % (idx + 1)
 
     if log:
-        log("对齐全并行：%d 帧各自独立对参考帧解算（%s；链式约束已解除，大位移 / 星点"
-            "稀少时精度可能略降，追求与链式完全一致的像素结果请改用链式档位）"
+        log(_t("对齐全并行：%d 帧各自独立对参考帧解算（%s；链式约束已解除，大位移 / 星点"
+            "稀少时精度可能略降，追求与链式完全一致的像素结果请改用链式档位）")
             % (len(tasks),
-               ("%d 进程" % workers) if workers > 1 else "单进程串行（口径与并行一致）"))
+               (_t("%d 进程") % workers) if workers > 1 else _t("单进程串行（口径与并行一致）")))
 
     n_done = 0
     if workers > 1:
@@ -1590,7 +1598,7 @@ def solve_align_parallel(sel, ref_i, star_pts, smalls, ref_pts, ref_small, p,
                 n_done += 1
                 infos[idx] = (info, small_map.get(idx))
                 if err is not None and log:
-                    log("并行对齐解算异常：%s（%s；该帧按对齐失败处理）"
+                    log(_t("并行对齐解算异常：%s（%s；该帧按对齐失败处理）")
                         % (_frame_name(idx), err))
                 if step:
                     step("align", n_done, len(tasks),
@@ -1608,7 +1616,7 @@ def solve_align_parallel(sel, ref_i, star_pts, smalls, ref_pts, ref_small, p,
             n_done += 1
             infos[idx] = (info, small_map.get(idx))
             if err is not None and log:
-                log("并行对齐解算异常：%s（%s；该帧按对齐失败处理）"
+                log(_t("并行对齐解算异常：%s（%s；该帧按对齐失败处理）")
                     % (_frame_name(idx), err))
             if step:
                 step("align", n_done, len(tasks),
@@ -1649,14 +1657,14 @@ def read_frame_raw(path):
         try:
             import rawpy
         except ImportError:
-            raise RuntimeError("读取 RAW 需要安装 rawpy：pip install rawpy")
+            raise RuntimeError(_t("读取 RAW 需要安装 rawpy：pip install rawpy"))
         with rawpy.imread(path) as raw:
             data = raw.raw_image_visible.astype(np.float32)
         return data
 
     img = cv2.imread(path, cv2.IMREAD_UNCHANGED)
     if img is None:
-        raise IOError("无法读取图像：%s" % path)
+        raise IOError(_t("无法读取图像：%s") % path)
     return np.asarray(img, dtype=np.float32)
 
 
@@ -1667,13 +1675,13 @@ def _to_hwc(data):
     if data.ndim == 2:
         return data[:, :, None], "HW"
     if data.ndim != 3:
-        raise ValueError("不支持的数据维度：%s" % (data.shape,))
+        raise ValueError(_t("不支持的数据维度：%s") % (data.shape,))
     h, w = data.shape[-2], data.shape[-1]
     if data.shape[0] in (3, 4) and data.shape[0] < min(h, w):
         return np.moveaxis(data, 0, -1), "CHW"      # Seestar 彩色 FITS: (3, H, W)
     if data.shape[-1] in (3, 4):
         return data, "HWC"
-    raise ValueError("不支持的通道布局：%s" % (data.shape,))
+    raise ValueError(_t("不支持的通道布局：%s") % (data.shape,))
 
 
 def _from_hwc(hwc, layout):
@@ -1997,7 +2005,7 @@ def inherit_astro_header(files, ref_i, crop_xy=None, total_exptime=None,
     cards = read_header_cards(src)
     if not cards:
         if log:
-            log("源帧头读不到（%s），成品不继承天文信息" % os.path.basename(src))
+            log(_t("源帧头读不到（%s），成品不继承天文信息") % os.path.basename(src))
         return out
 
     # ① 字符串卡：照抄
@@ -2052,7 +2060,7 @@ def inherit_astro_header(files, ref_i, crop_xy=None, total_exptime=None,
     if program:
         out["PROGRAM"] = str(program)
     if log:
-        log("成品继承源帧天文头 %d 项（参考帧：%s）"
+        log(_t("成品继承源帧天文头 %d 项（参考帧：%s）")
             % (len(out), os.path.basename(src)))
     return out
 
@@ -2787,7 +2795,7 @@ def split_segments(star_pts, smalls, p, log=None, W=0, H=0, on_step=None,
                 nb = (max(box[0], bx[0]), max(box[1], bx[1]),
                       min(box[2], bx[2]), min(box[3], bx[3]))
                 if (nb[2] - nb[0]) < frac * W or (nb[3] - nb[1]) < frac * H:
-                    why = ("段内公共交集将缩到 %dx%d，低于原图 %.0f%%"
+                    why = (_t("段内公共交集将缩到 %dx%d，低于原图 %.0f%%")
                            % (max(0, int(round(nb[2] - nb[0]))),
                               max(0, int(round(nb[3] - nb[1]))), frac * 100.0))
                     ok = False
@@ -2804,7 +2812,7 @@ def split_segments(star_pts, smalls, p, log=None, W=0, H=0, on_step=None,
             cur = [i + 1]
             acc, box = np.eye(3), (0.0, 0.0, float(W), float(H))
             if log:
-                log("段边界：%d 帧之后（%s）" % (i + 1, why))
+                log(_t("段边界：%d 帧之后（%s）") % (i + 1, why))
     segs.append(cur)
     return segs
 
@@ -3076,7 +3084,7 @@ def _estimate_sky_shifts(sources, aligns, x0, y0, cw, ch, W, H, C, p, log=None,
             sub = warp_band(sources[i], M, x0, y0 + yc, cw, wh, W, H, C, p)
         except Exception as exc:
             if log:
-                log("天光估计：第 %d 帧中心窗口 warp 失败，该帧不做平移（%s）"
+                log(_t("天光估计：第 %d 帧中心窗口 warp 失败，该帧不做平移（%s）")
                     % (i + 1, exc))
             continue
         # v1.29.0：先减帧内曲面再统计天光（与合成口径一致）
@@ -3102,13 +3110,13 @@ def _estimate_sky_shifts(sources, aligns, x0, y0, cw, ch, W, H, C, p, log=None,
     gain = np.clip(np.asarray(gain, np.float64), SKY_GAIN_MIN, SKY_GAIN_MAX).astype(np.float32)
     if log:
         n_ok = int(np.isfinite(est[:, 0]).sum())
-        log("天光归一化：%d/%d 帧完成估计 ｜ 基准 %s ADU ｜ 逐通道平移量 %s .. %s"
+        log(_t("天光归一化：%d/%d 帧完成估计 ｜ 基准 %s ADU ｜ 逐通道平移量 %s .. %s")
             % (n_ok, len(aligns),
                " / ".join("%.1f" % b for b in base),
                " / ".join("%+.1f" % s for s in shift.min(axis=0)),
                " / ".join("%+.1f" % s for s in shift.max(axis=0))))
         if str(p.get("sky_norm_mode") or "add") == "mul":
-            log("天光归一化（乘性）：逐通道增益 %s .. %s（已夹在 %.2f~%.2f）"
+            log(_t("天光归一化（乘性）：逐通道增益 %s .. %s（已夹在 %.2f~%.2f）")
                 % (" / ".join("%.3f" % g for g in gain.min(axis=0)),
                    " / ".join("%.3f" % g for g in gain.max(axis=0)),
                    SKY_GAIN_MIN, SKY_GAIN_MAX))
@@ -3219,7 +3227,7 @@ def _estimate_sky_planes(sources, aligns, x0, y0, cw, ch, W, H, C, p, log=None):
             low = warp_band(sources[i], Ms, ox, oy, ow, oh, W, H, C, p)
         except Exception as exc:
             if log:
-                log("帧内背景：第 %d 帧降采样 warp 失败，跳过帧内修正（%s）"
+                log(_t("帧内背景：第 %d 帧降采样 warp 失败，跳过帧内修正（%s）")
                     % (i + 1, exc))
             continue
         vals = np.full((C, grid, grid), np.nan, np.float64)
@@ -3259,9 +3267,9 @@ def _estimate_sky_planes(sources, aligns, x0, y0, cw, ch, W, H, C, p, log=None):
                 skipped.append(k)
     coef = coef.astype(np.float32)
     if log:
-        log("帧内背景压平：%d/%d 帧拟合完成 ｜ 曲面幅度中位数 %.1f ADU ｜ 阶数 %d%s"
+        log(_t("帧内背景压平：%d/%d 帧拟合完成 ｜ 曲面幅度中位数 %.1f ADU ｜ 阶数 %d%s")
             % (int(fitted.sum()), len(aligns), med, order,
-               (" ｜ 幅度超限跳过 %d 帧（多为大面积星云）" % len(skipped))
+               (_t(" ｜ 幅度超限跳过 %d 帧（多为大面积星云）") % len(skipped))
                if skipped else ""))
     return coef, order, skipped
 
@@ -3429,15 +3437,15 @@ def _shrink_band_h(n_frames, width, channels, band_h, avail_mb=None, log=None,
             break
         h = max(BAND_MIN_H, h // 2)
     if log and h != int(band_h):
-        extra_txt = ("，另给去马赛克峰值留出 %.0fMB" % float(extra_mb)
+        extra_txt = (_t("，另给去马赛克峰值留出 %.0fMB") % float(extra_mb)
                      if float(extra_mb or 0.0) > 0 else "")
         if copies > 1:
-            log("内存分带：单带缓冲 ×%d 份超可用内存的 %.0f%%%s，"
-                "带高 %d → %d 行（只影响切分，不影响成品）"
+            log(_t("内存分带：单带缓冲 ×%d 份超可用内存的 %.0f%%%s，"
+                "带高 %d → %d 行（只影响切分，不影响成品）")
                 % (copies, f * 100, extra_txt, int(band_h), h))
         else:
-            log("内存分带：单带缓冲超可用内存的 %.0f%%%s，带高 %d → %d 行"
-                "（只影响切分，不影响成品）"
+            log(_t("内存分带：单带缓冲超可用内存的 %.0f%%%s，带高 %d → %d 行"
+                "（只影响切分，不影响成品）")
                 % (f * 100, extra_txt, int(band_h), h))
     return h
 
@@ -3594,7 +3602,7 @@ def read_stack_hwc(path):
         data = hdul[0].data
         data = None if data is None else np.asarray(data)
     if data is None:
-        raise ValueError("FITS 无像素数据：%s" % path)
+        raise ValueError(_t("FITS 无像素数据：%s") % path)
     if data.ndim == 2:
         data = data[:, :, None]
     elif data.ndim == 3:
@@ -3699,7 +3707,7 @@ def save_fits_stack16(path, data, header_extra=None, scale=None):
 def save_png_preview(path, img8):
     ok, buf = cv2.imencode(".png", img8 if img8.ndim == 2 else cv2.cvtColor(img8, cv2.COLOR_RGB2BGR))
     if not ok:
-        raise IOError("PNG 编码失败")
+        raise IOError(_t("PNG 编码失败"))
     with open(path, "wb") as f:
         f.write(buf.tobytes())
 
@@ -3838,7 +3846,7 @@ def _drop_smalls_temp(prep, log=None):
         if d and getattr(st, "mode", "") == "disk":
             n = clear_smalls_dir(d)
             if log and n:
-                log("对齐小图暂存：已清理 %d 个临时文件" % n)
+                log(_t("对齐小图暂存：已清理 %d 个临时文件") % n)
     except Exception:
         pass
 
@@ -3891,7 +3899,7 @@ class SmallStore(object):
                 self.paths[i] = path
             except Exception as exc:
                 self.paths[i] = None
-                self._note("小图写盘失败（%s: %s）→ 该帧改用时现算"
+                self._note(_t("小图写盘失败（%s: %s）→ 该帧改用时现算")
                            % (type(exc).__name__, exc))
             return
         # mode == "none"：什么都不留，调用方用时现算
@@ -3934,7 +3942,7 @@ class SmallStore(object):
         elif isinstance(ref, str):
             arr = load_small_ref(ref)
             if arr is None:
-                self._note("小图暂存读失败（%s）→ 该帧改用时现算"
+                self._note(_t("小图暂存读失败（%s）→ 该帧改用时现算")
                            % os.path.basename(ref))
         else:
             arr = None
@@ -3950,7 +3958,7 @@ class SmallStore(object):
     def _note(self, msg):
         self.failed += 1
         if self.failed == 1 and self._log:
-            self._log(msg + "（后续同类提示不再重复）")
+            self._log(msg + _t("（后续同类提示不再重复）"))
 
     def release(self):
         """放掉内存里的小图（分带阶段完全用不到）—— 磁盘档只是清掉几张缓存。"""
@@ -3977,7 +3985,7 @@ def plan_smalls_store(files, p, H, W, avail_mb, log=None):
     avail = float(avail_mb or 0)
     if avail > 0 and total_mb <= max(0.0, avail - SMALLS_RAM_RESERVE_MB):
         if log:
-            log("对齐小图：%d 帧共 %.2f GB，装得进本机可用内存（%dMB）→ 全部留在内存"
+            log(_t("对齐小图：%d 帧共 %.2f GB，装得进本机可用内存（%dMB）→ 全部留在内存")
                 % (n, total_mb / 1024.0, int(avail)))
         return SmallStore(n, "mem", log=log)
 
@@ -3989,23 +3997,23 @@ def plan_smalls_store(files, p, H, W, avail_mb, log=None):
         free_mb = shutil.disk_usage(d).free / 1048576.0
     except Exception as exc:
         if log:
-            log("对齐小图：%d 帧共 %.2f GB，超出可用内存，但硬盘暂存目录不可用（%s: %s）"
-                "→ 改为用到时重新计算（成品不变，慢一些）"
+            log(_t("对齐小图：%d 帧共 %.2f GB，超出可用内存，但硬盘暂存目录不可用（%s: %s）"
+                "→ 改为用到时重新计算（成品不变，慢一些）")
                 % (n, total_mb / 1024.0, type(exc).__name__, exc))
         return SmallStore(n, "none", log=log)
 
     if free_mb >= total_mb + SMALLS_DISK_RESERVE_MB:
         if log:
-            log("对齐小图：%d 帧共 %.2f GB，超出本机可用内存（%s）→ 改写硬盘暂存"
-                "（%s，占 %.2f GB），用到时按需读回，跑完自动删除"
+            log(_t("对齐小图：%d 帧共 %.2f GB，超出本机可用内存（%s）→ 改写硬盘暂存"
+                "（%s，占 %.2f GB），用到时按需读回，跑完自动删除")
                 % (n, total_mb / 1024.0,
-                   ("%dMB" % int(avail)) if avail > 0 else "探测不到",
+                   ("%dMB" % int(avail)) if avail > 0 else _t("探测不到"),
                    d, total_mb / 1024.0))
         return SmallStore(n, "disk", dir_path=d, log=log)
 
     if log:
-        log("对齐小图：%d 帧共 %.2f GB，超出可用内存，而暂存目录所在盘只剩 %.2f GB"
-            "（需 %.2f GB）→ 改为用到时重新计算（成品不变，慢一些）"
+        log(_t("对齐小图：%d 帧共 %.2f GB，超出可用内存，而暂存目录所在盘只剩 %.2f GB"
+            "（需 %.2f GB）→ 改为用到时重新计算（成品不变，慢一些）")
             % (n, total_mb / 1024.0, free_mb / 1024.0,
                (total_mb + SMALLS_DISK_RESERVE_MB) / 1024.0))
     try:
@@ -4079,18 +4087,18 @@ def clean_process_files(p, files, results=None, log=None):
             if os.path.isfile(ap_):
                 os.remove(ap_)
                 n += 1
-                _log("已清理过程文件：%s" % ap_)
+                _log(_t("已清理过程文件：%s") % ap_)
         except OSError as exc:
-            _log("过程文件清理失败（%s）：%s" % (os.path.basename(ap_), exc))
+            _log(_t("过程文件清理失败（%s）：%s") % (os.path.basename(ap_), exc))
     for d in sorted({os.path.dirname(x) for x in seen}):
         try:
             if os.path.isdir(d) and not os.listdir(d):
                 os.rmdir(d)
-                _log("已移除空的过程文件目录：%s" % d)
+                _log(_t("已移除空的过程文件目录：%s") % d)
         except OSError:
             pass
     if n == 0:
-        _log("过程文件清理：本次没有可清理的过程文件（成品不受影响）")
+        _log(_t("过程文件清理：本次没有可清理的过程文件（成品不受影响）"))
     return n
 
 
@@ -4115,7 +4123,7 @@ def load_star_cache(p, files, geom=None, log=None):
         with np.load(path, allow_pickle=False) as z:
             if str(z["sig"]) != _star_cache_sig(p):
                 if log:
-                    log("星点缓存：检测参数已改动，缓存作废并重算（%s）"
+                    log(_t("星点缓存：检测参数已改动，缓存作废并重算（%s）")
                         % os.path.basename(path))
                 return {}
             if geom is not None:
@@ -4124,7 +4132,7 @@ def load_star_cache(p, files, geom=None, log=None):
                        str(g.get("layout", "")), str(g.get("bayer", "")))
                 if got != tuple(geom):
                     if log:
-                        log("星点缓存：帧几何与本次不一致，缓存作废并重算")
+                        log(_t("星点缓存：帧几何与本次不一致，缓存作废并重算"))
                     return {}
             out = {}
             for i, k in enumerate(str(x) for x in z["keys"].tolist()):
@@ -4133,11 +4141,11 @@ def load_star_cache(p, files, geom=None, log=None):
                 out[k] = (z["pts_%d" % i], z["flux_%d" % i],
                           float(z["fwhm_%d" % i]), z["small_%d" % i])
         if log and out:
-            log("星点缓存：命中 %d/%d 帧（跳过读盘与星点检测）" % (len(out), len(files)))
+            log(_t("星点缓存：命中 %d/%d 帧（跳过读盘与星点检测）") % (len(out), len(files)))
         return out
     except Exception as exc:
         if log:
-            log("星点缓存不可用（%s），已忽略并重算" % exc)
+            log(_t("星点缓存不可用（%s），已忽略并重算") % exc)
         return {}
 
 
@@ -4169,13 +4177,13 @@ def save_star_cache(p, files, geom, entries, log=None):
         np.savez(tmp, **arrs)
         os.replace(tmp, path)
         if log:
-            log("星点缓存：已写入 %d 帧（%s，%.1f MB）"
+            log(_t("星点缓存：已写入 %d 帧（%s，%.1f MB）")
                 % (len(keys), os.path.basename(path),
                    os.path.getsize(path) / 1048576.0))
         return path
     except Exception as exc:
         if log:
-            log("星点缓存写入失败（%s），已跳过（不影响本次堆栈）" % exc)
+            log(_t("星点缓存写入失败（%s），已跳过（不影响本次堆栈）") % exc)
         return ""
 
 
@@ -4226,7 +4234,7 @@ def write_reg_csv(path, files, ref_i, rows, geom, seg_no=1, log=None):
                 [str(r.get("method", "")), str(r.get("note", "")).replace(",", "；")]
             f.write(",".join(vals) + "\n")
     if log:
-        log("已写出对齐数据：%s（%d 帧）" % (path, len(rows)))
+        log(_t("已写出对齐数据：%s（%d 帧）") % (path, len(rows)))
     return path
 
 
@@ -4327,7 +4335,7 @@ def _prepare(files, p, on_step=None, stop_flag=None, log=None):
     t0 = time.time()
     files = [f for f in (files or []) if os.path.isfile(f)]
     if not files:
-        prep["error"] = "没有可堆栈的帧"
+        prep["error"] = _t("没有可堆栈的帧")
         _log(prep["error"])
         return prep
 
@@ -4353,7 +4361,7 @@ def _prepare(files, p, on_step=None, stop_flag=None, log=None):
         layout, bayer = src0.layout, src0.bayer
         prep.update(H=H, W=W, C=C, layout=layout, bayer=bayer)
         if bayer:
-            _log("彩色去马赛克：BAYERPAT=%s（warp 前完成）" % bayer)
+            _log(_t("彩色去马赛克：BAYERPAT=%s（warp 前完成）") % bayer)
 
         # 对齐小图怎么放（v1.31.2）：装得进内存就全留（旧行为）/ 超出就落盘 / 盘用不了
         # 就现算。放不住整批小图时，这一步同时决定了后面分段与对齐的取数方式。
@@ -4389,9 +4397,9 @@ def _prepare(files, p, on_step=None, stop_flag=None, log=None):
         prep["reg_missing"] = list(_missing)      # v3.1.214：主流程补算要用
         skip_detect = bool(reg_in) and not cache_in and not _missing
         if skip_detect:
-            _log("复用对齐数据：本轮不做星点检测（段划分与参考帧由数据文件给出）")
+            _log(_t("复用对齐数据：本轮不做星点检测（段划分与参考帧由数据文件给出）"))
         elif reg_in and _missing:
-            _log("复用对齐数据：%d 帧沿用现成矩阵，%d 帧新增 / 无记录 → 现场补算"
+            _log(_t("复用对齐数据：%d 帧沿用现成矩阵，%d 帧新增 / 无记录 → 现场补算")
                  % (len(files) - len(_missing), len(_missing)))
 
         n_files = len(files)
@@ -4415,7 +4423,7 @@ def _prepare(files, p, on_step=None, stop_flag=None, log=None):
             if err is not None:
                 if i == 0:
                     raise RuntimeError(err)      # 首帧读不了：致命，交外层报错
-                _log("读取失败：%s（%s）" % (os.path.basename(files[i]), err))
+                _log(_t("读取失败：%s（%s）") % (os.path.basename(files[i]), err))
                 return
             if (p["star_cache"] and not skip_detect and pts_ is not None
                     and cache_in.get(_frame_key(files[i])) is None):
@@ -4439,7 +4447,7 @@ def _prepare(files, p, on_step=None, stop_flag=None, log=None):
                 else:
                     src = FrameSource(f, p).probe(p)
                     if (src.H, src.W, src.C) != (H, W, C):
-                        raise ValueError("帧尺寸不一致：%s" % ((src.H, src.W, src.C),))
+                        raise ValueError(_t("帧尺寸不一致：%s") % ((src.H, src.W, src.C),))
                 if hit is not None:
                     return src, hit[0], hit[1], hit[2], hit[3], None
                 if reg_in and i not in _missing_set:
@@ -4465,7 +4473,7 @@ def _prepare(files, p, on_step=None, stop_flag=None, log=None):
         use_pool = bool(workers > 1 and n_files > 1 and not skip_detect
                         and not p["star_cache"] and not reg_in)
         if use_pool:
-            _log("星点检测并行：%d 进程（子进程内 cv2 单线程，像素不回传）" % workers)
+            _log(_t("星点检测并行：%d 进程（子进程内 cv2 单线程，像素不回传）") % workers)
         prep["workers"] = int(workers if use_pool else 1)
 
         pool = (ProcessPoolExecutor(max_workers=workers,
@@ -4495,7 +4503,7 @@ def _prepare(files, p, on_step=None, stop_flag=None, log=None):
                 try:
                     src = FrameSource(f, p).probe(p)
                     if (src.H, src.W, src.C) != (H, W, C):
-                        raise ValueError("帧尺寸不一致：%s" % ((src.H, src.W, src.C),))
+                        raise ValueError(_t("帧尺寸不一致：%s") % ((src.H, src.W, src.C),))
                 except Exception as exc:
                     _slot(i, None, None, None, 0.0, None,
                           "%s: %s" % (type(exc).__name__, exc))
@@ -4517,13 +4525,13 @@ def _prepare(files, p, on_step=None, stop_flag=None, log=None):
                         None, None, 0.0, None, None,
                         "%s: %s" % (type(exc).__name__, exc))
                 if err is None and shape and tuple(shape) != (H, W, C):
-                    err = "帧尺寸不一致：%s" % ((tuple(shape),),)
+                    err = _t("帧尺寸不一致：%s") % ((tuple(shape),),)
                 if err is None:
                     _slot(i, src_slot[i], pts_, flux_, fw_, small_, None)
                 else:
                     _slot(i, None, None, None, 0.0, None, err)
                 n_done += 1
-                _step("load", n_done, n_sent, "并行检测 %d/%d 帧" % (n_done, n_sent))
+                _step("load", n_done, n_sent, _t("并行检测 %d/%d 帧") % (n_done, n_sent))
         finally:
             if pool is not None:
                 pool.shutdown(wait=not bool(prep.get("stopped")),
@@ -4543,7 +4551,7 @@ def _prepare(files, p, on_step=None, stop_flag=None, log=None):
         prep.update(sources=sources, star_pts=star_pts, star_flux=star_flux,
                     star_fwhm=star_fwhm, smalls=smalls, load_fail=load_fail)
         if n_fast < len(files):
-            _log("%d/%d 帧无行带直读（非常规 FITS / 非 FITS），堆栈阶段按整帧读取"
+            _log(_t("%d/%d 帧无行带直读（非常规 FITS / 非 FITS），堆栈阶段按整帧读取")
                  % (len(files) - n_fast, len(files)))
 
         # ---------------- ①b 指向分段 ---------------- #
@@ -4564,7 +4572,7 @@ def _prepare(files, p, on_step=None, stop_flag=None, log=None):
         prep["segs"] = segs
         prep["n_seg"] = max(1, len(segs))
         if prep["n_seg"] > 1:
-            _log("指向分段：共 %d 段，各段帧数 %s"
+            _log(_t("指向分段：共 %d 段，各段帧数 %s")
                  % (prep["n_seg"], "/".join(str(len(s)) for s in segs)))
         prep["ok"] = True
         return prep
@@ -4572,7 +4580,7 @@ def _prepare(files, p, on_step=None, stop_flag=None, log=None):
         prep["error"] = "%s: %s" % (type(exc).__name__, exc)
         # v3.0.69：预处理（读盘 / 星点检测 / 分段）失败也要进日志 —— 大批量跑
         # 「秒退且无产物」多半是栽在这一步，此前界面上完全看不到。
-        _log("预处理失败：%s" % prep["error"])
+        _log(_t("预处理失败：%s") % prep["error"])
         return prep
     finally:
         prep["elapsed"] = time.time() - t0
@@ -4657,23 +4665,23 @@ def pick_ref_frame(p, files, sel, segs, star_pts, star_fwhm=None, log=None):
     if mode == "manual":
         i = resolve_manual_ref(p.get("ref_frame"), files)
         if i is None:
-            _say("手动参考帧「%s」没匹配到任何帧，已回退为「星点最多」"
+            _say(_t("手动参考帧「%s」没匹配到任何帧，已回退为「星点最多」")
                  % (p.get("ref_frame") or ""))
-            _say("候选（星点最多的前 10 帧，可填序号 #N 或文件名片段）：")
+            _say(_t("候选（星点最多的前 10 帧，可填序号 #N 或文件名片段）："))
             for rank, k in enumerate(
                     sorted(range(len(files)), key=lambda j: -len(star_pts[j]))[:10], 1):
                 # v1.19.1：这里的星点数同样受 max_stars 截断，撞上上限时如实标注，
                 # 免得整列都显示成同一个数（选哪一帧都看不出差别）
                 _nc = len(star_pts[k])
-                _cap = "（已达上限 %d，实际更多）" % int(p["max_stars"]) \
+                _cap = _t("（已达上限 %d，实际更多）") % int(p["max_stars"]) \
                     if _nc >= int(p["max_stars"]) else ""
-                _say("  %d) #%d %s（星点 %d%s，FWHM %.2f）"
+                _say(_t("  %d) #%d %s（星点 %d%s，FWHM %.2f）")
                      % (rank, k + 1, os.path.basename(files[k]), _nc, _cap,
                         float(star_fwhm[k]) if star_fwhm and k < len(star_fwhm) else 0.0))
             p["ref_mode"] = "best"   # 实际生效的方式，供 FITS 头 / 日志如实标注
             return int(max(sel, key=_score))
         if i not in sel:
-            _say("提示：手动参考帧不在本次参与叠加的帧内，仅作参考基准（它本身不进堆栈）")
+            _say(_t("提示：手动参考帧不在本次参与叠加的帧内，仅作参考基准（它本身不进堆栈）"))
         return int(i)
 
     if mode == "cover":
@@ -4684,7 +4692,7 @@ def pick_ref_frame(p, files, sel, segs, star_pts, star_fwhm=None, log=None):
             inter = [i for i in big if i in set(sel)]
             if inter:
                 pool = inter
-                _say("覆盖优先：以帧数最多的第 %d 段（%d 帧）为参考基准"
+                _say(_t("覆盖优先：以帧数最多的第 %d 段（%d 帧）为参考基准")
                      % (k_big + 1, len(big)))
         return int(max(pool, key=_score))
 
@@ -4711,19 +4719,19 @@ def _align_detail_line(r, k, total, drop_failed=False):
 
     name = str(r.get("file") or "?")
     ok = (str(r.get("status")) == "OK")
-    head = "[%d/%d] %s %s" % (k, total, name, "成功" if ok else "失败")
+    head = "[%d/%d] %s %s" % (k, total, name, _t("成功") if ok else _t("失败"))
     if ok:
         # 逐项只在「有值」时才显示 —— 相位相关等路径没有匹配点数 / RMS，
         # 显示成「匹配 0」「RMS — px」反而误导
-        parts = ["星点 %d" % int(r.get("stars") or 0)]
+        parts = [_t("星点 %d") % int(r.get("stars") or 0)]
         if int(r.get("pairs") or 0) > 0:
-            parts.append("匹配 %d" % int(r.get("pairs") or 0))
+            parts.append(_t("匹配 %d") % int(r.get("pairs") or 0))
         _dx, _dy = _n(r.get("dx"), "%+.1f"), _n(r.get("dy"), "%+.1f")
         if _dx != "—" and _dy != "—":
-            parts.append("位移 %s,%s px" % (_dx, _dy))
+            parts.append(_t("位移 %s,%s px") % (_dx, _dy))
         _rot = _n(r.get("rot"), "%+.2f")
         if _rot != "—":
-            parts.append("旋转 %s°" % _rot)
+            parts.append(_t("旋转 %s°") % _rot)
         _ncc = _n(r.get("ncc"), "%.3f")
         if _ncc != "—":
             parts.append("NCC %s" % _ncc)
@@ -4732,7 +4740,7 @@ def _align_detail_line(r, k, total, drop_failed=False):
             parts.append("RMS %s px" % _rms)
         body = " · ".join(parts)
     else:
-        body = ("星点 %d · 匹配 %d"
+        body = (_t("星点 %d · 匹配 %d")
                 % (int(r.get("stars") or 0), int(r.get("pairs") or 0)))
     tail = str(r.get("method") or "").strip()
     note = str(r.get("note") or "").strip()
@@ -4740,9 +4748,9 @@ def _align_detail_line(r, k, total, drop_failed=False):
     if note and note != tail and not note.upper().startswith("NCC "):
         tail = ("%s ｜ %s" % (tail, note)) if tail else note
     if not ok:
-        _why = "已丢弃，不参与叠加" if drop_failed else "对齐失败，按原始位置参与"
+        _why = _t("已丢弃，不参与叠加") if drop_failed else _t("对齐失败，按原始位置参与")
         tail = ("%s ｜ %s" % (tail, _why)) if tail else _why
-    return "%s：%s%s" % (head, body, (" ｜ " + tail) if tail else "")
+    return _t("%s：%s%s") % (head, body, (" ｜ " + tail) if tail else "")
 
 
 def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
@@ -4784,13 +4792,13 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
         return bool(stop_flag and stop_flag())
 
     if not files:
-        res["error"] = "没有可堆栈的帧"
+        res["error"] = _t("没有可堆栈的帧")
         return res
 
     own_prep = prepared is None
     if own_prep:
         # v1.25.0：运行日志分节 —— ① 读盘 · 星点检测 · 分段（复用外部 prep 时不重复打）
-        _log("──────── 第一步：读盘 · 星点检测 · 分段 ────────")
+        _log(_t("──────── 第一步：读盘 · 星点检测 · 分段 ────────"))
     prep = prepared if prepared is not None else _prepare(
         files, p, on_step=on_step, stop_flag=stop_flag, log=log)
     if not prep.get("ok"):
@@ -4800,7 +4808,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
         if prep.get("stopped"):
             res["stopped"] = True
         else:
-            res["error"] = prep.get("error") or "预处理失败"
+            res["error"] = prep.get("error") or _t("预处理失败")
         return res
 
     # v1.16：沿用 _prepare 的性能探测结果（单带内存预算 / 可用内存 / 计算后端），
@@ -4837,20 +4845,20 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                     break
         reg_rows, reg_meta, reg_err = load_reg_csv(reg_in)
         if reg_err:
-            res["error"] = "复用对齐数据失败：%s" % reg_err
+            res["error"] = _t("复用对齐数据失败：%s") % reg_err
             return res
         geom_in = (int(reg_meta.get("H", H)), int(reg_meta.get("W", W)),
                    int(reg_meta.get("C", C)))
         if geom_in != (H, W, C):
-            res["error"] = ("复用对齐数据与本次源帧不一致：数据 %s，源帧 %s"
+            res["error"] = (_t("复用对齐数据与本次源帧不一致：数据 %s，源帧 %s")
                             % (geom_in, (H, W, C)))
             return res
-        _log("复用对齐数据：%s（%d 帧，参考帧 #%s）"
+        _log(_t("复用对齐数据：%s（%d 帧，参考帧 #%s）")
              % (os.path.basename(reg_in), len(reg_rows), reg_meta.get("ref_index", "?")))
     res["load_fail"] = load_fail
     res["prep_elapsed"] = prep.get("elapsed", 0.0)
     if own_prep:
-        _log("──────── 第一步完成，耗时 %.1f s（%d 帧）────────"
+        _log(_t("──────── 第一步完成，耗时 %.1f s（%d 帧）────────")
              % (float(prep.get("elapsed") or 0.0), len(files)))
     try:
         # ---------------- ①b 目标段选择（段划分已在 _prepare 中完成） ---------------- #
@@ -4861,10 +4869,10 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
             sel = list(range(len(files)))
             seg_no = 0                          # 0 = 不分段（报告 / FITS 头如实标注）
             if n_seg_auto > 1:
-                _log("不分段模式：全部 %d 帧一起叠加（自动分段本会切出 %d 段，已忽略）"
+                _log(_t("不分段模式：全部 %d 帧一起叠加（自动分段本会切出 %d 段，已忽略）")
                      % (len(files), n_seg_auto))
             else:
-                _log("不分段模式：全部 %d 帧一起叠加" % len(files))
+                _log(_t("不分段模式：全部 %d 帧一起叠加") % len(files))
         elif n_seg_auto <= 1:
             sel = list(range(len(files)))
             seg_no = 1
@@ -4872,11 +4880,11 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
             order = int(p["seg_index"])
             if not (1 <= order <= n_seg_auto):
                 order = int(np.argmax([len(s) for s in segs])) + 1
-                _log("未指定段号，自动选择帧数最多的第 %d 段" % order)
+                _log(_t("未指定段号，自动选择帧数最多的第 %d 段") % order)
             sel = list(segs[order - 1])
             seg_no = order
             if len(sel) < len(files):
-                _log("第 %d 段 %d 帧参与堆栈；其余 %d 帧属于其它指向段（视场不重叠），已跳过"
+                _log(_t("第 %d 段 %d 帧参与堆栈；其余 %d 帧属于其它指向段（视场不重叠），已跳过")
                      % (seg_no, len(sel), len(files) - len(sel)))
         n_seg = 1 if no_seg else n_seg_auto      # 本次实际输出批次数（决定文件名/头）
         res["n_seg"] = n_seg
@@ -4920,18 +4928,18 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
         _sel_all = list(sel)
         sel = [i for i in sel if i < len(sources) and sources[i] is not None]
         if not sel:
-            res["error"] = "本次参与堆栈的帧全部读取失败，无法对齐"
+            res["error"] = _t("本次参与堆栈的帧全部读取失败，无法对齐")
             _log(res["error"])
             return res
 
         # v1.25.0：运行日志分节 —— ② 对齐（参考帧选择 + 逐帧变换），节末报耗时
         _t_align = time.time()
-        _log("──────── 第二步：对齐（参考帧选择 + 逐帧变换）────────")
+        _log(_t("──────── 第二步：对齐（参考帧选择 + 逐帧变换）────────"))
 
         # 参考帧选择（在当前批次内；cover=覆盖优先、manual=手动指定见 pick_ref_frame）
         counts = np.array([len(star_pts[i]) for i in sel], np.int32)
         if counts.max() <= 0 and not reg_in:
-            res["error"] = "所有帧都未检出星点，无法对齐"
+            res["error"] = _t("所有帧都未检出星点，无法对齐")
             return res
         if reg_in:
             ref_i = int(reg_meta.get("ref_index", 0)) - 1
@@ -4949,16 +4957,16 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                 else:
                     ref_ok = False
                     ref_i = int(sel[0])
-                    _log("参考帧 %s 不在本批素材里 → 新增帧无法补算（退回逐帧判失败）"
+                    _log(_t("参考帧 %s 不在本批素材里 → 新增帧无法补算（退回逐帧判失败）")
                          % _ref_name)
             res["ref_mode"] = p["ref_mode"]
-            _log("参考帧（来自对齐数据）：#%d %s"
+            _log(_t("参考帧（来自对齐数据）：#%d %s")
                  % (ref_i + 1, os.path.basename(files[ref_i])))
         else:
             ref_i = pick_ref_frame(p, files, sel, segs, star_pts,
                                    star_fwhm=star_fwhm, log=_log)
             if ref_i is None:
-                res["error"] = "所有帧都未检出星点，无法对齐"
+                res["error"] = _t("所有帧都未检出星点，无法对齐")
                 return res
             res["ref_mode"] = p["ref_mode"]
             fw_txt = ("，FWHM %.2f" % star_fwhm[ref_i]
@@ -4978,10 +4986,10 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                     n_found = int(len(_pts_all))
                 except Exception:
                     n_found = n_used
-            used_txt = ("，参与匹配 %d" % n_used) if n_found > n_used else ""
-            _log("参考帧：%s（星点 %d 个%s%s ｜ %s）"
+            used_txt = (_t("，参与匹配 %d") % n_used) if n_found > n_used else ""
+            _log(_t("参考帧：%s（星点 %d 个%s%s ｜ %s）")
                  % (os.path.basename(files[ref_i]), n_found, fw_txt, used_txt,
-                    REF_MODE_TEXT.get(p["ref_mode"], p["ref_mode"])))
+                    _t(REF_MODE_TEXT.get(p["ref_mode"], p["ref_mode"]))))
 
         # ---------------- ② 逐帧估计变换 ---------------- #
         # v3.1.214：准备阶段算好的「表里没有的帧」拿到主流程来（补算判据）
@@ -5027,7 +5035,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                         and ref_small is not None):
                     # v3.1.214：新增素材 → 现场对**旧参考帧**补算一次，只补这一帧，
                     # 别的帧照旧取现成矩阵。补不上就按老规矩判失败（不伪造单位阵）。
-                    _log("对齐数据里没有这帧 → 现场对参考帧 #%d 补算：%s"
+                    _log(_t("对齐数据里没有这帧 → 现场对参考帧 #%d 补算：%s")
                          % (ref_i + 1, name))
                     try:
                         _small_i = _small_or_recompute(smalls, i, sources, p)
@@ -5072,12 +5080,12 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                             [[1, 0, 0], [0, 1, 0]], np.float64)))
                         usable.append(i)
                     else:
-                        _log("丢弃帧：%s（%s）" % (name, _info.get("note")))
+                        _log(_t("丢弃帧：%s（%s）") % (name, _info.get("note")))
                     continue
                 M = r["M"] if r else None
                 ok = M is not None
                 if r is None:
-                    _log("对齐数据缺少该帧：%s" % name)
+                    _log(_t("对齐数据缺少该帧：%s") % name)
                 rows.append({
                     "file": name, "path": f, "status": "OK" if ok else "FAIL",
                     "seg": int(r["seg"]) if r else seg_no,
@@ -5105,7 +5113,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                     aligns.append((i, np.array([[1, 0, 0], [0, 1, 0]], np.float64)))
                     usable.append(i)
                 else:
-                    _log("丢弃帧：%s（对齐数据中无该帧）" % name)
+                    _log(_t("丢弃帧：%s（对齐数据中无该帧）") % name)
                 continue
             if i == ref_i:
                 info = {"ok": True, "M": np.array([[1, 0, 0], [0, 1, 0]], np.float64),
@@ -5116,7 +5124,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                 # 对齐全并行（v1.17）：取预解算结果 —— 每帧独立对参考帧，无 prev 链式回退
                 info, small_i = par_infos.get(i, (None, None))
                 if info is None:
-                    info = _align_fail_info("未解出变换（星点不足或解算异常）")
+                    info = _align_fail_info(_t("未解出变换（星点不足或解算异常）"))
             else:
                 small_i = _small_or_recompute(smalls, i, sources, p)
                 # ① 直接与全局参考帧匹配
@@ -5167,7 +5175,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                     [[1, 0, 0], [0, 1, 0]], np.float64)))
                 usable.append(i)
             else:
-                _log("丢弃帧：%s（%s）" % (name, info["note"]))
+                _log(_t("丢弃帧：%s（%s）") % (name, info["note"]))
             rows.append({
                 "file": name, "path": f, "status": status, "seg": seg_no,
                 "stars": int(len(star_pts[i])),
@@ -5183,7 +5191,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
         del ref_small
 
         if not usable:
-            res["error"] = "没有可用于堆栈的帧（全部对齐失败）"
+            res["error"] = _t("没有可用于堆栈的帧（全部对齐失败）")
             res["rows"] = rows
             return res
 
@@ -5205,17 +5213,17 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                     aligns = [(_i5, _M5) for (_i5, _M5) in aligns
                               if _i5 not in _badset]
                     usable = [_i5 for _i5 in usable if _i5 not in _badset]
-                    _log("对齐质量筛选：剔除 %d/%d 帧（RMS > %.2f px，中位 %.2f px）"
+                    _log(_t("对齐质量筛选：剔除 %d/%d 帧（RMS > %.2f px，中位 %.2f px）")
                          % (len(_bad), len(_bad) + len(usable), _thr, _med))
                     for _b in _bad[:5]:
-                        _log("  剔除：%s（RMS %.2f px）"
+                        _log(_t("  剔除：%s（RMS %.2f px）")
                              % (os.path.basename(files[_b]), rms_of.get(_b, float("nan"))))
                     if len(_bad) > 5:
-                        _log("  ……其余 %d 帧同理剔除" % (len(_bad) - 5))
+                        _log(_t("  ……其余 %d 帧同理剔除") % (len(_bad) - 5))
                     res["n_drop_quality"] = len(_bad)
 
         if len(usable) < len(sel) and not p["drop_failed"]:
-            _log("注意：%.0f%% 的帧对齐失败，已按原始位置参与堆栈" %
+            _log(_t("注意：%.0f%% 的帧对齐失败，已按原始位置参与堆栈") %
                  (100.0 * (len(sel) - len(usable)) / len(sel)))
 
         # ---------------- ②c 帧数口径统计（v1.15.1） ---------------- #
@@ -5265,7 +5273,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                               "read_fail": _n_drop_read,
                               "align_fail_kept": _n_drop_kept,
                               "read_fail_total": len(load_fail or [])})
-        _log("──────── 第二步完成，耗时 %.1f s（参与 %d 帧，剔除 %d 帧）────────"
+        _log(_t("──────── 第二步完成，耗时 %.1f s（参与 %d 帧，剔除 %d 帧）────────")
              % (time.time() - _t_align, _n_used, _n_dropped))
 
         # ---------------- ②b 对齐数据落盘 / 只算对齐 ---------------- #
@@ -5286,13 +5294,13 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
             res["segments"] = [len(s) for s in segs]
             res["seg_no"] = seg_no
             if not p["reg_out"]:
-                _log("只算对齐但未指定输出 CSV，结果仅返回内存（本次不写任何文件）")
-            _log("只算对齐：已跳过 warp 与堆栈，对齐数据共 %d 帧" % len(rows))
+                _log(_t("只算对齐但未指定输出 CSV，结果仅返回内存（本次不写任何文件）"))
+            _log(_t("只算对齐：已跳过 warp 与堆栈，对齐数据共 %d 帧") % len(rows))
             return res
 
         # v1.25.0：运行日志分节 —— ③ 画幅 · 分带堆栈
         _t_canvas = time.time()
-        _log("──────── 第三步：画幅 · 分带堆栈 ────────")
+        _log(_t("──────── 第三步：画幅 · 分带堆栈 ────────"))
 
         # ---------------- ③ 有效区域（画幅策略） ---------------- #
         # cover[y, x] = 该像素被多少帧覆盖（对齐后落在画幅内的帧数）
@@ -5328,14 +5336,14 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                 cx_org, cy_org, _gx1, _gy1 = union_bbox_of(aligns, W, H, pad=_pad)
                 cov_w = max(1, int(_gx1) - cx_org)
                 cov_h = max(1, int(_gy1) - cy_org)
-                _log("画幅计算：%d 帧并集外框 %dx%d @(%d,%d)（源帧 %dx%d）"
+                _log(_t("画幅计算：%d 帧并集外框 %dx%d @(%d,%d)（源帧 %dx%d）")
                      % (_n_al, cov_w, cov_h, cx_org, cy_org, W, H))
-            _log("画幅计算：逐帧累加覆盖图（%d 帧，画布 %dx%d）" % (_n_al, cov_w, cov_h))
+            _log(_t("画幅计算：逐帧累加覆盖图（%d 帧，画布 %dx%d）") % (_n_al, cov_w, cov_h))
             for _k, (_fi, M) in enumerate(aligns):
                 vm = valid_mask_for(M, (cov_h, cov_w), off=(cy_org, cx_org))
                 cover = vm.astype(np.int16) if cover is None else (cover + vm)
                 if (_k + 1) % _cov_tick == 0 or (_k + 1) == _n_al:
-                    _log("画幅计算：覆盖图 %d%%（%d/%d 帧，已用 %.1fs）"
+                    _log(_t("画幅计算：覆盖图 %d%%（%d/%d 帧，已用 %.1fs）")
                          % (int(round((_k + 1) * 100.0 / _n_al)), _k + 1, _n_al,
                             time.time() - _t_canvas_calc))
             if cover is not None:
@@ -5371,7 +5379,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                         #   与三档的关系：min 是交集外接、max 是并集外接，本档是并集内接。
                         cxs, cys = [], []
                         _t_cog = time.time()
-                        _log("画幅计算：统计每帧有效区重心（%d 帧）" % _n_al)
+                        _log(_t("画幅计算：统计每帧有效区重心（%d 帧）") % _n_al)
                         for _j, (_i2, M2) in enumerate(aligns):
                             vm2 = valid_mask_for(M2, (H, W))
                             yy2, xx2 = np.nonzero(vm2)
@@ -5379,7 +5387,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                                 cxs.append(float(xx2.mean()))
                                 cys.append(float(yy2.mean()))
                             if (_j + 1) % _cov_tick == 0 or (_j + 1) == _n_al:
-                                _log("画幅计算：重心 %d%%（%d/%d 帧，已用 %.1fs）"
+                                _log(_t("画幅计算：重心 %d%%（%d/%d 帧，已用 %.1fs）")
                                      % (int(round((_j + 1) * 100.0 / _n_al)), _j + 1,
                                         _n_al, time.time() - _t_cog))
                         if cxs:
@@ -5399,7 +5407,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                         ok_cog = False
                         bx0, by0, bw, bh = x0, y0, x1 - x0, y1 - y0
                         _best = 0
-                        _log("画幅计算：搜索居中无黑边矩形（中心 %.1f,%.1f）" % (cx, cy))
+                        _log(_t("画幅计算：搜索居中无黑边矩形（中心 %.1f,%.1f）") % (cx, cy))
                         # 宽从 16 扫到整幅，每个宽度在「严格居中」约束下二分最大高度。
                         # 步长 2px：2160 宽 ≈ 1073 个宽度 × 约 12 次二分，全走积分图，
                         # 毫秒级。居中后越界的宽度直接跳过（不可能装下）。
@@ -5435,16 +5443,16 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                                     by0 += _sh
                                     bw -= 2 * _sh
                                     bh -= 2 * _sh
-                            _log("画幅策略：重心（无黑边内接 %dx%d@%d,%d，中心＝全体帧"
-                                 "有效区重心 %.0f,%.0f；公共交集 %dx%d，占比 %.0f%%）"
+                            _log(_t("画幅策略：重心（无黑边内接 %dx%d@%d,%d，中心＝全体帧"
+                                 "有效区重心 %.0f,%.0f；公共交集 %dx%d，占比 %.0f%%）")
                                  % (bw, bh, bx0, by0, cx, cy, x1 - x0, y1 - y0,
                                     100.0 * bw * bh / max(1.0, (x1 - x0) * (y1 - y0))))
                             x0, y0, x1, y1 = bx0, by0, bx0 + bw, by0 + bh
                             # 框内每像素都 ≥1 帧覆盖（无黑边）→ 不再需要 NaN 掩码
                             keep_mask = None
                         else:
-                            _log("画幅策略：重心回退为公共交集（%dx%d，未找到可用的"
-                                 "无黑边矩形）" % (x1 - x0, y1 - y0))
+                            _log(_t("画幅策略：重心回退为公共交集（%dx%d，未找到可用的"
+                                 "无黑边矩形）") % (x1 - x0, y1 - y0))
                     elif canvas == "min":
                         # ★ v1.31.11（用户 2026-10-23 原话：「最小化的话，四角应该是
                         #   没有洞的」）。
@@ -5471,8 +5479,8 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                             _L = np.argmax(_mm, 1)
                             _R = _mw - np.argmax(_mm[:, ::-1], 1)
                             _stack = [(_ra, _rb)]
-                            _log("画幅计算：在交集区域内搜索四角干净的最大矩形"
-                                 "（可用行 %d，宽 %d）" % (_rb - _ra, _mw))
+                            _log(_t("画幅计算：在交集区域内搜索四角干净的最大矩形"
+                                 "（可用行 %d，宽 %d）") % (_rb - _ra, _mw))
                             while _stack:
                                 _a, _b = _stack.pop()
                                 if _b <= _a:
@@ -5513,26 +5521,26 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                         if _narea > 0 and _nbad == 0:
                             x0, y0, x1, y1 = (_nst[0], _nst[1],
                                               _nst[0] + _nst[2], _nst[1] + _nst[3])
-                            _log("画幅策略：最小化（四角干净的内接 %dx%d@%d,%d，"
-                                 "交集外接 %dx%d，占外接 %.0f%%）"
+                            _log(_t("画幅策略：最小化（四角干净的内接 %dx%d@%d,%d，"
+                                 "交集外接 %dx%d，占外接 %.0f%%）")
                                  % (_nst[2], _nst[3], _nst[0], _nst[1], _mw, _mh,
                                     100.0 * _nst[2] * _nst[3] / max(1.0, _mw * _mh)))
                             # 框内每个像素都被全部 %d 帧覆盖 → 不会有 NaN
                             keep_mask = None
                         else:
-                            _log("画幅策略：最小化（未找到四角干净的矩形，回退交集"
-                                 "外接 %dx%d@%d,%d；不干净像素 %d）"
+                            _log(_t("画幅策略：最小化（未找到四角干净的矩形，回退交集"
+                                 "外接 %dx%d@%d,%d；不干净像素 %d）")
                                  % (_mw, _mh, x0, y0, _nbad))
                     else:
-                        _log("画幅策略：最大化 / 并集（最低覆盖 %d 帧）" % min_cover)
+                        _log(_t("画幅策略：最大化 / 并集（最低覆盖 %d 帧）") % min_cover)
                 else:
                     keep_mask = None
         if _t_canvas_calc is not None:
-            _log("画幅计算完成：耗时 %.1fs" % (time.time() - _t_canvas_calc))
+            _log(_t("画幅计算完成：耗时 %.1fs") % (time.time() - _t_canvas_calc))
         cw, ch = x1 - x0, y1 - y0
-        _log("输出画幅：%dx%d（原图 %dx%d，裁边 %s%s）"
-             % (cw, ch, W, H, "开" if p["crop"] else "关",
-                "" if (cw <= W and ch <= H) else "，已扩到并集外框"))
+        _log(_t("输出画幅：%dx%d（原图 %dx%d，裁边 %s%s）")
+             % (cw, ch, W, H, _t("开") if p["crop"] else _t("关"),
+                "" if (cw <= W and ch <= H) else _t("，已扩到并集外框")))
 
         # v1.31.2：对齐阶段到此结束，对齐小图就地放掉 —— 分带阶段一点用不到，留着只会
         # 和分带缓冲抢内存（内存档下这是整批常驻的那笔账；磁盘档只是清掉几张缓存）
@@ -5568,7 +5576,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
         # 看的是整机可用内存 → 12 进程等于凭空多出 4.6GB。乘进程数让保险丝先让出来。
         _deb = _debayer_extra_mb(cw, ch, C, prep.get("bayer"), p) * max(1, workers)
         if _deb > 0:
-            _log("内存分带：为 %d 个进程各留 %.0fMB 去马赛克峰值（合计 %.0fMB）"
+            _log(_t("内存分带：为 %d 个进程各留 %.0fMB 去马赛克峰值（合计 %.0fMB）")
                  % (max(1, workers), _deb / max(1, workers), _deb))
         # v1.31.7：保险丝与并发带数统一读「内存预算」比例（设置页 40%~90%，默认 90%）
         # —— 此前这两处各按写死的 40% / 50% 算，用户把预算调高也吃不到那份内存。
@@ -5583,10 +5591,10 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
             extra_mb=_deb, frac=_frac)
         # v1.15.1：把「内存分带」显式写进日志与进度文案 —— 带数只反映内存预算切分，
         # 与参与帧数无关；此前 GUI 显示裸「堆栈 12/240」被误读成「只有 240 帧」。
-        _log("内存分带：画幅 %dx%d 共 %d 带（每带 %d 行，参与叠加 %d 帧）"
+        _log(_t("内存分带：画幅 %dx%d 共 %d 带（每带 %d 行，参与叠加 %d 帧）")
              % (cw, ch, total_bands, bh, len(aligns)))
-        _log("叠加并行：%d 进程 × 并发 %d 带（单带缓冲 %.1fMB，可用内存 %dMB，"
-             "内存预算按 %.0f%% 分配）"
+        _log(_t("叠加并行：%d 进程 × 并发 %d 带（单带缓冲 %.1fMB，可用内存 %dMB，"
+             "内存预算按 %.0f%% 分配）")
              % (workers, int(min(L, total_bands)), one_bytes / 1048576.0,
                 int(avail_mb or 0), _frac * 100))
         # v1.19.0 天光背景归一化（可选，默认关）：合成前为每帧估计一个标量天光水平，
@@ -5647,7 +5655,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
             本带内计数，故**永不超过参与帧数**，不会与「参与叠加 N 帧」打架。
             """
             _step("stack", bi * n_frames + k, n_total_units,
-                  "参与叠加 %d 帧 ｜ 内存分带 %d/%d ｜ 本带已完成 %d/%d 帧"
+                  _t("参与叠加 %d 帧 ｜ 内存分带 %d/%d ｜ 本带已完成 %d/%d 帧")
                   % (n_frames, bi + 1, total_bands, k, n_frames))
 
         # v1.31.8：列号必须是**画布全局**列号 —— `valid_cols_in_band()` 返回的
@@ -5672,7 +5680,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
             C * int(np.ceil(cw / float(max(1, _cc)))), avail_mb=avail_mb,
             one_bytes=one_bytes, extra_mb=_deb, frac=_frac)
         if _cthreads > 1:
-            _log("合成并行：%d 线程 × 每带 %d 块（只改分工，成品逐位不变）"
+            _log(_t("合成并行：%d 线程 × 每带 %d 块（只改分工，成品逐位不变）")
                  % (_cthreads, C * int(np.ceil(cw / float(max(1, _cc))))))
 
         def _band_geom(bi):
@@ -5747,7 +5755,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
             _step_every = max(1, len(jobs) // 4)
 
             def _report_combine(_d, _total):
-                _log("合成：第 %d/%d 带 · 本带 %d/%d 块（已用 %.0f s）"
+                _log(_t("合成：第 %d/%d 带 · 本带 %d/%d 块（已用 %.0f s）")
                      % (bi + 1, total_bands, _d, _total,
                         time.perf_counter() - _t_band))
 
@@ -5812,7 +5820,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                     for _k, fut in enumerate(inflight.pop(bi), start=1):
                         sub, err = fut.result()
                         if err is not None:
-                            _log("行带 warp 失败（该帧本带按零值参与）：%s" % err)
+                            _log(_t("行带 warp 失败（该帧本带按零值参与）：%s") % err)
                             sub = None
                         _put_frame(_k - 1, sub, yy0, hh, km)
                         _report(bi, _k)
@@ -5821,13 +5829,13 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                 pool.shutdown(wait=not bool(res.get("stopped")),
                               cancel_futures=bool(res.get("stopped")))
         del band_buf
-        _log("──────── 第三步完成，耗时 %.1f s（输出画幅 %dx%d，%d 带）────────"
+        _log(_t("──────── 第三步完成，耗时 %.1f s（输出画幅 %dx%d，%d 带）────────")
              % (time.time() - _t_canvas, cw, ch, total_bands))
 
         # ---------------- ⑤ 输出 ---------------- #
         # v1.25.0：运行日志分节 —— ④ 写出成品 / 对齐报告（节末另有总耗时行）
-        _log("──────── 第四步：写出成品与对齐报告 ────────")
-        _step("out", 1, 1, "写出结果")
+        _log(_t("──────── 第四步：写出成品与对齐报告 ────────"))
+        _step("out", 1, 1, _t("写出结果"))
         # FITS 轴序统一为标准 RGB 立方体（NAXIS1=W、NAXIS2=H、NAXIS3=3）：
         # 通用 FITS 查看器按「NAXIS1=宽 / NAXIS2=高」解析，若通道落在最内轴
         # （NAXIS1=3）会被渲染成 3 像素宽的细竖条；灰度帧仍写 2D。
@@ -5923,12 +5931,12 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                 except Exception:
                     continue
         except Exception as exc:
-            _log("继承源帧天文头失败（不影响出图）：%s: %s" % (type(exc).__name__, exc))
+            _log(_t("继承源帧天文头失败（不影响出图）：%s: %s") % (type(exc).__name__, exc))
         if p["save_fits"]:
             path = product_path(out_dir, "fits", base + ".fits")
             save_fits_stack(path, out_data, header)
             res["out_fits"] = path
-            _log("已写出 FITS：%s" % path)
+            _log(_t("已写出 FITS：%s") % path)
             # v1.14：顺手把成品回读一份（降采样到 1800px 内）交给 GUI 做「成品预览」
             # 的数据源——预览只依赖这份成品数据，改亮度 / 白点 / asinh 时不必重跑堆栈、
             # 也不写任何 PNG。文件刚落盘、还在系统缓存里，读取开销很小；失败不影响出图。
@@ -5938,12 +5946,12 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                     float(max(out_data.shape[0], out_data.shape[1])) /
                     float(max(res["preview_src"].shape[0], res["preview_src"].shape[1])))))
             except Exception as exc:
-                _log("成品回读供预览失败（不影响出图）：%s: %s" % (type(exc).__name__, exc))
+                _log(_t("成品回读供预览失败（不影响出图）：%s: %s") % (type(exc).__name__, exc))
         if p["save_fits16"]:
             path = product_path(out_dir, "fits16", base + "_16bit.fits")
             save_fits_stack16(path, out_data, header, p["fits16_scale"])
             res["out_fits16"] = path
-            _log("已写出 16bit FITS：%s" % path)
+            _log(_t("已写出 16bit FITS：%s") % path)
         # 预览图始终在内存中生成（供 GUI 直接显示），仅 save_png 时才落盘
         img8 = stretch_to_8bit(stack_out, p["png_lo_pct"], p["png_hi_pct"],
                                p["png_asinh"], neutralize=p["png_neutralize"],
@@ -5954,7 +5962,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
             path = product_path(out_dir, "png", base + ".png")
             save_png_preview(path, img8)
             res["out_png"] = path
-            _log("已写出 PNG 预览：%s" % path)
+            _log(_t("已写出 PNG 预览：%s") % path)
         if p["save_report"]:
             # v1.20.2：**已有对齐数据就不再写第二份副本**。两者本来就是同一套 CSV
             # （每帧变换矩阵 M00..M12 + 帧级 FWHM + 统计列，首行 # meta= 记参考帧 /
@@ -5964,7 +5972,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
             # 报告就指向它。
             if res.get("out_reg"):
                 res["out_report"] = res["out_reg"]
-                _log("对齐报告即对齐数据（同一份 CSV，不另写副本）：%s"
+                _log(_t("对齐报告即对齐数据（同一份 CSV，不另写副本）：%s")
                      % res["out_reg"])
             else:
                 # 没有对齐数据（例如堆栈页没给 reg_out）才单独写一份，落「目标帧
@@ -5974,9 +5982,9 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
                               (H, W, C, layout, bayer or ""),
                               seg_no=seg_no, log=None)
                 res["out_report"] = path
-                _log("已写出对齐报告（目标帧文件夹）：%s" % path)
+                _log(_t("已写出对齐报告（目标帧文件夹）：%s") % path)
 
-        _log("──────── 全部完成，总耗时 %.1f s ────────" % (time.time() - t0))
+        _log(_t("──────── 全部完成，总耗时 %.1f s ────────") % (time.time() - t0))
         res.update(ok=True, rows=rows, ref=os.path.basename(files[ref_i]),
                    ref_index=ref_i, used=len(aligns), n_used=len(aligns),
                    bands=total_bands, band_h=bh, src_shape=(H, W),
@@ -6010,7 +6018,7 @@ def run_stack(files, params=None, on_step=None, stop_flag=None, log=None,
         res["traceback"] = traceback.format_exc()
         # v3.0.69：失败原因**立刻进日志**。此前只塞进返回值，而调用方不看返回值，
         # 于是「跑完却没有成品」时界面上一个字都没有，只能靠猜（内存？磁盘？）。
-        _log("堆栈失败：%s" % res["error"])
+        _log(_t("堆栈失败：%s") % res["error"])
         return res
     finally:
         # 帧来源引用只在「本次自行准备」时释放；复用外部 prep 时由调用方统一收尾
@@ -6045,7 +6053,7 @@ def run_stack_all_segments(files, params=None, on_step=None, stop_flag=None, log
     if not files:
         return [{"ok": False, "stopped": False, "n": 0, "rows": [],
                  "out_fits": "", "out_png": "", "out_report": "",
-                 "error": "没有可堆栈的帧"}]
+                 "error": _t("没有可堆栈的帧")}]
 
     # 逐段过程中先关掉自动清理（否则第一段跑完就把后续段要复用的过程文件删了），
     # 勾选 clean_process 时改为整批结束后统一清理一次
@@ -6054,9 +6062,9 @@ def run_stack_all_segments(files, params=None, on_step=None, stop_flag=None, log
     prep = _prepare(files, p, on_step=on_step, stop_flag=stop_flag, log=log)
     try:
         if not prep.get("ok"):
-            _perr = prep.get("error") or "预处理失败"
+            _perr = prep.get("error") or _t("预处理失败")
             if log:
-                log("预处理失败：%s" % _perr)
+                log(_t("预处理失败：%s") % _perr)
             return [{"ok": False, "stopped": bool(prep.get("stopped")),
                      "n": len(files), "rows": [], "out_fits": "", "out_png": "",
                      "out_report": "", "error": _perr}]
@@ -6065,15 +6073,15 @@ def run_stack_all_segments(files, params=None, on_step=None, stop_flag=None, log
             # 不分段：全部帧一起叠加，只出一张成品（逐段输出对该模式无意义）；
             # 只算对齐（compute_only）同理：一次跑完写一份对齐数据，不逐段重复
             if log:
-                log("只算对齐模式：按单批处理，只输出一份对齐数据" if p["compute_only"]
-                    else "不分段模式：全部帧一起叠加，只输出一张")
+                log(_t("只算对齐模式：按单批处理，只输出一份对齐数据") if p["compute_only"]
+                    else _t("不分段模式：全部帧一起叠加，只输出一张"))
             _all = [run_stack(files, p_run, on_step=on_step, stop_flag=stop_flag,
                               log=log, prepared=prep)]
             return _all
 
         n_seg = int(prep.get("n_seg", 1) or 1)
         if log:
-            log("预处理完成：%d 帧，耗时 %.1fs" % (len(files), prep.get("elapsed", 0.0)))
+            log(_t("预处理完成：%d 帧，耗时 %.1fs") % (len(files), prep.get("elapsed", 0.0)))
 
         if n_seg <= 1:
             # 数据本就连续（只有一段）：按单段流程跑一遍即可
@@ -6083,19 +6091,19 @@ def run_stack_all_segments(files, params=None, on_step=None, stop_flag=None, log
             return _all
 
         if log:
-            log("共 %d 个指向段，逐段堆栈" % n_seg)
+            log(_t("共 %d 个指向段，逐段堆栈") % n_seg)
             if p["ref_mode"] in ("cover", "manual"):
-                log("逐段输出：参考帧选择由「%s」回退为「段内星点最多」——各段视场不同，"
-                    "跨段参考帧会把其它段整段判成对齐失败"
-                    % REF_MODE_TEXT.get(p["ref_mode"], p["ref_mode"]))
+                log(_t("逐段输出：参考帧选择由「%s」回退为「段内星点最多」——各段视场不同，"
+                    "跨段参考帧会把其它段整段判成对齐失败")
+                    % _t(REF_MODE_TEXT.get(p["ref_mode"], p["ref_mode"])))
         results = []
         for k in range(1, n_seg + 1):
             if stop_flag is not None and stop_flag():
                 if log:
-                    log("已中止：剩余 %d 段未处理" % (n_seg - k + 1))
+                    log(_t("已中止：剩余 %d 段未处理") % (n_seg - k + 1))
                 break
             if log:
-                log("—— 第 %d/%d 段 ——" % (k, n_seg))
+                log(_t("—— 第 %d/%d 段 ——") % (k, n_seg))
             results.append(run_stack(files,
                                      dict(p_run, segment_mode="largest", seg_index=k,
                                           ref_mode="best"),

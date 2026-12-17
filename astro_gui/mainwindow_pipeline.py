@@ -207,12 +207,12 @@ class _PipelineHostMixin:
         if not still_busy and n_pend == 0 and self._toast_batch_total > 0:
             # 只在「本批不止一个」时才汇总，单项目完成不必再重复报一次
             if self._toast_batch_total > 1:
-                t = t("本批 %d 个项目已完成") % self._toast_batch_total
+                _body = t("本批 %d 个项目已完成") % self._toast_batch_total
                 if self._toast_batch_bad:
-                    t += t("（%d 成功 / %d 中止或失败）") % (
+                    _body += t("（%d 成功 / %d 中止或失败）") % (
                         self._toast_batch_ok, self._toast_batch_bad)
                 try:
-                    InfoBar.info(t("本批处理结束"), t, duration=5200,
+                    InfoBar.info(t("本批处理结束"), _body, duration=5200,
                                  position=InfoBarPosition.TOP, parent=self)
                 except Exception:
                     pass

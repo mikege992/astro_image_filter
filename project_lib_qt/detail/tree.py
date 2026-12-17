@@ -617,8 +617,8 @@ class _TreeMixin:
         if not tops:
             return
         _names = []
-        for t in tops[:4]:
-            _names.append(t.text(0))
+        for _it in tops[:4]:
+            _names.append(_it.text(0))
         _more = t("\n… 等共 %d 个分组") % len(tops) if len(tops) > 4 else ""
         if not ask(t("移除分组"),
                    t("要从本项目的帧组清单里移除这 %d 个分组吗？\n\n%s%s\n\n"

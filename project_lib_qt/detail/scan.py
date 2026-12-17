@@ -113,14 +113,14 @@ class _SplitReportDialog(MessageBoxBase):
         t.setFixedHeight(38 + 30 * n + 6)
         return t
 
-    def _fill_row(self, t, i, c):
+    def _fill_row(self, tbl, i, c):
         cnt = int(c.get("count") or 0)
         it = QTableWidgetItem(t("组%d") % (i + 1))
-        t.setItem(i, 0, it)
+        tbl.setItem(i, 0, it)
         it = QTableWidgetItem(str(cnt))
         it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        t.setItem(i, 1, it)
-        t.setItem(i, 2, QTableWidgetItem(str(c.get("size_text") or "")))
+        tbl.setItem(i, 1, it)
+        tbl.setItem(i, 2, QTableWidgetItem(str(c.get("size_text") or "")))
         for col, ax in ((3, "x"), (4, "y")):
             pct = c.get("drift_%s_pct" % ax)
             span = float(c.get("span_%s" % ax) or 0.0)
@@ -134,7 +134,7 @@ class _SplitReportDialog(MessageBoxBase):
             it = QTableWidgetItem(txt)
             it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
             it.setToolTip(tip)
-            t.setItem(i, col, it)
+            tbl.setItem(i, col, it)
         # ★ v3.1.83：径向漂移 —— 判据就是它（< 门槛% 才算同一片天区）
         rpct = c.get("drift_r_pct")
         span_r = float(c.get("span_r") or 0.0)
@@ -149,7 +149,7 @@ class _SplitReportDialog(MessageBoxBase):
         it = QTableWidgetItem(rtxt)
         it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
         it.setToolTip(rtip)
-        t.setItem(i, 5, it)
+        tbl.setItem(i, 5, it)
         cov = c.get("cover")
         fx = float(c.get("fov_x") or 0.0)
         fy = float(c.get("fov_y") or 0.0)
@@ -169,7 +169,7 @@ class _SplitReportDialog(MessageBoxBase):
             it.setForeground(QBrush(QColor(_COV_WARN)))
             it.setToolTip(tip + t("\n低于 %.0f%%：这一组里可能塞进了两片天区")
                           % (pm.SUGGEST_COV_MIN_INSIDE * 100.0))
-        t.setItem(i, 6, it)
+        tbl.setItem(i, 6, it)
 
 
 class _ResplitWorker(QThread):

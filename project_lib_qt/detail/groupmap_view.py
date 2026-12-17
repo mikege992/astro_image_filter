@@ -514,9 +514,9 @@ class GroupMapView(QWidget):
                 x0, y0, x1, y1 = _px(cell)
                 if x1 <= x0 or y1 <= y0:
                     continue
-                t = min(1.0, max(0.0, (c - lo) / span))
-                buf[y0:y1, x0:x1] = (int(215 - 30 * t), int(130 - 90 * t),
-                                     int(125 - 90 * t), int(55 + 100 * t))
+                _f = min(1.0, max(0.0, (c - lo) / span))
+                buf[y0:y1, x0:x1] = (int(215 - 30 * _f), int(130 - 90 * _f),
+                                     int(125 - 90 * _f), int(55 + 100 * _f))
             grid = {(cc[0], cc[1]): cc for cc in d["cells"]}
             white = (255, 255, 255, 92)
             for (i, j), cell in grid.items():

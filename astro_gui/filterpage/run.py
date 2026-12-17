@@ -442,10 +442,10 @@ class _RunMixin:
         n_ok = sum(1 for r in self.rows if r.get("verdict") == "OK")
         n_bad = sum(1 for r in self.rows if r.get("verdict") == "BAD")
         n_err = sum(1 for r in self.rows if r.get("verdict") == "ERROR")
-        t = getattr(self, "_row_total", 0) or len(self.files)
+        _tot = getattr(self, "_row_total", 0) or len(self.files)
         self.status_lb.setText(t("处理中 %d/%d | OK:%d BAD:%d 错误:%d")
-                               % (idx, t, n_ok, n_bad, n_err))
-        self.progress.setRange(0, max(1, t))
+                               % (idx, _tot, n_ok, n_bad, n_err))
+        self.progress.setRange(0, max(1, _tot))
         self.progress.setValue(idx)
 
     def _on_batch_error(self, msg, tb):

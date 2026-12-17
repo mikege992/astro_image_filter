@@ -183,8 +183,8 @@ class _FramePreviewMixin:
 
     def _raw_show_current(self):
         """把当前选中行对应的原始帧显示出来（缓存命中直接出）。"""
-        t = getattr(self, "tree", None)
-        item = t.currentItem() if t is not None else None
+        _tree = getattr(self, "tree", None)
+        item = _tree.currentItem() if _tree is not None else None
         pv = getattr(self, "pv_raw", None)
         if item is None:
             self._raw_set_caption("")

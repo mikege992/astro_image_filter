@@ -673,16 +673,16 @@ class SkymapPage(QWidget):
     def _parse_edits(self):
         """日期 + 时间两个框 → 毫秒时间戳；认不出返回 None。"""
         d = (self.ed_date.text() or "").strip()
-        t = (self.ed_time.text() or "").strip() or "00:00"
+        _ts = (self.ed_time.text() or "").strip() or "00:00"
         if not d:
             return None
         d = (d.replace(t("年"), "-").replace(t("月"), "-").replace(t("日"), "")
               .replace("/", "-").replace(".", "-").replace(" ", ""))
-        t = (t.replace("：", ":").replace(t("点"), ":").replace(t("时"), ":")
-              .replace(t("分"), "").replace(" ", ""))
+        _ts = (_ts.replace("：", ":").replace(t("点"), ":").replace(t("时"), ":")
+               .replace(t("分"), "").replace(" ", ""))
         for fmt in _DT_FMT:
             try:
-                st = time.strptime(d + " " + t, fmt)
+                st = time.strptime(d + " " + _ts, fmt)
             except ValueError:
                 continue
             try:
@@ -906,7 +906,7 @@ class SkymapPage(QWidget):
 
     @staticmethod
     def _where(proj):
-        t = proj.get("target") or {}
+        _tgt = proj.get("target") or {}
         # v3.1.192：优先用在线星点解析的结果（真实中心）；没解过 / 图换了 → 原兜底。
         # 解析的是"参考帧"时它只是单帧，得用帧头相对差把中心挪到整片中心。
         res = SkymapPage._solved_of(proj)
@@ -916,17 +916,18 @@ class SkymapPage(QWidget):
             except (KeyError, TypeError, ValueError):
                 ra = dec = None
             if ra is not None:
-                if str(res.get("src") or "") == t("参考帧"):
+                # src 是存进项目 JSON 的数据值（中文原文），不能和翻译后的串比
+                if str(res.get("src") or "") in ("参考帧", t("参考帧")):
                     dra, ddec = SkymapPage._ref_shift(proj, res.get("file") or "")
                     ra, dec = ra + dra, dec + ddec
                 return ra % 360.0, dec
-        pair = coords.parse_pair(t.get("ra"), t.get("dec"))
+        pair = coords.parse_pair(_tgt.get("ra"), _tgt.get("dec"))
         if pair is not None:
             return pair
         pair = SkymapPage._from_frames(proj)
         if pair is not None:
             return pair
-        return SkymapPage._from_catalog(t.get("name") or proj.get("name"))
+        return SkymapPage._from_catalog(_tgt.get("name") or proj.get("name"))
 
     @staticmethod
     def _solved_of(proj):
@@ -946,7 +947,7 @@ class SkymapPage(QWidget):
         res = SkymapPage._solved_of(proj)
         if not res:
             return 0.0
-        if str(res.get("src") or "") == t("参考帧"):
+        if str(res.get("src") or "") in ("参考帧", t("参考帧")):
             return 0.0
         try:
             v = float(res.get("orient") or 0.0)
@@ -983,7 +984,7 @@ class SkymapPage(QWidget):
             return None
         # 解析的是单帧参考帧时，那一帧代表不了整片马赛克（中心另做过偏移），
         # 四角会给错，宁可不给。
-        if str(res.get("src") or "") == t("参考帧"):
+        if str(res.get("src") or "") in ("参考帧", t("参考帧")):
             return None
         cs = res.get("corners")
         if isinstance(cs, list) and len(cs) == 4:
@@ -1094,7 +1095,7 @@ class SkymapPage(QWidget):
             except (KeyError, TypeError, ValueError):
                 base = None
         if base:
-            if str(res.get("src") or "") != t("参考帧"):
+            if str(res.get("src") or "") not in ("参考帧", t("参考帧")):
                 return base
         fw, fh = base if base else DEFAULT_FOV_WH
         got = bool(base)

@@ -78,6 +78,26 @@ _cfg = {
     "engine_version": "",           # 引擎版本，写进运行流水头
 }
 _crash_installed = False
+_t_fn = None                        # v3.1.246：英文界面时日志文字随界面语言（懒加载 i18n）
+
+
+def _tr(s):
+    """把一条日志文字按当前界面语言翻译（中文原样返回；i18n 不可用时原样返回）。
+
+    只走 `i18n.t()`（纯标准库），不 import PySide6 / 本项目其它模块 —— 守住本模块
+    「只用标准库」的约束；独立运行时没有 i18n 就退化成恒等。
+    """
+    global _t_fn
+    try:
+        if _t_fn is None:
+            try:
+                from i18n import t as _t
+            except Exception:
+                _t = None
+            _t_fn = _t if _t is not None else (lambda x: x)
+        return _t_fn(s) if isinstance(s, str) else s
+    except Exception:
+        return s
 
 
 # --------------------------------------------------------------------------- #
@@ -164,7 +184,7 @@ def error(title, exc_info=None):
     永不抛异常（日志失败不能影响业务）。返回实际写入的文本（便于自检）。
     """
     try:
-        line = "[%s] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), title)
+        line = "[%s] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), _tr(title))
         if exc_info:
             try:
                 line += "".join(traceback.format_exception(*exc_info))
@@ -201,7 +221,7 @@ def _exc_name(value):
 
 def _hook_sys_exc(etype, value, tb):
     """`sys.excepthook`：主线程未捕获异常。"""
-    error("主线程未捕获异常：%s" % _exc_name(value), (etype, value, tb))
+    error(_tr("主线程未捕获异常：%s") % _exc_name(value), (etype, value, tb))
     try:                       # 保留默认行为（控制台仍能看到）
         sys.__excepthook__(etype, value, tb)
     except Exception:
@@ -210,7 +230,7 @@ def _hook_sys_exc(etype, value, tb):
 
 def _hook_thread_exc(args):
     """`threading.excepthook`：子线程未捕获异常。"""
-    error("工作线程未捕获异常：%s" % _exc_name(args.exc_value),
+    error(_tr("工作线程未捕获异常：%s") % _exc_name(args.exc_value),
           (args.exc_type, args.exc_value, args.exc_traceback))
 
 
@@ -228,7 +248,7 @@ def install_crash_handler():
             if hasattr(threading, "excepthook"):
                 threading.excepthook = _hook_thread_exc
             _crash_installed = True
-        error("程序启动（%s）" % (_cfg["app_version"] or "版本未注入"))
+        error(_tr("程序启动（%s）") % (_cfg["app_version"] or _tr("版本未注入")))
     except Exception:
         pass
 
@@ -261,7 +281,7 @@ class RunLog:
     def write(self, msg):
         """写一行过程日志。永不抛异常；超限后静默停写（已记过提示）。"""
         try:
-            self._write_raw("%s %s" % (time.strftime("%H:%M:%S"), msg))
+            self._write_raw("%s %s" % (time.strftime("%H:%M:%S"), _tr(msg)))
         except Exception:
             pass
 
@@ -270,7 +290,7 @@ class RunLog:
         try:
             parts = " ".join("%s=%s" % (k, v) for k, v in kv.items())
             self._write_raw("%s [%s] %s" % (time.strftime("%H:%M:%S"),
-                                            name, parts))
+                                            _tr(name), parts))
         except Exception:
             pass
 
@@ -281,7 +301,7 @@ class RunLog:
             if self._bytes > MAX_RUN_BYTES:
                 self._full = True
                 try:
-                    self._f.write("... 日志超过 %d MB，后续不再写入\n"
+                    self._f.write(_tr("... 日志超过 %d MB，后续不再写入\n")
                                   % (MAX_RUN_BYTES // (1024 * 1024)))
                     self._f.flush()
                 except Exception:
@@ -298,11 +318,11 @@ class RunLog:
         """写结束段并关文件。`ok=False` 表示这次运行失败/中止。"""
         try:
             self._write_raw("")
-            self._write_raw("---- 结束 ----")
-            self._write_raw("结果：%s" % ("成功" if ok else "失败"))
+            self._write_raw(_tr("---- 结束 ----"))
+            self._write_raw(_tr("结果：%s") % (_tr("成功") if ok else _tr("失败")))
             if msg:
-                self._write_raw("说明：%s" % msg)
-            self._write_raw("结束时间：%s ｜ 用时 %s"
+                self._write_raw(_tr("说明：%s") % _tr(msg))
+            self._write_raw(_tr("结束时间：%s ｜ 用时 %s")
                             % (time.strftime("%Y-%m-%d %H:%M:%S"),
                                self.elapsed_text()))
         except Exception:
@@ -331,15 +351,15 @@ class RunLog:
         self._f = open(self.path, "w", encoding="utf-8")
         cfg_app = _cfg["app_version"] or "-"
         cfg_eng = _cfg["engine_version"] or "-"
-        for line in ("# %s 运行日志" % APP_NAME,
-                     "# 类型：%s" % (self.kind or "-"),
-                     "# 程序：v%s ｜ 堆栈引擎：%s" % (cfg_app, cfg_eng),
-                     "# 开始：%s" % time.strftime("%Y-%m-%d %H:%M:%S"),
-                     "# 本文件：%s" % self.path):
+        for line in (_tr("# %s 运行日志") % APP_NAME,
+                     _tr("# 类型：%s") % (self.kind or "-"),
+                     _tr("# 程序：v%s ｜ 堆栈引擎：%s") % (cfg_app, cfg_eng),
+                     _tr("# 开始：%s") % time.strftime("%Y-%m-%d %H:%M:%S"),
+                     _tr("# 本文件：%s") % self.path):
             self._f.write(line + "\n")
         for line in (head or []):
             self._f.write("# %s\n" % line)
-        self._f.write("---- 过程 ----\n")
+        self._f.write(_tr("---- 过程 ----\n"))
         self._f.flush()
 
 

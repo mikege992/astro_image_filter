@@ -526,16 +526,16 @@ class CoverFlowView(QWidget):
             # 近边（亮）到远边（暗），随梯形一起被透视。
             p.save()
             p.setOpacity(max(0.3, 1.0 - 0.20 * min(ad, 3.0)))
-            t = QTransform()
+            _xf = QTransform()
             rpath_dev = None
-            if QTransform.quadToQuad(QRectF(pix.rect()), quad, t):
-                p.setTransform(t, False)
+            if QTransform.quadToQuad(QRectF(pix.rect()), quad, _xf):
+                p.setTransform(_xf, False)
                 # v3.0.88：封面**自己被裁成圆角**，而不是给外框画圆角 —— 这是
                 #   「框圆了、图没圆」的根治办法（Apple 的做法：图片从不自己定
                 #   圆角，而是被容器裁掉）。路径建在源图坐标系、跟着同一个 t 走，
                 #   所以侧卡的圆角是「斜着看一张圆角卡片」，不会被拉变形。
                 rpath = cover_round_path(pix)
-                rpath_dev = t.map(rpath)
+                rpath_dev = _xf.map(rpath)
                 p.setClipPath(rpath)
                 p.drawPixmap(0, 0, pix)
                 if ad >= 0.5:
