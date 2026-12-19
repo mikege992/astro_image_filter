@@ -1,23 +1,23 @@
 # -*- coding: utf-8 -*-
 """④ 星图页 —— 把项目按目标坐标自动贴到真实星图上。
 
-底图与「拍摄计划」工具同源：Aladin Lite + 国家天文台 China-VO 的 DSS2 彩色
-巡天瓦片。看到的星点、星云都是巡天照片，不是程序画的点。
+底图：国家天文台 China-VO 的 DSS2 彩色巡天瓦片（HiPS），由原生 Qt 画布
+（`canvas.py` + `hips.py` + `projection.py`）直接绘制 —— **不再依赖
+QtWebEngine / Aladin Lite / 内嵌网页**，安装包不需要再带浏览器内核。
 
 这一页只读：不写任何项目数据；没有坐标的项目不上图（不猜位置）。
 
-修订：v3.1.225 2026-12-08 启动时静默预建网页，避免首次打开星图时主窗口闪一下。
-       v3.1.227 2026-12-10 切页时用上一页画面短暂遮盖网页首次绘制的黑屏。
+修订：v3.1.247 2026-12-20 改用原生 Qt 画布（canvas/hips/projection/healpix/skycalc），
+       去掉 QtWebEngine / Aladin Lite / viewer.html。
 """
 
 from i18n import t  # i18n
-import json
 import math
 import os
 import time
 import traceback
 
-from PySide6.QtCore import QPoint, Qt, QTimer, QUrl
+from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtGui import QColor, QPalette
 from PySide6.QtWidgets import QFrame, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
@@ -27,11 +27,9 @@ import ui_metrics as M
 from qt_ui_kit import Edit, PBtn
 
 from . import coords, tiles
+from .canvas import SURVEY, SkymapCanvas
 
-# 与「拍摄计划」工具同一个源：国内可直连，瓦片约 40KB / 0.3 秒
-SURVEY = "https://hips.china-vo.org/m/CDS_P_DSS2_color"
 DEFAULT_FOV = 3.0          # 搜到目标后拉近到多少度
-CACHE_MB = 400             # 底图瓦片本地缓存上限
 DEFAULT_FOV_WH = (2.24, 3.99)   # 帧记录没带视场时按这个贴（本机 S30 Pro 实测值）
 SEARCH_W = 216                  # 悬浮搜索框宽（够放「NGC 7000」这类编号即可）
 SEARCH_H = 35                   # 输入框自身固定 33 高，卡片再容 1px 边
@@ -81,19 +79,19 @@ class _Scrim(QWidget):
         ev.accept()
 
 
-
 class SkymapPage(QWidget):
-    """星图页。网页与浏览器内核**首次进入本页时才创建** —— 启动速度不受影响。"""
+    """星图页。画布是原生 QWidget，创建后即可直接画（不再有网页内核预热）。"""
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setObjectName("skymapPage")
-        self._view = None
-        self._built = False
+        self._built = True
         self._fitted = False
         self._warmer = None
         self._t_override = None     # None = 跟随电脑时钟；否则是设定的毫秒时间戳
         self._clock_mode = None     # 上次显示的是「实际」还是「设定」，只在变时改样式
+        self._focus_uid = ""
+        self._fit_timers = []
         self._note_timer = QTimer(self)
         self._note_timer.setSingleShot(True)
         self._note_timer.timeout.connect(self._clear_note)
@@ -113,22 +111,10 @@ class SkymapPage(QWidget):
         lay.setContentsMargins(0, 0, 0, 0)
         lay.setSpacing(0)
 
-        self.holder = QLabel(t("正在连接星图…"), self)
-        self.holder.setAlignment(Qt.AlignCenter)
-        self.holder.setStyleSheet("color:#5f6470;font-size:13px;")
-        lay.addWidget(self.holder, 1)
-
-        # 切页占位：网页首次绘制会先清成纯黑（约 0.1 秒），用上一页画面盖住。
-        # 必须是顶层透明输入窗口 —— 页面内的 QLabel 会被网页原生层压住。
-        self.placeholder = QLabel(
-            self, Qt.ToolTip | Qt.FramelessWindowHint | Qt.WindowTransparentForInput)
-        self.placeholder.setObjectName("skySwitchPlaceholder")
-        self.placeholder.setAttribute(Qt.WA_ShowWithoutActivating, True)
-        self.placeholder.setFocusPolicy(Qt.NoFocus)
-        self.placeholder.setScaledContents(True)
-        self.placeholder.setStyleSheet("background:#101114;")
-        self.placeholder.hide()
-        self._placeholder_ready = False
+        # 整块画面交给星图画布（底图 / 贴图 / 图层 / 右下角控件都在里面）
+        self.canvas = SkymapCanvas(self)
+        self.canvas.setObjectName("skyCanvas")
+        lay.addWidget(self.canvas, 1)
 
         # 搜索框做成压在地图上的小浮层：不占一行高度，整块画面交给星图。
         # 底色由外层小卡片画（输入框自己是透明底，否则 qfluentwidgets 会把它涂回主题色）
@@ -150,7 +136,6 @@ class SkymapPage(QWidget):
         pal.setColor(QPalette.PlaceholderText, QColor(150, 158, 174))
         self.search.setPalette(pal)
         self.search.returnPressed.connect(self._on_search)
-        self.card.hide()            # 星图建好才放出来；没有内核时不留一个空框
 
         self.note = QLabel("", self)
         self.note.setAttribute(Qt.WA_StyledBackground, True)
@@ -160,13 +145,13 @@ class SkymapPage(QWidget):
         self.note.hide()
 
         self._build_timebar()
+        self._place_overlay()
 
     # ------------------------------------------------------ 时间 / 观测地点
     def _build_timebar(self):
         """底部中间：一条实时时钟 + 观测地点，点开就能改。
 
-        星图里唯一跟「现在几点、站在哪儿」有关的是「地面」层（地平线会随时间转），
-        原先既没地方看也没地方调，用户只能猜地平线对不对。
+        星图里唯一跟「现在几点、站在哪儿」有关的是「地面」层（地平线会随时间转）。
         """
         self.timebar = _Clickable(self)
         self.timebar.setObjectName("skyTimeBar")
@@ -193,7 +178,6 @@ class SkymapPage(QWidget):
         hb.addWidget(sep)
         hb.addWidget(self.lb_site)
         hb.addStretch(1)
-        self.timebar.hide()
 
         self.scrim = _Scrim(self)
         self.scrim.on_click = self._close_panel
@@ -309,6 +293,7 @@ class SkymapPage(QWidget):
         for w in (self.ed_date, self.ed_time, self.ed_lat, self.ed_lon):
             w.returnPressed.connect(self._apply_panel)
 
+        self.timebar.hide()
         self.panel.hide()
 
     def _plabel(self, text, title=False):
@@ -323,100 +308,33 @@ class SkymapPage(QWidget):
 
     # -------------------------------------------------------------- 生命周期
     def preload(self):
-        """主窗口还没显示时静默建好网页。
-
-        网页内核首次加载本地 HTML 会让外层原生窗口短暂隐藏再恢复（实测约 70ms），
-        用户点进星图时就会看到整个界面闪一下。放到窗口显示前做，这笔开销落在
-        启动过程里，切页时不再重建窗口。重复调用无副作用。
-        """
-        if self._built:
-            return
-        self._built = True
-        self._build_view()
+        """旧版是网页内核的静默预热（避免切页闪一下）；原生画布没有预热开销，保留接口。"""
+        return
 
     def prepare_placeholder(self, source=None):
-        """切进来前抓一张上一页画面，等页面显示后再盖上去。"""
-        self._placeholder_ready = False
-        self.placeholder.hide()
-        if source is None or not source.isVisible():
-            return
-        try:
-            pix = source.grab()
-            if pix.isNull():
-                return
-            self.placeholder.setPixmap(pix)
-            self._placeholder_ready = True
-        except Exception:
-            traceback.print_exc()
-
-    def _show_placeholder(self):
-        if not self._placeholder_ready:
-            return
-        pos = self.mapToGlobal(QPoint(0, 0))
-        self.placeholder.setGeometry(pos.x(), pos.y(), self.width(), self.height())
-        self.placeholder.show()
-        self.placeholder.raise_()
-        QTimer.singleShot(220, self._hide_placeholder)
-
-    def _hide_placeholder(self):
-        self._placeholder_ready = False
-        self.placeholder.hide()
+        """旧版切页时用上一页画面盖住网页首次黑屏；原生画布直接绘制，保留接口。"""
+        return
 
     def showEvent(self, ev):
         super().showEvent(ev)
         self._refresh_site_label()
         self._refresh_clock()
         self._clock.start()
-        if not self._built:
-            self._built = True
-            QTimer.singleShot(0, self._build_view)
-        else:
-            QTimer.singleShot(0, self._push_projects)
-            QTimer.singleShot(0, self._push_feather)   # 设置里可能刚改过
-            QTimer.singleShot(0, self._push_site)      # 观测地点同上
-            QTimer.singleShot(0, self._push_time)      # 网页若被重建过，时间也要重发
-        if self._placeholder_ready:
-            # 页面已经真正显示，这时再把占位层盖上去，避免被网页层压住。
-            QTimer.singleShot(0, self._show_placeholder)
+        self.card.show()
+        self.timebar.show()
+        self.canvas.on_show()
+        self._place_overlay()
+        QTimer.singleShot(0, self._push_projects)
+        QTimer.singleShot(0, self._push_feather)
+        QTimer.singleShot(0, self._push_site)
+        QTimer.singleShot(0, self._push_time)
 
     def hideEvent(self, ev):
         self._clock.stop()
         self._set_speed(1)           # 离开星图页就停表，别让它在后台转一夜
         self._close_panel()
-        self._hide_placeholder()
+        self.canvas.on_hide()
         super().hideEvent(ev)
-
-    def _build_view(self):
-        try:
-            from PySide6.QtWebEngineCore import QWebEngineProfile, QWebEngineSettings
-            from PySide6.QtWebEngineWidgets import QWebEngineView
-        except Exception:
-            traceback.print_exc()
-            self.holder.setText(t("这台机器上的运行环境缺少星图组件，星图页无法显示"))
-            return
-
-        self._setup_profile(QWebEngineProfile)
-        view = QWebEngineView(self)
-        st = view.settings()
-        # 网页是本地文件，必须放行远程瓦片请求，否则底图永远空白
-        st.setAttribute(QWebEngineSettings.WebAttribute.JavascriptEnabled, True)
-        st.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, True)
-        st.setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessFileUrls, True)
-        view.loadFinished.connect(self._on_load_finished)
-
-        lay = self.layout()
-        lay.removeWidget(self.holder)
-        self.holder.hide()
-        lay.addWidget(view, 1)
-        self._view = view
-        self.card.show()
-        self.timebar.show()
-        self._refresh_site_label()
-        self._refresh_clock()
-        self._place_overlay()       # 网页是后建的，压回去，否则浮层被盖住
-
-        html = os.path.join(os.path.dirname(os.path.abspath(__file__)), "viewer.html")
-        view.setUrl(QUrl.fromLocalFile(html))
 
     # ------------------------------------------------------- 悬浮搜索框定位
     def resizeEvent(self, ev):
@@ -447,7 +365,7 @@ class SkymapPage(QWidget):
         self.scrim.setGeometry(self.rect())
 
     def _lift_overlay(self):
-        """浮层必须一直在这块网页之上（网页重排会把自己提到前面）。"""
+        """浮层保持在画布之上。"""
         if self.scrim.isVisible():
             self.scrim.raise_()
         self.timebar.raise_()
@@ -457,99 +375,35 @@ class SkymapPage(QWidget):
         if self.note.isVisible():
             self.note.raise_()
 
-    @staticmethod
-    def _setup_profile(profile_cls):
-        """底图瓦片存到本机，第二次看同一片天区直接读盘。失败不影响显示。"""
-        try:
-            prof = profile_cls.defaultProfile()
-            try:
-                prof.setHttpCacheType(profile_cls.HttpCacheType.DiskHttpCache)
-                prof.setHttpCacheMaximumSize(CACHE_MB * 1024 * 1024)
-            except Exception:
-                pass
-            try:
-                path = os.path.join(pm.config_dir(), "skymap_cache")
-                os.makedirs(path, exist_ok=True)
-                prof.setHttpCachePath(path)
-            except Exception:
-                pass
-            # 右下角两个开关（坐标网 / 地面）的状态存在网页的 localStorage 里；
-            # 不指定持久目录的话默认是「下次启动就忘」，用户每次进来都得重开。
-            try:
-                store = os.path.join(pm.config_dir(), "skymap_store")
-                os.makedirs(store, exist_ok=True)
-                prof.setPersistentStoragePath(store)
-            except Exception:
-                pass
-        except Exception:
-            traceback.print_exc()
-
-    def _on_load_finished(self, ok):
-        if not ok:
-            return
-        self._push_projects()
-        self._push_feather()
-        self._push_site()
-        self._push_time()
-        self._replay_focus()        # 第一次进页时那条定位指令在这里补做
-        self._refresh_site_label()
-        self._refresh_clock()
-        self._place_overlay()       # 网页接管焦点后会把自己提到前面，浮层再压一次
-
-    def _replay_focus(self):
-        """重发上次「从项目库跳进来」的定位（页面刚建好时原来那条会丢掉）。"""
-        g = getattr(self, "_focus_goto", None)
-        if not g:
-            return
-        self._safe_js("window.aifGoto(%.5f, %.5f, %.3f);" % g)
-
     # ---------------------------------------------------------- 贴图边缘柔化
     def _push_feather(self):
-        """把「全局设置 → 界面与显示 → 星图贴图」里的柔化宽度发给网页。"""
-        if self._view is None:
-            return
+        """把「全局设置 → 界面与显示 → 星图贴图」里的柔化宽度同步给画布。"""
         try:
-            js = "window.aifSetFeather(%d);" % int(pm.skymap_feather())
-            self._view.page().runJavaScript(js)
+            self.canvas.set_feather(pm.skymap_feather())
         except Exception:
             traceback.print_exc()
 
     def set_feather(self, pct):
-        """设置页改完即时生效（没建网页时只记在磁盘，下次进来自然读得到）。
-
-        ⚠️ 这里**不**负责落盘：写配置只有 `pm.set_skymap_feather()` 一个出口。
-        """
-        if self._view is None:
-            return
+        """设置页改完即时生效（⚠️ 不落盘：写配置只有 `pm.set_skymap_feather()` 一个出口）。"""
         try:
-            self._view.page().runJavaScript(
-                "window.aifSetFeather(%d);" % int(pm.normalize_skymap_feather(pct)))
+            self.canvas.set_feather(pm.normalize_skymap_feather(pct))
         except Exception:
             traceback.print_exc()
 
     # -------------------------------------------------------------- 观测地点
     def _push_site(self):
-        """把「地面」层要用的观测地点发给网页（地平线画在哪儿由它算）。"""
-        if self._view is None:
-            return
+        """把「地面」层要用的观测地点同步给画布。"""
         try:
             lat, lon = pm.skymap_site()
-            self._safe_js("window.aifSetSite(%f,%f);" % (lat, lon))
+            self.canvas.set_site(lat, lon)
         except Exception:
             traceback.print_exc()
 
     def set_site(self, lat, lon):
-        """设置页改完地点即时生效（没建网页时只记在磁盘）。
-
-        ⚠️ 同样不落盘：写配置只有 `pm.set_skymap_site()` 一个出口。
-        """
+        """设置页改完地点即时生效（⚠️ 同样不落盘：写配置只有 `pm.set_skymap_site()`）。"""
         self._refresh_site_label()
-        if self._view is None:
-            return
         try:
-            self._safe_js("window.aifSetSite(%f,%f);"
-                          % (pm.normalize_skymap_lat(lat),
-                             pm.normalize_skymap_lon(lon)))
+            self.canvas.set_site(pm.normalize_skymap_lat(lat), pm.normalize_skymap_lon(lon))
         except Exception:
             traceback.print_exc()
 
@@ -592,9 +446,7 @@ class SkymapPage(QWidget):
                                 abs(lon), "E" if lon >= 0 else "W"))
 
     def _push_time(self):
-        self._safe_js("window.aifSetTime(%s);"
-                      % ("null" if self._t_override is None
-                         else str(int(self._t_override))))
+        self.canvas.set_time(self._t_override)
 
     def _apply_time(self, ms, msg=""):
         """把时间切成「跟随现在」（ms=None）或某个固定时刻。"""
@@ -702,7 +554,6 @@ class SkymapPage(QWidget):
     def focus_project(self, proj):
         """把视野收到这个项目的贴图上，并给它描一圈边。
 
-        走的是搜索框同一条 `aifGoto`（前端会连续校正几次 FoV）。
         没有位置的项目星图本来就不画，这里直说，不让用户对着空白找。
         """
         if not isinstance(proj, dict):
@@ -719,10 +570,13 @@ class SkymapPage(QWidget):
         fov = max(2.0, min(140.0, span * 1.8)) if span > 0 else 30.0
         uid = str(proj.get("id") or (proj.get("target") or {}).get("name") or "")
         self._focus_uid = uid
-        self._focus_goto = (pair[0], pair[1], fov)
-        self._safe_js("window.aifGoto(%.5f, %.5f, %.3f);" % (pair[0], pair[1], fov))
-        if uid:
-            self._safe_js("window.aifFocusTile(%s);" % json.dumps(uid))
+        self._cancel_fit_timers()      # 焦点跳转优先，别再被入页的延时定位拉回去
+        try:
+            self.canvas.goto(pair[0], pair[1], fov)
+            if uid:
+                self.canvas.focus_tile(uid)
+        except Exception:
+            traceback.print_exc()
         return True
 
     @staticmethod
@@ -763,8 +617,8 @@ class SkymapPage(QWidget):
             return
         self._refresh_site_label()
         try:
-            lat, lon = pm.skymap_site()
-            self._safe_js("window.aifSetSite(%f,%f);" % (lat, lon))
+            lat2, lon2 = pm.skymap_site()
+            self.canvas.set_site(lat2, lon2)
         except Exception:
             traceback.print_exc()
         # 与现在差不到一分半，就当用户是想「回到现在」，别在条上留个假的设定时刻
@@ -778,13 +632,14 @@ class SkymapPage(QWidget):
 
     # -------------------------------------------------------------- 项目上星图
     def _push_projects(self):
-        if self._view is None:
-            return
-        rows, projs = self._collect()
-        # 空清单也要下发：项目全删光时，网页正是靠这一条把残影清掉的
-        js = "window.aifAddProjects(%s);" % json.dumps(rows, ensure_ascii=False)
         try:
-            self._view.page().runJavaScript(js)
+            rows, projs = self._collect()
+        except Exception:
+            traceback.print_exc()
+            return
+        # 空清单也要下发：清空后残影要跟着撤掉
+        try:
+            self.canvas.set_projects(rows)
         except Exception:
             traceback.print_exc()
             return
@@ -795,22 +650,17 @@ class SkymapPage(QWidget):
         # 从项目库跳进来的那次：贴图刚加上，补一次高亮（v3.1.195）
         uid = getattr(self, "_focus_uid", "")
         if uid:
-            self._safe_js("window.aifFocusTile(%s);" % json.dumps(uid))
+            try:
+                self.canvas.focus_tile(uid)
+            except Exception:
+                traceback.print_exc()
 
     def refresh_projects(self):
-        """设置里做完星点解析后回来：重新读库、把新的位置与大小推给网页。
-
-        `aifAddProjects` 对已存在的贴图是「改坐标、不重复加」，所以这里直接重推即可。
-        """
-        if self._view is not None:
-            self._push_projects()
+        """设置里做完星点解析后回来：重新读库、把新的位置与大小推给画布。"""
+        self._push_projects()
 
     def _warm(self, projs):
-        """后台把「原图 → 高清贴图」补齐；每转好一张就替换网页上那张。
-
-        首次进星图页要解二十几张原图（每张几十 MB），跑在主线程会把界面冻住，
-        所以丢后台串行做；底图本身也要几秒才铺满，这段时间正好用上。
-        """
+        """后台把「原图 → 高清贴图」补齐；每转好一张就替换画布上那张。"""
         todo = [(uid, p) for uid, p, hit in projs if not hit]
         if not todo:
             return
@@ -819,37 +669,41 @@ class SkymapPage(QWidget):
         self._warmer.start(todo, self._on_tile_ready)
 
     def _on_tile_ready(self, uid, url):
-        if self._view is None:
-            return
-        self._safe_js("window.aifSetTile(%s,%s);"
-                      % (json.dumps(uid, ensure_ascii=False),
-                         json.dumps(url, ensure_ascii=False)))
+        try:
+            self.canvas.set_tile_url(uid, url)
+        except Exception:
+            traceback.print_exc()
+
+    def _cancel_fit_timers(self):
+        for tm in self._fit_timers:
+            try:
+                tm.stop()
+            except Exception:
+                pass
+        self._fit_timers = []
 
     def _fit_all(self, rows):
-        """打开就先落在「最近改过的那个项目」上。
-
-        项目散在全天，一屏装不下；落在最近拍的那个，一进来就是自己刚弄完的东西，
-        圆点在眼前也看得见。想鸟瞰全部滚一下滚轮即可。
-
-        为什么要连发两次：底图刚就绪时画布还没量完尺寸，这个时刻设的视野会被
-        随后的首次布局顶回去。两次都成功也只是把视野设成同一个值，没有副作用。
-        """
+        """打开就先落在「最近改过的那个项目」上（项目散在全天，一屏装不下）。"""
         try:
             newest = max(rows, key=lambda r: r.get("mtime") or "")
-            js = "window.aifGoto(%f,%f,%f);" % (newest["ra"], newest["dec"], 22.0)
+            ra, dec = float(newest["ra"]), float(newest["dec"])
         except Exception:
             traceback.print_exc()
             return
-        for delay_ms in (1500, 4000):
-            QTimer.singleShot(delay_ms, lambda s=js: self._safe_js(s))
+        self._cancel_fit_timers()
 
-    def _safe_js(self, js):
-        if self._view is None:
-            return
-        try:
-            self._view.page().runJavaScript(js)
-        except Exception:
-            pass
+        def _do_fit(a=ra, b=dec):
+            # 用户自己拖动/缩放过、或已经从项目库跳过来 → 不再强行拉回
+            if getattr(self.canvas, "user_moved", False):
+                return
+            self.canvas.goto(a, b, 22.0)
+
+        for delay_ms in (1500, 4000):
+            tm = QTimer(self)
+            tm.setSingleShot(True)
+            tm.timeout.connect(_do_fit)
+            tm.start(delay_ms)
+            self._fit_timers.append(tm)
 
     @staticmethod
     def _collect():
@@ -872,8 +726,8 @@ class SkymapPage(QWidget):
         for p in projects or []:
             if not isinstance(p, dict):
                 continue
-            t = p.get("target") or {}
-            name = str(t.get("name") or p.get("name") or "").strip()
+            tgt = p.get("target") or {}
+            name = str(tgt.get("name") or p.get("name") or "").strip()
             if not name:
                 continue
             pair = SkymapPage._where(p)
@@ -882,7 +736,7 @@ class SkymapPage(QWidget):
             # 帧头缺坐标时有些设备会写 0/0，那不是真位置（几内亚湾上空），剔掉
             if abs(pair[0]) < 1e-6 and abs(pair[1]) < 1e-6:
                 continue
-            constellation = str(t.get("constellation") or "").strip()
+            constellation = str(tgt.get("constellation") or "").strip()
             fw, fh = SkymapPage._fov_of(p)
             uid = str(p.get("id") or name)
             hit = tiles.quick_url(p)
@@ -939,11 +793,7 @@ class SkymapPage(QWidget):
 
     @staticmethod
     def _rot_of(proj):
-        """贴图的倾斜角（度）。只有「整张图」解析出来的角度才算数。
-
-        解析的是参考帧时，那个角度属于单帧：马赛克里各片朝不同方向，拿一帧的角度
-        去转整片只会更歪，所以这种情况一律当 0（保持正南北）。
-        """
+        """贴图的倾斜角（度）。只有「整张图」解析出来的角度才算数。"""
         res = SkymapPage._solved_of(proj)
         if not res:
             return 0.0
@@ -959,11 +809,7 @@ class SkymapPage(QWidget):
 
     @staticmethod
     def _par_of(proj):
-        """贴图的左右手性：-1 = 镜像（东在右），0 / +1 = 正常（东在左）。
-
-        老结果没有这个字段（v3.1.206 之前解析的不存），一律返回 0 按正常处理；
-        那些项目的解析结果本来就该作废重解。
-        """
+        """贴图的左右手性：-1 = 镜像（东在右），0 / +1 = 正常（东在左）。"""
         res = SkymapPage._solved_of(proj)
         if not res:
             return 0
@@ -974,11 +820,7 @@ class SkymapPage(QWidget):
 
     @staticmethod
     def _corners_of(proj):
-        """贴图四角的天球坐标 [[ra, dec] × 4]（左上 右上 左下 右下）；没有就给 None。
-
-        解析时从标定文件直接算出来的，比「中心 + 倾角」推的准得多。老结果没有这
-        一项，网页会退回旧推法（位置会差一点，不影响使用）。
-        """
+        """贴图四角的天球坐标 [[ra, dec] × 4]（左上 右上 左下 右下）；没有就给 None。"""
         res = SkymapPage._solved_of(proj)
         if not res:
             return None
@@ -1078,15 +920,7 @@ class SkymapPage(QWidget):
 
     @staticmethod
     def _fov_of(proj):
-        """这张照片占多大天区 = 单帧视场 + 全部帧的散布范围。
-
-        只按单帧算，拼接出来的作品会被严重低估：本机实测 NGC 6960 实际 4.1°×4.7°，
-        按单帧只有 2.24°×3.99°（不到四分之一）。所以取全部帧中心的包围盒，再加一帧。
-        单帧项目（M31、M 42 这类）帧都在原地，算出来与单帧一致，不受影响。
-        """
-        # v3.1.192：解析过的话，单帧视场改用真实像素尺度（角秒/像素 × 像素数）。
-        # 若解析的是成品整张（封面 / 成品 PNG），那它就是**整个贴图**的大小，直接返回；
-        # 只有解析参考帧（单帧）时才接着按帧包围盒往外扩。
+        """这张照片占多大天区 = 单帧视场 + 全部帧的散布范围。"""
         base = None
         res = SkymapPage._solved_of(proj)
         if res:
@@ -1140,7 +974,7 @@ class SkymapPage(QWidget):
     # ------------------------------------------------------------------ 搜索
     def _on_search(self):
         text = (self.search.text() or "").strip()
-        if not text or self._view is None:
+        if not text:
             return
         info = None
         try:
@@ -1158,9 +992,8 @@ class SkymapPage(QWidget):
                 return
             ra, dec = pair
             label = "%.3f° / %.3f°" % (ra, dec)
-        js = "window.aifGoto(%f,%f,%f);" % (ra, dec, DEFAULT_FOV)
         try:
-            self._view.page().runJavaScript(js)
+            self.canvas.goto(ra, dec, DEFAULT_FOV)
         except Exception:
             traceback.print_exc()
             return

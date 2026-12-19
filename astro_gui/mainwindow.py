@@ -197,8 +197,8 @@ class MainWindow(_PipelineHostMixin, _SelftestMixin, FluentWindow):
                 traceback.print_exc()
                 self.stack_page = None
 
-        # v3.1.179：④ 星图页。网页（QtWebEngine）**首次进入本页才创建**，
-        # 不参与启动恢复（见下方 _last_page 白名单），启动速度不受影响。
+        # ④ 星图页（v3.1.247 起为原生 Qt 画布，不再使用 QtWebEngine）。
+        # 仍保留「首次进入才创建」、不参与启动恢复（见 _last_page 白名单）。
         self.skymap_page = None
         try:
             from .skymap import SkymapPage
