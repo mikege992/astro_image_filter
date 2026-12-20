@@ -31,6 +31,65 @@ def _spread_bits(v, nbits):
     return out
 
 
+_SPREAD_LUT = {}
+
+
+def spread_lut(order):
+    """(ix → ix 位在 NESTED 索引里的散布) 查表；按 order 缓存。"""
+    order = int(order)
+    lut = _SPREAD_LUT.get(order)
+    if lut is None:
+        n = 1 << order
+        v = np.arange(n, dtype=np.int64)
+        out = np.zeros(n, dtype=np.int64)
+        for b in range(order):
+            out |= ((v >> b) & 1) << (2 * b)
+        lut = out.astype(np.int32)
+        _SPREAD_LUT[order] = lut
+    return lut
+
+
+def ang2pix_nest_radz(phi, z, order, local=True):
+    """(ra 弧度 ∈[0,2π), sin(dec)) → (ipix, fx, fy)；底图重采样的快速版。
+
+    赤道带 |z| ≤ 2/3 走 float32 快路径（省掉三角函数往返、整数位运算换成查表）；
+    只要有一个点落在极冠就走通用路径，保证与 ang2pix_nest 逐点一致。
+    """
+    f32 = np.float32
+    phi = np.asarray(phi)
+    z = np.asarray(z)
+    order = int(order)
+    ns = 1 << order
+    m = ns - 1
+    if np.all(np.abs(z) <= f32(2.0 / 3.0) + f32(1e-7)):
+        tt = phi * f32(2.0 / np.pi)
+        t1 = f32(ns) * (f32(0.5) + tt)
+        t2 = f32(ns) * f32(0.75) * z
+        jp = t1 - t2
+        jm = t1 + t2
+        jpi = jp.astype(np.int32)
+        jmi = jm.astype(np.int32)
+        ifp = jpi >> order
+        ifm = jmi >> order
+        face = np.where(ifp == ifm, ifp | 4,
+                        np.where(ifp < ifm, ifp, ifm + 8)).astype(np.int32)
+        ix = jmi & m
+        iy = ns - (jpi & m) - 1
+        lut = spread_lut(order)
+        ip = face * (ns * ns) + lut[ix] + (lut[iy] << 1)
+        fx = jm - jmi
+        fj = jp - jpi
+        fy = f32(1.0) - fj
+        fy[fj == 0.0] = 0.0
+        np.clip(fx, 0.0, f32(1.0 - 1e-6), out=fx)
+        np.clip(fy, 0.0, f32(1.0 - 1e-6), out=fy)
+        return ip, fx, fy
+    ra = np.degrees(phi.astype(np.float64))
+    dec = np.degrees(np.arcsin(np.clip(z.astype(np.float64), -1.0, 1.0)))
+    ip, fx, fy = ang2pix_nest(ra, dec, order, local=True)
+    return ip.astype(np.int32), fx.astype(f32), fy.astype(f32)
+
+
 def nest_index(ix, iy, face, order):
     """(ix, iy, face) → NESTED 索引。ix/iy ∈ [0, Nside)，face ∈ [0, 12)。"""
     ix = np.asarray(ix, dtype=np.int64)

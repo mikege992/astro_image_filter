@@ -16,6 +16,7 @@
 import json
 import math
 import os
+import time
 import traceback
 
 import numpy as np
@@ -189,6 +190,11 @@ class SkymapCanvas(QWidget):
         self._fast_timer = QTimer(self)
         self._fast_timer.setSingleShot(True)
         self._fast_timer.timeout.connect(self._end_fast)
+        self._last_paint = 0.0
+        self._ensure_ts = 0.0
+        self._drag_frame_timer = QTimer(self)
+        self._drag_frame_timer.setSingleShot(True)
+        self._drag_frame_timer.timeout.connect(self._on_drag_frame)
         self._drag = None
         self._dragged = False
         self._slider_drag = False
@@ -400,7 +406,8 @@ class SkymapCanvas(QWidget):
             out = np.empty((h, w, 4), dtype=np.uint8)
             out[..., 0:3] = arr[..., 0:3]
             out[..., 3] = np.clip(m * 255.0 + 0.5, 0, 255).astype(np.uint8)
-            qimg = QImage(out.tobytes(), w, h, 4 * w, QImage.Format_RGBA8888)
+            buf = out.tobytes()      # ⚠️ 同 _background：先保活再 copy
+            qimg = QImage(buf, w, h, 4 * w, QImage.Format_RGBA8888)
             return qimg.copy()
         except Exception:
             traceback.print_exc()
@@ -422,14 +429,42 @@ class SkymapCanvas(QWidget):
 
     # ================================================================== 底图
     def _ensure_tiles(self, view, W, H):
+        now = time.perf_counter()
+        if self._drag is not None and now - self._ensure_ts < 0.12:
+            return                    # 拖动中最多每 120ms 评估一次可见瓦片
         sig = (round(view.ra, 5), round(view.dec, 5),
                round(view.fov, 5), W, H)
         if sig == self._ensure_sig:
             return
         self._ensure_sig = sig
+        self._ensure_ts = now
         order = hipsmod.choose_order(view.fov, W)
         tiles = self._hips.visible_tiles(view, order, 24.0)
         self._hips.ensure(order, tiles)
+
+    # ------------------------------------------------------- 拖动帧率与采样步长
+    @staticmethod
+    def _drag_step(W, H):
+        """拖动/缩放中的底图采样步长：总采样点数压在 ~20 万以内（约 10~15ms/帧）。"""
+        area = max(1, int(W) * int(H))
+        st = int(math.ceil(math.sqrt(area / 200000.0)))
+        return max(4, min(8, st))
+
+    @staticmethod
+    def _idle_step(W, H):
+        """静止后的采样步长：1600×950 以内全分辨率；更大窗口隔一个像素采（约 1/4 耗时）。"""
+        return 1 if int(W) * int(H) <= 1800000 else 2
+
+    def _request_drag_frame(self):
+        """拖动中合帧：最多约 30 帧/秒，鼠标事件再密也不会每事件都整幅重绘。"""
+        due = 0.028 - (time.perf_counter() - self._last_paint)
+        if due <= 0.003:
+            self.update()
+        elif not self._drag_frame_timer.isActive():
+            self._drag_frame_timer.start(max(1, int(due * 1000)))
+
+    def _on_drag_frame(self):
+        self.update()
 
     def _background(self, view, W, H, step):
         order = hipsmod.choose_order(view.fov, W)
@@ -437,8 +472,11 @@ class SkymapCanvas(QWidget):
                W, H, step, order, self._hips.version)
         if sig == self._bg_sig and self._bg_qimg is not None:
             return self._bg_qimg
-        arr = self._hips.render(view, order, step)
-        qimg = QImage(arr.tobytes(), W, H, 3 * W, QImage.Format_RGB888).copy()
+        # step>1 时只取粗采样小块，放大交给 QPainter（最近邻/平滑），省一次整幅拷贝
+        arr = self._hips.render(view, order, step, upsample=(step == 1))
+        hh, ww = arr.shape[0], arr.shape[1]
+        buf = arr.tobytes()          # ⚠️ QImage 不接管外部缓冲：必须活到 copy() 结束
+        qimg = QImage(buf, ww, hh, 3 * ww, QImage.Format_RGB888).copy()
         self._bg_sig = sig
         self._bg_qimg = qimg
         return qimg
@@ -448,7 +486,10 @@ class SkymapCanvas(QWidget):
         if self._hint and not self._hint_clear_timer.isActive():
             # 第一张瓦片到了：0.9 秒后把「正在连接星图…」收掉
             self._hint_clear_timer.start(900)
-        self.update()
+        if self._drag is not None:
+            self._request_drag_frame()
+        else:
+            self.update()
 
     def _clear_hint(self):
         self._hint = ""
@@ -538,9 +579,16 @@ class SkymapCanvas(QWidget):
                 return
             view = TanView(self._ra, self._dec, self._fov, W, H)
             self._ensure_tiles(view, W, H)
-            step = 4 if self._fast else 1
+            step = self._drag_step(W, H) if self._fast else self._idle_step(W, H)
+            self._last_paint = time.perf_counter()
             bg = self._background(view, W, H, step)
-            p.drawImage(0, 0, bg)
+            if bg.width() == W and bg.height() == H:
+                p.drawImage(0, 0, bg)
+            else:
+                # 粗采样小块铺满整幅：拖动用最近邻（快），静止放大用平滑
+                p.setRenderHint(QPainter.SmoothPixmapTransform, not self._fast)
+                p.drawImage(QRect(0, 0, W, H), bg)
+                p.setRenderHint(QPainter.SmoothPixmapTransform, False)
 
             ms = self._now_ms()
             lat, lon = self._site
@@ -612,9 +660,7 @@ class SkymapCanvas(QWidget):
         fm_name = QFontMetrics(name_font)
         tag_h = fm_name.height() + 4
         for uid, t_obj in self._tiles.items():
-            img = self._tile_render_image(t_obj)
-            if img is None:
-                continue
+            img = None
             d = t_obj.data
             ra_c = _num(d.get("ra"))
             dec_c = _num(d.get("dec"))
@@ -650,6 +696,9 @@ class SkymapCanvas(QWidget):
             miny = min(q[1] for q in pts)
             maxy = max(q[1] for q in pts)
             if maxx < 0 or minx > W or maxy < 0 or miny > H:
+                continue
+            img = self._tile_render_image(t_obj)     # 只对真的在屏内的贴图做柔化/取图
+            if img is None:
                 continue
 
             ma = (p1[0] - p0[0]) / w
@@ -1450,6 +1499,9 @@ class SkymapCanvas(QWidget):
             self.update()
 
     def _end_fast(self):
+        if self._drag is not None:        # 还按着鼠标：不细化，松手后再来
+            self._fast_timer.start(160)
+            return
         if self._fast:
             self._fast = False
             self.update()
@@ -1571,7 +1623,9 @@ class SkymapCanvas(QWidget):
                 self._ra = ra
                 self._dec = max(-89.999, min(89.999, dec))
                 self._popup_uid = None
-                self.update()
+                self._fast = True              # 按住期间始终粗采样（每动一下重启定时）
+                self._fast_timer.start(160)
+                self._request_drag_frame()
             ev.accept()
             return
 
@@ -1643,5 +1697,6 @@ class SkymapCanvas(QWidget):
         self._fov = new_fov
         self._fast = True
         self._fast_timer.start(160)
-        self._on_view_changed()
+        self._popup_uid = None
+        self._request_drag_frame()
         ev.accept()

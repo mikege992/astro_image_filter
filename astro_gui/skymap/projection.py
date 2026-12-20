@@ -83,6 +83,37 @@ class TanView:
         ra, dec = self.pix2world(x, y)
         return float(ra), float(dec)
 
+    def pix2world_rad_z(self, x, y):
+        """像素 → (ra 弧度 ∈ [0,2π), sin(dec))，float32 快速版（底图重采样专用）。
+
+        与 pix2world 数学等价，省掉 degrees/radians 往返与 asin/sin，float32
+        足够（1e-6 级，远小于 HiPS 像素 0.001°）。坐标需要广播时传入 [1,n]/[n,1] 数组。
+        """
+        f32 = np.float32
+        lam = f32(self._lam)
+        s0 = f32(self._s0)
+        c0 = f32(self._c0)
+        a0 = f32(math.radians(self.ra))
+        xi = (f32(self.w * 0.5) - np.asarray(x, dtype=f32)) * lam
+        eta = (f32(self.h * 0.5) - np.asarray(y, dtype=f32)) * lam
+        rho = np.sqrt(xi * xi + eta * eta)
+        c = np.arctan(rho)
+        sc = np.sin(c)
+        cc = np.cos(c)
+        inv = f32(1.0) / np.maximum(rho, f32(1e-12))
+        z = cc * s0 + eta * (sc * c0) * inv
+        np.clip(z, f32(-1.0), f32(1.0), out=z)
+        phi = a0 + np.arctan2(xi * sc, rho * cc * c0 - eta * sc * s0)
+        two_pi = f32(2.0 * math.pi)
+        phi = np.ascontiguousarray(phi)
+        neg = phi < 0
+        if neg.any():
+            phi[neg] += two_pi
+        big = phi >= two_pi
+        if big.any():
+            phi[big] -= two_pi
+        return phi, z
+
 
 def offset_world(ra_deg, dec_deg, xi, eta):
     """从切点 (ra, dec) 沿切平面偏移 (xi 向东, eta 向北，弧度) 后的天球坐标。

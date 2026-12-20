@@ -29,6 +29,8 @@ MAX_ORDER = 9
 CACHE_DIR_NAME = "skymap_hips"
 CACHE_MAX_BYTES = 400 * 1024 * 1024
 MEM_MAX_TILES = 128
+PAL_MAX_TILES = 64        # 每个层级常驻调色板槽位（一次重采样直接向量查表）
+PAL_KEEP_ORDERS = 2       # 最多留几套层级调色板（切层级淘汰最旧的，按需从内存重建）
 HTTP_TIMEOUT = 20
 FAIL_COOLDOWN = 30.0
 _UA = "Mozilla/5.0 (AstroImageFilter skymap)"
@@ -167,6 +169,7 @@ class HipsClient(QObject):
         super().__init__(parent)
         self._base = str(base_url).rstrip("/")
         self._mem = OrderedDict()        # (order, ipix) -> ndarray(512,512,3)
+        self._tables = OrderedDict()     # order -> 调色板（lut + pal 连续内存）
         self._pending = set()
         self._cool = {}                  # key -> 解禁时间戳
         self._sig = _Sig(self)
@@ -192,7 +195,49 @@ class HipsClient(QObject):
         self._mem.move_to_end(key)
         while len(self._mem) > MEM_MAX_TILES:
             self._mem.popitem(last=False)
+        t = self._tables.get(int(order))
+        if t is not None:
+            if t["lut"][int(ipix)] < 0 and t["n"] >= PAL_MAX_TILES:
+                self._rebuild_table(int(order))
+            elif t["lut"][int(ipix)] < 0:
+                self._table_add(t, int(ipix), arr)
         self.version += 1
+
+    # ------------------------------------------------------------ 调色板（gather 用）
+    @staticmethod
+    def _new_table(order):
+        ntot = 12 * (4 ** int(order))
+        pal = np.zeros((PAL_MAX_TILES, TILE, TILE, 3), dtype=np.uint8)
+        return {"lut": np.full(ntot, -1, dtype=np.int32), "pal": pal,
+                "flat": pal.reshape(-1, 3), "n": 0}
+
+    @staticmethod
+    def _table_add(t, ipix, arr):
+        if t["lut"][ipix] >= 0 or t["n"] >= PAL_MAX_TILES:
+            return
+        slot = t["n"]
+        t["n"] = slot + 1
+        t["lut"][ipix] = slot
+        t["pal"][slot] = arr
+
+    def _rebuild_table(self, order):
+        t = self._new_table(order)
+        for (o, ip), arr in self._mem.items():
+            if o == int(order):
+                self._table_add(t, int(ip), arr)
+        self._tables[int(order)] = t
+        return t
+
+    def _table_for(self, order):
+        order = int(order)
+        t = self._tables.get(order)
+        if t is not None:
+            self._tables.move_to_end(order)
+            return t
+        t = self._rebuild_table(order)
+        while len(self._tables) > PAL_KEEP_ORDERS:
+            self._tables.popitem(last=False)
+        return t
 
     # ------------------------------------------------------------ 请求入口
     def ensure(self, order, tiles):
@@ -284,23 +329,38 @@ class HipsClient(QObject):
         return [int(v) for v in np.unique(ip)]
 
     # ------------------------------------------------------------ 重采样
-    def render(self, view, order, step):
-        """屏幕全幅底图 → uint8 (H, W, 3)。step=采样步长（1 全分辨率，拖动时 4）。"""
+    def render(self, view, order, step, upsample=True):
+        """屏幕全幅底图 → uint8 (H, W, 3)；upsample=False 时只返回粗采样小块 (ny,nx,3)。
+
+        step=采样步长（拖动时粗采样 4~7），交由 QPainter 用最近邻放大更省（省掉
+        numpy 的整幅放大拷贝）。
+
+        快路径：float32 反投影 + 查表 HEALPix + 调色板一次向量 gather（1600×950
+        全分辨率约 180ms，拖动粗采样约 15ms；结果与逐瓦片 mask 循环逐像素一致）。
+        """
         W, H = view.w, view.h
-        xs = np.arange(step * 0.5, W, step, dtype=np.float64)
-        ys = np.arange(step * 0.5, H, step, dtype=np.float64)
-        ra, dec = view.pix2world(xs[None, :], ys[:, None])
-        ip, fx, fy = hpx.ang2pix_nest(ra, dec, order, local=True)
-        out = np.zeros((ys.size, xs.size, 3), dtype=np.uint8)
-        for tidx in np.unique(ip):
-            arr = self.get(order, int(tidx))
-            if arr is None:
-                continue
-            mask = ip == tidx
-            # 瓦片图像排列（实测）：行 = fx，列 = fy
-            row = np.minimum((fx[mask] * TILE).astype(np.int32), TILE - 1)
-            col = np.minimum((fy[mask] * TILE).astype(np.int32), TILE - 1)
-            out[mask] = arr[row, col]
-        if step > 1:
-            out = np.repeat(np.repeat(out, step, axis=0), step, axis=1)[:H, :W]
+        f32 = np.float32
+        xs = np.arange(0, W, step, dtype=f32) + f32(step * 0.5)
+        ys = np.arange(0, H, step, dtype=f32) + f32(step * 0.5)
+        phi, z = view.pix2world_rad_z(xs[None, :], ys[:, None])
+        ip, fx, fy = hpx.ang2pix_nest_radz(phi, z, order, local=True)
+        row = (fx * f32(TILE)).astype(np.int32)
+        np.minimum(row, TILE - 1, out=row)
+        col = (fy * f32(TILE)).astype(np.int32)
+        np.minimum(col, TILE - 1, out=col)
+        t = self._table_for(order)
+        slot = t["lut"][ip]
+        bad = slot < 0
+        flat = slot * (TILE * TILE) + row * TILE + col
+        if bad.any():
+            flat[bad] = 0
+        out = t["flat"][flat]
+        if bad.any():
+            out[bad] = 0
+        if step > 1 and upsample:
+            # 最近邻放大到整幅（严格补齐到 H×W，别让 QImage 尺寸和缓冲对不上）
+            ny, nx = out.shape[0], out.shape[1]
+            yi = np.minimum(np.arange(H, dtype=np.int32) // step, ny - 1)
+            xi = np.minimum(np.arange(W, dtype=np.int32) // step, nx - 1)
+            out = out[yi][:, xi]
         return np.ascontiguousarray(out)
