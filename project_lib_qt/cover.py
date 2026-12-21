@@ -351,6 +351,7 @@ _COVER_PLACEHOLDER = None
 # 中间的焦点项目反而最后才出。改为 `_cover_pick()` 每次挑「离当前焦点最近」的。
 _COVER_QUEUE = []                  # [(seq, cache_key, proj)] 待生成
 _COVER_QUEUED = set()              # 已入队 / 已生成过的 key，防重复排队
+_COVER_TRIES = {}                  # v3.1.249：每个 key 实际尝试次数（失败最多重试到 2 次）
 _COVER_WORKER = None
 _COVER_VIEWS = weakref.WeakSet()   # 需要重画的封面流（弱引用，视图销毁自摘）
 _COVER_SEQ = 0                     # 入队序号：同优先级时先到先得
@@ -507,8 +508,16 @@ class _CoverWorker(QThread):
 
 def _start_cover_worker():
     global _COVER_WORKER
-    if _COVER_WORKER is not None and _COVER_WORKER.isRunning():
-        return                              # 已有线程在跑，它会自动取走新任务
+    if _COVER_WORKER is not None:
+        # ★★ v3.1.249（用户 2026-12-21 截图：启动后很快切平铺，中间 16 格封面永久
+        #    灰块）：旧判断是 `isRunning()`——线程刚跑完时 isRunning() 已为 False，
+        #    但它算好的封面结果（done_one 队列信号）还排在主线程事件队列里没派发。
+        #    此时再调本函数会新建第二个 worker 并覆盖 _COVER_WORKER，旧 worker 被
+        #    回收，排队中的 16 个结果直接丢失；对应的 key 又留在 _COVER_QUEUED 里
+        #    不会再排队 → 那些格子永远停在占位灰块（切到平铺首次建的 17 个也救不回）。
+        #    现在只要协调线程的引用还在就一律不新建；等它跑完，finished 槽
+        #    `_on_cover_worker_done` 会把引用清掉并在队列非空时自己拉起下一个。
+        return
     w = _CoverWorker()
     w.done_one.connect(_on_cover_ready)
     w.finished.connect(_on_cover_worker_done)
@@ -523,6 +532,11 @@ def _on_cover_ready(key, img):
         if img is not None and not img.isNull():
             pix = QPixmap.fromImage(img)
             _cover_cache_put(key, pix)
+            _COVER_TRIES.pop(key, None)     # v3.1.249：成功后清重试计数（被淘汰后还能再排队）
+        else:
+            # v3.1.249：空图（源临时读不了）不要一直占着 _COVER_QUEUED，允许重试（上限见
+            # cover_request 的 _COVER_TRIES）；否则同样会永久停在占位块。
+            _COVER_QUEUED.discard(key)
     except Exception:
         traceback.print_exc()
     for v in list(_COVER_VIEWS):
@@ -560,6 +574,9 @@ def cover_request(proj):
     key = _cover_cache_key(proj, COVER_SRC_W, COVER_SRC_H)
     if key in _COVER_CACHE or key in _COVER_QUEUED:
         return False
+    if _COVER_TRIES.get(key, 0) >= 2:      # v3.1.249：空图重试上限，避免死循环排队
+        return False
+    _COVER_TRIES[key] = _COVER_TRIES.get(key, 0) + 1
     _COVER_QUEUED.add(key)
     _COVER_SEQ += 1
     _COVER_QUEUE.append((_COVER_SEQ, key, proj))
